@@ -17,6 +17,7 @@ namespace duckdb {
 class BoundAtClause;
 class DuckLakeCatalog;
 class DuckLakeTableEntry;
+class DuckLakeTransaction;
 struct DuckLakeSnapshotInfo;
 
 class DuckLakeTableFunctionUtil {
@@ -52,6 +53,10 @@ public:
 	//! The snapshot of the version or timestamp option, or else the snapshot the transaction reads
 	static idx_t SnapshotFromOptions(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                                 const string &function_name);
+	//! The AT clause of the snapshot_version or snapshot_time option, nullptr if neither is set
+	static unique_ptr<BoundAtClause> GetSnapshotAtClause(const TableFunctionBindInput &input);
+	//! The version that a change feed is bound at: the newest snapshot at or before its end
+	static BoundAtClause ChangesEndAtClause(DuckLakeTransaction &transaction, optional_ptr<BoundAtClause> end);
 };
 
 struct MetadataBindData : public TableFunctionData {
@@ -210,6 +215,12 @@ public:
 class DuckLakeListFilesFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeListFilesFunction();
+};
+
+//! Lists the metadata an external reader gets for a scan and each of its files, for diagnostics and tests
+class DuckLakeScanMetadataFunction : public DuckLakeBaseMetadataFunction {
+public:
+	DuckLakeScanMetadataFunction();
 };
 
 class DuckLakeCurrentSnapshotFunction : public DuckLakeBaseMetadataFunction {
