@@ -7877,7 +7877,8 @@ string DuckLakeMetadataManager::StorePath(string path, const string &separator) 
 
 string DuckLakeMetadataManager::LoadPath(string path, const string &separator) {
 	// a remote path, absolute or resolved against a remote parent, keeps its slashes whatever the data path uses
-	if (separator.empty() || separator == "/" || DuckLakeUtil::IsRemotePath(path)) {
+	if (separator.empty() || separator == "/" || DuckLakeUtil::IsRemotePath(path) ||
+	    Path::FromString(path).IsRemote()) {
 		return path;
 	}
 	// LCOV_EXCL_START
