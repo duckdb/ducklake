@@ -2854,9 +2854,7 @@ static string TableStatsQuery(const string &select_list, bool include_column_sta
 		}
 		table_filter = "WHERE table_id IN (" + StringUtil::Join(ids, ", ") + ")\n";
 	} else {
-		// the tables of the snapshot, as GetCatalogForSnapshot selects them: the stats rows of dropped or replaced
-		// tables stay until their snapshots expire, and a lake that replaces its tables often holds many times more
-		// of them than of the tables it can read
+		// the tables of the snapshot, as GetCatalogForSnapshot selects them
 		table_filter = StringUtil::Format(
 		    "WHERE table_id IN (SELECT table_id FROM {METADATA_CATALOG}.ducklake_table tbl WHERE %s)\n",
 		    LiveRowFilter(row_visibility, "tbl", "table",
