@@ -48,10 +48,6 @@ INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relat
 statement ok
 INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1099511627776, 2, false)
 
-statement ok
-INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
-    VALUES (1, 1, NULL, 1099511627777, NULL)
-
 statement error
 SELECT rowid, i FROM dev.t ORDER BY rowid
 ----
@@ -71,6 +67,10 @@ INSERT INTO meta.ducklake_snapshot_changes VALUES (3, 'inserted_into_table:1', N
 
 statement ok
 INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1099511627776, 3, false)
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+    VALUES (1, 1, NULL, 1099511627777, NULL)
 
 # a file at the counter of its branch reads as written since the inlined rows were read, every attempt finds it again
 statement error
