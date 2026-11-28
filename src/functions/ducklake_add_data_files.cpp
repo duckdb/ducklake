@@ -1108,6 +1108,10 @@ bool DuckLakeFileProcessor::IsGivenOut(idx_t field_id, idx_t next_column_id) {
 		// a field of the table was given out, whichever branch numbered it
 		return true;
 	}
+	if (field_id > idx_t(NumericLimits<int32_t>::Maximum())) {
+		// a negative field id reads as an id past 32 bit, which no column has
+		return false;
+	}
 	auto own_block = table.ColumnIdBlock();
 	auto block = own_block.IsUnbounded() ? own_block : DuckLakeColumnIdBlock::GetBlockOf(field_id);
 	if (block.begin == own_block.begin) {

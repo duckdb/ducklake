@@ -225,6 +225,18 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(column_id)%'
 statement ok
 CALL truncate_duckdb_logs()
 
+# the file holds b under the field id -5, the id of no column, so it is added by name and no block is read for it
+statement ok
+CALL ducklake_add_data_files('dl', 't', 'data/parquet/negative_field_id.parquet')
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(column_id)%'
+----
+0
+
+statement ok
+CALL truncate_duckdb_logs()
+
 # a table of the running transaction gave out its own ids alone
 statement ok
 BEGIN
@@ -256,6 +268,7 @@ SELECT * FROM dl.t ORDER BY a
 15	unassigned
 17	last
 18	reserve
+19	negative
 
 query II
 SELECT * FROM dl.fresh
