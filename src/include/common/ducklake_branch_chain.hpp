@@ -117,7 +117,11 @@ struct DuckLakeColumnIdBlock {
 		if (column_id < GUEST_BEGIN) {
 			return Guest(0);
 		}
-		return GuestSlot((column_id - GUEST_BEGIN) >> GUEST_BITS);
+		auto slot = (column_id - GUEST_BEGIN) >> GUEST_BITS;
+		if (slot > 0 && slot < DuckLakeConstants::BRANCH_ID_LIMIT) {
+			return Guest(slot);
+		}
+		return GuestSlot(slot);
 	}
 
 private:
