@@ -56,6 +56,22 @@ DuckLakeBranchChain DuckLakeBranchChain::Resolve(const vector<DuckLakeBranchInfo
 	return DuckLakeBranchChain(std::move(segments));
 }
 
+optional_idx DuckLakeBranchChain::YoungestFork(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) {
+	optional_idx youngest_fork;
+	for (auto &branch : branches) {
+		// a row without a fork snapshot forks nothing
+		if (!branch.parent_id.IsValid() || branch.parent_id.GetIndex() != branch_id ||
+		    !branch.parent_branch_snapshot.IsValid()) {
+			continue;
+		}
+		auto fork = branch.parent_branch_snapshot.GetIndex();
+		if (!youngest_fork.IsValid() || fork > youngest_fork.GetIndex()) {
+			youngest_fork = fork;
+		}
+	}
+	return youngest_fork;
+}
+
 idx_t DuckLakeBranchChain::BranchId() const {
 	return segments.back().branch_id;
 }

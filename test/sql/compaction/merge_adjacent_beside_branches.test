@@ -152,11 +152,47 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
-# beside a branch row whose parent row is missing the youngest fork is unknown and the merge is refused
+# a row whose parent row is missing forks nothing from main, the youngest fork stays the 12 of feature
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (6, 'orphan', 7, 13)
 
-statement error
-CALL ducklake_merge_adjacent_files('dl', 't')
+loop i 11 13
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
 ----
-Corrupt DuckLake - branch 7 in the chain of branch 6 does not exist
+3	1
+
+# neither does a child of main without a fork snapshot
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (8, 'forkless', 0, NULL)
+
+loop i 13 15
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+3	1
+
+query II
+SELECT v.snapshot_id, f.record_count FROM meta.ducklake_file_visibility v JOIN meta.ducklake_data_file f
+    ON f.data_file_id = v.data_file_id ORDER BY ALL
+----
+2	7
+12	1
+13	6
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+14	105

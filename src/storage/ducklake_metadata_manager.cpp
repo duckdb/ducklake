@@ -5011,11 +5011,10 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 
 	if (type == CompactionType::MERGE_ADJACENT_TABLES && !branch_guard.empty()) {
 		// a merge drops the rows of its sources, so a file that began at or below the youngest fork on main stays
-		auto caps = LoadBranchCaps(0);
-		if (!caps.empty()) {
-			auto youngest_fork = *caps.rbegin();
+		auto youngest_fork = DuckLakeBranchChain::YoungestFork(LoadBranches(), 0);
+		if (youngest_fork.IsValid()) {
 			auto inherited = [&](const DuckLakeCompactionFileEntry &entry) {
-				return entry.file.begin_snapshot <= youngest_fork;
+				return entry.file.begin_snapshot <= youngest_fork.GetIndex();
 			};
 			files.erase(std::remove_if(files.begin(), files.end(), inherited), files.end());
 		}
