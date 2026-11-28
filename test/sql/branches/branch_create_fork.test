@@ -144,8 +144,8 @@ statement ok
 COMMIT
 
 query III
-SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 3
-ORDER BY branch_id
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+WHERE branch_name NOT IN ('main', 'lone', 'pair_a', 'pair_b') ORDER BY branch_id
 ----
 by_version	0	2
 by_time	0	3
@@ -193,7 +193,7 @@ statement ok
 CALL ducklake_create_branch('dl', 'o''k "q",c:{SNAPSHOT_ID}')
 
 query I
-SELECT branch_name FROM ducklake_branches('dl') WHERE branch_id = 12
+SELECT branch_name FROM ducklake_branches('dl') WHERE branch_name LIKE 'o%'
 ----
 o'k "q",c:{SNAPSHOT_ID}
 
