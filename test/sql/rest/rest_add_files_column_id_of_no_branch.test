@@ -15,6 +15,20 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{B
 statement ok rest_db:rest_server_con
 CREATE TABLE dl.t(a INTEGER, b VARCHAR)
 
+# a copy of the table under the id 1099511627777, an id of the range of branch 1, so main is a guest on it
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_table SELECT 1099511627777, uuid(), begin_snapshot, schema_id, 'born_on_dev', 'born_on_dev/',
+    path_is_relative, branch_id FROM meta.ducklake_table WHERE table_id = 1
+
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_column SELECT column_id, begin_snapshot, 1099511627777, column_order, column_name,
+    column_type, initial_default, default_value, nulls_allowed, parent_column, default_value_type,
+    default_value_dialect, branch_id FROM meta.ducklake_column WHERE table_id = 1
+
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_schema_versions SELECT begin_snapshot, schema_version, 1099511627777, branch_id
+FROM meta.ducklake_schema_versions WHERE table_id = 1
+
 # the table once had a column under the id 20000000, an id of the block main has in a table another branch created
 statement ok rest_db:rest_server_con
 INSERT INTO meta.ducklake_column VALUES (20000000, 1, 1, 20000000, 'gone', 'int32', NULL, NULL, true, NULL, 'literal',
@@ -42,12 +56,14 @@ set variable rest_server <variable:rest_server_con:rest_listen_uri>
 statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS client (DATA_INLINING_ROW_LIMIT 0)
 
-# the next id of main is the one number the server sends a client for the ids of the table
+# the next id of main is the one number the server sends a client for the ids of a table
 query TT
 SELECT tbl->>'$.table_name', tbl->>'$.next_column_id'
 FROM (SELECT unnest(from_json(response->'$.catalog.tables', '["json"]')) AS tbl
     FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest?include_catalog=true', ''))
+ORDER BY 1
 ----
+born_on_dev	16777216
 t	4
 
 # a file the table wrote while it had the dropped column
@@ -91,6 +107,31 @@ query ITI rest_db:rest_server_con
 SELECT * FROM dl.t
 ----
 2	new	5
+
+# a file of another writer with the small id 5, which the table of the range of branch 1 does not have
+statement ok
+COPY (SELECT 3::INTEGER AS a, 'ice'::VARCHAR AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_ice.parquet'
+(FORMAT PARQUET, FIELD_IDS {a: 1, b: 5})
+
+# main numbers from 16777216 there, the ids below it are of the block of the creator and the client refuses them too
+statement error
+CALL ducklake_add_data_files('client', 'born_on_dev', '{TEST_DIR}/{BASE_TEST_NAME}_ice.parquet')
+----
+field ID 5 is not a live field
+
+# the server reads the block of the creator, finds the id above the ids given out and adds the file by name
+statement ok rest_db:rest_server_con
+CALL ducklake_add_data_files('dl', 'born_on_dev', '{TEST_DIR}/{BASE_TEST_NAME}_ice.parquet')
+
+query IT
+SELECT * FROM client.born_on_dev
+----
+3	ice
+
+query IT rest_db:rest_server_con
+SELECT * FROM dl.born_on_dev
+----
+3	ice
 
 statement ok
 DETACH client
