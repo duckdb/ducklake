@@ -40,6 +40,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
+# the state of the lake is recorded here and after every statement the attach refuses
 include test/template/branch_lake_state.test_template
 
 # schema changes

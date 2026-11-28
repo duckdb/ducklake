@@ -56,10 +56,15 @@ MERGE INTO dev.t USING (SELECT 11 AS i) src ON t.i = src.i WHEN NOT MATCHED THEN
 statement ok
 INSERT INTO dev.t SELECT range FROM range(100, 120)
 
-query IT
-SELECT count(*), any_value(message) FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
 ----
-3	DuckLake writes the rows of table "t" to files instead of inlining them, because the DuckLake is attached at a branch
+3
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "t" to files instead of inlining them, because the DuckLake is attached at a branch
 
 statement ok
 CALL disable_logging()
