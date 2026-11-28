@@ -151,13 +151,6 @@ static unique_ptr<Catalog> DuckLakeAttach(optional_ptr<StorageExtensionInfo> sto
 		attach_options.access_mode = AccessMode::READ_ONLY;
 		db.SetReadOnlyDatabase();
 	}
-	if (!options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main")) {
-		if (attach_options.access_mode == AccessMode::READ_WRITE) {
-			throw InvalidInputException("BRANCH can only be used in read-only mode");
-		}
-		attach_options.access_mode = AccessMode::READ_ONLY;
-		db.SetReadOnlyDatabase();
-	}
 	CheckRESTPath(options);
 	attach_options.options["busy_timeout"] = Value::INTEGER(options.busy_timeout);
 	return make_uniq<DuckLakeCatalog>(db, std::move(options));
