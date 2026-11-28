@@ -231,6 +231,7 @@
         "test/sql/branches/branch_full_delete_feed_capped.test",
         "test/sql/branches/branch_gap_tag_commit.test",
         "test/sql/branches/branch_guard_shared_cleanup.test",
+        "test/sql/branches/branch_id_bound.test",
         "test/sql/branches/branch_inlined_after_rename.test",
         "test/sql/branches/branch_inlined_delete_after_fork.test",
         "test/sql/branches/branch_inlined_end_row.test",

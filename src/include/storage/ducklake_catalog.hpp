@@ -408,6 +408,7 @@ public:
 		return attached_chain;
 	}
 	void SetAttachedChain(DuckLakeBranchChain chain) {
+		chain.VerifyBranchIds();
 		attached_chain = std::move(chain);
 	}
 
