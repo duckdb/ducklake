@@ -40,6 +40,18 @@ CALL ducklake_create_branch('dl', 'alpha')
 statement ok
 CALL ducklake_create_branch('dl', 'mid')
 
+# until the commit they list without an id, in the order of the statements
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	a
+2	b
+3	c
+NULL	zeta
+NULL	alpha
+NULL	mid
+
 statement ok
 COMMIT
 
