@@ -71,7 +71,7 @@ SELECT i FROM dev.t ORDER BY i
 statement ok
 DETACH dev
 
-# its changes row holds no text
+# its changes row holds no text, which reads as a commit that named nothing, so the rows of main stay known
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (3, NULL, NULL, NULL, NULL, 0)
 
@@ -81,17 +81,17 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 
 query I
 SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dev' AND table_name = 't'
 ----
-0
+3
 
 query I
 SELECT stats(i) FROM dev.t LIMIT 1
 ----
-{'has_no_null': true, 'has_null': true}
+<REGEX>:.*has_null\D*false.*max\D*3\D.*min\D*1\D.*
 
 query II
 EXPLAIN SELECT i FROM dev.t WHERE i > 3
 ----
-physical_plan	<!REGEX>:.*Empty Result.*
+physical_plan	<REGEX>:.*Empty Result.*
 
 query I
 SELECT count(*) FROM dev.t WHERE i > 1

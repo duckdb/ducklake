@@ -73,7 +73,7 @@ SELECT count(*),
     count(*) FILTER (WHERE statement LIKE '%WHERE NOT EXISTS (SELECT 1 FROM %ducklake_table_branch_stats n ' ||
         'WHERE n.branch_id IN (1) AND n.table_id = s.table_id)%'),
     count(*) FILTER (WHERE statement LIKE '%ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4 AND ' ||
-        'snapshot_id <= 1004 AND changes_made IS NOT NULL%'),
+        'snapshot_id <= 1004)%'),
     count(*) FILTER (WHERE contains(statement, '{'))
 FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS statement FROM duckdb_logs_parsed('DuckLakeMetadata')
     WHERE catalog = 'dev' AND query LIKE '%ducklake_table_branch_stats%')

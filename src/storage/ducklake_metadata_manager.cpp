@@ -3304,7 +3304,7 @@ static string LineageChangesSql(idx_t branch_id, idx_t cap) {
 	    "(SELECT CASE WHEN COUNT(*) = COALESCE((SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot "
 	    "WHERE branch_id = %llu AND snapshot_id > %llu) - %llu, 0) THEN COALESCE(STRING_AGG(changes_made, ','), '') "
 	    "END FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE branch_id = %llu AND snapshot_id > %llu AND "
-	    "snapshot_id <= %llu AND changes_made IS NOT NULL)",
+	    "snapshot_id <= %llu)",
 	    branch_id, cap, cap, branch_id, cap, cap + DuckLakeMetadataManager::MAX_READ_SNAPSHOT_CHANGES);
 }
 

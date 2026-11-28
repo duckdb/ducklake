@@ -308,6 +308,7 @@
         "test/sql/branches/branch_table_stats_statements.test",
         "test/sql/branches/branch_table_stats_time_travel.test",
         "test/sql/branches/branch_table_stats_unknown_changes.test",
+        "test/sql/branches/branch_table_stats_unnamed_commit.test",
         "test/sql/branches/branch_tag_above_fork.test",
         "test/sql/branches/branch_tag_rows.test",
         "test/sql/branches/branch_version_space.test",

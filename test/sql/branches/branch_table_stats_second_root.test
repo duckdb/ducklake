@@ -123,7 +123,7 @@ SELECT count(*),
         'WHERE s.branch_id = 4 AND NOT EXISTS (SELECT 1 FROM %ducklake_table_branch_stats n ' ||
         'WHERE n.branch_id IN (5) AND n.table_id = s.table_id) UNION ALL%'),
     count(*) FILTER (WHERE statement LIKE '%ducklake_snapshot_changes WHERE branch_id = 4 AND snapshot_id > 2 AND ' ||
-        'snapshot_id <= 1002 AND changes_made IS NOT NULL%'),
+        'snapshot_id <= 1002)%'),
     count(*) FILTER (WHERE statement LIKE '%ducklake_table_stats%' OR statement LIKE '%ducklake_table_column_stats%')
 FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS statement FROM duckdb_logs_parsed('DuckLakeMetadata')
     WHERE catalog = 'islet' AND query LIKE '%ducklake_table_branch_stats%' AND query NOT LIKE '%LIMIT 0%')
