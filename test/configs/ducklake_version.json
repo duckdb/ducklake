@@ -289,6 +289,7 @@
         "test/sql/branches/branch_table_stats_count_scans.test",
         "test/sql/branches/branch_table_stats_keys.test",
         "test/sql/branches/branch_table_stats_main_untouched.test",
+        "test/sql/branches/branch_table_stats_missing_sizes.test",
         "test/sql/branches/branch_table_stats_nested.test",
         "test/sql/branches/branch_table_stats_own_rows.test",
         "test/sql/branches/branch_table_stats_second_root.test",
