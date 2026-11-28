@@ -750,7 +750,9 @@
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/data_inlining/data_inlining_variant_sql_rollback.test",
-        "test/sql/catalog/snapshot_branch_key_statements_postgres.test"
+        "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
+        "test/sql/branches/branch_write_statements_postgres.test",
+        "test/sql/quack/quack_branch_commit_client_loop.test"
       ]
     },
     {
@@ -823,6 +825,12 @@
         "test/sql/branches/branch_version_gate.test",
         "test/sql/branches/branch_version_space.test",
         "test/sql/branches/branch_write_attach.test",
+        "test/sql/branches/branch_write_chain_check.test",
+        "test/sql/branches/branch_write_defining.test",
+        "test/sql/branches/branch_write_first_commit.test",
+        "test/sql/branches/branch_write_statements.test",
+        "test/sql/branches/branch_write_time_travel.test",
+        "test/sql/branches/branch_write_transaction.test",
         "test/sql/migration/branch_attach_keeps_v11_catalog.test"
       ]
     },

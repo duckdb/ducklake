@@ -1,0 +1,225 @@
+# name: test/sql/branches/branch_write_chain_check.test
+# description: a commit through a branch attach fails when the branch rows no longer give the attach its chain
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# dev and side fork from main at its head, feature forks from dev
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3), (2, 'feature', 1, 3), (3, 'side', 0, 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS feature (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'feature', DATA_INLINING_ROW_LIMIT 0)
+
+# the row of the attached branch is gone
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 1
+
+include test/template/branch_lake_state.test_template
+
+statement error
+INSERT INTO dev.t VALUES (10)
+----
+<REGEX>:.*transaction\.\nBranch "dev" was dropped or changed since it was attached: detach and attach it again.*
+
+# a chain that no longer resolves answers with the text an attach gives for it
+statement error
+INSERT INTO feature.t VALUES (30)
+----
+<REGEX>:.*transaction\.\nCorrupt DuckLake - branch 1 in the chain of branch 2 does not exist.*
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# a row of another name took the id
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'other', 0, 3)
+
+include test/template/branch_lake_state.test_template
+
+statement error
+INSERT INTO dev.t VALUES (10)
+----
+<REGEX>:.*transaction\.\nBranch "dev" was dropped or changed since it was attached: detach and attach it again.*
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# the row forks at another snapshot
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+include test/template/branch_lake_state.test_template
+
+statement error
+INSERT INTO dev.t VALUES (10)
+----
+<REGEX>:.*transaction\.\nBranch "dev" was dropped or changed since it was attached: detach and attach it again.*
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# the row forks from another branch
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 3, 3)
+
+include test/template/branch_lake_state.test_template
+
+statement error
+INSERT INTO dev.t VALUES (10)
+----
+<REGEX>:.*transaction\.\nBranch "dev" was dropped or changed since it was attached: detach and attach it again.*
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# with the row of the attach back, in another case, both writers commit
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'DEV', 0, 3)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO feature.t VALUES (30)
+
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE branch_id <> 0 ORDER BY ALL
+----
+1	4
+2	4
+
+# ahead forks above the head of main, the snapshot it forks at does not exist
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, 'ahead', 0, 9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ahead (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ahead', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_lake_state.test_template
+
+statement error
+INSERT INTO ahead.t VALUES (40)
+----
+<REGEX>:.*\.\nCorrupt DuckLake - branch 4 forks at snapshot 9, which the branch it continues from does not hold.*
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# low has a lower id than high, which it forks from after high wrote, so it inherits ids beyond its own range
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (6, 'high', 0, 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS high (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'high', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO high.t VALUES (60)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (5, 'low', 6, 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_lake_state.test_template
+
+statement error
+INSERT INTO low.t VALUES (50)
+----
+<REGEX>:.*transaction\.\nCorrupt DuckLake - the ids of branch 5 lie outside the id range of the branch.*
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# the refused commits left no row, every attach reads what it committed and no row of main ever changed
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM feature.t
+----
+[1, 2, 30]
+
+query I
+SELECT list(i ORDER BY i) FROM low.t
+----
+[1, 2, 60]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+query III
+SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), (SELECT count(DISTINCT rowid) = count(*) FROM feature.t),
+       (SELECT count(DISTINCT rowid) = count(*) FROM high.t)
+----
+true	true	true

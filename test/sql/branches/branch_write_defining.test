@@ -1,0 +1,271 @@
+# name: test/sql/branches/branch_write_defining.test
+# description: main and a branch forked from it both write, each attach reads its own lineage at every version
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# dev forks from main at 3, its row is all that makes the branch
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the statements of the logged commit of a catalog that name branch 0 outside a capped segment of the chain of dev,
+# and those that name another branch or read the branch table (a quack log is not counted)
+statement ok
+CREATE MACRO commit_reads(name) AS TABLE
+SELECT CASE WHEN counted THEN main_reads ELSE 0 END AS main_reads,
+       CASE WHEN counted THEN branch_reads ELSE 0 END AS branch_reads,
+       CASE WHEN counted THEN statements > 0 ELSE true END AS logged
+FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
+             count(*) FILTER (WHERE regexp_replace(query,
+                 '\(([a-z_]+\.)?"?_?[a-z_]*branch_id"? = 0 AND ([a-z_]+\.)?"?[a-z_]*snapshot[a-z_]*"? <= 3\)',
+                 'CAPPED', 'g') LIKE '%branch_id = 0%') AS main_reads,
+             count(*) FILTER (WHERE regexp_matches(query, 'branch_id = [1-9]')
+                              OR regexp_matches(query, 'ducklake_branch\b')) AS branch_reads,
+             count(*) AS statements
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = name)
+
+# main inserts, no row of the branch changes
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO dl.t VALUES (10)
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT branch_1) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# dev inserts, no row of main changes and the commit reads no row of main past the fork
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_lake_state.test_template
+
+query III
+SELECT (SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)), main_reads, logged
+FROM commit_reads('dev')
+----
+1	0	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# main deletes, no row of the branch changes and the commit names no other branch
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_lake_state.test_template
+
+query III
+SELECT (SELECT count(DISTINCT branch_1) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)), branch_reads, logged
+FROM commit_reads('dl')
+----
+1	0	true
+
+# rows
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[2, 10]	[2, 3, 20]
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dev.t)
+----
+2	3
+
+# heads and keys, both lineages hold a snapshot 4
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT id FROM dev.current_snapshot())
+----
+5	4
+
+query IIII
+SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE snapshot_id >= 4
+ORDER BY ALL
+----
+0	4	2	3
+0	5	2	4
+1	4	1099511627776	1099511627777
+
+# listing
+query IT
+SELECT snapshot_id, changes FROM dev.snapshots() WHERE snapshot_id >= 3 ORDER BY snapshot_id
+----
+3	{tables_deleted_from=[1]}
+4	{tables_inserted_into=[1]}
+
+query IT
+SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id >= 3 ORDER BY snapshot_id
+----
+3	{tables_deleted_from=[1]}
+4	{tables_inserted_into=[1]}
+5	{tables_deleted_from=[1]}
+
+# time travel
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 2)), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 2))
+----
+[1, 2, 3]	[1, 2, 3]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 3))
+----
+[2, 3]	[2, 3]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4))
+----
+[2, 3, 10]	[2, 3, 20]
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 6)
+----
+No snapshot found at version 6
+
+statement error
+SELECT * FROM dev.t AT (VERSION => 6)
+----
+No snapshot found at version 6
+
+# feeds, a range across the fork reports the shared history once
+query IIII
+FROM dev.table_changes('t', 4, 4) ORDER BY ALL
+----
+4	1099511627776	insert	20
+
+query IIII
+FROM dl.table_changes('t', 4, 5) ORDER BY ALL
+----
+4	3	insert	10
+5	2	delete	3
+
+query IIII
+FROM dev.table_changes('t', 2, 4) ORDER BY ALL
+----
+2	0	insert	1
+2	1	insert	2
+2	2	insert	3
+3	0	delete	1
+4	1099511627776	insert	20
+
+# files, the branch reads the file it inherits with the delete file of main and its own file
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('dev', 't')
+----
+2	1
+
+query II
+SELECT file_count, delete_file_count FROM ducklake_table_info('dev')
+----
+2	1
+
+query IIIT
+SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility ORDER BY ALL
+----
+0	0	2	false
+0	2	4	false
+1	1099511627776	4	false
+
+# ids, those of the branch come from its range and those of main are what main alone allocated
+query II
+SELECT i, rowid FROM dev.t ORDER BY i
+----
+2	1
+3	2
+20	1099511627776
+
+query II
+SELECT i, rowid FROM dl.t ORDER BY i
+----
+2	1
+10	3
+
+query II
+SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), (SELECT count(DISTINCT rowid) = count(*) FROM dl.t)
+----
+true	true
+
+# main answers its counts, bounds and filters from what main wrote
+query IIII
+SELECT count(*), max(i), count(*) FILTER (WHERE i >= 10), count(*) FILTER (WHERE i = 20) FROM dl.t
+----
+2	10	1	0
+
+# durability, both attaches read the same after a new attach in the other order
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[2, 10]	[2, 3, 20]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4))
+----
+[2, 3, 10]	[2, 3, 20]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 3))
+----
+[2, 3]	[2, 3]
