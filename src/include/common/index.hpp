@@ -22,6 +22,8 @@ struct DuckLakeConstants {
 	static constexpr const idx_t BRANCH_ID_RANGE_BITS = 40;
 	//! Branch ids stay below this, so no id a branch gives out is a transaction local id
 	static constexpr const idx_t BRANCH_ID_LIMIT = TRANSACTION_LOCAL_ROW_ID_START >> BRANCH_ID_RANGE_BITS;
+	//! The ducklake_metadata key of the highest id a dropped branch held
+	static constexpr const char *MAX_DROPPED_BRANCH_ID_KEY = "max_dropped_branch_id";
 
 	static bool IsTransactionLocalRowId(int64_t rid) {
 		return rid >= 0 && static_cast<idx_t>(rid) >= TRANSACTION_LOCAL_ROW_ID_START;
