@@ -278,6 +278,8 @@
         "test/sql/branches/branch_write_chain_check.test",
         "test/sql/branches/branch_write_defining.test",
         "test/sql/branches/branch_write_first_commit.test",
+        "test/sql/branches/branch_write_inlining_rerouted.test",
+        "test/sql/branches/branch_write_refusals.test",
         "test/sql/branches/branch_write_statements.test",
         "test/sql/branches/branch_write_statements_postgres.test",
         "test/sql/branches/branch_write_time_travel.test",
