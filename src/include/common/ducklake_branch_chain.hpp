@@ -34,6 +34,8 @@ public:
 	//! The attached branch
 	idx_t BranchId() const;
 	bool OnBranch() const;
+	//! The snapshot of its parent the attached branch forks at, unset for a chain of one segment
+	optional_idx ForkSnapshot() const;
 	//! The segments from the root to the attached branch
 	const vector<DuckLakeBranchSegment> &Segments() const;
 	//! The cap of the segment at the position, unset for the attached branch

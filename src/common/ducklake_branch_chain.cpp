@@ -64,6 +64,14 @@ bool DuckLakeBranchChain::OnBranch() const {
 	return BranchId() != 0;
 }
 
+optional_idx DuckLakeBranchChain::ForkSnapshot() const {
+	if (segments.size() < 2) {
+		return optional_idx();
+	}
+	// the fork of the attached branch alone caps the segment of its parent
+	return segments[segments.size() - 2].last_snapshot;
+}
+
 const vector<DuckLakeBranchSegment> &DuckLakeBranchChain::Segments() const {
 	return segments;
 }

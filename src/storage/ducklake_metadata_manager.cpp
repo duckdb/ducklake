@@ -796,24 +796,26 @@ string DuckLakeMetadataManager::DeleteFiles(TableIndex table_id) const {
 	                        "{METADATA_CATALOG}", table_id.index);
 }
 
-//! The add event of a file on the main branch as a VALUES tuple
+//! The add event of a file on the branch of the commit as a VALUES tuple
 static string AddEventTuple(idx_t table_id, idx_t file_id, const string &snapshot) {
-	return StringUtil::Format("(0, %d, %d, %s, FALSE)", table_id, file_id, snapshot);
+	return StringUtil::Format("({BRANCH_ID}, %d, %d, %s, FALSE)", table_id, file_id, snapshot);
 }
 
-string DuckLakeMetadataManager::FileEndEvents(const string &visibility_table, const string &file_id_column,
-                                              const string &filter_column, const string &id_list,
-                                              const string &snapshot) {
-	// a file that has a delete event keeps it
+string DuckLakeMetadataManager::FileEndEvents(const DuckLakeBranchChain &chain, const string &visibility_table,
+                                              const string &file_id_column, const string &filter_column,
+                                              const string &id_list, const string &snapshot) {
+	// a file that has a delete event keeps it, the view of a branch can hold two add events of one file
 	return StringUtil::Format(R"(INSERT INTO {METADATA_CATALOG}.%s
-SELECT 0, v.table_id, v.%s, %s, TRUE
+SELECT %s{BRANCH_ID}, v.table_id, v.%s, %s, TRUE
 FROM {METADATA_CATALOG}.%s v
-WHERE v.branch_id = 0 AND v.is_delete = FALSE AND v.%s IN (%s) AND NOT EXISTS (
+WHERE %s AND v.is_delete = FALSE AND v.%s IN (%s) AND NOT EXISTS (
     SELECT 1 FROM {METADATA_CATALOG}.%s d
-    WHERE d.branch_id = 0 AND d.is_delete = TRUE AND d.%s = v.%s);
+    WHERE %s AND d.is_delete = TRUE AND d.%s = v.%s);
 )",
-	                          visibility_table, file_id_column, snapshot, visibility_table, filter_column, id_list,
-	                          visibility_table, file_id_column, file_id_column);
+	                          visibility_table, chain.OnBranch() ? "DISTINCT " : "", file_id_column, snapshot,
+	                          visibility_table, ChainConjunct(chain, "v", "snapshot_id"), filter_column, id_list,
+	                          visibility_table, ChainConjunct(chain, "d", "snapshot_id"), file_id_column,
+	                          file_id_column);
 }
 
 string DuckLakeMetadataManager::GetCreateTableStatements() {
@@ -5093,10 +5095,11 @@ string DuckLakeMetadataManager::DropTables(const set<TableIndex> &ids, bool rena
 		}
 		if (file_events) {
 			auto id_list = GenerateIDList(ids);
+			auto chain = DuckLakeBranchChain::Main();
 			batch_query +=
-			    FileEndEvents("ducklake_file_visibility", "data_file_id", "table_id", id_list, "{SNAPSHOT_ID}");
-			batch_query += FileEndEvents("ducklake_delete_file_visibility", "delete_file_id", "table_id", id_list,
-			                             "{SNAPSHOT_ID}");
+			    FileEndEvents(chain, "ducklake_file_visibility", "data_file_id", "table_id", id_list, "{SNAPSHOT_ID}");
+			batch_query += FileEndEvents(chain, "ducklake_delete_file_visibility", "delete_file_id", "table_id",
+			                             id_list, "{SNAPSHOT_ID}");
 		} else {
 			batch_query += FlushDrop("ducklake_data_file", "table_id", ids);
 			batch_query += FlushDrop("ducklake_delete_file", "table_id", ids);
@@ -7039,8 +7042,9 @@ string DuckLakeMetadataManager::WriteNewDataFilesWithAppender(DuckLakeSnapshot &
 		data_file_appender.EndRow();
 
 		if (visibility_appender) {
-			// the add event of the main branch
-			visibility_appender->AppendRow(int64_t(0), table_id, data_file_index, begin_snapshot_val, false);
+			// the add event on the branch of the commit
+			visibility_appender->AppendRow(NumericCast<int64_t>(commit_snapshot.branch_id), table_id, data_file_index,
+			                               begin_snapshot_val, false);
 		}
 
 		// Column stats - using typed values directly
@@ -7163,7 +7167,7 @@ string DuckLakeMetadataManager::WriteNewDataFilesSqlBatch(const vector<DuckLakeF
 		string partial_max = DuckLakeUtil::OptionalIdxOrNull(file.max_partial_file_snapshot);
 		string footer_size = DuckLakeUtil::OptionalIdxOrNull(file.footer_size);
 		string mapping = DuckLakeUtil::MappingIdOrNull(file.mapping_id);
-		// the range of the file is its add event of the main branch, or the two columns of the row
+		// the range of the file is its add event on the branch of the commit, or the two columns of the row
 		string range_columns = ", " + begin_snapshot + ", NULL";
 		if (file_events) {
 			visibility_values.push_back(AddEventTuple(table_id, data_file_index, begin_snapshot));
@@ -7318,10 +7322,11 @@ string DuckLakeMetadataManager::GetInlinedValuesSql(const vector<DuckLakeInlined
 	return "SELECT * FROM " + StringUtil::Join(tables, ", ");
 }
 
-string DuckLakeMetadataManager::DropDataFiles(const set<DataFileIndex> &dropped_files, bool file_events) {
+string DuckLakeMetadataManager::DropDataFiles(const set<DataFileIndex> &dropped_files, bool file_events,
+                                              const DuckLakeBranchChain &chain) {
 	if (file_events) {
-		return FileEndEvents("ducklake_file_visibility", "data_file_id", "data_file_id", GenerateIDList(dropped_files),
-		                     "{SNAPSHOT_ID}");
+		return FileEndEvents(chain, "ducklake_file_visibility", "data_file_id", "data_file_id",
+		                     GenerateIDList(dropped_files), "{SNAPSHOT_ID}");
 	}
 	return FlushDrop("ducklake_data_file", "data_file_id", dropped_files);
 }
@@ -7505,10 +7510,10 @@ string DuckLakeMetadataManager::InsertSnapshotSql(bool write_branch_id) {
 		return "INSERT INTO {METADATA_CATALOG}.ducklake_snapshot VALUES ({SNAPSHOT_ID}, {SNAPSHOT_TIME}, "
 		       "{SCHEMA_VERSION}, {NEXT_CATALOG_ID}, {NEXT_FILE_ID});";
 	}
-	// the primary key gates concurrent commits, from 2.0 on the key of the head of main is (0, snapshot_id)
+	// the primary key gates concurrent commits, from 2.0 on the key is the branch of the commit and the snapshot id
 	return "INSERT INTO {METADATA_CATALOG}.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, "
 	       "next_catalog_id, next_file_id, branch_id) VALUES ({SNAPSHOT_ID}, {SNAPSHOT_TIME}, {SCHEMA_VERSION}, "
-	       "{NEXT_CATALOG_ID}, {NEXT_FILE_ID}, 0);";
+	       "{NEXT_CATALOG_ID}, {NEXT_FILE_ID}, {BRANCH_ID});";
 }
 
 static string SQLStringOrNull(const string &str) {
@@ -7528,10 +7533,10 @@ string DuckLakeMetadataManager::WriteSnapshotChangesSql(const SnapshotChangeInfo
 		    DuckLakeUtil::TextLiteralOrNull(commit_info.commit_message),
 		    DuckLakeUtil::TextLiteralOrNull(commit_info.commit_extra_info));
 	}
-	// the row of the head of main names its branch, a backend may drop the default of the column
+	// the row names the branch of the commit, a backend may drop the default of the column
 	return StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_changes (snapshot_id, changes_made, "
 	                          "author, commit_message, commit_extra_info, branch_id) VALUES ({SNAPSHOT_ID}, %s, %s, "
-	                          "%s, %s, 0);",
+	                          "%s, %s, {BRANCH_ID});",
 	                          SQLStringOrNull(change_info.changes_made),
 	                          DuckLakeUtil::TextLiteralOrNull(commit_info.author),
 	                          DuckLakeUtil::TextLiteralOrNull(commit_info.commit_message),
@@ -8628,8 +8633,8 @@ static string CompactionEventUpdates(const string &visibility_table, const strin
 	                                 "is_delete = %s AND %s IN (%s);\n",
 	                                 visibility_table, snapshot_id, is_delete ? "TRUE" : "FALSE", id_column, id_list);
 	if (is_delete) {
-		result += DuckLakeMetadataManager::FileEndEvents(visibility_table, id_column, id_column, id_list,
-		                                                 to_string(snapshot_id));
+		result += DuckLakeMetadataManager::FileEndEvents(DuckLakeBranchChain::Main(), visibility_table, id_column,
+		                                                 id_column, id_list, to_string(snapshot_id));
 	}
 	return result;
 }

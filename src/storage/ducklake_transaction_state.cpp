@@ -8,6 +8,7 @@
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
+#include "storage/ducklake_branch_stubs.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_commit_state.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
@@ -2697,8 +2698,8 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		for (auto &entry : dropped_files) {
 			dropped_indexes.insert(entry.second);
 		}
-		batch_queries +=
-		    DuckLakeMetadataManager::DropDataFiles(dropped_indexes, context.supports_file_visibility_events);
+		batch_queries += DuckLakeMetadataManager::DropDataFiles(
+		    dropped_indexes, context.supports_file_visibility_events, context.commit_chain);
 		bool recomputed_stats = false;
 		batch_queries += UpdateStatsForDroppedFiles(stats, context, attempt_dropped_file_stats, recomputed_stats);
 		if (recomputed_stats && commit_snapshot.next_file_id == initial_next_file_id) {
@@ -3172,6 +3173,28 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			} else {
 				commit_stats_snapshot.snapshot = context.get_snapshot();
 			}
+			auto youngest_child_fork = context.verify_commit_chain();
+			auto commit_branch_id = context.commit_chain.BranchId();
+			auto fork_snapshot = context.commit_chain.ForkSnapshot();
+			if (fork_snapshot.IsValid() && commit_snapshot.snapshot_id < fork_snapshot.GetIndex()) {
+				throw InvalidInputException("Corrupt DuckLake - branch %llu forks at snapshot %llu, which the branch "
+				                            "it continues from does not hold",
+				                            commit_branch_id, fork_snapshot.GetIndex());
+			}
+			// the head of a branch without a snapshot of its own is a row of its parent
+			commit_snapshot.branch_id = commit_branch_id;
+			auto allocator_base = DuckLakeBranchStubs::AllocatorBase(commit_branch_id);
+			commit_snapshot.next_catalog_id = MaxValue(commit_snapshot.next_catalog_id, allocator_base);
+			commit_snapshot.next_file_id = MaxValue(commit_snapshot.next_file_id, allocator_base);
+			if (context.commit_chain.OnBranch()) {
+				// every branch owns as many ids as main, which owns those below the base of branch 1
+				auto allocator_end = allocator_base + DuckLakeBranchStubs::AllocatorBase(1);
+				if (commit_snapshot.next_catalog_id >= allocator_end || commit_snapshot.next_file_id >= allocator_end) {
+					throw InvalidInputException(
+					    "Corrupt DuckLake - the ids of branch %llu lie outside the id range of the branch",
+					    commit_branch_id);
+				}
+			}
 			commit_snapshot.snapshot_id++;
 			if (SchemaChangesMade()) {
 				// we changed the schema - need to get a new schema version
@@ -3200,6 +3223,7 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			}
 			context.set_delete_commit_snapshot(commit_snapshot.snapshot_id);
 			DuckLakeCommitState commit_state(commit_snapshot);
+			commit_state.youngest_child_fork = youngest_child_fork;
 			commit_state.supports_row_visibility = context.supports_row_visibility;
 			string batch_queries;
 			if (wrote_snapshot) {

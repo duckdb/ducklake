@@ -455,9 +455,10 @@ public:
 	string DataFiles(TableIndex table_id) const;
 	string DeleteFiles() const;
 	string DeleteFiles(TableIndex table_id) const;
-	//! Adds the delete events the selected files lack
-	static string FileEndEvents(const string &visibility_table, const string &file_id_column,
-	                            const string &filter_column, const string &id_list, const string &snapshot);
+	//! Adds the delete events the selected files lack in the view of the chain, on the branch of the commit
+	static string FileEndEvents(const DuckLakeBranchChain &chain, const string &visibility_table,
+	                            const string &file_id_column, const string &filter_column, const string &id_list,
+	                            const string &snapshot);
 	virtual string GetFileColumnStatsTableStatement();
 	virtual string GetTableColumnStatsTableStatement();
 	//! Get the version string written to ducklake_metadata
@@ -723,7 +724,8 @@ public:
 	DuckLakeInlinedColNames InlinedColNames() const;
 	static string InlinedTableRegistrationTuple(idx_t table_id, const Identifier &table_name, idx_t schema_version);
 	static string LatestInlinedTableQuery(idx_t table_id);
-	static string DropDataFiles(const set<DataFileIndex> &dropped_files, bool file_events);
+	static string DropDataFiles(const set<DataFileIndex> &dropped_files, bool file_events,
+	                            const DuckLakeBranchChain &chain);
 	//! The deletes recorded against the given data files of the table at the snapshot
 	static string GetDeleteCountForDataFilesSql(TableIndex table_id, const set<DataFileIndex> &file_ids,
 	                                            const Identifier &inlined_deletion_table, bool file_events,
