@@ -1,0 +1,158 @@
+# name: test/sql/alter/column_id_bound.test
+# description: the branch that created a table gives it the column ids up to 16777215, an ALTER that needs more fails
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER, n STRUCT(k INTEGER))
+
+# the table once gave out the column id 16777213 to a column that is gone, which leaves it two column ids
+statement ok
+INSERT INTO meta.ducklake_column VALUES (16777213, 1, 1, 16777213, 'gone', 'int32', NULL, NULL, true, NULL, 'literal',
+    'duckdb', 0)
+
+statement ok
+INSERT INTO meta.ducklake_column_visibility VALUES (0, 1, 16777213, 0, 1, 1)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a column, a field and a type change that need three ids are refused as a whole
+statement error
+ALTER TABLE dl.t ADD COLUMN s STRUCT(p INTEGER, q INTEGER)
+----
+Cannot add columns to table "t": the change needs column ids up to 16777216
+
+statement error
+ALTER TABLE dl.t ADD COLUMN n.s STRUCT(p INTEGER, q INTEGER)
+----
+needs column ids up to 16777216, this branch can give the table column ids up to 16777215
+
+statement error
+ALTER TABLE dl.t ALTER COLUMN n SET DATA TYPE STRUCT(k INTEGER, p INTEGER, q INTEGER, r INTEGER)
+----
+needs column ids up to 16777216, this branch can give the table column ids up to 16777215
+
+# the refused changes wrote no snapshot, no column and no file
+query I
+SELECT id FROM dl.current_snapshot()
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_column
+----
+4
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+# and they took no id, the last two ids go to two columns
+statement ok
+ALTER TABLE dl.t ADD COLUMN x INTEGER
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN y INTEGER
+
+query II
+SELECT column_id, column_name FROM meta.ducklake_column ORDER BY column_id
+----
+1	i
+2	n
+3	k
+16777213	gone
+16777214	x
+16777215	y
+
+# no id is left for a column, in a transaction the ALTER itself is refused before an insert could write a file
+statement error
+ALTER TABLE dl.t ADD COLUMN z INTEGER
+----
+needs column ids up to 16777216, this branch can give the table column ids up to 16777215
+
+statement ok
+BEGIN
+
+statement error
+ALTER TABLE dl.t ADD COLUMN z INTEGER
+----
+needs column ids up to 16777216, this branch can give the table column ids up to 16777215
+
+statement ok
+ROLLBACK
+
+# nor for a field of a struct, added by name or by a type change
+statement error
+ALTER TABLE dl.t ADD COLUMN n.z INTEGER
+----
+needs column ids up to 16777216, this branch can give the table column ids up to 16777215
+
+statement error
+ALTER TABLE dl.t ALTER COLUMN n SET DATA TYPE STRUCT(k INTEGER, z INTEGER)
+----
+needs column ids up to 16777216, this branch can give the table column ids up to 16777215
+
+# a change that takes no id still works on the full table
+statement ok
+ALTER TABLE dl.t ALTER COLUMN n SET DATA TYPE STRUCT(k BIGINT)
+
+statement ok
+INSERT INTO dl.t VALUES (1, {'k': 10}, 100, 1000)
+
+query IIII
+SELECT i, n.k, x, y FROM dl.t
+----
+1	10	100	1000
+
+query II
+SELECT name, field_id FROM parquet_schema('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet')
+WHERE field_id IS NOT NULL ORDER BY field_id
+----
+i	1
+n	2
+k	3
+x	16777214
+y	16777215
+
+# a dropped column does not give its id back
+statement ok
+ALTER TABLE dl.t DROP COLUMN y
+
+statement error
+ALTER TABLE dl.t ADD COLUMN z INTEGER
+----
+needs column ids up to 16777216, this branch can give the table column ids up to 16777215
+
+query I
+SELECT max(column_id) FROM meta.ducklake_column
+----
+16777215
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE dl.t)
+----
+i	INTEGER
+n	STRUCT(k BIGINT)
+x	INTEGER
+
+query III
+SELECT i, n.k, x FROM dl.t
+----
+1	10	100

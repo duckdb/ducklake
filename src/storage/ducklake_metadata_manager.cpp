@@ -8771,44 +8771,117 @@ WHERE data_file_id IN (%s);
 	result->ThrowIfError("Failed to delete scheduled cleanup files in DuckLake: ");
 }
 
-idx_t DuckLakeMetadataManager::GetNextColumnId(TableIndex table_id) {
+//! Selects the column ids of the block, without a lower bound where no id lies below it
+static string ColumnIdBlockFilter(const DuckLakeColumnIdBlock &block) {
+	if (block.begin == DuckLakeColumnIdBlock::HOME_BEGIN) {
+		return StringUtil::Format(" AND column_id < %d", block.end);
+	}
+	return StringUtil::Format(" AND column_id >= %d AND column_id < %d", block.begin, block.end);
+}
+
+//! Selects, per table, the column ids of the block the branch has in it
+static string ColumnIdBlocksFilter(idx_t branch_id) {
+	// the tables of the id range of the branch are its home tables
+	DuckLakeIdRange tables(branch_id);
+	auto home = DuckLakeColumnIdBlock::Home();
+	auto guest = DuckLakeColumnIdBlock::Guest(branch_id);
+	return StringUtil::Format("\n\tWHERE CASE WHEN table_id >= %d AND table_id < %d THEN column_id < %d ELSE "
+	                          "column_id >= %d AND column_id < %d END",
+	                          tables.base, tables.end, home.end, guest.begin, guest.end);
+}
+
+optional_idx DuckLakeMetadataManager::GetMaxColumnId(TableIndex table_id, const string &block_filter) {
 	// before 1.1, a column added and dropped in one transaction left no column row, only its id in the data files
 	auto result = Query(StringUtil::Format(R"(
 	SELECT MAX(column_id)
 	FROM (
-		SELECT MAX(column_id) AS column_id FROM {METADATA_CATALOG}.ducklake_column WHERE table_id=%d
+		SELECT MAX(column_id) AS column_id FROM {METADATA_CATALOG}.ducklake_column WHERE table_id=%d%s
 		UNION ALL
-		SELECT MAX(column_id) AS column_id FROM {METADATA_CATALOG}.ducklake_file_column_stats WHERE table_id=%d
+		SELECT MAX(column_id) AS column_id FROM {METADATA_CATALOG}.ducklake_file_column_stats WHERE table_id=%d%s
 	) AS column_ids
 )",
-	                                       table_id.index, table_id.index));
+	                                       table_id.index, block_filter, table_id.index, block_filter));
 	result->ThrowIfError("Failed to get next column id in DuckLake: ");
+	optional_idx max_id;
 	for (auto &row : *result) {
-		if (row.IsNull(0)) {
-			// LCOV_EXCL_START
-			break;
-			// LCOV_EXCL_STOP
+		if (!row.IsNull(0)) {
+			max_id = row.GetValue<idx_t>(0);
 		}
-		return row.GetValue<idx_t>(00) + 1;
 	}
-	throw InternalException("Invalid result for GetNextColumnId");
+	return max_id;
 }
 
-unordered_map<idx_t, idx_t> DuckLakeMetadataManager::GetNextColumnIds() {
+idx_t DuckLakeMetadataManager::GetNextColumnIdInBlock(TableIndex table_id, const DuckLakeColumnIdBlock &block) {
+	auto max_id = GetMaxColumnId(table_id, ColumnIdBlockFilter(block));
+	return max_id.IsValid() ? max_id.GetIndex() + 1 : block.begin;
+}
+
+idx_t DuckLakeMetadataManager::GetNextColumnId(TableIndex table_id, const DuckLakeColumnIdBlock &block) {
+	if (block.begin != DuckLakeColumnIdBlock::HOME_BEGIN) {
+		return GetNextColumnIdInBlock(table_id, block);
+	}
+	auto max_id = GetMaxColumnId(table_id, string());
+	if (!max_id.IsValid()) {
+		// LCOV_EXCL_START
+		throw InternalException("Invalid result for GetNextColumnId");
+		// LCOV_EXCL_STOP
+	}
+	if (block.IsUnbounded() || max_id.GetIndex() < block.end) {
+		return max_id.GetIndex() + 1;
+	}
+	// the table holds ids of another block, which are not ids of this one
+	return GetNextColumnIdInBlock(table_id, block);
+}
+
+unordered_map<idx_t, idx_t> DuckLakeMetadataManager::ReadNextColumnIds(const string &block_filter) {
 	// the ids of the data files count as well, as in GetNextColumnId
-	auto result = Query(R"(
+	auto result = Query(StringUtil::Format(R"(
 	SELECT table_id, MAX(column_id) + 1
 	FROM (
 		SELECT table_id, column_id FROM {METADATA_CATALOG}.ducklake_column
 		UNION ALL
 		SELECT table_id, column_id FROM {METADATA_CATALOG}.ducklake_file_column_stats
-	) AS column_ids
+	) AS column_ids%s
 	GROUP BY table_id
-)");
+)",
+	                                       block_filter));
 	result->ThrowIfError("Failed to get the next column ids in DuckLake: ");
 	unordered_map<idx_t, idx_t> next_column_ids;
 	for (auto &row : *result) {
 		next_column_ids[row.GetValue<idx_t>(0)] = row.GetValue<idx_t>(1);
+	}
+	return next_column_ids;
+}
+
+unordered_map<idx_t, idx_t> DuckLakeMetadataManager::GetNextColumnIds(const vector<DuckLakeTableInfo> &tables) {
+	auto next_column_ids = ReadNextColumnIds(string());
+	auto &catalog = transaction.GetCatalog();
+	if (!catalog.SupportsBranching()) {
+		return next_column_ids;
+	}
+	auto branch_id = catalog.AttachedBranchId();
+	bool other_blocks = false;
+	for (auto &table : tables) {
+		auto block = DuckLakeColumnIdBlock::Get(branch_id, table.id.index);
+		auto entry = next_column_ids.find(table.id.index);
+		if (block.begin != DuckLakeColumnIdBlock::HOME_BEGIN ||
+		    (entry != next_column_ids.end() && entry->second > block.end)) {
+			other_blocks = true;
+			break;
+		}
+	}
+	if (!other_blocks) {
+		return next_column_ids;
+	}
+	// a table of the catalog holds ids of another block, so the next ids come from the blocks of the branch
+	auto block_ids = ReadNextColumnIds(ColumnIdBlocksFilter(branch_id));
+	for (auto &table : tables) {
+		auto block_entry = block_ids.find(table.id.index);
+		if (block_entry == block_ids.end()) {
+			next_column_ids[table.id.index] = DuckLakeColumnIdBlock::Get(branch_id, table.id.index).begin;
+		} else {
+			next_column_ids[table.id.index] = block_entry->second;
+		}
 	}
 	return next_column_ids;
 }

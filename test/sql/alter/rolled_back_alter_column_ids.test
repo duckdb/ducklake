@@ -1,0 +1,106 @@
+# name: test/sql/alter/rolled_back_alter_column_ids.test
+# description: an ALTER that does not commit takes no column id, the next added field gets the id it would have had
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER, s STRUCT(a INTEGER))
+
+# a field of a struct that is rolled back
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN s.b INTEGER
+
+statement ok
+ROLLBACK
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN s.c INTEGER
+
+# a type change with two new fields that is rolled back
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.t ALTER s TYPE STRUCT(a INTEGER, c INTEGER, d INTEGER, e INTEGER)
+
+statement ok
+ROLLBACK
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN y INTEGER
+
+# a type change that numbers its new field f and then fails on the narrowed field a
+statement error
+ALTER TABLE dl.t ALTER s TYPE STRUCT(f INTEGER, a TINYINT, c INTEGER)
+----
+only widening type promotions are allowed
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN z INTEGER
+
+# the changes of one transaction number their fields one after the other
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN s.g INTEGER
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN s.h INTEGER
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN w INTEGER
+
+statement ok
+COMMIT
+
+# no id is skipped
+query II
+SELECT DISTINCT column_id, column_name FROM meta.ducklake_column ORDER BY column_id
+----
+1	i
+2	s
+3	a
+4	c
+5	y
+6	z
+7	g
+8	h
+9	w
+
+statement ok
+INSERT INTO dl.t VALUES (1, {'a': 2, 'c': 3, 'g': 4, 'h': 5}, 6, 7, 8)
+
+query IIIII
+SELECT * FROM dl.t
+----
+1	{'a': 2, 'c': 3, 'g': 4, 'h': 5}	6	7	8
+
+# the file of the insert holds the same ids
+query II
+SELECT name, field_id FROM parquet_schema('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet')
+WHERE field_id IS NOT NULL ORDER BY field_id
+----
+i	1
+s	2
+a	3
+c	4
+y	5
+z	6
+g	7
+h	8
+w	9

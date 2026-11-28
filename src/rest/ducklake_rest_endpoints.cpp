@@ -177,7 +177,7 @@ static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncl
 	                                                includes.cached_data_version.GetIndex() != snapshot.next_file_id);
 	if (include_catalog) {
 		result.catalog = make_uniq<DuckLakeCatalogInfo>(metadata_manager.GetCatalogForSnapshot(snapshot));
-		auto next_column_ids = metadata_manager.GetNextColumnIds();
+		auto next_column_ids = metadata_manager.GetNextColumnIds(result.catalog->tables);
 		for (auto &table : result.catalog->tables) {
 			auto entry = next_column_ids.find(table.id.index);
 			if (entry != next_column_ids.end()) {

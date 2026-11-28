@@ -37,6 +37,8 @@ struct ColumnChangeInfo {
 	vector<FieldIndex> dropped_fields;
 	//! Fields retyped to a finer timestamp unit
 	vector<FieldIndex> refined_timestamp_fields;
+	//! The next column id after the new fields, unset when the change adds none
+	optional_idx next_column_id;
 
 	void DropField(const DuckLakeFieldId &field_id);
 };
@@ -175,8 +177,10 @@ public:
 
 	static DuckLakeColumnInfo ConvertColumn(const Identifier &name, const LogicalType &type,
 	                                        const DuckLakeFieldId &field_id);
+	//! The column ids the attached branch gives the fields it adds to this table
+	DuckLakeColumnIdBlock ColumnIdBlock() const;
 	void RequireNextColumnId(DuckLakeTransaction &transaction);
-	//! The column id of the next added column, every column id the table gave out is below it
+	//! The column id of the next added column, every column id this branch gave the table is below it
 	idx_t GetNextColumnId(DuckLakeTransaction &transaction);
 
 	const string &DataPath() const;
@@ -242,6 +246,10 @@ private:
 	                                          ColumnChangeInfo &result, optional_idx parent_idx);
 
 	void CheckSupportedType(const LogicalType &type);
+	//! The first id of the fields an ALTER adds, which lies above every field of the table
+	idx_t FirstNewColumnId() const;
+	//! Sets the next column id, refused past the ids of the block
+	void SetNextColumnId(idx_t next_id);
 
 public:
 	// ! Create a DuckLakeTableEntry from an ALTER

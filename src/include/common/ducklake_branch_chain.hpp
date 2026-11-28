@@ -66,6 +66,98 @@ static_assert(DuckLakeIdRange(909493).base == 999998128880877568ULL &&
                   DuckLakeIdRange(909493).end == 999999228392505344ULL,
               "the last branch");
 
+//! The column ids one branch gives the fields it adds to one table, from begin to end exclusive
+struct DuckLakeColumnIdBlock {
+	//! The branch that created the table numbers its fields from 1
+	static constexpr const idx_t HOME_BEGIN = 1;
+	static constexpr const idx_t HOME_END = idx_t(1) << 24;
+	//! Main numbers from HOME_END in a table another branch created, the other branches from here
+	static constexpr const idx_t GUEST_BEGIN = idx_t(1) << 25;
+	//! A branch numbers 2^11 fields of a table it did not create
+	static constexpr const idx_t GUEST_BITS = 11;
+
+	idx_t begin;
+	idx_t end;
+
+	//! Whether this is the block of a catalog before 2.0, which holds every id
+	constexpr bool IsUnbounded() const {
+		return end == DuckLakeConstants::COLUMN_ID_END;
+	}
+	static constexpr DuckLakeColumnIdBlock Unbounded() {
+		return {HOME_BEGIN, DuckLakeConstants::COLUMN_ID_END};
+	}
+	static constexpr DuckLakeColumnIdBlock Home() {
+		return {HOME_BEGIN, HOME_END};
+	}
+	//! The block of the branch in a table it did not create, fails on a branch id without an id range
+	static constexpr DuckLakeColumnIdBlock Guest(idx_t branch_id) {
+		if (branch_id == 0) {
+			return {HOME_END, GUEST_BEGIN};
+		}
+		auto guest_begin = GUEST_BEGIN + (DuckLakeIdRange::VerifyBranchId(branch_id) << GUEST_BITS);
+		return {guest_begin, guest_begin + (idx_t(1) << GUEST_BITS)};
+	}
+	//! The branch whose id range holds the table id
+	static constexpr idx_t HomeBranch(idx_t table_id) {
+		return table_id >> DuckLakeConstants::BRANCH_ID_RANGE_BITS;
+	}
+	//! Whether the branch created the table, or creates it in the running transaction
+	static constexpr bool IsHome(idx_t branch_id, idx_t table_id) {
+		return table_id >= DuckLakeConstants::TRANSACTION_LOCAL_ID_START || HomeBranch(table_id) == branch_id;
+	}
+	//! The block of the branch for the table
+	static constexpr DuckLakeColumnIdBlock Get(idx_t branch_id, idx_t table_id) {
+		return IsHome(branch_id, table_id) ? Home() : Guest(branch_id);
+	}
+	//! The block of the table that holds the column id, false for an id no branch gives the table
+	static bool TryGetBlockOf(idx_t column_id, idx_t table_id, DuckLakeColumnIdBlock &result) {
+		if (column_id < HOME_END) {
+			// 0 lies below the first id and counts to the creating branch
+			result = Home();
+			return true;
+		}
+		idx_t branch_id = column_id < GUEST_BEGIN ? 0 : (column_id - GUEST_BEGIN) >> GUEST_BITS;
+		// the first 2048 guest ids and the ids past the last branch belong to nobody
+		bool assigned = column_id < GUEST_BEGIN || (branch_id > 0 && branch_id < DuckLakeConstants::BRANCH_ID_LIMIT);
+		if (!assigned || IsHome(branch_id, table_id)) {
+			// the creating branch numbers in the home block alone
+			return false;
+		}
+		result = Guest(branch_id);
+		return true;
+	}
+};
+
+static_assert(DuckLakeColumnIdBlock::Home().begin == 1 && DuckLakeColumnIdBlock::Home().end == 16777216ULL,
+              "the creating branch");
+static_assert(DuckLakeColumnIdBlock::Guest(0).begin == 16777216ULL &&
+                  DuckLakeColumnIdBlock::Guest(0).end == 33554432ULL,
+              "main in a table another branch created");
+static_assert(DuckLakeColumnIdBlock::Guest(1).begin == 33556480ULL &&
+                  DuckLakeColumnIdBlock::Guest(1).end == 33558528ULL,
+              "the first branch");
+static_assert(DuckLakeColumnIdBlock::Guest(909493).begin == 1896196096ULL &&
+                  DuckLakeColumnIdBlock::Guest(909493).end == 1896198144ULL,
+              "the last branch");
+static_assert(DuckLakeColumnIdBlock::Guest(DuckLakeConstants::BRANCH_ID_LIMIT - 1).end <=
+                  DuckLakeConstants::COLUMN_ID_END,
+              "the block of the last branch ends below the reserved field ids");
+static_assert(DuckLakeColumnIdBlock::Get(0, 1).begin == 1 && DuckLakeColumnIdBlock::Get(0, 1).end == 16777216ULL,
+              "main is home on a table of its id range");
+static_assert(DuckLakeColumnIdBlock::Get(1, 1).begin == 33556480ULL &&
+                  DuckLakeColumnIdBlock::Get(1, 1).end == 33558528ULL,
+              "a branch is a guest on a table of main");
+static_assert(DuckLakeColumnIdBlock::Get(1, 1099511627777ULL).begin == 1 &&
+                  DuckLakeColumnIdBlock::Get(1, 1099511627777ULL).end == 16777216ULL,
+              "a branch is home on a table of its id range");
+static_assert(DuckLakeColumnIdBlock::Get(0, 1099511627777ULL).begin == 16777216ULL &&
+                  DuckLakeColumnIdBlock::Get(0, 1099511627777ULL).end == 33554432ULL,
+              "main is a guest on a table of the id range of a branch");
+static_assert(DuckLakeColumnIdBlock::Get(2, 1099511627777ULL).begin == 33558528ULL,
+              "a branch is a guest on a table another branch created");
+static_assert(DuckLakeColumnIdBlock::Get(1, DuckLakeConstants::TRANSACTION_LOCAL_ID_START).end == 16777216ULL,
+              "a table of the running transaction is a home table");
+
 //! The branches a branch reads through, from the root to the branch itself
 class DuckLakeBranchChain {
 public:

@@ -175,6 +175,7 @@ public:
 				}
 			}
 		}
+		CollectLiveFieldIds(table.GetFieldData().GetFieldIds(), live_field_ids);
 	}
 
 	vector<DuckLakeDataFile> AddFiles(const vector<string> &globs);
@@ -192,9 +193,12 @@ private:
 	                                                    const vector<unique_ptr<DuckLakeFieldId>> &field_ids,
 	                                                    const string &prefix = string(), bool repeated = false);
 	void CollectLiveFieldIds(const vector<unique_ptr<DuckLakeFieldId>> &field_ids, unordered_set<idx_t> &result);
+	//! Whether a branch gave the field id to a field of the table, live or dropped
+	bool IsGivenOut(idx_t field_id, idx_t next_column_id);
+	bool HasFieldIdNotGivenOut(const vector<unique_ptr<ParquetColumn>> &columns, idx_t next_column_id);
+	bool HasForeignFieldIds(const vector<unique_ptr<ParquetColumn>> &columns, idx_t next_column_id);
 	void ValidateParquetFieldIds(const ParquetFileMetadata &file, const vector<unique_ptr<ParquetColumn>> &columns,
-	                             const unordered_set<idx_t> &live_field_ids, bool foreign_field_ids,
-	                             const string &prefix = string());
+	                             bool foreign_field_ids, const string &prefix = string());
 	void MapColumnStats(ParquetFileMetadata &file_metadata, DuckLakeDataFile &result);
 	DuckLakeColumnStats ConstantColumnStats(const ParquetFileMetadata &file_metadata, FieldIndex field_index,
 	                                        const LogicalType &field_type, const Value &value) const;
@@ -225,6 +229,10 @@ private:
 	vector<string> partition_key_names;
 	//! The hive keys of the identity partitions by field index
 	unordered_map<idx_t, string> identity_hive_keys;
+	//! The ids of the fields of the table
+	unordered_set<idx_t> live_field_ids;
+	//! The next column id of the blocks of other branches, by the first id of the block
+	map<idx_t, idx_t> other_next_column_ids;
 };
 
 static string GetStringOrEmpty(const VectorIterator<string_t>::ValueEntry &entry) {
@@ -1095,11 +1103,39 @@ static bool IsRowLineageFieldId(idx_t field_id) {
 	       field_id == idx_t(MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID);
 }
 
-static bool HasFieldIdNotGivenOut(const vector<unique_ptr<ParquetColumn>> &columns, idx_t next_column_id) {
+bool DuckLakeFileProcessor::IsGivenOut(idx_t field_id, idx_t next_column_id) {
+	if (live_field_ids.find(field_id) != live_field_ids.end()) {
+		// a field of the table was given out, whichever branch numbered it
+		return true;
+	}
+	auto own_block = table.ColumnIdBlock();
+	auto block = own_block;
+	if (!own_block.IsUnbounded() && !DuckLakeColumnIdBlock::TryGetBlockOf(field_id, table.GetTableId().index, block)) {
+		// no branch numbers fields of the table with this id
+		return false;
+	}
+	if (block.begin == own_block.begin) {
+		return field_id < next_column_id;
+	}
+	auto &metadata_manager = transaction.GetMetadataManager();
+	if (metadata_manager.IsRemote()) {
+		// a REST client cannot read the ids other branches gave the table
+		return false;
+	}
+	auto entry = other_next_column_ids.find(block.begin);
+	if (entry == other_next_column_ids.end()) {
+		auto next_id = metadata_manager.GetNextColumnIdInBlock(table.GetTableId(), block);
+		entry = other_next_column_ids.emplace(block.begin, next_id).first;
+	}
+	return field_id < entry->second;
+}
+
+bool DuckLakeFileProcessor::HasFieldIdNotGivenOut(const vector<unique_ptr<ParquetColumn>> &columns,
+                                                  idx_t next_column_id) {
 	for (auto &column : columns) {
 		if (!IsDuckLakeInternalColumn(column->parquet_name) && column->field_id.IsValid()) {
 			auto field_id = column->field_id.GetIndex();
-			if (field_id >= next_column_id && !IsRowLineageFieldId(field_id)) {
+			if (!IsRowLineageFieldId(field_id) && !IsGivenOut(field_id, next_column_id)) {
 				return true;
 			}
 		}
@@ -1112,7 +1148,7 @@ static bool HasFieldIdNotGivenOut(const vector<unique_ptr<ParquetColumn>> &colum
 
 //! Whether another writer such as Iceberg wrote the file: it has a field id the table never gave out, and none of the
 //! internal columns that DuckLake writes
-static bool HasForeignFieldIds(const vector<unique_ptr<ParquetColumn>> &columns, idx_t next_column_id) {
+bool DuckLakeFileProcessor::HasForeignFieldIds(const vector<unique_ptr<ParquetColumn>> &columns, idx_t next_column_id) {
 	for (auto &column : columns) {
 		if (StringUtil::StartsWith(column->parquet_name, "_ducklake_internal_")) {
 			return false;
@@ -1123,8 +1159,7 @@ static bool HasForeignFieldIds(const vector<unique_ptr<ParquetColumn>> &columns,
 
 void DuckLakeFileProcessor::ValidateParquetFieldIds(const ParquetFileMetadata &file,
                                                     const vector<unique_ptr<ParquetColumn>> &columns,
-                                                    const unordered_set<idx_t> &live_field_ids, bool foreign_field_ids,
-                                                    const string &prefix) {
+                                                    bool foreign_field_ids, const string &prefix) {
 	for (auto &column : columns) {
 		const auto full_name =
 		    prefix.empty() ? column->parquet_name : StringUtil::Format("%s.%s", prefix, column->parquet_name);
@@ -1139,7 +1174,7 @@ void DuckLakeFileProcessor::ValidateParquetFieldIds(const ParquetFileMetadata &f
 				    full_name, file.filepath, source_field_id, table.name);
 			}
 		}
-		ValidateParquetFieldIds(file, column->child_columns, live_field_ids, foreign_field_ids, full_name);
+		ValidateParquetFieldIds(file, column->child_columns, foreign_field_ids, full_name);
 	}
 }
 
@@ -1184,11 +1219,9 @@ void DuckLakeFileProcessor::DetermineMapping(ParquetFileMetadata &file) {
 	MapPartitionColumns(file);
 
 	// Before we map parquet columns to DuckLake columns, we need to validate that the parquet field ids are live.
-	unordered_set<idx_t> live_field_ids;
-	CollectLiveFieldIds(table.GetFieldData().GetFieldIds(), live_field_ids);
 	// a file this table wrote only has ids it gave out, so one with an id of a dropped column cannot be added
 	auto foreign_field_ids = HasForeignFieldIds(file.columns, table.GetNextColumnId(transaction));
-	ValidateParquetFieldIds(file, file.columns, live_field_ids, foreign_field_ids);
+	ValidateParquetFieldIds(file, file.columns, foreign_field_ids);
 
 	file.map_entries = MapColumns(file, file.columns, table.GetFieldData().GetFieldIds());
 }

@@ -831,9 +831,12 @@ public:
 	virtual unique_ptr<DuckLakeSnapshot> GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
 	                                                 idx_t newest_snapshot_id);
 
-	virtual idx_t GetNextColumnId(TableIndex table_id);
-	//! The next free column id of every table that has columns
-	unordered_map<idx_t, idx_t> GetNextColumnIds();
+	//! The next free column id of the table in the block, a home block is read without its filter first
+	virtual idx_t GetNextColumnId(TableIndex table_id, const DuckLakeColumnIdBlock &block);
+	//! The next free column id of the table in the block, read with the block filter alone
+	idx_t GetNextColumnIdInBlock(TableIndex table_id, const DuckLakeColumnIdBlock &block);
+	//! The next free column id of the tables in their block of the attached branch, by table id
+	unordered_map<idx_t, idx_t> GetNextColumnIds(const vector<DuckLakeTableInfo> &tables);
 	virtual unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
 	                                                const vector<string> &columns_to_read);
 	virtual unique_ptr<QueryResult> ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,
@@ -1281,6 +1284,10 @@ private:
 	static mutex metadata_managers_lock;
 
 	unordered_set<idx_t> GetFileIdsWithInlinedDeletions(TableIndex table_id, DuckLakeSnapshot snapshot);
+	//! The largest column id of the table under the filter, invalid when there is none
+	optional_idx GetMaxColumnId(TableIndex table_id, const string &block_filter);
+	//! The next free column id under the filter of every table that has one, by table id
+	unordered_map<idx_t, idx_t> ReadNextColumnIds(const string &block_filter);
 	unique_ptr<QueryResult> ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
 	                                               const Identifier &inlined_table_name,
 	                                               const vector<string> &columns_to_read,

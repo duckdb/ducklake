@@ -121,6 +121,11 @@ public:
 	const vector<unique_ptr<DuckLakeFieldId>> &GetFieldIds() const {
 		return field_ids;
 	}
+	//! The largest field index of the table
+	FieldIndex LastFieldIndex() const {
+		D_ASSERT(!field_references.empty());
+		return field_references.rbegin()->first;
+	}
 
 	static shared_ptr<DuckLakeFieldData> FromColumns(const ColumnList &columns, ClientContext &context);
 	static shared_ptr<DuckLakeFieldData> FromColumns(const ColumnList &columns, idx_t &column_id,

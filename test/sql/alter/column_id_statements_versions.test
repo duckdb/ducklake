@@ -1,0 +1,137 @@
+# name: test/sql/alter/column_id_statements_versions.test
+# description: every catalog version reads its next column id without a block, 2.0 reads a block for an id in its slot
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+# a file without field ids, and a file with the field ids the table has after the changes below
+statement ok
+COPY (SELECT 1::INTEGER AS i, {'a': 2::INTEGER, 'b': 3::INTEGER, 'c': 4::INTEGER} AS s, 5::INTEGER AS j)
+TO '{TEST_DIR}/{BASE_TEST_NAME}_plain.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT 10::INTEGER AS i, {'a': 20::INTEGER, 'b': 30::INTEGER, 'c': 40::INTEGER} AS s, 50::INTEGER AS j)
+TO '{TEST_DIR}/{BASE_TEST_NAME}_ids.parquet'
+(FORMAT PARQUET, FIELD_IDS {i: 1, s: {__duckdb_field_id: 2, a: 3, b: 5, c: 6}, j: 4})
+
+# a file with an id of the block of branch 8030, the 2048 ids from 49999872 on
+statement ok
+COPY (SELECT 100::INTEGER AS i, 500::INTEGER AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_slot.parquet'
+(FORMAT PARQUET, FIELD_IDS {i: 1, j: 50000000})
+
+statement ok
+CREATE TEMP TABLE slot_reads(version VARCHAR, next_column_id_reads BIGINT, block_reads BIGINT)
+
+# the text of the read of the next column id of a table, with the filter on its block of column ids
+statement ok
+CREATE TEMP MACRO next_column_id_read(block_filter) AS
+    'MAX\(column_id\) AS column_id FROM \S+ducklake_column WHERE table_id=\d+' || block_filter ||
+    '\s+UNION ALL\s+SELECT MAX\(column_id\) AS column_id FROM \S+ducklake_file_column_stats WHERE table_id=\d+' ||
+    block_filter || '\s+\) AS column_ids'
+
+foreach version 1.0 1.1 2.0-dev1
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS dl (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0,
+    DUCKLAKE_VERSION '{version}')
+
+statement ok
+CREATE TABLE dl.t(i INTEGER, s STRUCT(a INTEGER))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CREATE TABLE dl.u AS SELECT 1 AS k
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN s.b INTEGER
+
+statement ok
+ALTER TABLE dl.t ALTER s TYPE STRUCT(a INTEGER, b INTEGER, c INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_plain.parquet')
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_ids.parquet')
+
+statement ok
+CALL disable_logging()
+
+# every read of the next column id is the statement without a block of column ids
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%MAX(column_id)%' AND NOT regexp_matches(query, next_column_id_read(''))
+----
+0
+
+# one read for each of the three changes and one for the first added file, none for the second
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(column_id)%'
+----
+4
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%column_id <%' OR query LIKE '%column_id >=%'
+----
+0
+
+query II
+SELECT DISTINCT column_id, column_name FROM meta.ducklake_column WHERE table_id = 1 ORDER BY column_id
+----
+1	i
+2	s
+3	a
+4	j
+5	b
+6	c
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# no column of the table has the field id 50000000, so the file is added by name
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_slot.parquet', allow_missing => true)
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO slot_reads SELECT '{version}', count(*) FILTER (WHERE query LIKE '%MAX(column_id)%'),
+    count(*) FILTER (WHERE regexp_matches(query,
+        next_column_id_read(' AND column_id >= 49999872 AND column_id < 50001920')))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+query III
+SELECT i, s.a, j FROM dl.t ORDER BY i
+----
+1	2	5
+10	20	50
+100	NULL	500
+
+statement ok
+DETACH dl
+
+endloop
+
+# a catalog before 2.0 has no blocks and reads nothing, 2.0 reads once whether branch 8030 gave the id out
+query III
+SELECT * FROM slot_reads ORDER BY version
+----
+1.0	0	0
+1.1	0	0
+2.0-dev1	1	1

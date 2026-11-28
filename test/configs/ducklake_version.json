@@ -40,7 +40,10 @@
         "test/sql/partitioning/epoch_version_gate.test",
         "test/sql/stats/stats_exactness_inlined.test",
         "test/sql/types/null_type_version_gate.test",
-        "test/sql/macros/null_default_version_gate.test"
+        "test/sql/macros/null_default_version_gate.test",
+        "test/sql/alter/column_id_bound_v11.test",
+        "test/sql/alter/column_id_statements_versions.test",
+        "test/sql/rest/rest_next_column_id_v11.test"
       ]
     },
     {
@@ -198,12 +201,15 @@
     {
       "reason": "Reads or writes the branch column of the 2.0 snapshot and schema versions tables, absent in 1.0",
       "paths": [
+        "test/sql/branches/branch_column_id_guard.test",
+        "test/sql/branches/branch_column_id_main_guest.test",
         "test/sql/branches/schema_versions_branch_column.test"
       ]
     },
     {
       "reason": "Inserts branch rows into the 2.0 branch table, which a 1.0 catalog does not have",
       "paths": [
+        "test/sql/add_files/add_files_branch_column_ids.test",
         "test/sql/branches/branch_attach_compacted.test",
         "test/sql/branches/branch_attach_inlined.test",
         "test/sql/branches/branch_attach_read.test",
@@ -211,6 +217,10 @@
         "test/sql/branches/branch_catalog_rows.test",
         "test/sql/branches/branch_chain_corrupt.test",
         "test/sql/branches/branch_child_below_parent.test",
+        "test/sql/branches/branch_column_id_cleanup.test",
+        "test/sql/branches/branch_column_id_fork_in_past.test",
+        "test/sql/branches/branch_column_id_lineages.test",
+        "test/sql/branches/branch_column_id_merge_by_hand.test",
         "test/sql/branches/branch_column_rows.test",
         "test/sql/branches/branch_compacted_fork_rows.test",
         "test/sql/branches/branch_delete_file_choice.test",
@@ -246,6 +256,8 @@
         "test/sql/branches/branch_macro_rows.test",
         "test/sql/branches/branch_main_beside_range_ids.test",
         "test/sql/branches/branch_main_beside_range_ids_files.test",
+        "test/sql/branches/branch_main_bounds_beside_branch_column.test",
+        "test/sql/branches/branch_main_column_ids_beside_branch_columns.test",
         "test/sql/branches/branch_main_commit_beside_branch_rows.test",
         "test/sql/branches/branch_main_range_end.test",
         "test/sql/branches/branch_main_range_end_recompute.test",
@@ -304,6 +316,7 @@
         "test/sql/compaction/compaction_candidates_beside_branch_events.test",
         "test/sql/compaction/merge_adjacent_time_filters_beside_branch_snapshot.test",
         "test/sql/rest/rest_flush_rehomes_branch_end.test",
+        "test/sql/rest/rest_next_column_id_beside_branch.test",
         "test/sql/rest/rest_serve_branch_refused.test",
         "test/sql/rest/rest_snapshots_main_lineage.test",
         "test/sql/retry/retry_conflict_read_branch_events.test"
@@ -381,7 +394,8 @@
         "test/sql/deletion_inlining/inlined_deletion_table_branch.test",
         "test/sql/deletion_inlining/inlined_delete_ends_without_probe.test",
         "test/sql/deletion_inlining/inlined_file_delete_branch_column.test",
-        "test/sql/deletion_inlining/inlined_file_deletes_concurrent_branch_column.test"
+        "test/sql/deletion_inlining/inlined_file_deletes_concurrent_branch_column.test",
+        "test/sql/alter/column_id_bound.test"
       ]
     }
   ]

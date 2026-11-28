@@ -1,0 +1,260 @@
+# name: test/sql/branches/branch_column_id_main_guest.test
+# description: main numbers the fields it adds to a table whose id lies in the id range of a branch from 16777216
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(a INTEGER, b VARCHAR)
+
+# a copy of the table under the id 1099511627777, an id of the range of branch 1, in a lake without a branch
+statement ok
+INSERT INTO meta.ducklake_table SELECT 1099511627777, uuid(), begin_snapshot, schema_id, 'born_on_dev', 'born_on_dev/',
+    path_is_relative, branch_id FROM meta.ducklake_table WHERE table_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_column SELECT column_id, begin_snapshot, 1099511627777, column_order, column_name,
+    column_type, initial_default, default_value, nulls_allowed, parent_column, default_value_type,
+    default_value_dialect, branch_id FROM meta.ducklake_column WHERE table_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions SELECT begin_snapshot, schema_version, 1099511627777, branch_id
+FROM meta.ducklake_schema_versions WHERE table_id = 1
+
+# main continues its head with the next catalog id 1099511627778, so the next table it creates gets that id
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 2, NOW(), schema_version, 1099511627778, next_file_id, 0 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 1 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (2, NULL, NULL, NULL, NULL, 0)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the text of the read of the next column id of a table, with the filter on its block of column ids
+statement ok
+CREATE TEMP MACRO next_column_id_read(block_filter) AS
+    'MAX\(column_id\) AS column_id FROM \S+ducklake_column WHERE table_id=\d+' || block_filter ||
+    '\s+UNION ALL\s+SELECT MAX\(column_id\) AS column_id FROM \S+ducklake_file_column_stats WHERE table_id=\d+' ||
+    block_filter || '\s+\) AS column_ids'
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ALTER TABLE dl.born_on_dev ADD COLUMN x INTEGER
+
+statement ok
+CALL disable_logging()
+
+# one read, of the ids from 16777216 to 33554431 alone
+query II
+SELECT count(*), count(*) FILTER (WHERE regexp_matches(query,
+    next_column_id_read(' AND column_id >= 16777216 AND column_id < 33554432'))
+    AND query LIKE '%table_id=1099511627777 AND%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(column_id)%'
+----
+1	1
+
+statement ok
+ALTER TABLE dl.born_on_dev ADD COLUMN s STRUCT(p INTEGER, q INTEGER)
+
+query II
+SELECT column_id, column_name FROM meta.ducklake_column WHERE table_id = 1099511627777 ORDER BY column_id
+----
+1	a
+2	b
+16777216	x
+16777217	s
+16777218	p
+16777219	q
+
+statement ok
+INSERT INTO dl.born_on_dev VALUES (1, 'one', 10, {'p': 100, 'q': 1000})
+
+query II
+SELECT name, field_id FROM parquet_schema('{DATA_PATH}/{BASE_TEST_NAME}_files/main/born_on_dev/*.parquet')
+WHERE field_id IS NOT NULL ORDER BY field_id
+----
+a	1
+b	2
+x	16777216
+s	16777217
+p	16777218
+q	16777219
+
+# a file with the ids the creator of the table gave its columns
+statement ok
+COPY (SELECT 2::INTEGER AS a, 'two'::VARCHAR AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_creator.parquet'
+(FORMAT PARQUET, FIELD_IDS {a: 1, b: 2})
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_add_data_files('dl', 'born_on_dev', '{TEST_DIR}/{BASE_TEST_NAME}_creator.parquet', allow_missing => true)
+
+statement ok
+CALL disable_logging()
+
+# the first added file of a schema version reads the next id of main, the ids of the creator are fields of the table
+query II
+SELECT count(*), count(*) FILTER (WHERE regexp_matches(query,
+    next_column_id_read(' AND column_id >= 16777216 AND column_id < 33554432'))
+    AND query LIKE '%table_id=1099511627777 AND%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(column_id)%'
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_add_data_files('dl', 'born_on_dev', '{TEST_DIR}/{BASE_TEST_NAME}_creator.parquet', allow_missing => true)
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(column_id)%'
+----
+0
+
+query IIII
+SELECT * FROM dl.born_on_dev ORDER BY a
+----
+1	one	10	{'p': 100, 'q': 1000}
+2	two	NULL	NULL
+2	two	NULL	NULL
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# main creates a table past the ids of branch 0 and numbers the fields of the creating transaction from 1
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.v(k INTEGER, w VARCHAR)
+
+statement ok
+ALTER TABLE dl.v ADD COLUMN x INTEGER
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(column_id)%'
+----
+0
+
+query II
+SELECT table_id, table_name FROM meta.ducklake_table ORDER BY table_id
+----
+1	t
+1099511627777	born_on_dev
+1099511627778	v
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ALTER TABLE dl.v ADD COLUMN y INTEGER
+
+statement ok
+CALL disable_logging()
+
+# after the creating commit the id of the table lies in the range of a branch, so main numbers from 16777216
+query II
+SELECT count(*), count(*) FILTER (WHERE regexp_matches(query,
+    next_column_id_read(' AND column_id >= 16777216 AND column_id < 33554432'))
+    AND query LIKE '%table_id=1099511627778 AND%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(column_id)%'
+----
+1	1
+
+query II
+SELECT column_id, column_name FROM meta.ducklake_column WHERE table_id = 1099511627778 ORDER BY column_id
+----
+1	k
+2	w
+3	x
+16777216	y
+
+statement ok
+INSERT INTO dl.v VALUES (1, 'w', 2, 3)
+
+query IIII
+SELECT * FROM dl.v
+----
+1	w	2	3
+
+query II
+SELECT name, field_id FROM parquet_schema('{DATA_PATH}/{BASE_TEST_NAME}_files/main/v/*.parquet')
+WHERE field_id IS NOT NULL ORDER BY field_id
+----
+k	1
+w	2
+x	3
+y	16777216
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN c INTEGER
+
+statement ok
+CALL disable_logging()
+
+# a table of the id range of main beside them is read without a block
+query II
+SELECT count(*), count(*) FILTER (WHERE regexp_matches(query, next_column_id_read(''))
+    AND regexp_matches(query, 'table_id=1\s'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(column_id)%'
+----
+1	1
+
+query II
+SELECT column_id, column_name FROM meta.ducklake_column WHERE table_id = 1 ORDER BY column_id
+----
+1	a
+2	b
+3	c
