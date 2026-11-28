@@ -1743,8 +1743,10 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		}
 		return result;
 	};
+	// what the chain check finds is final, the rules for errors of the metadata catalog do not apply to its text
+	bool chain_check_failed = false;
 	context.is_retryable_metadata_error = [&](const string &message) {
-		return option_lock_failed || metadata_manager->IsRetryableCommitError(message);
+		return !chain_check_failed && (option_lock_failed || metadata_manager->IsRetryableCommitError(message));
 	};
 	context.is_catalog_rejection = [&](const string &message) {
 		return metadata_manager->IsCatalogRejection(message);
@@ -1762,7 +1764,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 			              "statements of this transaction wrote to the metadata, such as expired snapshots. Run the "
 			              "transaction again.\n");
 		}
-		return metadata_manager->CommitErrorHint(message);
+		return chain_check_failed ? string() : metadata_manager->CommitErrorHint(message);
 	};
 	context.flush_cache_if_pending = [&]() {
 		if (metadata_manager->TakePendingCacheClear()) {
@@ -1955,7 +1957,13 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 	context.commit_chain = ducklake_catalog.AttachedChain();
 	if (ducklake_catalog.OnBranch()) {
 		context.verify_commit_chain = [&]() {
-			return ducklake_catalog.VerifyAttachedChain(metadata_manager->LoadBranches());
+			auto branches = metadata_manager->LoadBranches();
+			try {
+				return ducklake_catalog.VerifyAttachedChain(branches);
+			} catch (...) {
+				chain_check_failed = true;
+				throw;
+			}
 		};
 	}
 	context.snapshot_and_stats_query =

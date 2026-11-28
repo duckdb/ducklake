@@ -192,6 +192,32 @@ SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC L
 ----
 1
 
+# keyed is named like a key of a metadata table, which a catalog reports in the conflicts a commit retries
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (7, 'ducklake_dev_pkey', 0, 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS keyed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ducklake_dev_pkey', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 7
+
+include test/template/branch_lake_state.test_template
+
+# the commit fails for good at its first attempt, without the advice to raise the retry count
+statement error
+INSERT INTO keyed.t VALUES (70)
+----
+<REGEX>:.*\.\nBranch "ducklake_dev_pkey" was dropped or changed since it was attached: detach and attach it again.*
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
 # the refused commits left no row, every attach reads what it committed and no row of main ever changed
 query I
 SELECT count(DISTINCT main) FROM lake_state
@@ -223,3 +249,53 @@ SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), (SELECT count(DISTI
        (SELECT count(DISTINCT rowid) = count(*) FROM high.t)
 ----
 true	true	true
+
+# two rules for the errors of a DuckDB metadata catalog retry a commit, one finds the name of the branch nightly
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"commit_errors": [
+    {"pattern": "nightly", "retryable": true, "hint": "a hint of the rule"},
+    {"pattern": "Failed to get branches", "retryable": true}]}')
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_ruled.db' AS ruled (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_ruled_files',
+    METADATA_CATALOG 'ruled_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ruled.t (i INTEGER)
+
+statement ok
+INSERT INTO ruled_meta.ducklake_branch VALUES (1, 'nightly', 0, 1)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_ruled.db' AS nightly (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_ruled_files',
+    METADATA_CATALOG 'ruled_meta', BRANCH 'nightly', DATA_INLINING_ROW_LIMIT 0)
+
+# an error of the read of the branch rows is an error of the catalog, its rule retries the commit
+statement ok
+ALTER TABLE ruled_meta.ducklake_branch RENAME TO renamed_branch
+
+statement error
+INSERT INTO nightly.t VALUES (1)
+----
+<REGEX>:.*Exceeded the maximum retry count of 10 .*Failed to get branches from DuckLake.*
+
+statement ok
+ALTER TABLE ruled_meta.renamed_branch RENAME TO ducklake_branch
+
+# what the check finds in the rows is final, no rule applies to the text that names the branch
+statement ok
+DELETE FROM ruled_meta.ducklake_branch WHERE branch_id = 1
+
+statement error
+INSERT INTO nightly.t VALUES (1)
+----
+<REGEX>:.*transaction\.\nBranch "nightly" was dropped or changed since it was attached: detach and attach it again.*
+
+query II
+SELECT (SELECT count(*) FROM ruled_meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_ruled_files/**'))
+----
+0	0
