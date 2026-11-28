@@ -107,14 +107,6 @@ void QuackMetadataManager::ProbeServerCapabilities() {
 	}
 }
 
-static bool IsDataOnlyCommit(const TransactionChangeInformation &c) {
-	return c.created_schemas.empty() && c.dropped_schemas.empty() && c.created_tables.empty() &&
-	       c.created_scalar_macros.empty() && c.created_table_macros.empty() && c.altered_tables.empty() &&
-	       c.altered_tables_with_schema_version_changes.empty() && c.altered_views.empty() &&
-	       c.dropped_tables.empty() && c.dropped_views.empty() && c.dropped_scalar_macros.empty() &&
-	       c.dropped_table_macros.empty() && !c.HasRefChanges();
-}
-
 //! Whether the commit has to take the client-side path
 static bool RequiresClientSideCommit(DuckLakeTransaction &transaction) {
 	// the server-side commit cannot create inlined-data tables, delete flushed inlined data, rewrite delete files or
@@ -138,14 +130,14 @@ bool QuackMetadataManager::CanSkipSnapshotFetch(const TransactionChangeInformati
 	if (RequiresClientSideCommit(transaction)) {
 		return false;
 	}
-	return ExecuteRetrialsServerSide() && IsDataOnlyCommit(changes);
+	return ExecuteRetrialsServerSide() && changes.IsDataOnly();
 }
 
 void QuackMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_transaction,
                                                   DuckLakeSnapshot transaction_snapshot,
                                                   const TransactionChangeInformation &transaction_changes,
                                                   const DuckLakeRetryConfig &retry_config) {
-	if (!IsDataOnlyCommit(transaction_changes) || RequiresClientSideCommit(flush_transaction)) {
+	if (!transaction_changes.IsDataOnly() || RequiresClientSideCommit(flush_transaction)) {
 		flush_transaction.RunCommitLoop(transaction_snapshot, transaction_changes, retry_config);
 		return;
 	}
