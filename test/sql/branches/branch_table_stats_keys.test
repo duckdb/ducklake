@@ -1,0 +1,93 @@
+# name: test/sql/branches/branch_table_stats_keys.test
+# description: the stats tables of the branches hold one row per branch and table and one per column of it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the rows of two branches for the table, their row counters start at 1 << 40 and 2 << 40
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+VALUES (1, 1, 4, 1099511627777, 500), (2, 1, 5, 2199023255554, 600)
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_column_stats (branch_id, table_id, column_id, contains_null, contains_nan,
+    min_value, max_value, extra_stats, min_is_exact, max_is_exact)
+VALUES (1, 1, 1, false, NULL, '1', '30', NULL, true, true), (2, 1, 1, false, NULL, '1', '40', NULL, true, true)
+
+# a second row of a branch for the table is refused
+statement error
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+VALUES (1, 1, 9, 1099511627782, 900)
+----
+<REGEX>:.*(constraint|UNIQUE|duplicate).*
+
+# and a second row of a branch for a column of it
+statement error
+INSERT INTO meta.ducklake_table_branch_column_stats (branch_id, table_id, column_id, contains_null, contains_nan,
+    min_value, max_value, extra_stats, min_is_exact, max_is_exact)
+VALUES (2, 1, 1, false, NULL, '0', '99', NULL, true, true)
+----
+<REGEX>:.*(constraint|UNIQUE|duplicate).*
+
+# one transaction deletes the rows of a key and inserts them again
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM meta.ducklake_table_branch_column_stats WHERE branch_id = 1 AND table_id = 1 AND column_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_column_stats (branch_id, table_id, column_id, contains_null, contains_nan,
+    min_value, max_value, extra_stats, min_is_exact, max_is_exact)
+VALUES (1, 1, 1, false, NULL, '1', '31', NULL, true, true)
+
+statement ok
+DELETE FROM meta.ducklake_table_branch_stats WHERE branch_id = 1 AND table_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+VALUES (1, 1, 5, 1099511627778, 550)
+
+statement ok
+COMMIT
+
+query IIIII
+SELECT branch_id, table_id, record_count, next_row_id, file_size_bytes FROM meta.ducklake_table_branch_stats
+ORDER BY branch_id
+----
+1	1	5	1099511627778	550
+2	1	5	2199023255554	600
+
+query IIIIIIII
+SELECT branch_id, table_id, column_id, contains_null::BOOLEAN, min_value, max_value, min_is_exact::BOOLEAN,
+    max_is_exact::BOOLEAN FROM meta.ducklake_table_branch_column_stats ORDER BY branch_id
+----
+1	1	1	false	1	31	true	true
+2	1	1	false	1	40	true	true
+
+# the rows of main for the table are the ones its commit wrote
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	3	3
+
+query IIII
+SELECT table_id, column_id, min_value, max_value FROM meta.ducklake_table_column_stats
+----
+1	1	1	3

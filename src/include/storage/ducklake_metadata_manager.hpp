@@ -97,6 +97,12 @@ struct DuckLakeInlinedColNames {
 	Identifier branch_id = "branch_id";
 };
 
+//! The stats rows of one branch, the two tables of main or the tables of the branches under the key of one
+struct DuckLakeStatsRows {
+	static constexpr const char *BRANCH_TABLE_STATS = "ducklake_table_branch_stats";
+	static constexpr const char *BRANCH_COLUMN_STATS = "ducklake_table_branch_column_stats";
+};
+
 struct CTERequirement {
 	idx_t column_field_index;
 	unordered_set<string> referenced_stats;
@@ -913,6 +919,9 @@ public:
 	                                         const string &file_id_column);
 	static string GetSnapshotTagTableStatement();
 	static string GetBranchTableStatement();
+	//! The stats rows of the branches other than main, whose rows stay in the stats tables of 1.x
+	static string GetTableBranchStatsTableStatement(bool if_not_exists = false);
+	static string GetTableBranchColumnStatsTableStatement(bool if_not_exists = false);
 	//! Inserts the row of the main branch unless the table has it
 	static string GetMainBranchRowStatement();
 	//! Every branch of the catalog
@@ -1029,6 +1038,14 @@ public:
 	V2_0LineageColumns ProbeV2_0LineageColumns();
 	//! Adds the branch columns the catalog lacks and fills the branch of the existing rows
 	static string V2_0LineageColumnsSql(const V2_0LineageColumns &lineage);
+	//! The stats tables of the branches, probed so an interrupted step resumes
+	struct V2_0BranchStats {
+		bool has_table_stats = false;
+		bool has_column_stats = false;
+	};
+	V2_0BranchStats ProbeV2_0BranchStats();
+	//! Creates the stats tables of the branches the catalog lacks
+	static string V2_0BranchStatsSql(const V2_0BranchStats &branch_stats);
 	//! The shape of the catalog against the steps of 2.0, one probe of the metadata schema
 	struct V2_0Layout {
 		V2_0SnapshotAdditions additions;
@@ -1036,6 +1053,7 @@ public:
 		V2_0RowCompanions rows;
 		V2_0LineageColumns lineage;
 		V2_0InlinedCompanion inlined;
+		V2_0BranchStats branch_stats;
 	};
 	V2_0Layout ProbeV2_0Layout();
 	//! Refuses the names and columns the inlined step cannot take and the inlined rows it does not convert

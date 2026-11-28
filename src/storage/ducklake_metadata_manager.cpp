@@ -1186,6 +1186,20 @@ string DuckLakeMetadataManager::GetBranchTableStatement() {
 	       "parent_id BIGINT, parent_branch_snapshot BIGINT);";
 }
 
+string DuckLakeMetadataManager::GetTableBranchStatsTableStatement(bool if_not_exists) {
+	return StringUtil::Format("CREATE TABLE %s{METADATA_CATALOG}.%s(branch_id BIGINT, table_id BIGINT, record_count "
+	                          "BIGINT, next_row_id BIGINT, file_size_bytes BIGINT, PRIMARY KEY(branch_id, table_id));",
+	                          if_not_exists ? "IF NOT EXISTS " : "", DuckLakeStatsRows::BRANCH_TABLE_STATS);
+}
+
+string DuckLakeMetadataManager::GetTableBranchColumnStatsTableStatement(bool if_not_exists) {
+	return StringUtil::Format(
+	    "CREATE TABLE %s{METADATA_CATALOG}.%s(branch_id BIGINT, table_id BIGINT, column_id BIGINT, contains_null "
+	    "BOOLEAN, contains_nan BOOLEAN, min_value VARCHAR, max_value VARCHAR, extra_stats VARCHAR, min_is_exact "
+	    "BOOLEAN, max_is_exact BOOLEAN, PRIMARY KEY(branch_id, table_id, column_id));",
+	    if_not_exists ? "IF NOT EXISTS " : "", DuckLakeStatsRows::BRANCH_COLUMN_STATS);
+}
+
 string DuckLakeMetadataManager::GetMainBranchRowStatement() {
 	return "INSERT INTO {METADATA_CATALOG}.ducklake_branch SELECT 0, 'main', NULL, NULL "
 	       "WHERE NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_branch WHERE branch_id = 0);";
@@ -1309,6 +1323,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	auto migrate_query = V2_0SnapshotAdditionsSql(layout.additions) + V2_0FileEventsSql(layout.ranges) +
 	                     V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
+	migrate_query += V2_0BranchStatsSql(layout.branch_stats);
 	migrate_query += "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '2.0-dev1' WHERE key = 'version';\n";
 	ExecuteMigration(migrate_query, false, from_version, "2.0-dev1");
 }
@@ -1569,6 +1584,25 @@ string DuckLakeMetadataManager::V2_0LineageColumnsSql(const V2_0LineageColumns &
 	auto query = BranchColumnSql("ducklake_schema_versions", "branch_id", lineage.has_schema_versions_branch);
 	if (lineage.has_snapshot_tag_table) {
 		query += BranchColumnSql("ducklake_snapshot_tag", "snapshot_branch_id", lineage.has_snapshot_tag_target_branch);
+	}
+	return query;
+}
+
+DuckLakeMetadataManager::V2_0BranchStats DuckLakeMetadataManager::ProbeV2_0BranchStats() {
+	V2_0BranchStats branch_stats;
+	branch_stats.has_table_stats = HasMetadataColumn(DuckLakeStatsRows::BRANCH_TABLE_STATS, "branch_id");
+	branch_stats.has_column_stats = HasMetadataColumn(DuckLakeStatsRows::BRANCH_COLUMN_STATS, "branch_id");
+	return branch_stats;
+}
+
+string DuckLakeMetadataManager::V2_0BranchStatsSql(const V2_0BranchStats &branch_stats) {
+	// the tables start empty, so each statement leaves a state the probes recognize
+	string query;
+	if (!branch_stats.has_table_stats) {
+		query += GetTableBranchStatsTableStatement(true) + "\n";
+	}
+	if (!branch_stats.has_column_stats) {
+		query += GetTableBranchColumnStatsTableStatement(true) + "\n";
 	}
 	return query;
 }
@@ -1944,6 +1978,7 @@ DuckLakeMetadataManager::V2_0Layout DuckLakeMetadataManager::ProbeV2_0Layout() {
 	layout.rows = ProbeV2_0RowCompanions();
 	layout.lineage = ProbeV2_0LineageColumns();
 	layout.inlined = ProbeV2_0InlinedCompanion();
+	layout.branch_stats = ProbeV2_0BranchStats();
 	return layout;
 }
 
@@ -1961,6 +1996,8 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 		complete_layout.emplace_back(RowVisibilityTableName(kind.kind), "branch_id");
 	}
 	complete_layout.emplace_back(RowVisibilityTableName("inlined_data"), "branch_id");
+	complete_layout.emplace_back(DuckLakeStatsRows::BRANCH_TABLE_STATS, "branch_id");
+	complete_layout.emplace_back(DuckLakeStatsRows::BRANCH_COLUMN_STATS, "branch_id");
 	if (!Query(ColumnProbeSql(complete_layout))->HasError()) {
 		return string();
 	}
@@ -1987,6 +2024,9 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 	}
 	if (!layout.lineage.has_snapshot_tag_target_branch) {
 		return "the branch of the tagged snapshots";
+	}
+	if (!layout.branch_stats.has_table_stats || !layout.branch_stats.has_column_stats) {
+		return "the table stats of the branches";
 	}
 	return string();
 }
