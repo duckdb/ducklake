@@ -52,6 +52,12 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 4
 4	{tags_created=[v2]}
 5	{tags_created=[latest]}
 
+# a function that changes a tag returns the column Success
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_create_tag('dl', 'described'))
+----
+Success	BOOLEAN
+
 # tag names are unique, case insensitive
 statement error
 CALL ducklake_create_tag('dl', 'V2')
