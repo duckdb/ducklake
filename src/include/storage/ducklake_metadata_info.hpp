@@ -306,6 +306,12 @@ struct DuckLakeGlobalStatsInfo {
 	bool record_count_unknown = false;
 	//! The stats row has no file_size_bytes
 	bool missing_table_size = false;
+	//! False for rows of an ancestor that it may have written since the fork
+	bool known = true;
+	//! False when the commits of that ancestor since the fork were not read
+	bool changes_read = true;
+	//! The rows describe the snapshot they were read at, so a scan may use them
+	bool current = true;
 	vector<DuckLakeGlobalColumnStatsInfo> column_stats;
 
 	bool MayHaveRows() const {

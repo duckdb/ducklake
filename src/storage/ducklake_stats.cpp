@@ -61,6 +61,10 @@ DuckLakeTableStats::FromGlobalStats(const DuckLakeGlobalStatsInfo &stats,
 	result->record_count_unknown = stats.record_count_unknown;
 	result->next_row_id = stats.next_row_id;
 	result->table_size_bytes = stats.table_size_bytes;
+	result->owned = stats.initialized;
+	result->known = stats.known;
+	result->changes_read = stats.changes_read;
+	result->current = stats.current;
 	for (auto &col_stats : stats.column_stats) {
 		auto type = get_column_type(col_stats.column_id);
 		if (!type) {

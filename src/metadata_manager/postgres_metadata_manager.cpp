@@ -580,6 +580,14 @@ string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnaps
 	return PostgresQuery(remote_query);
 }
 
+string PostgresMetadataManager::GetLineageTableStatsQuery(const vector<TableIndex> &table_ids) const {
+	// one statement reads the rows of an ancestor and what it committed since the fork from the same state
+	auto remote_query = DuckLakeMetadataManager::GetLineageTableStatsQuery(table_ids);
+	SubstituteCatalogPlaceholders(remote_query,
+	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
+	return PostgresQuery(remote_query);
+}
+
 bool PostgresMetadataManager::MaterializeStatsCTEs() const {
 	// Postgres misplans several inlined stats joins and rescans the stats for every surviving file
 	return true;

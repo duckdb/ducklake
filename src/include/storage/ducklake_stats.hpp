@@ -141,6 +141,14 @@ struct DuckLakeTableStats {
 	bool record_count_unknown = false;
 	idx_t table_size_bytes = 0;
 	idx_t next_row_id = 0;
+	//! The attached branch has these rows, rows of an ancestor seed its first stats write to the table
+	bool owned = true;
+	//! False for rows of an ancestor that it may have written since the fork
+	bool known = true;
+	//! False when the commits of that ancestor since the fork were not read
+	bool changes_read = true;
+	//! The rows describe the snapshot they were read at, so a scan may use them
+	bool current = true;
 	map<FieldIndex, DuckLakeColumnStats> column_stats;
 
 	void MergeStats(FieldIndex col_id, const DuckLakeColumnStats &file_stats);

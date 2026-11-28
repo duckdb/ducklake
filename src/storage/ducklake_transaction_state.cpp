@@ -3136,6 +3136,13 @@ WHERE idt.schema_version < (
 SnapshotAndStats DuckLakeTransactionState::CheckForConflicts(DuckLakeSnapshot transaction_snapshot,
                                                              const TransactionChangeInformation &changes,
                                                              const DuckLakeCommitContext &context) {
+	if (context.commit_chain.OnBranch()) {
+		// LCOV_EXCL_START: a branch attach is read only until branches write
+		// the stats arm of the read below holds the rows of main
+		throw NotImplementedException("Checking a commit against the commits before it is not supported on a "
+		                              "branch yet");
+		// LCOV_EXCL_STOP
+	}
 	SnapshotAndStats snapshot_and_stats;
 	// get all changes made to the system after the current snapshot was started
 	auto changes_made = DuckLakeMetadataManager::GetSnapshotAndStatsAndChanges(
