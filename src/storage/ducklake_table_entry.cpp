@@ -519,7 +519,7 @@ shared_ptr<DuckLakeTableStats> DuckLakeTableEntry::GetTableStats(DuckLakeTransac
 		return nullptr;
 	}
 	auto stats = catalog.Cast<DuckLakeCatalog>().GetTableStats(transaction, GetTableId());
-	// rows that do not describe the snapshot the attach reads only seed a commit
+	// rows that are not current only seed a commit
 	return stats && stats->current ? stats : nullptr;
 }
 

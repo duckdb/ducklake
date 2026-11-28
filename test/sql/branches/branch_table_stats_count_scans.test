@@ -72,8 +72,7 @@ statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (8, 'deleted_from_table:2', NULL, NULL, NULL, 1),
     (9, 'deleted_from_table:1', NULL, NULL, NULL, 1)
 
-# the cumulative delete file of dev for t holds the dates of main and its own 9, its add event is back dated like a
-# replacement
+# the cumulative delete file of dev for t holds the dates of main and its own 9, its add event is back dated to 3
 statement ok
 COPY (SELECT ''::VARCHAR AS file_path, p::BIGINT AS pos, s::BIGINT AS _ducklake_internal_snapshot_id FROM
     (VALUES (0, 3), (1, 4), (2, 9)) v(p, s)) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_t_delete.parquet' (FORMAT PARQUET)
@@ -102,11 +101,11 @@ statement ok
 INSERT INTO meta.ducklake_delete_file_visibility VALUES (1, getvariable('u_table'), 1099511627776, 8, false)
 
 # the rows of dev hold the count the net row count statement renders for the chain, 1 for either table
-# their bounds are exact and wider than the data
 statement ok
 INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
 VALUES (1, getvariable('t_table'), 1, 1099511627776, 1000), (1, getvariable('u_table'), 1, 1099511627776, 1000)
 
+# the bounds of those rows are exact and wider than the data
 statement ok
 INSERT INTO meta.ducklake_table_branch_column_stats (branch_id, table_id, column_id, contains_null, contains_nan,
     min_value, max_value, extra_stats, min_is_exact, max_is_exact)

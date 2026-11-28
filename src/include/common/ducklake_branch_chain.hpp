@@ -71,7 +71,7 @@ struct DuckLakeColumnIdBlock {
 	//! The branch that created the table numbers its fields from 1
 	static constexpr const idx_t HOME_BEGIN = 1;
 	static constexpr const idx_t HOME_END = idx_t(1) << 24;
-	//! Main numbers from HOME_END in a table another branch created, the other branches from here
+	//! Main numbers from HOME_END in a table another branch created, branch B from here plus B slots of 2^11 ids
 	static constexpr const idx_t GUEST_BEGIN = idx_t(1) << 25;
 	//! A branch numbers 2^11 fields of a table it did not create
 	static constexpr const idx_t GUEST_BITS = 11;

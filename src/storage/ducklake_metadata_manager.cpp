@@ -8788,7 +8788,7 @@ static string ColumnIdBlockFilter(const DuckLakeColumnIdBlock &block) {
 	return StringUtil::Format(" AND column_id >= %d AND column_id < %d", block.begin, block.end);
 }
 
-//! Selects, per table, the column ids of the block the branch has in it
+//! The WHERE clause that selects, per table, the column ids of the block the branch has in it
 static string ColumnIdBlocksFilter(idx_t branch_id) {
 	// the tables of the id range of the branch are its home tables
 	DuckLakeIdRange tables(branch_id);

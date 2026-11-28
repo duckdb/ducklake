@@ -64,8 +64,7 @@ SELECT count(*) FROM dl.t WHERE i > 1
 statement ok
 CALL disable_logging()
 
-# the four queries of dev issue one statement that names the stats tables of the branches
-# it reads the rows of main that dev has none of, the rows of dev and what main committed past the fork
+# the four queries of dev issue one stats read, of the rows of dev, the rows of main dev lacks and the changes of main
 query IIIII
 SELECT count(*),
     count(*) FILTER (WHERE statement LIKE '%FROM %ducklake_table_branch_stats s LEFT JOIN (SELECT * FROM ' ||

@@ -50,14 +50,14 @@ SELECT table_id, table_name FROM meta.ducklake_table ORDER BY table_id
 3	k
 4	d
 
-# rows of dev and of a branch id without a branch for t, f and d, of that id alone for k
-# their counts and sizes are none of main, their bounds are narrower, those of f are no FLOAT values
+# rows of dev and of a branch id without a branch for t, f and d, of that id alone for k, counts and sizes none of main
 statement ok
 INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
 VALUES (1, 1, 42, 1099511627777, 4242), (1, 2, 42, 1099511627777, 4242), (1, 4, 42, 1099511627777, 4242),
     (7, 1, 77, 7696581394433, 7777), (7, 2, 77, 7696581394433, 7777), (7, 3, 77, 7696581394433, 7777),
     (7, 4, 77, 7696581394433, 7777)
 
+# their bounds are narrower than those of main, those of f are no FLOAT values
 statement ok
 INSERT INTO meta.ducklake_table_branch_column_stats (branch_id, table_id, column_id, contains_null, contains_nan,
     min_value, max_value, extra_stats, min_is_exact, max_is_exact)

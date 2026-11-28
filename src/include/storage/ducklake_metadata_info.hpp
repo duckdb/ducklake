@@ -310,7 +310,7 @@ struct DuckLakeGlobalStatsInfo {
 	bool known = true;
 	//! False when the commits of that ancestor since the fork were not read
 	bool changes_read = true;
-	//! The rows describe the snapshot they were read at, so a scan may use them
+	//! Rows of the attached branch, or known rows of the branch that owns the read snapshot
 	bool current = true;
 	vector<DuckLakeGlobalColumnStatsInfo> column_stats;
 
