@@ -94,7 +94,7 @@ struct DuckLakeColumnIdBlock {
 		if (branch_id == 0) {
 			return {HOME_END, GUEST_BEGIN};
 		}
-		return GuestSlot(DuckLakeIdRange::VerifyBranchId(branch_id));
+		return GuestSlot(DuckLakeIdRange::VerifyBranchId(branch_id)); // LCOV_EXCL_LINE: no branch numbers a field yet
 	}
 	//! The branch whose id range holds the table id
 	static constexpr idx_t HomeBranch(idx_t table_id) {
@@ -117,11 +117,7 @@ struct DuckLakeColumnIdBlock {
 		if (column_id < GUEST_BEGIN) {
 			return Guest(0);
 		}
-		auto slot = (column_id - GUEST_BEGIN) >> GUEST_BITS;
-		if (slot > 0 && slot < DuckLakeConstants::BRANCH_ID_LIMIT) {
-			return Guest(slot);
-		}
-		return GuestSlot(slot);
+		return GuestSlot((column_id - GUEST_BEGIN) >> GUEST_BITS);
 	}
 
 private:

@@ -3282,8 +3282,7 @@ static string LineageStatsArmSource(const DuckLakeStatsRows &rows, const string 
 	}
 	vector<string> conditions;
 	if (!table_filter.empty()) {
-		// only a commit passes tables, and no commit runs on a branch yet
-		// LCOV_EXCL_START
+		// LCOV_EXCL_START: only a commit passes tables, and no commit runs on a branch yet
 		conditions.push_back("s." + table_filter);
 		// LCOV_EXCL_STOP
 	}
@@ -3316,8 +3315,7 @@ string DuckLakeMetadataManager::LineageTableStatsQuery(const DuckLakeBranchChain
 	    "c.contains_nan, c.min_value, c.max_value, c.extra_stats, c.min_is_exact, c.max_is_exact";
 	string table_filter;
 	if (!table_ids.empty()) {
-		// only a commit passes tables, and no commit runs on a branch yet
-		// LCOV_EXCL_START
+		// LCOV_EXCL_START: only a commit passes tables, and no commit runs on a branch yet
 		table_filter = StringUtil::Format("table_id IN (%s)", GenerateIDList(table_ids));
 		// LCOV_EXCL_STOP
 	}
