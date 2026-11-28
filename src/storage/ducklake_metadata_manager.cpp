@@ -1201,7 +1201,10 @@ vector<DuckLakeBranchInfo> DuckLakeMetadataManager::ReadBranches(QueryResult &re
 	vector<DuckLakeBranchInfo> branches;
 	for (auto &row : result) {
 		DuckLakeBranchInfo branch;
-		branch.branch_id = row.GetValue<idx_t>(0);
+		// the primary key of a SQLite catalog accepts a row without an id
+		if (!TryReadValue(row, 0, branch.branch_id)) {
+			throw InvalidInputException("Corrupt DuckLake - a branch has no id");
+		}
 		branch.name = row.GetValue<string>(1);
 		branch.parent_id = OptIdx(row, 2);
 		branch.parent_branch_snapshot = OptIdx(row, 3);
