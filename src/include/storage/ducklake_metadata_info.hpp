@@ -308,9 +308,9 @@ struct DuckLakeGlobalStatsInfo {
 	bool missing_table_size = false;
 	//! False for rows that may describe a later state than the read snapshot
 	bool known = true;
-	//! False for rows of an ancestor whose commits since the fork were not read
+	//! False for rows of a branch whose commits past the read snapshot or its cap were not read
 	bool changes_read = true;
-	//! Known rows of the branch that owns the read snapshot
+	//! The rows are of the branch that owns the read snapshot and describe that snapshot
 	bool current = true;
 	vector<DuckLakeGlobalColumnStatsInfo> column_stats;
 

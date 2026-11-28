@@ -747,6 +747,7 @@
         "test/sql/quack/branch_events_server_side_conflict_read.test",
         "test/sql/quack/branch_inlined_relist_main_counter.test",
         "test/sql/quack/branch_inlined_relist_segment_counter.test",
+        "test/sql/quack/branch_table_stats_concurrent_commit.test",
         "test/sql/quack/expire_deferred_recompute.test",
         "test/sql/quack/flush_between_scan_reads.test",
         "test/sql/quack/inlined_delete_table_listing.test",
@@ -771,7 +772,8 @@
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/data_inlining/data_inlining_variant_sql_rollback.test",
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
-        "test/sql/branches/branchless_id_range_texts_postgres.test"
+        "test/sql/branches/branchless_id_range_texts_postgres.test",
+        "test/sql/branches/branch_table_stats_concurrent_commit_postgres.test"
       ]
     },
     {
@@ -866,7 +868,9 @@
         "test/sql/branches/branch_table_stats_nested.test",
         "test/sql/branches/branch_table_stats_head_below_fork.test",
         "test/sql/branches/branch_table_stats_head_below_fork_own_rows.test",
+        "test/sql/branches/branch_table_stats_head_below_fork_tables.test",
         "test/sql/branches/branch_table_stats_own_rows.test",
+        "test/sql/branches/branch_table_stats_pinned_head.test",
         "test/sql/branches/branch_table_stats_second_root.test",
         "test/sql/branches/branch_table_stats_statements.test",
         "test/sql/branches/branch_table_stats_time_travel.test",

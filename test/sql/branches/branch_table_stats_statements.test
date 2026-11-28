@@ -80,6 +80,13 @@ FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS statement FROM duckdb_log
 ----
 1	1	1	1	0
 
+# the head of dev is a snapshot of main, no arm reads what dev committed
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dev' AND query LIKE '%ducklake_snapshot_changes WHERE branch_id = 1%'
+----
+0
+
 # main reads the rows of its two tables and names no stats table of the branches
 query II
 SELECT count(*) FILTER (WHERE regexp_replace(query, '\s+', ' ', 'g') LIKE '%FROM %ducklake_table_stats LEFT JOIN ' ||
@@ -100,3 +107,46 @@ SELECT CASE WHEN (SELECT catalog_type FROM dl.settings()) = 'postgres' THEN
     ELSE true END
 ----
 true
+
+# the first snapshot of dev stores its raised allocators, 1 << 40 = 1099511627776
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 5, NOW(), schema_version, 1099511627776, 1099511627776, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 4 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (5, NULL, NULL, NULL, NULL, 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT id FROM own.current_snapshot()
+----
+5
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT count(*) FROM own.t WHERE i > 1
+----
+2
+
+statement ok
+CALL disable_logging()
+
+# the head is a snapshot of dev, the read ends with what dev committed past it behind the changes of main past the fork
+query III
+SELECT count(*),
+    count(*) FILTER (WHERE statement LIKE '%ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4 AND ' ||
+        'snapshot_id <= 1004), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL UNION ALL ' ||
+        'SELECT 1, (SELECT CASE WHEN COUNT(*) = COALESCE((SELECT MAX(snapshot_id) FROM %ducklake_snapshot ' ||
+        'WHERE branch_id = 1 AND snapshot_id > 5) - 5, 0) THEN COALESCE(STRING_AGG(changes_made, %) END FROM ' ||
+        '%ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 5 AND snapshot_id <= 1005), NULL, NULL, ' ||
+        'NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL ORDER BY table_id ASC NULLS FIRST ;%'),
+    count(*) FILTER (WHERE contains(statement, '{'))
+FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS statement FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE catalog = 'own' AND query LIKE '%ducklake_table_branch_stats%')
+----
+1	1	0

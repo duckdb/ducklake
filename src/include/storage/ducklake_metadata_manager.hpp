@@ -514,8 +514,9 @@ public:
 	static string LatestSnapshotQuery();
 	//! With table ids only those tables' stats are read
 	static string GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids = {});
-	//! Per table the stats rows of the nearest segment of a chain, and what each ancestor committed past its cap
-	static string LineageTableStatsQuery(const DuckLakeBranchChain &chain, const vector<TableIndex> &table_ids = {});
+	//! Per table the stats rows of the nearest segment of a chain and what a branch committed past the head or its cap
+	static string LineageTableStatsQuery(const DuckLakeBranchChain &chain, DuckLakeSnapshot head,
+	                                     const vector<TableIndex> &table_ids = {});
 	//! The filter that selects the head of the snapshots the predicate matches
 	static string HeadSnapshotFilter(const string &head_predicate);
 	//! The head of the snapshots the predicate selects with the catalog version and its branch
@@ -815,7 +816,7 @@ public:
 	//! The query of the conflict check, which must read the latest snapshot and the table stats consistently
 	virtual string GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness) const;
 	//! The lineage read of the attached chain, a catalog that shows concurrent commits reads it in one statement
-	virtual string GetLineageTableStatsQuery(const vector<TableIndex> &table_ids) const;
+	virtual string GetLineageTableStatsQuery(DuckLakeSnapshot head, const vector<TableIndex> &table_ids) const;
 	static SnapshotChangeInfo ParseSnapshotAndStatsAndChanges(QueryResult &result, SnapshotAndStats &current_snapshot);
 	virtual unique_ptr<DuckLakeSnapshot> GetSnapshot();
 	//! Whether the metadata statements run on DuckDB itself, rather than through the scanner of another database

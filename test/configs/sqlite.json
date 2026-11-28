@@ -144,7 +144,8 @@
         "test/sql/metadata/postgres_attach_cache_clear.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
-        "test/sql/branches/branchless_id_range_texts_postgres.test"
+        "test/sql/branches/branchless_id_range_texts_postgres.test",
+        "test/sql/branches/branch_table_stats_concurrent_commit_postgres.test"
       ]
     },
     {

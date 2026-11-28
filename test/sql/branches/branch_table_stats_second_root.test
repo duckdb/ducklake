@@ -205,16 +205,20 @@ SELECT i FROM island.t ORDER BY i
 statement ok
 CALL disable_logging()
 
-# the one statement of a root has one arm, it reads no changes and names no table of main
+# the one statement of a root reads its rows and what it committed past its head, it names no table of main
 query IIII
 SELECT count(*),
     count(*) FILTER (WHERE statement LIKE '%SELECT 0 AS segment, NULL AS changes, s.table_id, c.column_id, ' ||
         's.record_count, s.next_row_id, s.file_size_bytes, c.contains_null, c.contains_nan, c.min_value, ' ||
         'c.max_value, c.extra_stats, c.min_is_exact, c.max_is_exact FROM %ducklake_table_branch_stats s LEFT JOIN ' ||
         '(SELECT * FROM %ducklake_table_branch_column_stats WHERE branch_id = 4) c ON c.table_id = s.table_id ' ||
-        'WHERE s.branch_id = 4 ORDER BY table_id ASC NULLS FIRST ;%'),
-    count(*) FILTER (WHERE statement LIKE '%UNION ALL%' OR statement LIKE '%NOT EXISTS%'
-        OR statement LIKE '%ducklake_snapshot_changes%'),
+        'WHERE s.branch_id = 4 UNION ALL SELECT 0, (SELECT CASE WHEN COUNT(*) = COALESCE((SELECT ' ||
+        'MAX(snapshot_id) FROM %ducklake_snapshot WHERE branch_id = 4 AND snapshot_id > 3) - 3, 0) THEN ' ||
+        'COALESCE(STRING_AGG(changes_made, %) END FROM %ducklake_snapshot_changes WHERE branch_id = 4 AND ' ||
+        'snapshot_id > 3 AND snapshot_id <= 1003), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ' ||
+        'NULL, NULL ORDER BY table_id ASC NULLS FIRST ;%'),
+    count(*) FILTER (WHERE statement LIKE '%UNION ALL%UNION ALL%' OR statement LIKE '%NOT EXISTS%'
+        OR statement LIKE '%ducklake_snapshot_changes%ducklake_snapshot_changes%'),
     count(*) FILTER (WHERE statement LIKE '%ducklake_table_stats%' OR statement LIKE '%ducklake_table_column_stats%')
 FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS statement FROM duckdb_logs_parsed('DuckLakeMetadata')
     WHERE catalog = 'island' AND query LIKE '%ducklake_table_branch_stats%' AND query NOT LIKE '%LIMIT 0%')

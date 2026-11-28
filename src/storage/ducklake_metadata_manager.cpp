@@ -3307,17 +3307,17 @@ static string LineageStatsArmSource(const DuckLakeStatsRows &rows, const string 
 	                          rows.table_stats, column_stats, filter.empty() ? string() : "\nWHERE " + filter);
 }
 
-//! What a branch committed past the cap as one text, NULL unless every snapshot past it has its changes
-static string LineageChangesSql(idx_t branch_id, idx_t cap) {
+//! What a branch committed past the bound as one text, NULL unless every snapshot past it has its changes
+static string LineageChangesSql(idx_t branch_id, idx_t bound) {
 	return StringUtil::Format(
 	    "(SELECT CASE WHEN COUNT(*) = COALESCE((SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot "
 	    "WHERE branch_id = %llu AND snapshot_id > %llu) - %llu, 0) THEN COALESCE(STRING_AGG(changes_made, ','), '') "
 	    "END FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE branch_id = %llu AND snapshot_id > %llu AND "
 	    "snapshot_id <= %llu)",
-	    branch_id, cap, cap, branch_id, cap, cap + DuckLakeMetadataManager::MAX_READ_SNAPSHOT_CHANGES);
+	    branch_id, bound, bound, branch_id, bound, bound + DuckLakeMetadataManager::MAX_READ_SNAPSHOT_CHANGES);
 }
 
-string DuckLakeMetadataManager::LineageTableStatsQuery(const DuckLakeBranchChain &chain,
+string DuckLakeMetadataManager::LineageTableStatsQuery(const DuckLakeBranchChain &chain, DuckLakeSnapshot head,
                                                        const vector<TableIndex> &table_ids) {
 	static const string STATS_COLUMNS = GlobalStatsColumns("s.", "c.", true);
 	string table_filter;
@@ -3340,17 +3340,24 @@ string DuckLakeMetadataManager::LineageTableStatsQuery(const DuckLakeBranchChain
 		DuckLakeStatsRows rows(segments[positions[i]].branch_id);
 		arms.push_back(select + STATS_COLUMNS + LineageStatsArmSource(rows, table_filter, nearer_branches));
 	}
-	for (idx_t i = 0; i + 1 < positions.size(); i++) {
-		auto &segment = segments[positions[i]];
+	for (auto position : positions) {
+		auto &segment = segments[position];
+		// the changes of the owner of the head are read past the head, those of another ancestor past its cap
+		auto bound = segment.branch_id == head.branch_id ? optional_idx(head.snapshot_id) : segment.last_snapshot;
+		if (!bound.IsValid()) {
+			// the attached branch has no cap, its rows describe no snapshot of an ancestor
+			continue;
+		}
 		arms.push_back(StringUtil::Format(
-		    "SELECT %llu, %s, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL", positions[i],
-		    LineageChangesSql(segment.branch_id, segment.last_snapshot.GetIndex())));
+		    "SELECT %llu, %s, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL", position,
+		    LineageChangesSql(segment.branch_id, bound.GetIndex())));
 	}
 	return "\n" + StringUtil::Join(arms, "\nUNION ALL\n") + "\nORDER BY table_id ASC NULLS FIRST\n;\n";
 }
 
-string DuckLakeMetadataManager::GetLineageTableStatsQuery(const vector<TableIndex> &table_ids) const {
-	return LineageTableStatsQuery(transaction.GetCatalog().AttachedChain(), table_ids);
+string DuckLakeMetadataManager::GetLineageTableStatsQuery(DuckLakeSnapshot head,
+                                                          const vector<TableIndex> &table_ids) const {
+	return LineageTableStatsQuery(transaction.GetCatalog().AttachedChain(), head, table_ids);
 }
 
 vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::ParseGlobalTableStats(QueryResult &result) {
@@ -3363,7 +3370,7 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::ParseGlobalTableStats(Q
 	return global_stats;
 }
 
-//! Sets whose rows the entries of a chain are and whether they may describe a later state than the head
+//! Sets whose rows the entries of a chain are and whether they describe the head
 static void ResolveLineageStats(vector<DuckLakeGlobalStatsInfo> &global_stats, const vector<idx_t> &positions,
                                 const map<idx_t, set<TableIndex>> &changed_tables, const DuckLakeBranchChain &chain,
                                 DuckLakeSnapshot head) {
@@ -3371,19 +3378,12 @@ static void ResolveLineageStats(vector<DuckLakeGlobalStatsInfo> &global_stats, c
 	for (idx_t i = 0; i < global_stats.size(); i++) {
 		auto &entry = global_stats[i];
 		auto position = positions[i];
-		auto &segment = segments[position];
 		auto changed = changed_tables.find(position);
-		bool attached = position + 1 == segments.size();
-		bool owns_head = segment.branch_id == head.branch_id;
-		entry.initialized = attached;
-		entry.changes_read = attached || changed != changed_tables.end();
-		// the rows of the attached branch describe its newest snapshot, a head of an ancestor lies before it
-		entry.known = attached ? owns_head : (entry.changes_read && changed->second.count(entry.table_id) == 0);
-		if (!attached && owns_head && head.snapshot_id < segment.last_snapshot.GetIndex()) {
-			// a head below the cap is a state before what its owner committed up to the cap
-			entry.known = false;
-		}
-		entry.current = entry.known && owns_head;
+		entry.initialized = position + 1 == segments.size();
+		entry.changes_read = changed != changed_tables.end();
+		// rows describe the snapshot their changes were read past while those changes do not name the table
+		entry.known = entry.changes_read && changed->second.count(entry.table_id) == 0;
+		entry.current = entry.known && segments[position].branch_id == head.branch_id;
 		if (!entry.known) {
 			// a row that may describe a later state keeps its next row id alone
 			entry.record_count = 0;
@@ -3399,7 +3399,7 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::ParseLineageTableStats(
                                                                                 const DuckLakeBranchChain &chain,
                                                                                 DuckLakeSnapshot head) {
 	result.ThrowIfError("Failed to get global stats information from DuckLake: ");
-	// the tables each ancestor changed past its cap, no entry when its changes were not read
+	// the tables each segment changed past the head or its cap, no entry when its changes were not read
 	map<idx_t, set<TableIndex>> changed_tables;
 	vector<DuckLakeGlobalStatsInfo> global_stats;
 	vector<idx_t> positions;
@@ -3460,7 +3460,7 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(Duc
 	auto &catalog = transaction.GetCatalog();
 	vector<DuckLakeGlobalStatsInfo> global_stats;
 	if (catalog.OnBranch()) {
-		auto result = Query(snapshot, GetLineageTableStatsQuery(table_ids));
+		auto result = Query(snapshot, GetLineageTableStatsQuery(snapshot, table_ids));
 		global_stats = ParseLineageTableStats(*result, catalog.AttachedChain(), snapshot);
 	} else {
 		auto result = Query(snapshot, GlobalTableStatsQuery(catalog.SupportsV1_1Metadata(), table_ids));
