@@ -88,17 +88,23 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/tags_versi
 statement error
 CALL ducklake_create_tag('dl', 'v2')
 ----
-attached in read-only mode
+Cannot write to "dl", which is attached in read-only mode
 
 statement error
 CALL ducklake_drop_tag('dl', 'v1')
 ----
-attached in read-only mode
+Cannot write to "dl", which is attached in read-only mode
 
 statement error
 CALL ducklake_set_tag_expiry('dl', 'v1', NULL)
 ----
-attached in read-only mode
+Cannot write to "dl", which is attached in read-only mode
+
+# the read-only refusal comes ahead of the name check
+statement error
+CALL ducklake_replace_tag('dl', NULL)
+----
+Cannot write to "dl", which is attached in read-only mode
 
 query II
 SELECT tag_name, snapshot_id = getvariable('head') FROM ducklake_tags('dl')
@@ -114,4 +120,4 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/tags_versi
 statement error
 CALL ducklake_create_tag('dl', 'v2')
 ----
-attached in read-only mode
+Cannot write to "dl", which is attached in read-only mode
