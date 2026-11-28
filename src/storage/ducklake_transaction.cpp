@@ -2090,7 +2090,7 @@ void DuckLakeTransaction::CreateSnapshotTag(const string &name, idx_t snapshot_i
 		throw InvalidInputException("A snapshot tag with the name \"%s\" already exists", name);
 	}
 	CheckSnapshotTagExpiry(name, expires_at);
-	CheckNotExpiredInTransaction(snapshot_id);
+	CheckNotExpiredInTransaction(snapshot_id, "tag");
 	DuckLakeSnapshotTagInfo tag;
 	tag.name = name;
 	tag.snapshot_id = snapshot_id;
@@ -2099,7 +2099,7 @@ void DuckLakeTransaction::CreateSnapshotTag(const string &name, idx_t snapshot_i
 	state->new_snapshot_tags[name] = std::move(tag);
 }
 
-void DuckLakeTransaction::CheckNotExpiredInTransaction(idx_t snapshot_id) {
+void DuckLakeTransaction::CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action) {
 	auto expired = expired_in_transaction;
 	for (auto &filter : expiry_filters) {
 		auto selected = ExpirableSnapshotsInternal(filter);
@@ -2107,7 +2107,8 @@ void DuckLakeTransaction::CheckNotExpiredInTransaction(idx_t snapshot_id) {
 	}
 	for (auto &snapshot : expired) {
 		if (snapshot.id == snapshot_id) {
-			throw InvalidInputException("Cannot tag snapshot %d, it is expired by this transaction", snapshot_id);
+			throw InvalidInputException("Cannot %s snapshot %d, it is expired by this transaction", action,
+			                            snapshot_id);
 		}
 	}
 }
@@ -2153,7 +2154,7 @@ void DuckLakeTransaction::ReplaceSnapshotTag(const string &name, idx_t snapshot_
 		throw InvalidInputException("The snapshot tag \"%s\" names snapshot %d, not the expected snapshot %d", name,
 		                            tag.snapshot_id, expected_snapshot_id.GetIndex());
 	}
-	CheckNotExpiredInTransaction(snapshot_id);
+	CheckNotExpiredInTransaction(snapshot_id, "tag");
 	auto changed = tag;
 	changed.snapshot_id = snapshot_id;
 	changed.snapshot_branch_id = ducklake_catalog.AttachedChain().OwnerOf(snapshot_id);

@@ -139,14 +139,18 @@ void ConflictCheck(T index, const MAP &conflict_map, const char *action, const c
 	}
 }
 
+[[noreturn]] void ThrowNameConflict(const string &name, const char *action, const char *conflict_action) {
+	throw TransactionException("Transaction conflict - attempting to %s with name %s"
+	                           " - but another transaction has %s",
+	                           action, name, conflict_action);
+}
+
 void NameConflictCheck(const string &name, const case_insensitive_set_t &conflict_set, const char *action,
                        const char *conflict_action) {
 	if (conflict_set.find(name) == conflict_set.end()) {
 		return;
 	}
-	throw TransactionException("Transaction conflict - attempting to %s with name %s"
-	                           " - but another transaction has %s",
-	                           action, name, conflict_action);
+	ThrowNameConflict(name, action, conflict_action);
 }
 
 optional_ptr<const string> FindDroppedAncestor(const case_insensitive_set_t &dropped_keys, const string &schema_key) {
@@ -411,30 +415,43 @@ string DuckLakeTransactionState::TaggedSnapshotIdList(const case_insensitive_map
 }
 // LCOV_EXCL_STOP
 
+set<pair<idx_t, idx_t>> DuckLakeTransactionState::ExistingSnapshots(const DuckLakeCommitContext &context,
+                                                                    const vector<pair<idx_t, idx_t>> &targets) {
+	vector<string> filters;
+	for (auto &target : targets) {
+		filters.push_back(StringUtil::Format("(branch_id = %llu AND snapshot_id = %llu)", target.first, target.second));
+	}
+	auto result = context.conflict_query_executor(
+	    StringUtil::Format("SELECT snapshot_id, branch_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE %s",
+	                       StringUtil::Join(filters, " OR ")));
+	set<pair<idx_t, idx_t>> existing;
+	for (auto &row : *result) {
+		existing.emplace(row.GetValue<idx_t>(1), row.GetValue<idx_t>(0));
+	}
+	return existing;
+}
+
 void DuckLakeTransactionState::CheckTaggedSnapshotsExist(const DuckLakeCommitContext &context) const {
 	if (new_snapshot_tags.empty()) {
 		return;
 	}
 	// a tag names a snapshot of a branch, other branches hold the same ids from 2.0 on
-	string filter;
+	set<pair<idx_t, idx_t>> existing;
 	if (context.supports_v2_0_metadata) {
-		vector<string> targets;
+		vector<pair<idx_t, idx_t>> targets;
 		for (auto &tag : new_snapshot_tags) {
-			targets.push_back(StringUtil::Format("(branch_id = %llu AND snapshot_id = %llu)",
-			                                     tag.second.snapshot_branch_id, tag.second.snapshot_id));
+			targets.emplace_back(tag.second.snapshot_branch_id, tag.second.snapshot_id);
 		}
-		filter = StringUtil::Join(targets, " OR ");
+		existing = ExistingSnapshots(context, targets);
 	} else {
 		// LCOV_EXCL_START
-		filter = StringUtil::Format("snapshot_id IN (%s)", TaggedSnapshotIdList(new_snapshot_tags));
+		auto result = context.conflict_query_executor(
+		    StringUtil::Format("SELECT snapshot_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id IN (%s)",
+		                       TaggedSnapshotIdList(new_snapshot_tags)));
+		for (auto &row : *result) {
+			existing.emplace(idx_t(0), row.GetValue<idx_t>(0));
+		}
 		// LCOV_EXCL_STOP
-	}
-	auto result = context.conflict_query_executor(
-	    StringUtil::Format("SELECT snapshot_id%s FROM {METADATA_CATALOG}.ducklake_snapshot WHERE %s",
-	                       context.supports_v2_0_metadata ? ", branch_id" : "", filter));
-	set<pair<idx_t, idx_t>> existing;
-	for (auto &row : *result) {
-		existing.emplace(context.supports_v2_0_metadata ? row.GetValue<idx_t>(1) : idx_t(0), row.GetValue<idx_t>(0));
 	}
 	for (auto &tag : new_snapshot_tags) {
 		auto target = make_pair(context.supports_v2_0_metadata ? tag.second.snapshot_branch_id : idx_t(0),

@@ -458,8 +458,8 @@ private:
 	optional_ptr<const DuckLakeSnapshotTagInfo> FindCommittedSnapshotTag(const string &name,
 	                                                                     vector<DuckLakeSnapshotTagInfo> &tags);
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time = true);
-	//! Fails when the expiry of this transaction removes the snapshot a tag is to name
-	void CheckNotExpiredInTransaction(idx_t snapshot_id);
+	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
+	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none
