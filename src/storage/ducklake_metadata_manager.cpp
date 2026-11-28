@@ -3361,16 +3361,22 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::ParseGlobalTableStats(Q
 //! Sets whose rows the entries of a chain are and whether an ancestor may have written them since the fork
 static void ResolveLineageStats(vector<DuckLakeGlobalStatsInfo> &global_stats, const vector<idx_t> &positions,
                                 const map<idx_t, set<TableIndex>> &changed_tables, const DuckLakeBranchChain &chain,
-                                idx_t head_branch) {
+                                DuckLakeSnapshot head) {
 	auto &segments = chain.Segments();
 	for (idx_t i = 0; i < global_stats.size(); i++) {
 		auto &entry = global_stats[i];
 		auto position = positions[i];
+		auto &segment = segments[position];
 		auto changed = changed_tables.find(position);
 		entry.initialized = position + 1 == segments.size();
 		entry.changes_read = entry.initialized || changed != changed_tables.end();
 		entry.known = entry.initialized || (entry.changes_read && changed->second.count(entry.table_id) == 0);
-		entry.current = entry.initialized || (entry.known && segments[position].branch_id == head_branch);
+		bool owns_head = segment.branch_id == head.branch_id;
+		if (!entry.initialized && owns_head && head.snapshot_id < segment.last_snapshot.GetIndex()) {
+			// a head below the cap is a state before what its owner committed up to the cap
+			entry.known = false;
+		}
+		entry.current = entry.initialized || (entry.known && owns_head);
 		if (!entry.known) {
 			// a row its owner may have written since the fork keeps its next row id alone
 			entry.record_count = 0;
@@ -3384,7 +3390,7 @@ static void ResolveLineageStats(vector<DuckLakeGlobalStatsInfo> &global_stats, c
 
 vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::ParseLineageTableStats(QueryResult &result,
                                                                                 const DuckLakeBranchChain &chain,
-                                                                                idx_t head_branch) {
+                                                                                DuckLakeSnapshot head) {
 	result.ThrowIfError("Failed to get global stats information from DuckLake: ");
 	// the tables each ancestor changed past its cap, no entry when its changes were not read
 	map<idx_t, set<TableIndex>> changed_tables;
@@ -3407,7 +3413,7 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::ParseLineageTableStats(
 			positions.push_back(position);
 		}
 	}
-	ResolveLineageStats(global_stats, positions, changed_tables, chain, head_branch);
+	ResolveLineageStats(global_stats, positions, changed_tables, chain, head);
 	return global_stats;
 }
 
@@ -3448,7 +3454,7 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(Duc
 	vector<DuckLakeGlobalStatsInfo> global_stats;
 	if (catalog.OnBranch()) {
 		auto result = Query(snapshot, GetLineageTableStatsQuery(table_ids));
-		global_stats = ParseLineageTableStats(*result, catalog.AttachedChain(), snapshot.branch_id);
+		global_stats = ParseLineageTableStats(*result, catalog.AttachedChain(), snapshot);
 	} else {
 		auto result = Query(snapshot, GlobalTableStatsQuery(catalog.SupportsV1_1Metadata(), table_ids));
 		global_stats = ParseGlobalTableStats(*result);

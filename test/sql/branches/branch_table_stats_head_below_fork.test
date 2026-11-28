@@ -1,0 +1,137 @@
+# name: test/sql/branches/branch_table_stats_head_below_fork.test
+# description: a branch attach whose head lies below its fork does not use the stats rows main wrote up to the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.t VALUES (7), (8)
+
+# snapshot 4 drops the file of 1, 2 and 3, the bounds of main are 7 to 8 from here on
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 1
+----
+7	8
+
+# dev forks at 4 and is attached while its fork exists
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT id FROM dev.current_snapshot()
+----
+4
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+7
+8
+
+query I
+SELECT count(*) FROM dev.t WHERE i < 5
+----
+0
+
+# main goes on with a commit that names no table, then the row of dev goes as a drop removes it
+statement ok
+CREATE TABLE dl.other (j INTEGER)
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 1
+
+# no branch protects the fork any more, main expires it
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [4])
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+[0, 1, 2, 3, 5, 6]
+
+# the open attach of dev reads the newest snapshot of main below its fork, where 1, 2 and 3 are live
+query I
+SELECT id FROM dev.current_snapshot()
+----
+3
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+3
+7
+8
+
+# the rows of main describe snapshot 4, the scan of snapshot 3 holds three rows below 5
+query I
+SELECT count(*) FROM dev.t WHERE i < 5
+----
+3
+
+query I
+SELECT i FROM dev.t WHERE i <= 3 ORDER BY i
+----
+1
+2
+3
+
+query II
+SELECT min(i), max(i) FROM dev.t WHERE i < 7
+----
+1	3
+
+statement ok
+DETACH dev
+
+# the same for a branch row whose fork was expired before the row was written
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'late', 0, 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (METADATA_CATALOG 'meta', BRANCH 'late')
+
+query I
+SELECT id FROM late.current_snapshot()
+----
+3
+
+query I
+SELECT i FROM late.t ORDER BY i
+----
+1
+2
+3
+7
+8
+
+query I
+SELECT count(*) FROM late.t WHERE i < 5
+----
+3
+
+statement ok
+DETACH late
