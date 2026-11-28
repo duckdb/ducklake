@@ -28,9 +28,24 @@ SELECT * FROM ducklake_branches('dl')
 ----
 0	main	NULL	NULL
 
+# a listing prepared ahead of the rows below
+statement ok
+PREPARE listing AS SELECT count(*) FROM ducklake_branches('dl')
+
+query I
+EXECUTE listing
+----
+1
+
 # branch rows written by hand, out of the order of their ids
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (7, 'dev', 0, 0), (5, 'nested', 3, 0), (3, 'early', 0, 0)
+
+# a prepared listing binds again on every execution
+query I
+EXECUTE listing
+----
+4
 
 # the listing is ordered by id and shows the parent and the snapshot of it each branch continues from
 query IIII
