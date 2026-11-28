@@ -99,7 +99,7 @@ SELECT rowid, i FROM dev.t ORDER BY rowid
 2	3
 1099511627776	30
 
-# the counter that ends the attempts of feature lies above its fork, a flush of dev after the fork writes above it too
+# feature compares the file with the counter of the last snapshot of dev, which lies above its fork
 query II
 SELECT rowid, i FROM feature.t ORDER BY rowid
 ----
