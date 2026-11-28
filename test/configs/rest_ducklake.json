@@ -833,6 +833,9 @@
         "test/sql/branches/branch_write_statements.test",
         "test/sql/branches/branch_write_time_travel.test",
         "test/sql/branches/branch_write_transaction.test",
+        "test/sql/branches/stubs/stub_id_base.test",
+        "test/sql/branches/stubs/stub_row_id.test",
+        "test/sql/branches/stubs/stub_stats_none.test",
         "test/sql/migration/branch_attach_keeps_v11_catalog.test"
       ]
     },

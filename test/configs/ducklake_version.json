@@ -284,6 +284,9 @@
         "test/sql/branches/branch_write_statements_postgres.test",
         "test/sql/branches/branch_write_time_travel.test",
         "test/sql/branches/branch_write_transaction.test",
+        "test/sql/branches/stubs/stub_id_base.test",
+        "test/sql/branches/stubs/stub_row_id.test",
+        "test/sql/branches/stubs/stub_stats_none.test",
         "test/sql/compaction/merge_adjacent_beside_branches.test",
         "test/sql/quack/quack_branch_commit_client_loop.test"
       ]

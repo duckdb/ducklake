@@ -1,0 +1,81 @@
+# name: test/sql/branches/stubs/stub_id_base.test
+# description: the ids of a branch start at its id shifted by 40 bits, a branch id beyond 909493 cannot commit
+# group: [stubs]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# the id range of branch 909493 ends below 10^18, the bound of the row ids, the range of the next branch does not
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (909493, 'last', 0, 2), (909494, 'beyond', 0, 2)
+
+# a branch beyond the bound attaches and reads
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beyond (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'beyond', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT i FROM beyond.t
+----
+1
+
+include test/template/branch_lake_state.test_template
+
+# its commit fails for good, without the advice to raise the retry count, and leaves no row and no file
+statement error
+INSERT INTO beyond.t VALUES (2)
+----
+<REGEX>:.*transaction\.\nBranch id 909494 exceeds the maximum of 909493.*
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM lake_state
+----
+1
+
+# the last branch below the bound commits with ids from its base
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS last (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'last', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO last.t VALUES (3)
+
+query IIII
+SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id <> 0
+----
+909493	3	999998128880877568	999998128880877569
+
+query IIIT
+SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE branch_id <> 0
+----
+909493	999998128880877568	3	false
+
+query II
+SELECT i, rowid FROM last.t ORDER BY i
+----
+1	0
+3	999998128880877568
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT (SELECT count(DISTINCT main) FROM lake_state), (SELECT count(DISTINCT rowid) = count(*) FROM last.t)
+----
+1	true

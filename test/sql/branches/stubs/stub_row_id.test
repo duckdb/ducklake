@@ -1,0 +1,136 @@
+# name: test/sql/branches/stubs/stub_row_id.test
+# description: the row ids of a branch continue after the data files the branch added, from the base of its ids
+# group: [stubs]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# dev forks from main at the insert
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the first rows of the branch take the base, a second commit continues after them
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO dev.t VALUES (10), (11)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+CALL disable_logging()
+
+# one read per written table finds where the files of the branch end (a quack log is not counted)
+query I
+SELECT CASE WHEN (SELECT catalog_type FROM ducklake_settings('dev')) IN ('duckdb', 'sqlite', 'postgres')
+            THEN count(*) ELSE 1 END
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+    AND regexp_replace(query, '\s+', ' ', 'g') LIKE '%SELECT COALESCE(MAX(f.row_id_start + f.record_count), 0) FROM %'
+    AND regexp_replace(query, '\s+', ' ', 'g') LIKE '%ducklake_file_visibility v ON v.data_file_id = f.data_file_id %'
+    AND regexp_replace(query, '\s+', ' ', 'g') LIKE '%WHERE v.branch_id = 1 AND NOT v.is_delete AND f.table_id = 1;%'
+----
+1
+
+# the files of one commit advance the counter, each table has its own
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+statement ok
+INSERT INTO dev.t VALUES (14), (15)
+
+statement ok
+INSERT INTO dev.u VALUES (100)
+
+statement ok
+COMMIT
+
+query II
+SELECT i, rowid FROM dev.t ORDER BY i
+----
+1	0
+2	1
+10	1099511627776
+11	1099511627777
+12	1099511627778
+13	1099511627779
+14	1099511627780
+15	1099511627781
+
+query II
+SELECT i, rowid FROM dev.u
+----
+100	1099511627776
+
+# the counter is found again by a new attach
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (16)
+
+query III
+SELECT max(rowid), count(*), count(DISTINCT rowid) FROM dev.t
+----
+1099511627782	9	9
+
+query III
+SELECT table_id, row_id_start, record_count FROM meta.ducklake_data_file WHERE data_file_id >= 1099511627776
+ORDER BY ALL
+----
+1	1099511627776	2
+1	1099511627778	1
+1	1099511627779	1
+1	1099511627780	2
+1	1099511627782	1
+2	1099511627776	1
+
+include test/template/branch_lake_state.test_template
+
+# main keeps its rows and its own counter
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query II
+SELECT i, rowid FROM dl.t ORDER BY i
+----
+1	0
+2	1
+3	2

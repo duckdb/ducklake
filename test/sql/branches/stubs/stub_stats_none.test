@@ -1,0 +1,110 @@
+# name: test/sql/branches/stubs/stub_stats_none.test
+# description: a commit on a branch reads and writes no table statistics
+# group: [stubs]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+# dev forks from main at the insert
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the statements a catalog logged, those naming a stats table and its updates (a quack log is not counted)
+statement ok
+CREATE MACRO logged(name) AS TABLE
+SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
+       count(*) FILTER (WHERE query LIKE '%ducklake_table_stats%'
+                        OR query LIKE '%ducklake_table_column_stats%') AS on_stats,
+       count(*) FILTER (WHERE query LIKE '%UPDATE %') AS updates, count(*) AS statements
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = name
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+INSERT INTO dev.t VALUES (10, 'x'), (NULL, NULL)
+
+statement ok
+INSERT INTO dev.t SELECT range, 'y' FROM range(100, 200)
+
+statement ok
+CALL disable_logging()
+
+# the stats rows are what main wrote, no statement of dev named a stats table or updated a row
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(DISTINCT table_stats), count(DISTINCT main) FROM lake_state
+----
+1	1
+
+query III
+SELECT CASE WHEN counted THEN on_stats ELSE 0 END, CASE WHEN counted THEN updates ELSE 0 END,
+       CASE WHEN counted THEN statements > 0 ELSE true END
+FROM logged('dev')
+----
+0	0	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a commit of main reads and updates them as before
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+INSERT INTO dl.t VALUES (3, 'c')
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT CASE WHEN counted THEN on_stats > 0 AND updates > 0 ELSE true END,
+       (SELECT count(DISTINCT table_stats) FROM lake_state)
+FROM logged('dl')
+----
+true	2
+
+# main answers its counts and bounds from its own rows, the branch from its files
+query III
+SELECT count(*), min(i), max(i) FROM dl.t
+----
+3	1	3
+
+query IIII
+SELECT count(*), min(i), max(i), count(DISTINCT rowid) FROM dev.t
+----
+104	1	199	104
+
+query I
+SELECT count(*) FROM dev.t WHERE i >= 100
+----
+100
+
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats
+----
+3	3
