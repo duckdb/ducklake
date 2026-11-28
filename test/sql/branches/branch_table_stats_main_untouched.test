@@ -390,7 +390,22 @@ t	42
 statement ok
 DETACH dev
 
-# an insert that retries behind a concurrent commit
+# up to here no statement of main names a stats table of the branches, but for the probe of an attach
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dl' AND query LIKE '%ducklake_table_branch%' AND query NOT LIKE '%LIMIT 0%'
+----
+0
+
+# and the stored inlined rows that a commit of main counted are the ones born on main
+query I
+SELECT coalesce(bool_and(regexp_matches(query,
+    'record_count \+ \(SELECT COUNT\(\*\) FROM \S+ WHERE _ducklake_branch_id = 0\)')), true)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%record_count = record_count +%'
+----
+true
+
+# an insert that retries behind a concurrent commit, under the SQLite configuration the test ends here as skipped
 statement ok
 SET immediate_transaction_mode = true
 
