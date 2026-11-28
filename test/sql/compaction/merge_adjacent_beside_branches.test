@@ -52,19 +52,21 @@ SELECT v.snapshot_id, f.record_count FROM meta.ducklake_file_visibility v JOIN m
 3	1
 4	3
 
-# the file listing names no fork, one read of the branch table follows it (the log of a quack catalog is not counted)
-query III
-SELECT CASE WHEN counted THEN listings ELSE 1 END, CASE WHEN counted THEN fork_reads ELSE 1 END,
-       CASE WHEN counted THEN listed < forks_read ELSE true END
+# the listing names no fork and bounds the begin of no file, one read of the forks follows (a quack log is not counted)
+query IIII
+SELECT CASE WHEN counted THEN listings ELSE 1 END, CASE WHEN counted THEN bounded ELSE 0 END,
+       CASE WHEN counted THEN fork_reads ELSE 1 END, CASE WHEN counted THEN listed < forks_read ELSE true END
 FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
              count(*) FILTER (WHERE query LIKE '%snapshot_ranges AS%'
                               AND query NOT LIKE '%parent_branch_snapshot%') AS listings,
+             count(*) FILTER (WHERE query LIKE '%snapshot_ranges AS%'
+                              AND regexp_matches(query, 'data\.begin_snapshot\s*[<>]')) AS bounded,
              count(*) FILTER (WHERE query LIKE '%parent_branch_snapshot%') AS fork_reads,
              max(timestamp) FILTER (WHERE query LIKE '%snapshot_ranges AS%') AS listed,
              min(timestamp) FILTER (WHERE query LIKE '%parent_branch_snapshot%') AS forks_read
       FROM duckdb_logs_parsed('DuckLakeMetadata'))
 ----
-1	1	true
+1	0	1	true
 
 # the files dev inherited merge once its row is gone, and a merge without a branch row reads no fork
 statement ok
