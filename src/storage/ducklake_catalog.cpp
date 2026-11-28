@@ -1081,7 +1081,7 @@ shared_ptr<const DuckLakeNameMap> DuckLakeCatalog::TryGetMappingById(DuckLakeTra
 		return entry->second;
 	}
 	if (IsREST() || !SupportsBranching()) {
-		// the name maps of a REST client come with its files, before 2.0 no map lies below the ids of a reload
+		// the name maps of a REST client come with its files, a catalog before 2.0 keeps the statements it had
 		return nullptr;
 	}
 	// a map of another range lies below the ids the reload asks for, it is read by its id
