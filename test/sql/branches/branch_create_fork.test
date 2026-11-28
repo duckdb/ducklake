@@ -143,6 +143,50 @@ CALL ducklake_create_branch('dl', 'beside_idle_expiry')
 statement ok
 COMMIT
 
+# an expiry that only ends a tag past its time is a change of the commit too
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
+    expires_at) VALUES ('lapsed', 14, 0, 0, 14, TIMESTAMPTZ '2000-01-01 00:00:00+00')
+
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [])
+----
+
+statement ok
+CALL ducklake_create_branch('dl', 'beside_lapsed_tag')
+
+statement ok
+COMMIT
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 15
+----
+{tags_dropped=[lapsed], branches_created=[beside_lapsed_tag]}
+
+# an option and a commit message are no change of a snapshot
+statement ok
+BEGIN
+
+statement ok
+CALL dl.set_option('target_file_size', '10MB')
+
+statement ok
+CALL dl.set_commit_message('me', 'a branch')
+
+statement ok
+CALL ducklake_create_branch('dl', 'beside_option')
+
+statement ok
+COMMIT
+
+query II
+SELECT changes, commit_message FROM ducklake_snapshots('dl') WHERE snapshot_id = 16
+----
+{branches_created=[beside_option]}	a branch
+
 query III
 SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
 WHERE branch_name NOT IN ('main', 'lone', 'pair_a', 'pair_b') ORDER BY branch_id
@@ -155,6 +199,8 @@ beside_insert	0	10
 beside_tag	0	11
 beside_expiry	0	12
 beside_idle_expiry	0	14
+beside_lapsed_tag	0	14
+beside_option	0	16
 
 # the options exclude each other
 statement error
@@ -209,12 +255,12 @@ SELECT branch_name FROM ducklake_branches('dl') WHERE branch_name LIKE 'o%'
 o'k "q",c:{SNAPSHOT_ID}
 
 query I
-SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 15 AND branch_id = 0
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 17 AND branch_id = 0
 ----
 created_branch:"o'k ""q"",c:{SNAPSHOT_ID}"
 
 query I
-SELECT changes['branches_created'][1] FROM ducklake_snapshots('dl') WHERE snapshot_id = 15
+SELECT changes['branches_created'][1] FROM ducklake_snapshots('dl') WHERE snapshot_id = 17
 ----
 o'k "q",c:{SNAPSHOT_ID}
 
@@ -259,7 +305,7 @@ DETACH br
 
 endloop
 
-foreach branch beside_tag beside_expiry beside_idle_expiry
+foreach branch beside_tag beside_expiry beside_idle_expiry beside_lapsed_tag beside_option
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -274,6 +320,32 @@ statement ok
 DETACH br
 
 endloop
+
+# the branch beside the expiry lists the tag that its commit ended, the branch after it does not
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'beside_lapsed_tag', READ_ONLY)
+
+query II
+SELECT tag_name, snapshot_id FROM ducklake_tags('br') ORDER BY tag_name
+----
+lapsed	14
+mark	11
+
+statement ok
+DETACH br
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'beside_option', READ_ONLY)
+
+query II
+SELECT tag_name, snapshot_id FROM ducklake_tags('br') ORDER BY tag_name
+----
+mark	11
+
+statement ok
+DETACH br
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -319,12 +391,12 @@ COMMIT
 query III
 SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'retried'
 ----
-retried	0	15
+retried	0	17
 
 query II
-SELECT MAX(snapshot_id), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 15)) FROM ducklake_snapshots('dl')
+SELECT MAX(snapshot_id), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 17)) FROM ducklake_snapshots('dl')
 ----
-17	[1, 2, 3, 4]
+19	[1, 2, 3, 4]
 
 statement ok
 DETACH dl
