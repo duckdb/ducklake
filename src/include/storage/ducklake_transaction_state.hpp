@@ -241,7 +241,7 @@ public:
 	void PrepareBranchChanges(const DuckLakeCommitContext &context, const SnapshotAndStats &head);
 	//! Fails when a committed branch conflicts with a branch this commit creates
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const;
-	//! Fails when a snapshot below the head that a new branch continues from was expired meanwhile
+	//! Fails when a new branch that cannot fork at the commit continues from a snapshot that was expired meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context, idx_t head_snapshot_id) const;
 	//! Fails when main has given out ids past the start of the id ranges of the branches
 	static void CheckMainIdsBelowBranchRanges(const SnapshotAndStats &head);
