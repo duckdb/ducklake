@@ -616,7 +616,8 @@
         "test/sql/migration/v20_inlined_orphan_deletions.test",
         "test/sql/migration/v20_inlined_rows_after_first_batch.test",
         "test/sql/migration/v20_inlined_interrupted_step.test",
-        "test/sql/deletion_inlining/inlined_file_delete_branch_column.test"
+        "test/sql/deletion_inlining/inlined_file_delete_branch_column.test",
+        "test/sql/compaction/merge_adjacent_beside_branches.test"
       ]
     },
     {

@@ -273,7 +273,8 @@
         "test/sql/branches/branchless_skips_guards.test",
         "test/sql/rest/rest_flush_rehomes_branch_end.test",
         "test/sql/rest/rest_serve_branch_refused.test",
-        "test/sql/rest/rest_snapshots_main_lineage.test"
+        "test/sql/rest/rest_snapshots_main_lineage.test",
+        "test/sql/compaction/merge_adjacent_beside_branches.test"
       ]
     },
     {

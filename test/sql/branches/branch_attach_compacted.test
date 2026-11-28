@@ -23,9 +23,6 @@ INSERT INTO dl.t VALUES (1)
 statement ok
 INSERT INTO dl.t VALUES (2)
 
-statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
-
 # compact the two inserts into one file on main
 statement ok
 CALL ducklake_merge_adjacent_files('dl')
@@ -36,6 +33,10 @@ SELECT COUNT(*) FROM meta.ducklake_file_visibility v WHERE v.branch_id = 0 AND v
     v.data_file_id)
 ----
 1
+
+# the branch forks at the first insert, inside the compacted file
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
 
 statement ok
 DETACH dl
@@ -64,6 +65,9 @@ INSERT INTO m.t VALUES (3)
 statement ok
 INSERT INTO m.t VALUES (4)
 
+statement ok
+INSERT INTO m.t VALUES (5)
+
 # the event is dated at the first own snapshot id of the branch
 statement ok
 INSERT INTO meta.ducklake_file_visibility SELECT 1, v.table_id, v.data_file_id, 3, FALSE
@@ -81,12 +85,13 @@ SELECT COUNT(*) FROM meta.ducklake_data_file WHERE data_file_id IN (SELECT data_
 ----
 1
 
+# the compacted file began at the fork and stays as well, the two files without a reference merge
 query I
 SELECT COUNT(*) FROM meta.ducklake_file_visibility v
     WHERE v.branch_id = 0 AND v.is_delete = FALSE AND NOT EXISTS (SELECT 1 FROM meta.ducklake_file_visibility d
     WHERE d.branch_id = 0 AND d.is_delete = TRUE AND d.data_file_id = v.data_file_id)
 ----
-2
+3
 
 statement ok
 DETACH m

@@ -4872,7 +4872,8 @@ vector<DuckLakeCompactionFileEntry> DuckLakeMetadataManager::GetFilesForCompacti
 	string candidate_files_cte;
 	string data_file_source = DataFiles(table_id) + " data";
 	string delete_file_filter;
-	string file_filter_clause = " AND data.end_snapshot IS NULL" + CompactionBranchGuard(type, table_id);
+	auto branch_guard = CompactionBranchGuard(type, table_id);
+	string file_filter_clause = " AND data.end_snapshot IS NULL" + branch_guard;
 	auto partition_value_filter = StringUtil::Format("\n\tWHERE table_id=%d", table_id.index);
 
 	map<idx_t, set<idx_t>> inlined_deletions;
@@ -5006,6 +5007,18 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 		delete_file.max_snapshot = OptIdx(row, col_idx++);
 		delete_file.data = ReadDeleteFile(table, row, col_idx, IsEncrypted());
 		file_entry.delete_files.push_back(std::move(delete_file));
+	}
+
+	if (type == CompactionType::MERGE_ADJACENT_TABLES && !branch_guard.empty()) {
+		// a merge drops the rows of its sources, so a file that began at or below the youngest fork on main stays
+		auto caps = LoadBranchCaps(0);
+		if (!caps.empty()) {
+			auto youngest_fork = *caps.rbegin();
+			auto inherited = [&](const DuckLakeCompactionFileEntry &entry) {
+				return entry.file.begin_snapshot <= youngest_fork;
+			};
+			files.erase(std::remove_if(files.begin(), files.end(), inherited), files.end());
+		}
 	}
 
 	if (type == CompactionType::REWRITE_DELETES) {
