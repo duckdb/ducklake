@@ -1191,13 +1191,15 @@ string DuckLakeMetadataManager::GetMainBranchRowStatement() {
 	       "WHERE NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_branch WHERE branch_id = 0);";
 }
 
-vector<DuckLakeBranchInfo> DuckLakeMetadataManager::LoadBranches() {
-	auto result = Query(R"(
+string DuckLakeMetadataManager::BranchesQuery() {
+	return R"(
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot
-FROM {METADATA_CATALOG}.ducklake_branch;)");
-	result->ThrowIfError("Failed to get branches from DuckLake: ");
+FROM {METADATA_CATALOG}.ducklake_branch;)";
+}
+
+vector<DuckLakeBranchInfo> DuckLakeMetadataManager::ReadBranches(QueryResult &result) {
 	vector<DuckLakeBranchInfo> branches;
-	for (auto &row : *result) {
+	for (auto &row : result) {
 		DuckLakeBranchInfo branch;
 		branch.branch_id = row.GetValue<idx_t>(0);
 		branch.name = row.GetValue<string>(1);
@@ -1206,6 +1208,12 @@ FROM {METADATA_CATALOG}.ducklake_branch;)");
 		branches.push_back(std::move(branch));
 	}
 	return branches;
+}
+
+vector<DuckLakeBranchInfo> DuckLakeMetadataManager::LoadBranches() {
+	auto result = Query(BranchesQuery());
+	result->ThrowIfError("Failed to get branches from DuckLake: ");
+	return ReadBranches(*result);
 }
 
 bool DuckLakeMetadataManager::HasBranches() {
