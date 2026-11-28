@@ -175,7 +175,6 @@ public:
 				}
 			}
 		}
-		CollectLiveFieldIds(table.GetFieldData().GetFieldIds(), live_field_ids);
 	}
 
 	vector<DuckLakeDataFile> AddFiles(const vector<string> &globs);
@@ -192,7 +191,6 @@ private:
 	                                                    vector<unique_ptr<ParquetColumn>> &parquet_columns,
 	                                                    const vector<unique_ptr<DuckLakeFieldId>> &field_ids,
 	                                                    const string &prefix = string(), bool repeated = false);
-	void CollectLiveFieldIds(const vector<unique_ptr<DuckLakeFieldId>> &field_ids, unordered_set<idx_t> &result);
 	//! Whether the field id was given to a field of the table, live or dropped
 	bool IsGivenOut(idx_t field_id, idx_t next_column_id);
 	bool HasFieldIdNotGivenOut(const vector<unique_ptr<ParquetColumn>> &columns, idx_t next_column_id);
@@ -229,8 +227,6 @@ private:
 	vector<string> partition_key_names;
 	//! The hive keys of the identity partitions by field index
 	unordered_map<idx_t, string> identity_hive_keys;
-	//! The ids of the fields of the table
-	unordered_set<idx_t> live_field_ids;
 	//! The next column id of the other blocks, by the first id of the block
 	map<idx_t, idx_t> other_next_column_ids;
 };
@@ -1089,14 +1085,6 @@ static bool IsDuckLakeInternalColumn(const string &name) {
 	return name == "duckdb_schema" || StringUtil::StartsWith(name, "_ducklake_internal_");
 }
 
-void DuckLakeFileProcessor::CollectLiveFieldIds(const vector<unique_ptr<DuckLakeFieldId>> &field_ids,
-                                                unordered_set<idx_t> &result) {
-	for (auto &field_id : field_ids) {
-		result.insert(field_id->GetFieldIndex().index);
-		CollectLiveFieldIds(field_id->Children(), result);
-	}
-}
-
 //! The reader takes these field ids for the row id and snapshot id columns that DuckLake writes
 static bool IsRowLineageFieldId(idx_t field_id) {
 	return field_id == idx_t(MultiFileReader::ROW_ID_FIELD_ID) ||
@@ -1104,7 +1092,7 @@ static bool IsRowLineageFieldId(idx_t field_id) {
 }
 
 bool DuckLakeFileProcessor::IsGivenOut(idx_t field_id, idx_t next_column_id) {
-	if (live_field_ids.find(field_id) != live_field_ids.end()) {
+	if (table.GetFieldId(FieldIndex(field_id))) {
 		// a field of the table was given out, whichever branch numbered it
 		return true;
 	}
@@ -1171,7 +1159,7 @@ void DuckLakeFileProcessor::ValidateParquetFieldIds(const ParquetFileMetadata &f
 		if (!IsDuckLakeInternalColumn(column->parquet_name) && column->field_id.IsValid()) {
 			const auto source_field_id = column->field_id.GetIndex();
 			// columns map by name, the ids of another writer's file are not DuckLake's
-			if (live_field_ids.find(source_field_id) == live_field_ids.end() &&
+			if (!table.GetFieldId(FieldIndex(source_field_id)) &&
 			    (!foreign_field_ids || IsRowLineageFieldId(source_field_id))) {
 				throw InvalidInputException(
 				    "Parquet field ID mismatch for column \"%s\" in file \"%s\": field ID %d is not a live field in "
