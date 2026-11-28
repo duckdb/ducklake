@@ -148,3 +148,26 @@ SELECT id FROM dl.current_snapshot()
 
 statement ok
 DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+# a row written by hand without a name lists with an empty name
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, NULL, 0, 0)
+
+query II
+SELECT branch_id, branch_name = '' FROM ducklake_branches('dl') WHERE branch_id = 4
+----
+4	true
+
+statement ok
+DETACH dl
+
+# the text null names no branch, the row without a name is not taken for it
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'null', READ_ONLY)
+----
+No branch with the name "null" exists

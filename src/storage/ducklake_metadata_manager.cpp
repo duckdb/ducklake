@@ -1205,7 +1205,8 @@ vector<DuckLakeBranchInfo> DuckLakeMetadataManager::ReadBranches(QueryResult &re
 		if (!TryReadValue(row, 0, branch.branch_id)) {
 			throw InvalidInputException("Corrupt DuckLake - a branch has no id");
 		}
-		branch.name = row.GetValue<string>(1);
+		// a row without a name reads as an empty name, not as the text NULL
+		TryReadValue(row, 1, branch.name);
 		branch.parent_id = OptIdx(row, 2);
 		branch.parent_branch_snapshot = OptIdx(row, 3);
 		branches.push_back(std::move(branch));
