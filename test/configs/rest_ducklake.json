@@ -821,7 +821,9 @@
         "test/sql/branches/branch_tag_above_fork.test",
         "test/sql/branches/branch_tag_rows.test",
         "test/sql/branches/branch_version_gate.test",
-        "test/sql/branches/branch_version_space.test"
+        "test/sql/branches/branch_version_space.test",
+        "test/sql/branches/branch_write_attach.test",
+        "test/sql/migration/branch_attach_keeps_v11_catalog.test"
       ]
     },
     {

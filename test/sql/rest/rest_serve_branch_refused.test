@@ -25,7 +25,23 @@ DETACH dl
 
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the attach of the server is writable and the branch holds a snapshot of its own
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (10)
+
+query TII rest_db:rest_server_con
+SELECT (SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev'),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+----
+false	3	2
+
+query I rest_db:rest_server_con
+SELECT count(DISTINCT rowid) = count(*) FROM dev.t
+----
+true
 
 # a catalog attached at a branch is not served
 statement error rest_db:rest_server_con
@@ -78,6 +94,27 @@ SELECT status, response::VARCHAR LIKE '%Serving a branch of a DuckLake through R
     FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '')
 ----
 501	true
+
+# a commit and a compaction are requests like any other, the writable branch attach runs neither
+query II
+SELECT status, response::VARCHAR LIKE '%Serving a branch of a DuckLake through REST is not supported yet%'
+    FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+    '{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "s"}}]}')
+----
+501	true
+
+query II
+SELECT status, response::VARCHAR LIKE '%Serving a branch of a DuckLake through REST is not supported yet%'
+    FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/compactions',
+    '{"type": "merge_adjacent", "schema_name": "main", "table_name": "t"}')
+----
+501	true
+
+query II rest_db:rest_server_con
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_schema)
+----
+3	1
 
 statement ok
 DETACH client
