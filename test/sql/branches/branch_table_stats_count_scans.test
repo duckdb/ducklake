@@ -154,11 +154,12 @@ physical_plan	<REGEX>:.*Empty Result.*
 statement ok
 CALL disable_logging()
 
-# no statement of dev read a net row count
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev' AND query LIKE '%SUM(record_count)%'
+# the log holds statements of dev, and none of them read a net row count
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE query LIKE '%SUM(record_count)%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
 ----
-0
+true	0
 
 # main answers its aggregates from its own rows
 query III

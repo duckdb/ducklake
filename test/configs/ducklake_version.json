@@ -203,7 +203,8 @@
       "paths": [
         "test/sql/branches/branch_column_id_guard.test",
         "test/sql/branches/branch_column_id_main_guest.test",
-        "test/sql/branches/schema_versions_branch_column.test"
+        "test/sql/branches/schema_versions_branch_column.test",
+        "test/sql/rest/rest_next_column_id_guest_table.test"
       ]
     },
     {
@@ -300,6 +301,7 @@
         "test/sql/branches/branch_table_stats_changed_by_parent.test",
         "test/sql/branches/branch_table_stats_combined_changes.test",
         "test/sql/branches/branch_table_stats_count_scans.test",
+        "test/sql/branches/branch_table_stats_flush_by_parent.test",
         "test/sql/branches/branch_table_stats_keys.test",
         "test/sql/branches/branch_table_stats_main_untouched.test",
         "test/sql/branches/branch_table_stats_missing_sizes.test",

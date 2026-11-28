@@ -18,6 +18,11 @@ CREATE TABLE dl.t(i INTEGER, s STRUCT(a INTEGER))
 statement ok rest_db:rest_server_con
 INSERT INTO dl.t VALUES (1, {'a': 1})
 
+# a column that is gone once took the id 16777216, which a 2.0 catalog does not give the branch that created a table
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_column VALUES (16777216, 1, 1, 1, 16777216, 'gone', 'int32', NULL, NULL, true, NULL,
+    'literal', 'duckdb')
+
 statement ok rest_db:rest_server_con
 SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
 
@@ -33,7 +38,7 @@ query I
 SELECT response->>'$.catalog.tables[0].next_column_id'
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest?include_catalog=true', '')
 ----
-4
+16777217
 
 # the server reads the next column ids of a catalog response once, with the statement that names no block
 query II rest_db:rest_server_con
@@ -83,7 +88,7 @@ SELECT * FROM dl.t ORDER BY i
 query I rest_db:rest_server_con
 SELECT DISTINCT column_id FROM meta.ducklake_column WHERE column_name = 'c'
 ----
-4
+16777217
 
 statement ok rest_db:rest_server_con
 CALL disable_logging()

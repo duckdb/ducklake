@@ -1,0 +1,102 @@
+# name: test/sql/rest/rest_next_column_id_guest_table.test
+# description: a REST server sends 16777216 for a table of a branch range when no table holds an id of another block
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE dl.t(i INTEGER)
+
+# a copy of the table of main under the id 1099511627777, an id of the range of branch 1
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_table SELECT 1099511627777, uuid(), begin_snapshot, schema_id, 'born_on_dev', 'born_on_dev/',
+    path_is_relative, branch_id FROM meta.ducklake_table WHERE table_id = 1
+
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_column SELECT column_id, begin_snapshot, 1099511627777, column_order, column_name,
+    column_type, initial_default, default_value, nulls_allowed, parent_column, default_value_type,
+    default_value_dialect, branch_id FROM meta.ducklake_column WHERE table_id = 1 AND branch_id = 0
+
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_schema_versions SELECT begin_snapshot, schema_version, 1099511627777, branch_id
+FROM meta.ducklake_schema_versions WHERE table_id = 1 AND branch_id = 0
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# no column of the catalog has an id of another block, the table of the branch range alone needs the blocks of main
+query II
+SELECT tbl->>'$.table_name' AS table_name, tbl->>'$.next_column_id' AS next_column_id
+FROM (SELECT unnest(from_json(response->'$.catalog.tables', '["json"]')) AS tbl
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest?include_catalog=true', ''))
+ORDER BY table_name
+----
+born_on_dev	16777216
+t	2
+
+query II rest_db:rest_server_con
+SELECT count(*) FILTER (WHERE query LIKE '%MAX(column_id) + 1%'), count(*) FILTER (WHERE query LIKE '%CASE WHEN%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client (DATA_INLINING_ROW_LIMIT 0)
+
+# the client numbers the column it adds to the table of the branch range from the id it was sent
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE client.born_on_dev ADD COLUMN x INTEGER
+
+statement ok
+INSERT INTO client.born_on_dev VALUES (1, 10)
+
+statement ok
+COMMIT
+
+query II
+SELECT * FROM client.born_on_dev
+----
+1	10
+
+query II rest_db:rest_server_con
+SELECT * FROM dl.born_on_dev
+----
+1	10
+
+query II rest_db:rest_server_con
+SELECT column_id, column_name FROM meta.ducklake_column WHERE table_id = 1099511627777 ORDER BY column_id
+----
+1	i
+16777216	x
+
+query II
+SELECT DISTINCT name, field_id FROM parquet_schema('{TEST_DIR}/{BASE_TEST_NAME}_files/**/*.parquet')
+WHERE field_id IS NOT NULL ORDER BY field_id
+----
+i	1
+x	16777216
+
+statement ok
+DETACH client
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))

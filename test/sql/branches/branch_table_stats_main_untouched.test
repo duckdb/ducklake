@@ -390,12 +390,12 @@ t	42
 statement ok
 DETACH dev
 
-# up to here no statement of main names a stats table of the branches, but for the probe of an attach
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE catalog = 'dl' AND query LIKE '%ducklake_table_branch%' AND query NOT LIKE '%LIMIT 0%'
+# up to here the log holds statements of main, and none names a stats table of the branches but for an attach probe
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE query LIKE '%ducklake_table_branch%' AND query NOT LIKE '%LIMIT 0%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
 ----
-0
+true	0
 
 # and the stored inlined rows that a commit of main counted are the ones born on main
 query I
@@ -456,12 +456,12 @@ true
 statement ok
 CALL disable_logging()
 
-# no statement of main names a stats table of the branches, but for the probe of an attach
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE catalog = 'dl' AND query LIKE '%ducklake_table_branch%' AND query NOT LIKE '%LIMIT 0%'
+# the log holds statements of main, and none names a stats table of the branches but for the probe of an attach
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE query LIKE '%ducklake_table_branch%' AND query NOT LIKE '%LIMIT 0%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
 ----
-0
+true	0
 
 # the stored inlined rows that a commit of main counts are the ones born on main
 query I
