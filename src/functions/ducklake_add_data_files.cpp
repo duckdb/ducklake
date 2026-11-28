@@ -193,7 +193,7 @@ private:
 	                                                    const vector<unique_ptr<DuckLakeFieldId>> &field_ids,
 	                                                    const string &prefix = string(), bool repeated = false);
 	void CollectLiveFieldIds(const vector<unique_ptr<DuckLakeFieldId>> &field_ids, unordered_set<idx_t> &result);
-	//! Whether a branch gave the field id to a field of the table, live or dropped
+	//! Whether the field id was given to a field of the table, live or dropped
 	bool IsGivenOut(idx_t field_id, idx_t next_column_id);
 	bool HasFieldIdNotGivenOut(const vector<unique_ptr<ParquetColumn>> &columns, idx_t next_column_id);
 	bool HasForeignFieldIds(const vector<unique_ptr<ParquetColumn>> &columns, idx_t next_column_id);
@@ -231,7 +231,7 @@ private:
 	unordered_map<idx_t, string> identity_hive_keys;
 	//! The ids of the fields of the table
 	unordered_set<idx_t> live_field_ids;
-	//! The next column id of the blocks of other branches, by the first id of the block
+	//! The next column id of the other blocks, by the first id of the block
 	map<idx_t, idx_t> other_next_column_ids;
 };
 
@@ -1109,21 +1109,18 @@ bool DuckLakeFileProcessor::IsGivenOut(idx_t field_id, idx_t next_column_id) {
 		return true;
 	}
 	auto own_block = table.ColumnIdBlock();
-	auto block = own_block;
-	if (!own_block.IsUnbounded() && !DuckLakeColumnIdBlock::TryGetBlockOf(field_id, table.GetTableId().index, block)) {
-		// no branch numbers fields of the table with this id
-		return false;
-	}
+	auto block = own_block.IsUnbounded() ? own_block : DuckLakeColumnIdBlock::GetBlockOf(field_id);
 	if (block.begin == own_block.begin) {
 		return field_id < next_column_id;
 	}
 	auto &metadata_manager = transaction.GetMetadataManager();
-	if (metadata_manager.IsRemote()) {
-		// a REST client cannot read the ids other branches gave the table
+	if (IsTransactionLocal(table.GetTableId()) || metadata_manager.IsRemote()) {
+		// a table of this transaction has no id of another block, a REST client cannot read the other blocks
 		return false;
 	}
 	auto entry = other_next_column_ids.find(block.begin);
 	if (entry == other_next_column_ids.end()) {
+		// a row can hold an id of a block no branch has in the table, so the block is read whoever has it
 		auto next_id = metadata_manager.GetNextColumnIdInBlock(table.GetTableId(), block);
 		entry = other_next_column_ids.emplace(block.begin, next_id).first;
 	}

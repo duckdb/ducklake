@@ -395,7 +395,8 @@
         "test/sql/deletion_inlining/inlined_delete_ends_without_probe.test",
         "test/sql/deletion_inlining/inlined_file_delete_branch_column.test",
         "test/sql/deletion_inlining/inlined_file_deletes_concurrent_branch_column.test",
-        "test/sql/alter/column_id_bound.test"
+        "test/sql/alter/column_id_bound.test",
+        "test/sql/add_files/add_files_column_id_of_no_branch.test"
       ]
     }
   ]

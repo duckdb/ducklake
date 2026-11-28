@@ -631,6 +631,7 @@
         "test/sql/branches/branch_column_id_main_guest.test",
         "test/sql/branches/branch_column_id_guard.test",
         "test/sql/add_files/add_files_branch_column_ids.test",
+        "test/sql/add_files/add_files_column_id_of_no_branch.test",
         "test/sql/alter/column_id_bound.test",
         "test/sql/alter/column_id_bound_v11.test",
         "test/sql/alter/rolled_back_alter_column_ids.test"
