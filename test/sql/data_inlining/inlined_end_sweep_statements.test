@@ -1,0 +1,154 @@
+# name: test/sql/data_inlining/inlined_end_sweep_statements.test
+# description: an expiry deletes the inlined ends of a table once its payloads hold their versions no more
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (4), (5)
+
+statement ok
+DELETE FROM dl.u WHERE i = 4
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# snapshot 2 alone read the deleted version of the first table, snapshot 5 still reads the one of the second
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [2])
+
+statement ok
+CALL disable_logging()
+
+# the tables with an end no snapshot spans are listed once
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%SELECT DISTINCT e.table_id%ducklake_inlined_data_visibility AS e%'
+----
+1
+
+# the one sweep names the first table and probes its payload for the version of each end
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%WHERE e.table_id = 1 AND%FROM%ducklake_inlined_data_1_1%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_visibility AS e%'
+----
+1	1
+
+# no statement deletes an end by its snapshot range
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_visibility AS e%ducklake_snapshot%'
+----
+0
+
+# the version of the first table went with its end, the end of the second table stays beside its version
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_inlined_data_2_2)
+----
+2	2
+
+query IIIIII
+FROM meta.ducklake_inlined_data_visibility
+----
+2	0	0	5	0	6
+
+# a second payload of the first table after a new column, with a deleted version in each payload
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (7, 70)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+DELETE FROM dl.t WHERE i = 7
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots()
+----
+[0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [3, 4, 5, 6, 7, 8, 9, 10])
+
+statement ok
+CALL disable_logging()
+
+# one sweep per table, the sweep of the first table probes both of its payloads in one statement
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%WHERE e.table_id = 1 AND%FROM%ducklake_inlined_data_1_1%'
+        AND query LIKE '%UNION ALL SELECT%FROM%ducklake_inlined_data_1_3%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_visibility AS e%'
+----
+2	1
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_inlined_data_1_3),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_2_2), (SELECT count(*) FROM meta.ducklake_inlined_data_visibility)
+----
+1	0	1	0
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[3]	[5]
+
+# a cleanup that failed midway can leave the ends of a table whose payload registration is already gone
+statement ok
+INSERT INTO dl.u VALUES (8)
+
+statement ok
+DELETE FROM dl.u WHERE i = 8
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots()
+----
+[0, 1, 11, 12, 13, 14]
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables WHERE table_id = 2
+
+query IIIIII
+FROM meta.ducklake_inlined_data_visibility
+----
+2	2	0	13	0	14
+
+# the next expiry reclaims the end, no payload is left that could hold its version
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [13])
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility
+----
+0
+
+statement ok
+DETACH dl
