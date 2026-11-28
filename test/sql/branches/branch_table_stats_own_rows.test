@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_table_stats_own_rows.test
-# description: a branch attach reads the stats rows of its own branch, at a head of main and at a head of its own
+# description: a branch attach whose head is a snapshot of its own branch reads the stats rows of that branch
 # group: [branches]
 
 require ducklake
@@ -26,9 +26,18 @@ CREATE TABLE dl.u (j INTEGER)
 statement ok
 INSERT INTO dl.u VALUES (10), (20)
 
-# dev forks at the head and has no snapshot of its own
+# dev forks at the head, its first snapshot stores its raised allocators, 1 << 40 = 1099511627776
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 5, NOW(), schema_version, 1099511627776, 1099511627776, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 4 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes
+VALUES (5, 'inserted_into_table:1,inserted_into_table:2', NULL, NULL, NULL, 1)
 
 # the rows of dev, with a count main never has for t and neither a size nor column rows for u
 statement ok
@@ -46,16 +55,16 @@ INSERT INTO dl.t VALUES (100)
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
 
-# the head of dev is the fork, a snapshot of main
+# the head of dev is its own snapshot, main holds a snapshot of that id as well
 query I
 SELECT id FROM dev.current_snapshot()
 ----
-4
+5
 
 query I
-SELECT branch_id FROM meta.ducklake_snapshot WHERE snapshot_id = 4
+SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_snapshot WHERE snapshot_id = 5
 ----
-0
+[0, 1]
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
@@ -158,26 +167,26 @@ SELECT stats(i) FROM dev.t LIMIT 1
 statement ok
 DETACH dev
 
-# the first snapshot of dev stores its raised allocators, 1 << 40 = 1099511627776
+# the second snapshot of dev stores the file counter behind the file it adds
 statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) SELECT 5, NOW(), schema_version, 1099511627776, 1099511627777, 1 FROM meta.ducklake_snapshot
-    WHERE snapshot_id = 4 AND branch_id = 0
+    branch_id) SELECT 6, NOW(), schema_version, 1099511627776, 1099511627777, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 5 AND branch_id = 1
 
 statement ok
-INSERT INTO meta.ducklake_snapshot_changes VALUES (5, 'inserted_into_table:1', NULL, NULL, NULL, 1)
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, 'inserted_into_table:1', NULL, NULL, NULL, 1)
 
 # it adds a file of dev to t, the file id and the row id are the first of the range of dev
 statement ok
-COPY (SELECT 30::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_5.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
+COPY (SELECT 30::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_6.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
 
 statement ok
 INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
-    file_size_bytes, row_id_start) SELECT 1099511627776, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_5.parquet', false,
-    'parquet', 1, file_size_bytes, 1099511627776 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_5.parquet')
+    file_size_bytes, row_id_start) SELECT 1099511627776, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_6.parquet', false,
+    'parquet', 1, file_size_bytes, 1099511627776 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_6.parquet')
 
 statement ok
-INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1099511627776, 5, false)
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1099511627776, 6, false)
 
 # and the rows of dev for t describe the inherited file and its own
 statement ok
@@ -205,7 +214,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 
 query I
 SELECT id FROM dev.current_snapshot()
 ----
-5
+6
 
 query I
 SELECT i FROM dev.t ORDER BY i

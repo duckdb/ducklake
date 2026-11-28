@@ -865,6 +865,7 @@
         "test/sql/branches/branch_table_stats_missing_sizes.test",
         "test/sql/branches/branch_table_stats_nested.test",
         "test/sql/branches/branch_table_stats_head_below_fork.test",
+        "test/sql/branches/branch_table_stats_head_below_fork_own_rows.test",
         "test/sql/branches/branch_table_stats_own_rows.test",
         "test/sql/branches/branch_table_stats_second_root.test",
         "test/sql/branches/branch_table_stats_statements.test",

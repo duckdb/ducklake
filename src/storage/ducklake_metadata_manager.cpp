@@ -3356,7 +3356,7 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::ParseGlobalTableStats(Q
 	return global_stats;
 }
 
-//! Sets whose rows the entries of a chain are and whether an ancestor may have written them since the fork
+//! Sets whose rows the entries of a chain are and whether they may describe a later state than the head
 static void ResolveLineageStats(vector<DuckLakeGlobalStatsInfo> &global_stats, const vector<idx_t> &positions,
                                 const map<idx_t, set<TableIndex>> &changed_tables, const DuckLakeBranchChain &chain,
                                 DuckLakeSnapshot head) {
@@ -3366,17 +3366,19 @@ static void ResolveLineageStats(vector<DuckLakeGlobalStatsInfo> &global_stats, c
 		auto position = positions[i];
 		auto &segment = segments[position];
 		auto changed = changed_tables.find(position);
-		entry.initialized = position + 1 == segments.size();
-		entry.changes_read = entry.initialized || changed != changed_tables.end();
-		entry.known = entry.initialized || (entry.changes_read && changed->second.count(entry.table_id) == 0);
+		bool attached = position + 1 == segments.size();
 		bool owns_head = segment.branch_id == head.branch_id;
-		if (!entry.initialized && owns_head && head.snapshot_id < segment.last_snapshot.GetIndex()) {
+		entry.initialized = attached;
+		entry.changes_read = attached || changed != changed_tables.end();
+		// the rows of the attached branch describe its newest snapshot, a head of an ancestor lies before it
+		entry.known = attached ? owns_head : (entry.changes_read && changed->second.count(entry.table_id) == 0);
+		if (!attached && owns_head && head.snapshot_id < segment.last_snapshot.GetIndex()) {
 			// a head below the cap is a state before what its owner committed up to the cap
 			entry.known = false;
 		}
-		entry.current = entry.initialized || (entry.known && owns_head);
+		entry.current = entry.known && owns_head;
 		if (!entry.known) {
-			// a row its owner may have written since the fork keeps its next row id alone
+			// a row that may describe a later state keeps its next row id alone
 			entry.record_count = 0;
 			entry.record_count_unknown = true;
 			entry.table_size_bytes = 0;
