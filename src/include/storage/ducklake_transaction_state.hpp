@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "common/ducklake_branch_chain.hpp"
 #include "storage/ducklake_stats.hpp"
 #include "storage/ducklake_transaction.hpp"
 
@@ -199,9 +200,15 @@ struct DuckLakeCommitContext {
 	bool supports_file_visibility_events = false;
 	//! Whether the catalog rows end in companion tables, the layout of 2.0
 	bool supports_row_visibility = false;
+	//! The lineage the commit continues, main for a server side commit
+	DuckLakeBranchChain commit_chain = DuckLakeBranchChain::Main();
 	//! Column names of the inlined data tables under this catalog version.
 	DuckLakeInlinedColNames InlinedColNames() const {
 		return DuckLakeInlinedColNames(supports_v1_1_metadata, supports_row_visibility);
+	}
+	//! The ids the committing branch gives out
+	DuckLakeIdRange CommitIds() const {
+		return DuckLakeIdRange(commit_chain.BranchId());
 	}
 };
 

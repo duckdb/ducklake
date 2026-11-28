@@ -90,7 +90,8 @@
         "test/sql/retry/sqlite_lock_retry_errors_as_json.test",
         "test/sql/issues/issue_sqlite_snapshot_time.test",
         "test/sql/data_inlining/data_inlining_variant_sql_rollback.test",
-        "test/sql/catalog/snapshot_branch_key_statements_sqlite.test"
+        "test/sql/catalog/snapshot_branch_key_statements_sqlite.test",
+        "test/sql/branches/branchless_id_range_texts_sqlite.test"
       ]
     },
     {

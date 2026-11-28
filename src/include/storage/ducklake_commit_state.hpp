@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "common/ducklake_branch_chain.hpp"
 #include "common/ducklake_data_file.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "common/index.hpp"
@@ -60,10 +61,12 @@ struct CompactionInformation {
 };
 
 struct DuckLakeCommitState {
-	explicit DuckLakeCommitState(DuckLakeSnapshot &snapshot) : commit_snapshot(snapshot) {
+	DuckLakeCommitState(DuckLakeSnapshot &snapshot, DuckLakeIdRange ids_p) : commit_snapshot(snapshot), ids(ids_p) {
 	}
 
 	DuckLakeSnapshot &commit_snapshot;
+	//! The ids the committing branch gives out
+	DuckLakeIdRange ids;
 	map<SchemaIndex, SchemaIndex> committed_schemas;
 	map<TableIndex, TableIndex> committed_tables;
 	map<idx_t, idx_t> committed_partition_ids;

@@ -3173,6 +3173,12 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 				commit_stats_snapshot.snapshot = context.get_snapshot();
 			}
 			commit_snapshot.snapshot_id++;
+			// the snapshot continues the committing branch, whose ids start at its base
+			context.commit_chain.VerifyBranchIds();
+			auto ids = context.CommitIds();
+			commit_snapshot.branch_id = ids.branch_id;
+			commit_snapshot.next_catalog_id = ids.Raise(commit_snapshot.next_catalog_id);
+			commit_snapshot.next_file_id = ids.Raise(commit_snapshot.next_file_id);
 			if (SchemaChangesMade()) {
 				// we changed the schema - need to get a new schema version
 				commit_snapshot.schema_version++;
@@ -3199,7 +3205,7 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 				attempt_changes.dropped_snapshot_tags.insert(tag.name);
 			}
 			context.set_delete_commit_snapshot(commit_snapshot.snapshot_id);
-			DuckLakeCommitState commit_state(commit_snapshot);
+			DuckLakeCommitState commit_state(commit_snapshot, ids);
 			commit_state.supports_row_visibility = context.supports_row_visibility;
 			string batch_queries;
 			if (wrote_snapshot) {
