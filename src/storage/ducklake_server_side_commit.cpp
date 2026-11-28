@@ -18,7 +18,6 @@
 
 namespace duckdb {
 
-//! The columns of the staged commit header
 static constexpr idx_t COMMIT_HEADER_COLUMN_COUNT = 8;
 
 template <class CONTAINER>

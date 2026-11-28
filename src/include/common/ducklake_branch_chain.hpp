@@ -31,7 +31,6 @@ struct DuckLakeIdRange {
 	    : branch_id(VerifyBranchId(branch_id_p)), base(branch_id << DuckLakeConstants::BRANCH_ID_RANGE_BITS),
 	      end(base + (idx_t(1) << DuckLakeConstants::BRANCH_ID_RANGE_BITS)) {
 	}
-	//! The branch id, fails when it is at or above the limit
 	static constexpr idx_t VerifyBranchId(idx_t branch_id) {
 		return branch_id < DuckLakeConstants::BRANCH_ID_LIMIT ? branch_id : ThrowBranchIdLimit(branch_id);
 	}
@@ -41,7 +40,6 @@ struct DuckLakeIdRange {
 	}
 
 	idx_t branch_id;
-	//! The first id of the branch
 	idx_t base;
 	//! The first id of the next branch
 	idx_t end;
