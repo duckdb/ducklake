@@ -3302,7 +3302,6 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 				batch_queries +=
 				    CommitChanges(commit_state, attempt_changes, stats, context, attempt_dropped_file_stats);
 				batch_queries += WriteSnapshotChanges(commit_state, attempt_changes, context);
-				// the batch stores no id above the ids of the committing branch
 				commit_state.VerifyCommitIds(context, false);
 			}
 			// on a catalog that commits each statement, running the batch already sends the commit

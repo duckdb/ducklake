@@ -3372,7 +3372,7 @@ static void ResolveLineageStats(vector<DuckLakeGlobalStatsInfo> &global_stats, c
 		entry.known = entry.initialized || (entry.changes_read && changed->second.count(entry.table_id) == 0);
 		entry.current = entry.initialized || (entry.known && segments[position].branch_id == head_branch);
 		if (!entry.known) {
-			// only the allocator of a row its owner may have written since the fork still holds
+			// a row its owner may have written since the fork keeps its next row id alone
 			entry.record_count = 0;
 			entry.record_count_unknown = true;
 			entry.table_size_bytes = 0;
