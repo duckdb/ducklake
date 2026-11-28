@@ -36,7 +36,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement error
 ALTER TABLE dl.t ADD COLUMN s STRUCT(p INTEGER, q INTEGER)
 ----
-Cannot add columns to table "t": the change needs column ids up to 16777216
+Cannot add columns to table "t" - the change needs column ids up to 16777216
 
 statement error
 ALTER TABLE dl.t ADD COLUMN n.s STRUCT(p INTEGER, q INTEGER)

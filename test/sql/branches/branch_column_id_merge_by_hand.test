@@ -162,7 +162,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error
 ALTER TABLE dl.t ADD COLUMN w INTEGER
 ----
-Cannot add columns to table "t": its column id 33556482 lies above the column ids this branch gives the table
+Cannot add columns to table "t" - its column id 33556482 lies above the column ids this branch gives the table
 
 statement ok
 CALL disable_logging()
@@ -178,7 +178,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(column_id)%'
 statement error
 ALTER TABLE dl.t ADD COLUMN s.q.z INTEGER
 ----
-Cannot add columns to table "t": its column id 33556482 lies above the column ids this branch gives the table
+Cannot add columns to table "t" - its column id 33556482 lies above the column ids this branch gives the table
 
 # a copy of the file of dev, and the same with y under an id of the block of dev that dev never gave out
 statement ok

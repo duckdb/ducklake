@@ -60,17 +60,17 @@ s	STRUCT(p INTEGER, q INTEGER)
 statement error
 ALTER TABLE dl.t ADD COLUMN c INTEGER
 ----
-Cannot add columns to table "t": its column id 33556480 lies above the column ids this branch gives the table
+Cannot add columns to table "t" - its column id 33556480 lies above the column ids this branch gives the table
 
 statement error
 ALTER TABLE dl.n ADD COLUMN s.z INTEGER
 ----
-Cannot add columns to table "n": its column id 33556481 lies above the column ids this branch gives the table
+Cannot add columns to table "n" - its column id 33556481 lies above the column ids this branch gives the table
 
 statement error
 ALTER TABLE dl.n ALTER s TYPE STRUCT(p INTEGER, q INTEGER, z INTEGER)
 ----
-Cannot add columns to table "n": its column id 33556481 lies above the column ids this branch gives the table
+Cannot add columns to table "n" - its column id 33556481 lies above the column ids this branch gives the table
 
 # the refused changes wrote no snapshot and no column
 query I

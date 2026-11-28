@@ -29,7 +29,7 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{B
 statement error
 ALTER TABLE dl.t ADD COLUMN s STRUCT(p INTEGER, q INTEGER)
 ----
-Cannot add columns to table "t": the change needs column ids up to 2147483448
+Cannot add columns to table "t" - the change needs column ids up to 2147483448
 
 query I
 SELECT id FROM dl.current_snapshot()
@@ -89,4 +89,4 @@ SELECT i FROM dl.t WHERE b = 6
 statement error
 ALTER TABLE dl.t ADD COLUMN c INTEGER
 ----
-needs column ids up to 2147483448, this branch can give the table column ids up to 2147483447
+needs column ids up to 2147483448, the column ids of a table end at 2147483447

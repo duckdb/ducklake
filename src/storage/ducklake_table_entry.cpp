@@ -882,7 +882,7 @@ idx_t DuckLakeTableEntry::FirstNewColumnId() const {
 	auto next_id = next_column_id.GetIndex();
 	auto last_id = field_data->LastFieldIndex().index;
 	if (last_id >= next_id) {
-		throw NotImplementedException("Cannot add columns to table %s: its column id %d lies above the column ids "
+		throw NotImplementedException("Cannot add columns to table %s - its column id %d lies above the column ids "
 		                              "this branch gives the table",
 		                              name, last_id);
 	}
@@ -892,7 +892,12 @@ idx_t DuckLakeTableEntry::FirstNewColumnId() const {
 void DuckLakeTableEntry::SetNextColumnId(idx_t next_id) {
 	auto block = ColumnIdBlock();
 	if (next_id > block.end) {
-		throw InvalidInputException("Cannot add columns to table %s: the change needs column ids up to %d, this "
+		if (block.IsUnbounded()) {
+			throw InvalidInputException("Cannot add columns to table %s - the change needs column ids up to %d, the "
+			                            "column ids of a table end at %d",
+			                            name, next_id - 1, block.end - 1);
+		}
+		throw InvalidInputException("Cannot add columns to table %s - the change needs column ids up to %d, this "
 		                            "branch can give the table column ids up to %d",
 		                            name, next_id - 1, block.end - 1);
 	}
