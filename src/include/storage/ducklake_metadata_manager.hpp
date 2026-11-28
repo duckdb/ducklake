@@ -799,8 +799,7 @@ public:
 	                                        const DuckLakeStatsRows &rows);
 	static string InsertTableColumnStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness,
 	                                        const DuckLakeStatsRows &rows);
-	//! Set the stored table sizes of the branch of the chain to the size of the live data files of its view, and the
-	//! known record counts of the given tables to the rows of those files
+	//! Set the table sizes and known record counts the branch of the chain stores to the live data files of its view
 	static string RefreshTableSizesSql(const set<TableIndex> &table_ids, const set<TableIndex> &record_count_tables,
 	                                   bool file_events, const DuckLakeBranchChain &chain);
 	//! Add the rows the inlined data tables store in the view of the chain to a known record count of its branch
