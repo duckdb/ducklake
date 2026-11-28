@@ -191,7 +191,7 @@ SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet')
 ----
 3
 
-# a head of main that lies above the ids of main, as a commit without this bound leaves it
+# the head of main stores a file counter above the ids of main
 statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
     branch_id) SELECT 10, NOW(), schema_version, next_catalog_id, 1099511627777, 0 FROM meta.ducklake_snapshot
