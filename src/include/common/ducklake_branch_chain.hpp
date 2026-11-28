@@ -21,6 +21,10 @@ struct DuckLakeBranchInfo;
 struct DuckLakeBranchSegment {
 	idx_t branch_id;
 	optional_idx last_snapshot;
+
+	bool operator==(const DuckLakeBranchSegment &other) const {
+		return branch_id == other.branch_id && last_snapshot == other.last_snapshot;
+	}
 };
 
 //! The branches a branch reads through, from the root to the branch itself

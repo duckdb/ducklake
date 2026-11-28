@@ -1524,6 +1524,24 @@ void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string 
 	throw NotImplementedException(message);
 }
 
+optional_idx DuckLakeCatalog::VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const {
+	auto branch_id = AttachedBranchId();
+	bool unchanged = false;
+	for (auto &branch : branches) {
+		if (branch.branch_id != branch_id || !StringUtil::CIEquals(branch.name, options.branch_name)) {
+			continue;
+		}
+		// a chain that no longer resolves fails as it does at an attach
+		unchanged = DuckLakeBranchChain::Resolve(branches, branch_id).Segments() == attached_chain.Segments();
+	}
+	if (!unchanged) {
+		throw InvalidInputException(
+		    "Branch \"%s\" was dropped or changed since it was attached: detach and attach it again",
+		    options.branch_name);
+	}
+	return DuckLakeBranchChain::YoungestFork(branches, branch_id);
+}
+
 bool DuckLakeCatalog::UseHiveFilePattern(bool default_value, DuckLakeTableEntry &table) const {
 	auto &schema = table.ParentSchema().Cast<DuckLakeSchemaEntry>();
 	return UseHiveFilePattern(default_value, schema.GetSchemaId(), table.GetTableId(), &table.GetTableOptions());

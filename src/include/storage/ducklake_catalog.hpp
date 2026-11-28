@@ -417,6 +417,8 @@ public:
 	void SetAttachedChain(DuckLakeBranchChain chain) {
 		attached_chain = std::move(chain);
 	}
+	//! Fails when the rows no longer give the attached branch its chain, returns the highest fork of a child on it
+	optional_idx VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const;
 
 	void OnDetach(ClientContext &context) override;
 
