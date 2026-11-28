@@ -39,6 +39,8 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 bool LocalTableDataChanges::IsEmpty() const {
@@ -977,6 +979,8 @@ void DuckLakeTransaction::Rollback() {
 	state->new_snapshot_tags.clear();
 	state->dropped_snapshot_tags.clear();
 	state->expired_snapshot_tags.clear();
+	state->new_branches.clear();
+	state->dropped_branches.clear();
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
@@ -2179,6 +2183,24 @@ void DuckLakeTransaction::DropSnapshotTag(const string &name) {
 	}
 	state->dropped_snapshot_tags[committed->name] = *committed;
 	ExpireReleasedSnapshots();
+}
+
+vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	vector<DuckLakeBranchInfo> result;
+	if (!ducklake_catalog.SupportsBranching()) {
+		return result;
+	}
+	for (auto &branch : GetMetadataManager().LoadBranches()) {
+		if (!DuckLakeBranchChain::FindBranch(state->dropped_branches, branch.branch_id)) {
+			result.push_back(std::move(branch));
+		}
+	}
+	std::sort(result.begin(), result.end(), [](const DuckLakeBranchInfo &left, const DuckLakeBranchInfo &right) {
+		return left.branch_id < right.branch_id;
+	});
+	result.insert(result.end(), state->new_branches.begin(), state->new_branches.end());
+	return result;
 }
 
 vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTags() {

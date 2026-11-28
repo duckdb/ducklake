@@ -24,3 +24,16 @@ statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_version_gate_files', BRANCH 'dev')
 ----
 DuckLake 1.1 does not support branches
+
+# a catalog before 2.0 has no branch table, its listing is empty
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_version_gate_files',
+    DUCKLAKE_VERSION '1.1')
+
+query I
+SELECT COUNT(*) FROM ducklake_branches('dl')
+----
+0
+
+statement ok
+DETACH dl

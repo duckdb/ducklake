@@ -129,6 +129,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	DuckLakeTagsFunction tags;
 	loader.RegisterFunction(tags);
 
+	DuckLakeBranchesFunction branches;
+	loader.RegisterFunction(branches);
+
 	auto table_changes = DuckLakeTableInsertionsFunction::GetDuckLakeTableChanges();
 	loader.RegisterFunction(*table_changes);
 

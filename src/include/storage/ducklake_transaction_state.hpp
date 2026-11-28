@@ -373,6 +373,10 @@ public:
 	case_insensitive_map_t<DuckLakeSnapshotTagInfo> dropped_snapshot_tags;
 	//! The committed snapshot tags past their expiry time that an expiry in the statements of this transaction drops
 	case_insensitive_map_t<DuckLakeSnapshotTagInfo> expired_snapshot_tags;
+	//! The branches this transaction creates in the order of their creation, each without an id until the commit
+	vector<DuckLakeBranchInfo> new_branches;
+	//! The committed branches this transaction drops
+	vector<DuckLakeBranchInfo> dropped_branches;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
 	map<TableIndex, TableIndex> committed_tables;
 	//! The oids of the entries the commit created, by their committed id

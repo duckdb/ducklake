@@ -842,6 +842,12 @@
         "test/sql/secrets/ducklake_secret_null_options.test",
         "test/sql/transaction/transaction_conflict_inlining.test"
       ]
+    },
+    {
+      "reason": "Creates, drops or lists branches, which a REST client cannot: the functions refuse a REST catalog",
+      "paths": [
+        "test/sql/branches/branch_listing.test"
+      ]
     }
   ]
 }

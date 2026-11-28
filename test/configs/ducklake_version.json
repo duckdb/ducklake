@@ -350,6 +350,12 @@
         "test/sql/deletion_inlining/inlined_file_delete_branch_column.test",
         "test/sql/deletion_inlining/inlined_file_deletes_concurrent_branch_column.test"
       ]
+    },
+    {
+      "reason": "Creates, drops or lists branches through the branch functions, which need DuckLake 2.0",
+      "paths": [
+        "test/sql/branches/branch_listing.test"
+      ]
     }
   ]
 }

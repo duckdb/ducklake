@@ -360,6 +360,8 @@ public:
 	void SetSnapshotTagExpiry(const string &name, const Value &expires_at);
 	//! The live snapshot tags, with the changes of this transaction
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags();
+	//! The committed branches this transaction has not dropped, ordered by id, then the branches it creates
+	vector<DuckLakeBranchInfo> GetBranches();
 
 	//! The catalog of the attached metadata database
 	Catalog &GetMetadataCatalog();
