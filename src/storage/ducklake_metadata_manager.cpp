@@ -3380,11 +3380,11 @@ static void ResolveLineageStats(vector<DuckLakeGlobalStatsInfo> &global_stats, c
 		auto position = positions[i];
 		auto changed = changed_tables.find(position);
 		entry.initialized = position + 1 == segments.size();
-		entry.changes_read = changed != changed_tables.end();
+		bool changes_read = changed != changed_tables.end();
 		// rows describe the snapshot their changes were read past while those changes do not name the table
-		entry.known = entry.changes_read && changed->second.count(entry.table_id) == 0;
-		entry.current = entry.known && segments[position].branch_id == head.branch_id;
-		if (!entry.known) {
+		bool known = changes_read && changed->second.count(entry.table_id) == 0;
+		entry.current = known && segments[position].branch_id == head.branch_id;
+		if (!known) {
 			// a row that may describe a later state keeps its next row id alone
 			entry.record_count = 0;
 			entry.record_count_unknown = true;
