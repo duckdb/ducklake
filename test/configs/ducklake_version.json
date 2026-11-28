@@ -200,8 +200,7 @@
       "paths": [
         "test/sql/branches/branch_column_id_guard.test",
         "test/sql/branches/branch_column_id_main_guest.test",
-        "test/sql/branches/schema_versions_branch_column.test",
-        "test/sql/rest/rest_next_column_id_guest_table.test"
+        "test/sql/branches/schema_versions_branch_column.test"
       ]
     },
     {
