@@ -130,6 +130,12 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev')
 
+# its head is the snapshot that created it
+query I
+SELECT id FROM dl.current_snapshot()
+----
+8
+
 query I
 SELECT comment FROM duckdb_tables() WHERE database_name = 'dl' AND table_name = 't'
 ----
