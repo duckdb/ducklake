@@ -151,3 +151,12 @@ query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+
+# beside a branch row whose parent row is missing the youngest fork is unknown and the merge is refused
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (6, 'orphan', 7, 13)
+
+statement error
+CALL ducklake_merge_adjacent_files('dl', 't')
+----
+Corrupt DuckLake - branch 7 in the chain of branch 6 does not exist
