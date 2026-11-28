@@ -69,27 +69,25 @@ ALTER TABLE dl.g ALTER y TYPE DOUBLE
 statement ok
 CALL disable_logging()
 
-# the file statistics updates of the two retypes, none where the catalog runs the commit batch elsewhere
+# the file statistics update of each retype, taken out of the commit batch that holds it
 statement ok
 CREATE MACRO file_halves() AS TABLE
 SELECT regexp_replace(file_half, '^UPDATE \S+ SET ', '') AS bounds
 FROM (SELECT regexp_extract(query, 'UPDATE [^;]*ducklake_file_column_stats SET[^;]*;') AS file_half
     FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE file_half <> ''
 
-query I
-SELECT count(*) IN (0, 2) FROM file_halves()
+# main widens the bounds of f and clears those of g below its file counter, it selects no files of a lineage
+query III
+SELECT count(*) FILTER (WHERE bounds =
+        'min_value = CAST(CAST(CAST(min_value AS REAL) AS DOUBLE PRECISION) AS VARCHAR), ' ||
+        'max_value = CAST(CAST(CAST(max_value AS REAL) AS DOUBLE PRECISION) AS VARCHAR) ' ||
+        'WHERE (table_id, column_id) IN ((1, 1)) AND data_file_id < 3;'),
+    count(*) FILTER (WHERE bounds =
+        'min_value = NULL, max_value = NULL WHERE (table_id, column_id) IN ((2, 1)) AND data_file_id < 3;'),
+    count(*)
+FROM file_halves()
 ----
-true
-
-# main widens or clears the bounds of every file below its file counter, it selects no files of a lineage
-query I
-SELECT count(*) FROM file_halves() WHERE bounds NOT IN (
-    'min_value = CAST(CAST(CAST(min_value AS REAL) AS DOUBLE PRECISION) AS VARCHAR), ' ||
-    'max_value = CAST(CAST(CAST(max_value AS REAL) AS DOUBLE PRECISION) AS VARCHAR) ' ||
-    'WHERE (table_id, column_id) IN ((1, 1)) AND data_file_id < 3;',
-    'min_value = NULL, max_value = NULL WHERE (table_id, column_id) IN ((2, 1)) AND data_file_id < 3;')
-----
-0
+1	1	2
 
 # the bounds of the file of f are the FLOAT values widened to DOUBLE, a catalog chooses the digits of the text
 query IIII
