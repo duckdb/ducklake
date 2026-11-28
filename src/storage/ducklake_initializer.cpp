@@ -112,7 +112,7 @@ void DuckLakeInitializer::Initialize() {
 			                            "new DuckLake is explicitly disabled",
 			                            options.metadata_path);
 		}
-		catalog.VerifyWritable();
+		VerifyCanChangeLayout();
 		try {
 			InitializeNewDuckLake(transaction, has_explicit_schema);
 		} catch (std::exception &ex) {
@@ -151,6 +151,14 @@ void DuckLakeInitializer::Initialize() {
 	if (options.at_clause) {
 		// if the user specified a snapshot try to load it to trigger an error if it does not exist
 		transaction.GetSnapshot();
+	}
+}
+
+void DuckLakeInitializer::VerifyCanChangeLayout() const {
+	catalog.VerifyWritable();
+	if (!options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main")) {
+		throw InvalidInputException(
+		    "A BRANCH attach does not create or migrate a DuckLake - attach the catalog without BRANCH first");
 	}
 }
 
@@ -318,7 +326,7 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 				    tag.value, DuckLakeVersionToString(target_version));
 			}
 			if (catalog_version < target_version) {
-				catalog.VerifyWritable();
+				VerifyCanChangeLayout();
 				metadata_cache_stale = true;
 			}
 			if (catalog_version == DuckLakeVersion::V2_0_DEV1 && target_version == DuckLakeVersion::V2_0_DEV1) {
@@ -331,7 +339,7 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 					    tag.value, missing_step);
 				}
 				if (!missing_step.empty()) {
-					catalog.VerifyWritable();
+					VerifyCanChangeLayout();
 					metadata_cache_stale = true;
 				}
 			}
