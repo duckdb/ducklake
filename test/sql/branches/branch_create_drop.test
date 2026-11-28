@@ -257,3 +257,9 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
     WHERE branch_name = 'prepared'
 ----
 3	prepared	0	9
+
+# the function returns no row
+query I
+SELECT COUNT(*) FROM ducklake_create_branch('dl', 'counted')
+----
+0
