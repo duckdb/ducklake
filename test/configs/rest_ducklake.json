@@ -729,6 +729,7 @@
         "test/sql/migration/quack_concurrent_migration.test",
         "test/sql/quack/attach_errors_as_json.test",
         "test/sql/quack/attach_unreachable_server.test",
+        "test/sql/quack/branch_inlined_relist_segment_counter.test",
         "test/sql/quack/expire_deferred_recompute.test",
         "test/sql/quack/flush_between_scan_reads.test",
         "test/sql/quack/inlined_delete_table_listing.test",
