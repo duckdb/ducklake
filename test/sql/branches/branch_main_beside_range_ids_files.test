@@ -1,0 +1,287 @@
+# name: test/sql/branches/branch_main_beside_range_ids_files.test
+# description: main reads, writes and expires its own files and rows beside files and rows with ids of a branch range
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t(i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3)
+
+# the rows of u are inlined
+statement ok
+CALL ducklake_set_option('lake', 'data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE lake.u(i INTEGER)
+
+statement ok
+INSERT INTO lake.u VALUES (1), (2), (3)
+
+# dev is branch 1 and forks main at 4, the ids it allocates lie in its range from 1 << 40 = 1099511627776 on
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+
+# the snapshot of dev stores its raised allocators after one catalog id, three files and two inlined inserts
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (5, NOW(), 3, 1099511627777, 1099511627781, 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (5, 'created_table:"main"."b",inserted_into_table:1,' ||
+    'inserted_into_table:1099511627776,deleted_from_table:1,inlined_insert:2,inlined_insert:1099511627776,' ||
+    'inlined_delete:2', NULL, NULL, NULL, 1)
+
+# dev adds a file with 10 and 11 to t and deletes 2 from the inherited file of t
+statement ok
+COPY (SELECT i::INTEGER AS i FROM (VALUES (10), (11)) v(i)) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_t.parquet'
+    (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1099511627776, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_t.parquet', false,
+    'parquet', 2, file_size_bytes, 1099511627776 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_t.parquet')
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, 1::BIGINT AS pos) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_t_delete.parquet'
+    (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes) SELECT 1099511627777, 1, 0, '{TEST_DIR}/{BASE_TEST_NAME}_dev_t_delete.parquet',
+    false, 'parquet', 1, file_size_bytes FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_t_delete.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility VALUES (1, 1, 1099511627777, 5, false)
+
+# inlines 30 into u and updates 2 of u to 20
+statement ok
+INSERT INTO meta.ducklake_inlined_data_2_2 VALUES (1099511627776, 5, 30, 1), (1, 5, 20, 1)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility VALUES (2, 1, 0, 4, 1, 5)
+
+# and creates the table b with a file that holds 5 and an inlined data table that holds 6
+statement ok
+INSERT INTO meta.ducklake_table VALUES (1099511627776, '00000000-0000-0000-0000-000000000001', 5, 0, 'b', 'b/', true,
+    1)
+
+statement ok
+INSERT INTO meta.ducklake_column VALUES (1, 5, 1099511627776, 1, 'k', 'int32', NULL, 'NULL', true, NULL, 'literal',
+    'duckdb', 1)
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions VALUES (5, 3, 1099511627776, 1)
+
+statement ok
+COPY (SELECT 5::INTEGER AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_b.parquet' (FORMAT PARQUET, FIELD_IDS {k: 1})
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1099511627778, 1099511627776, '{TEST_DIR}/{BASE_TEST_NAME}_dev_b.parquet',
+    false, 'parquet', 1, file_size_bytes, 1099511627776
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_b.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1099511627776, 5, false),
+    (1, 1099511627776, 1099511627778, 5, false)
+
+statement ok
+INSERT INTO meta.ducklake_file_column_stats (data_file_id, table_id, column_id, value_count, null_count, min_value,
+    max_value, min_is_exact, max_is_exact) VALUES (1099511627776, 1, 1, 2, 0, '10', '11', true, true),
+    (1099511627778, 1099511627776, 1, 1, 0, '5', '5', true, true)
+
+statement ok
+CREATE TABLE meta.ducklake_inlined_data_1099511627776_3(_ducklake_row_id BIGINT, _ducklake_begin_snapshot BIGINT,
+    k INTEGER, _ducklake_branch_id BIGINT DEFAULT 0)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1099511627776, 'ducklake_inlined_data_1099511627776_3', 3)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1099511627776_3 VALUES (1099511627777, 5, 6, 1)
+
+# the table info of main counts its own file and no delete file
+query IIIII
+SELECT table_name, schema_id, table_id, file_count, delete_file_count FROM ducklake_table_info('lake')
+ORDER BY table_id
+----
+t	0	1	1	0
+u	0	2	0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the next commits of main are an inlined insert and an insert of a file
+statement ok
+INSERT INTO lake.u VALUES (4)
+
+statement ok
+CALL ducklake_set_option('lake', 'data_inlining_row_limit', 0)
+
+statement ok
+INSERT INTO lake.t VALUES (4)
+
+statement ok
+CALL disable_logging()
+
+# no statement of these commits of main names the branch table or holds an id of a branch range
+query I
+SELECT COUNT(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, '\.ducklake_branch([^_a-z]|$)')
+    OR regexp_matches(query, '(^|[^0-9.])[0-9]{13,18}([^0-9]|$)')
+----
+0
+
+# the snapshots of main keep plain counters that continue from its head 4
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+WHERE branch_id = 0 AND snapshot_id >= 4 ORDER BY snapshot_id
+----
+4	2	3	2
+5	2	3	3
+6	2	3	4
+
+# the file id and the row ids main allocated are the next small ones, its row counters continue at 4
+query III
+SELECT data_file_id, record_count, row_id_start FROM meta.ducklake_data_file WHERE data_file_id < 1099511627776
+ORDER BY data_file_id
+----
+0	3	0
+3	1	3
+
+query IIII
+FROM meta.ducklake_inlined_data_2_2 WHERE _ducklake_branch_id = 0 AND _ducklake_begin_snapshot = 5
+----
+3	5	4	0
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	4	4
+2	4	4
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# main deletes the rows it added
+statement ok
+DELETE FROM lake.t WHERE i = 4
+
+statement ok
+DELETE FROM lake.u WHERE i = 4
+
+statement ok
+CALL disable_logging()
+
+# no statement of these commits of main names the branch table or holds an id of a branch range
+query I
+SELECT COUNT(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, '\.ducklake_branch([^_a-z]|$)')
+    OR regexp_matches(query, '(^|[^0-9.])[0-9]{13,18}([^0-9]|$)')
+----
+0
+
+# main expires every snapshot it can and cleans up its ended file
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('lake', older_than => now())
+----
+[0, 1, 2, 3, 5, 6, 7]
+
+query I
+SELECT COUNT(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+1
+
+# the file and the inlined row of main are gone with their end, the files and the rows of dev are in place
+query III
+SELECT 'data file', data_file_id, table_id FROM meta.ducklake_data_file
+UNION ALL SELECT 'delete file', delete_file_id, data_file_id FROM meta.ducklake_delete_file
+UNION ALL SELECT 'file stats', data_file_id, table_id FROM meta.ducklake_file_column_stats
+UNION ALL SELECT 'inlined data table', table_id, schema_version FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+data file	0	1
+data file	1099511627776	1
+data file	1099511627778	1099511627776
+delete file	1099511627777	0
+file stats	0	1
+file stats	1099511627776	1
+file stats	1099511627778	1099511627776
+inlined data table	2	2
+inlined data table	1099511627776	3
+
+query IIII
+FROM meta.ducklake_inlined_data_2_2 ORDER BY ALL
+----
+0	4	1	0
+1	4	2	0
+1	5	20	1
+2	4	3	0
+1099511627776	5	30	1
+
+query IIIIII
+FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+2	1	0	4	1	5
+
+# main reads its rows, dev reads the inherited rows and its own
+query III
+SELECT 't', rowid, i FROM lake.t UNION ALL SELECT 'u', rowid, i FROM lake.u ORDER BY ALL
+----
+t	0	1
+t	1	2
+t	2	3
+u	0	1
+u	1	2
+u	2	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query III
+SELECT 't', rowid, i FROM dev.t UNION ALL SELECT 'u', rowid, i FROM dev.u UNION ALL SELECT 'b', rowid, k FROM dev.b
+ORDER BY ALL
+----
+b	1099511627776	5
+b	1099511627777	6
+t	0	1
+t	2	3
+t	1099511627776	10
+t	1099511627777	11
+u	0	1
+u	1	20
+u	2	3
+u	1099511627776	30
+
+query IIIII
+SELECT table_name, schema_id, table_id, file_count, delete_file_count FROM ducklake_table_info('dev')
+ORDER BY table_name
+----
+b	0	1099511627776	1	0
+t	0	1	2	1
+u	0	2	0	0
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

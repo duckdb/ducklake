@@ -1,0 +1,188 @@
+# name: test/sql/branches/branch_range_ids_read_inlined_deletes.test
+# description: a branch attach applies the inlined file deletions of a branch that name files and tables of its range
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t(i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3)
+
+# the delete of 3 on main is inlined, it creates the inlined deletion table of t
+statement ok
+CALL ducklake_set_option('lake', 'data_inlining_row_limit', 10)
+
+statement ok
+DELETE FROM lake.t WHERE i = 3
+
+query IIII
+FROM meta.ducklake_inlined_delete_1
+----
+0	2	3	0
+
+# dev is branch 1 and forks main at 3, the ids it allocates lie in its range from 1 << 40 = 1099511627776 on
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+# the first snapshot of dev stores its raised allocators after one catalog id and two file ids
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (4, NOW(), 2, 1099511627777, 1099511627778, 1), (5, NOW(), 2, 1099511627777, 1099511627778, 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, 'created_table:"main"."b",inserted_into_table:1,' ||
+    'inserted_into_table:1099511627776', NULL, NULL, NULL, 1),
+    (5, 'inlined_delete:1,inlined_delete:1099511627776', NULL, NULL, NULL, 1)
+
+# snapshot 4 of dev adds a file with 10, 11 and 12 to t
+statement ok
+COPY (SELECT i::INTEGER AS i FROM (VALUES (10), (11), (12)) v(i)) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_t.parquet'
+    (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1099511627776, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_t.parquet', false,
+    'parquet', 3, file_size_bytes, 1099511627776 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_t.parquet')
+
+# and creates the table b with a file that holds 5 and 6
+statement ok
+INSERT INTO meta.ducklake_table VALUES (1099511627776, '00000000-0000-0000-0000-000000000001', 4, 0, 'b', 'b/', true,
+    1)
+
+statement ok
+INSERT INTO meta.ducklake_column VALUES (1, 4, 1099511627776, 1, 'k', 'int32', NULL, 'NULL', true, NULL, 'literal',
+    'duckdb', 1)
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions VALUES (4, 2, 1099511627776, 1)
+
+statement ok
+COPY (SELECT k::INTEGER AS k FROM (VALUES (5), (6)) v(k)) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_b.parquet'
+    (FORMAT PARQUET, FIELD_IDS {k: 1})
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1099511627777, 1099511627776, '{TEST_DIR}/{BASE_TEST_NAME}_dev_b.parquet',
+    false, 'parquet', 2, file_size_bytes, 1099511627776
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_b.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1099511627776, 4, false),
+    (1, 1099511627776, 1099511627777, 4, false)
+
+# snapshot 5 of dev deletes 11 at position 1 of its file of t and 1 at position 0 of the inherited file, inlined
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 VALUES (1099511627776, 1, 5, 1), (0, 0, 5, 1)
+
+# and 6 at position 1 of the file of b, the inlined deletion table of b is named by the id of b
+statement ok
+CREATE TABLE meta.ducklake_inlined_delete_1099511627776(file_id BIGINT, row_id BIGINT, begin_snapshot BIGINT,
+    branch_id BIGINT DEFAULT 0)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1099511627776 VALUES (1099511627777, 1, 5, 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT id FROM dev.current_snapshot()
+----
+5
+
+# dev applies the deletion of main up to the fork and its own on the inherited file and on its own file
+query II
+SELECT rowid, i FROM dev.t ORDER BY rowid
+----
+1	2
+1099511627776	10
+1099511627778	12
+
+query II
+SELECT rowid, i FROM dev.t AT (VERSION => 4) ORDER BY rowid
+----
+0	1
+1	2
+1099511627776	10
+1099511627777	11
+1099511627778	12
+
+query I
+SELECT COUNT(*) FROM dev.t
+----
+3
+
+query IIII
+FROM dev.table_changes('t', 3, 5) ORDER BY ALL
+----
+3	2	delete	3
+4	1099511627776	insert	10
+4	1099511627777	insert	11
+4	1099511627778	insert	12
+5	0	delete	1
+5	1099511627777	delete	11
+
+# the table of dev applies the deletion of its inlined deletion table
+query II
+SELECT rowid, k FROM dev.b ORDER BY rowid
+----
+1099511627776	5
+
+query II
+SELECT rowid, k FROM dev.b AT (VERSION => 4) ORDER BY rowid
+----
+1099511627776	5
+1099511627777	6
+
+query III
+SELECT rowid, snapshot_id, k FROM ducklake_table_deletions('dev', 'main', 'b', 4, 5) ORDER BY rowid
+----
+1099511627777	5	6
+
+# the deletions are inlined, the table info of dev counts no delete file
+query IIII
+SELECT table_name, table_id, file_count, delete_file_count FROM ducklake_table_info('dev') ORDER BY table_name
+----
+b	1099511627776	1	0
+t	1	2	0
+
+# main applies its own deletion alone and inlines its next one beside the rows of dev
+query II
+SELECT rowid, i FROM lake.t ORDER BY rowid
+----
+0	1
+1	2
+
+statement ok
+DELETE FROM lake.t WHERE i = 2
+
+query IIII
+FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+0	0	5	1
+0	1	4	0
+0	2	3	0
+1099511627776	1	5	1
+
+query II
+SELECT rowid, i FROM lake.t ORDER BY rowid
+----
+0	1
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
