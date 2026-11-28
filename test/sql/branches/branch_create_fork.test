@@ -188,6 +188,17 @@ CALL ducklake_create_branch('dl', '')
 ----
 Branch name cannot be NULL or empty
 
+# both checks of the name answer ahead of the options
+statement error
+CALL ducklake_create_branch('dl', NULL, version => 99)
+----
+Branch name cannot be NULL or empty
+
+statement error
+CALL ducklake_create_branch('dl', '42', version => 99)
+----
+A branch cannot be named like a snapshot id, got "42"
+
 # a name with quotes, a comma, a colon and a placeholder of the commit batch is stored and recorded as given
 statement ok
 CALL ducklake_create_branch('dl', 'o''k "q",c:{SNAPSHOT_ID}')

@@ -98,6 +98,18 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 CALL ducklake_create_branch('dl', 'second')
 
+# a read only transaction on the writable attach creates no branch
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_create_branch('dl', 'third')
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
 ----
