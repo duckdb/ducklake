@@ -77,7 +77,7 @@ SELECT id FROM feature.current_snapshot()
 ----
 5
 
-# the head of feature is a snapshot of dev, whose rows describe t at it
+# the head of feature is a snapshot of dev, so the row of dev describes t and no row describes u, which only main has
 query II
 SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'feature' ORDER BY table_name
 ----
@@ -89,7 +89,6 @@ SELECT stats(i) FROM feature.t LIMIT 1
 ----
 <REGEX>:.*has_null\D*false.*max\D*30\D.*min\D*1\D.*
 
-# the row of main for u lies behind the segment of dev, feature does not read it
 query I
 SELECT stats(j) FROM feature.u LIMIT 1
 ----
