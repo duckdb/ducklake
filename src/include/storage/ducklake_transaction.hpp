@@ -360,6 +360,8 @@ public:
 	void SetSnapshotTagExpiry(const string &name, const Value &expires_at);
 	//! The live snapshot tags, with the changes of this transaction
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags();
+	//! Creates a branch that continues from the snapshot, fork_named says whether an option of the call named it
+	void CreateBranch(const string &name, idx_t parent_branch_snapshot, bool fork_named);
 	//! The committed branches this transaction has not dropped, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 
@@ -478,6 +480,8 @@ private:
 	//! What the commit attempt expires, what the statements expired for the first attempt
 	DuckLakeExpiry ExpiredSnapshotsForCommit(idx_t attempt, idx_t latest_snapshot_id);
 	bool ChangesMadeBesidesExpiry() const;
+	//! Whether the transaction changes more than the branches it creates, an expiry aside
+	bool ChangesMadeBesidesNewBranches() const;
 
 	void AlterEntryInternal(DuckLakeTableEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
 	void AlterEntryInternal(DuckLakeViewEntry &old_entry, unique_ptr<CatalogEntry> new_entry);

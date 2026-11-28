@@ -1,0 +1,133 @@
+# name: test/sql/branches/branch_statement_texts.test
+# description: the metadata statements of a branch creation, and of main while no branch is created
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+CALL disable_logging()
+
+# a commit of main names neither the branch table nor the key of the highest dropped branch id
+query II
+SELECT count(*) > 0,
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b') OR query LIKE '%max_dropped_branch_id%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [2])
+
+statement ok
+CALL disable_logging()
+
+# an expiry names the branch table in its probe for branches alone
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')) > 0,
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')
+        AND query NOT LIKE 'SELECT EXISTS (SELECT 1 FROM %ducklake_branch WHERE branch_id <> 0);'),
+    count(*) FILTER (WHERE query LIKE '%max_dropped_branch_id%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL disable_logging()
+
+# the statement and the attempt list the branches, the attempt reads the highest dropped id and checks no snapshot
+query III
+SELECT count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;'),
+    count(*) FILTER (WHERE query LIKE '%SELECT MAX(CAST(value AS BIGINT)) FROM %ducklake_metadata WHERE key = %'
+        AND query LIKE '%max_dropped_branch_id% AND scope IS NULL;'),
+    count(*) FILTER (WHERE query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1	0
+
+# the commit batch inserts the snapshot of main, the branch row with its id and the changes of the snapshot
+query IIII
+SELECT count(*), list_distinct(list(regexp_extract_all(query, 'INSERT INTO \S+\.(ducklake_\w+)', 1))),
+    bool_or(regexp_matches(query, '\b(DELETE|UPDATE)\b')),
+    bool_and(query LIKE '%ducklake_branch (branch_id, branch_name, parent_id, parent_branch_snapshot) VALUES (1, %'
+        AND query LIKE '%VALUES (1, %dev%, 0, 7);%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_branch\b')
+----
+1	[[ducklake_snapshot, ducklake_branch, ducklake_snapshot_changes]]	false	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_create_branch('dl', 'past', version => 3)
+
+statement ok
+CALL disable_logging()
+
+# a creation at an older snapshot checks in its commit attempt that the snapshot still exists
+query III
+SELECT count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;'),
+    count(*) FILTER (WHERE query LIKE '%SELECT MAX(CAST(value AS BIGINT)) FROM %ducklake_metadata WHERE key = %'
+        AND query LIKE '%max_dropped_branch_id% AND scope IS NULL;'),
+    count(*) FILTER (WHERE query LIKE
+        '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 3)')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1	1
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_branch (branch_id, branch_name, parent_id, parent_branch_snapshot) VALUES (2, %'
+    AND query LIKE '%VALUES (2, %past%, 0, 3);%'
+----
+1

@@ -353,6 +353,17 @@ struct DuckLakeBranchInfo {
 	//! The parent branch and the snapshot of it the branch continues from, unset on main
 	optional_idx parent_id;
 	optional_idx parent_branch_snapshot;
+	//! Whether an option named the snapshot a branch this transaction creates continues from
+	bool fork_named = false;
+};
+
+//! The inlined tables a branch drop clears, with what bounds the lock waits of their deletes
+struct DuckLakeInlinedTables {
+	vector<Identifier> payloads;
+	vector<Identifier> deletion_tables;
+	//! Rendered ahead of and behind the deletes on these tables, empty where a delete waits for no table lock
+	string bound_lock_wait;
+	string lift_lock_wait;
 };
 
 struct DuckLakeSnapshotTagInfo {

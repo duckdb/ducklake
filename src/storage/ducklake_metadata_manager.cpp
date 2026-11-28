@@ -1220,6 +1220,26 @@ vector<DuckLakeBranchInfo> DuckLakeMetadataManager::LoadBranches() {
 	return ReadBranches(*result);
 }
 
+string DuckLakeMetadataManager::MaxDroppedBranchIdQuery() {
+	return StringUtil::Format("SELECT MAX(CAST(value AS BIGINT)) FROM {METADATA_CATALOG}.ducklake_metadata WHERE "
+	                          "key = %s AND scope IS NULL;",
+	                          SQLString(DuckLakeConstants::MAX_DROPPED_BRANCH_ID_KEY));
+}
+
+string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchInfo> &created, idx_t first_branch_id,
+                                                   const vector<DuckLakeBranchInfo> &dropped,
+                                                   const DuckLakeInlinedTables &inlined_tables) {
+	string result;
+	for (idx_t i = 0; i < created.size(); i++) {
+		auto &branch = created[i];
+		result += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_branch (branch_id, branch_name, "
+		                             "parent_id, parent_branch_snapshot) VALUES (%llu, %s, %llu, %llu);\n",
+		                             first_branch_id + i, SQLString(branch.name), branch.parent_id.GetIndex(),
+		                             branch.parent_branch_snapshot.GetIndex());
+	}
+	return result;
+}
+
 bool DuckLakeMetadataManager::HasBranches() {
 	if (!transaction.GetCatalog().SupportsBranching()) {
 		// the branch table only exists from 2.0 on, the probe would abort the metadata transaction
@@ -1262,13 +1282,15 @@ set<idx_t> DuckLakeMetadataManager::LoadBranchCaps(idx_t branch_id) {
 	return caps;
 }
 
-set<idx_t> DuckLakeMetadataManager::GetBranchProtectedSnapshots(idx_t branch_id, timestamp_tz_t start_time) {
+set<idx_t> DuckLakeMetadataManager::GetBranchProtectedSnapshots(idx_t branch_id, timestamp_tz_t start_time,
+                                                                const set<idx_t> &pending_forks) {
 	set<idx_t> result;
-	if (!HasBranches()) {
+	if (!HasBranches() && pending_forks.empty()) {
 		return result;
 	}
 	// expiries are per branch, it keeps the snapshots other branches continue from and its head
 	result = LoadBranchCaps(branch_id);
+	result.insert(pending_forks.begin(), pending_forks.end());
 	auto query = Query(StringUtil::Format(
 	    "SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu;", branch_id));
 	query->ThrowIfError("Failed to get branch protected snapshots from DuckLake: ");
@@ -1280,14 +1302,23 @@ set<idx_t> DuckLakeMetadataManager::GetBranchProtectedSnapshots(idx_t branch_id,
 	// a tag live in the view of another branch protects the snapshot of the branch it names until its time has passed
 	auto cutoff = Value::TIMESTAMPTZ(start_time).ToSQLString();
 	vector<string> tagged;
+	auto tagged_in_view = [&](const DuckLakeBranchChain &chain, const string &read_snapshot) {
+		tagged.push_back(StringUtil::Format(R"(SELECT DISTINCT t.snapshot_id
+FROM {METADATA_CATALOG}.ducklake_snapshot_tag t
+WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIMESTAMPTZ > %s) AND %s)",
+		                                    branch_id, cutoff,
+		                                    RowVisibility(chain, "t", RowKind("snapshot_tag"), read_snapshot)));
+	};
 	for (auto &chain : LoadBranchChains()) {
 		if (chain.BranchId() == branch_id) {
 			continue;
 		}
-		tagged.push_back(StringUtil::Format(R"(SELECT DISTINCT t.snapshot_id
-FROM {METADATA_CATALOG}.ducklake_snapshot_tag t
-WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIMESTAMPTZ > %s) AND %s)",
-		                                    branch_id, cutoff, RowVisibility(chain, "t", RowKind("snapshot_tag"), "")));
+		tagged_in_view(chain, "");
+	}
+	// a branch this transaction creates reads the tags of the attached chain up to the snapshot it continues from
+	auto &attached_chain = transaction.GetCatalog().AttachedChain();
+	for (auto &fork : pending_forks) {
+		tagged_in_view(attached_chain, to_string(fork));
 	}
 	if (tagged.empty()) {
 		return result;

@@ -1056,9 +1056,14 @@ bool DuckLakeTransaction::ChangesMade() const {
 }
 
 bool DuckLakeTransaction::ChangesMadeBesidesExpiry() const {
+	return !state->new_branches.empty() || ChangesMadeBesidesNewBranches();
+}
+
+bool DuckLakeTransaction::ChangesMadeBesidesNewBranches() const {
 	return state->SchemaChangesMade() || state->local_changes.HasChanges() || !state->dropped_files.empty() ||
 	       !new_name_maps.name_maps.empty() || !state->new_snapshot_tags.empty() ||
-	       !state->dropped_snapshot_tags.empty() || metadata_manager->HasPendingChanges();
+	       !state->dropped_snapshot_tags.empty() || !state->dropped_branches.empty() ||
+	       metadata_manager->HasPendingChanges();
 }
 
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {
@@ -1227,6 +1232,12 @@ TransactionChangeInformation DuckLakeTransaction::GetTransactionChanges() const 
 	}
 	for (auto &tag : state->dropped_snapshot_tags) {
 		changes.dropped_snapshot_tags.insert(tag.first);
+	}
+	for (auto &branch : state->new_branches) {
+		changes.created_branches.insert(branch.name);
+	}
+	for (auto &branch : state->dropped_branches) {
+		changes.dropped_branches.insert(branch.name);
 	}
 	return changes;
 }
@@ -1698,6 +1709,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		};
 		context.only_expires_snapshots = !ChangesMadeBesidesExpiry();
 	}
+	context.only_creates_branches = !ChangesMadeBesidesNewBranches();
 	context.set_delete_commit_snapshot = [&](idx_t commit_snapshot) {
 		// the client context has no active transaction during the commit
 		state->local_changes.SetDeleteCommitSnapshot(*GetConnection().context, *this, commit_snapshot);
@@ -2186,6 +2198,30 @@ void DuckLakeTransaction::DropSnapshotTag(const string &name) {
 	ExpireReleasedSnapshots();
 }
 
+void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_snapshot, bool fork_named) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	if (StringUtil::CIEquals(name, "main")) {
+		throw InvalidInputException("A branch cannot be named \"main\"");
+	}
+	auto branches = GetMetadataManager().LoadBranches();
+	if (DuckLakeBranchChain::FindBranch(state->new_branches, name) || state->FindLiveBranch(name, branches)) {
+		throw InvalidInputException("A branch with the name \"%s\" already exists", name);
+	}
+	// a live snapshot tag holds its name, also one that an expiry of this transaction drops at its commit
+	if (!FindSnapshotTag(name).empty() || state->expired_snapshot_tags.count(name)) {
+		throw InvalidInputException("Cannot create branch \"%s\", a snapshot tag has this name", name);
+	}
+	CheckNotExpiredInTransaction(parent_branch_snapshot, "branch from");
+	// the commit gives the branch its id
+	DuckLakeBranchInfo branch;
+	branch.branch_id = DConstants::INVALID_INDEX;
+	branch.name = name;
+	branch.parent_id = ducklake_catalog.AttachedChain().OwnerOf(parent_branch_snapshot);
+	branch.parent_branch_snapshot = parent_branch_snapshot;
+	branch.fork_named = fork_named;
+	state->new_branches.push_back(std::move(branch));
+}
+
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	vector<DuckLakeBranchInfo> result;
@@ -2250,8 +2286,13 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshots(const DuckL
 
 vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshotsInternal(const DuckLakeSnapshotFilter &filter) {
 	auto protected_snapshots = TaggedSnapshotsInternal();
-	auto branch_protected =
-	    GetMetadataManager().GetBranchProtectedSnapshots(ducklake_catalog.AttachedBranchId(), start_time);
+	// a branch this transaction creates keeps the snapshot it continues from and the tags it reads there
+	set<idx_t> pending_forks;
+	for (auto &branch : state->new_branches) {
+		pending_forks.insert(branch.parent_branch_snapshot.GetIndex());
+	}
+	auto branch_protected = GetMetadataManager().GetBranchProtectedSnapshots(ducklake_catalog.AttachedBranchId(),
+	                                                                         start_time, pending_forks);
 	protected_snapshots.insert(branch_protected.begin(), branch_protected.end());
 	auto lineage_filter = filter;
 	if (ducklake_catalog.SupportsBranching()) {

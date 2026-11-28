@@ -177,6 +177,11 @@ public:
 	DuckLakeTagsFunction();
 };
 
+class DuckLakeCreateBranchFunction : public TableFunction {
+public:
+	DuckLakeCreateBranchFunction();
+};
+
 class DuckLakeBranchesFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeBranchesFunction();

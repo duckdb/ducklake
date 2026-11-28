@@ -1,0 +1,231 @@
+# name: test/sql/branches/branch_id_bound.test
+# description: a creation is refused at the limit of the branch ids and while main holds ids of the branch ranges
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+# the ids 909492 and 909493 are left
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (909491, 'near', 0, 1)
+
+# three creations need one id more, the commit is refused as a whole
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'over_a')
+
+statement ok
+CALL ducklake_create_branch('dl', 'over_b')
+
+statement ok
+CALL ducklake_create_branch('dl', 'over_c')
+
+statement error
+COMMIT
+----
+Cannot create a branch with the id 909494, branch ids stay below 909494 and the id of a dropped branch is not reused
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+909491	near
+
+query I
+SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
+----
+1
+
+# main still commits
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'last_a')
+
+statement ok
+CALL ducklake_create_branch('dl', 'last_b')
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_create_branch('dl', 'none_left')
+----
+Cannot create a branch with the id 909494, branch ids stay below 909494 and the id of a dropped branch is not reused
+
+# a row at the limit that was written by hand is listed, the rows read are not checked against the limit
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (909494, 'beyond', 0, 1)
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+909491	near
+909492	last_a
+909493	last_b
+909494	beyond
+
+statement error
+CALL ducklake_create_branch('dl', 'none_left')
+----
+Cannot create a branch with the id 909495, branch ids stay below 909494 and the id of a dropped branch is not reused
+
+# rows deleted by hand leave no trace, the ids start at 1 again
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id <> 0
+
+# the row ids of main reach into the range of the first branch
+statement ok
+INSERT INTO meta.ducklake_table_stats VALUES (999, 0, 1099511627777, 0)
+
+statement error
+CALL ducklake_create_branch('dl', 'beside_row_ids')
+----
+Cannot create a branch, main has given out ids at or above 1099511627776, where the ids of branches begin
+
+statement ok
+DELETE FROM meta.ducklake_table_stats WHERE table_id = 999
+
+# a counter is the next id, at the start of the range main holds no id of a branch yet
+statement ok
+INSERT INTO meta.ducklake_table_stats VALUES (999, 0, 1099511627776, 0)
+
+statement ok
+CALL ducklake_create_branch('dl', 'row_ids_at_start')
+
+statement ok
+DELETE FROM meta.ducklake_table_stats WHERE table_id = 999
+
+# a snapshot of main whose next catalog id is past the start of the range
+statement ok
+SET VARIABLE head = (SELECT MAX(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT snapshot_id + 1, NOW(), schema_version, 1099511627777, next_file_id, 0
+FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_id = 0
+
+statement error
+CALL ducklake_create_branch('dl', 'beside_catalog_ids')
+----
+Cannot create a branch, main has given out ids at or above 1099511627776, where the ids of branches begin
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') + 1 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT snapshot_id + 1, NOW(), schema_version, 1099511627776, next_file_id, 0
+FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_id = 0
+
+statement ok
+CALL ducklake_create_branch('dl', 'catalog_ids_at_start')
+
+# the same for the next file id
+statement ok
+SET VARIABLE head = (SELECT MAX(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT snapshot_id + 1, NOW(), schema_version, next_catalog_id, 1099511627777, 0
+FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_id = 0
+
+statement error
+CALL ducklake_create_branch('dl', 'beside_file_ids')
+----
+Cannot create a branch, main has given out ids at or above 1099511627776, where the ids of branches begin
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') + 1 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT snapshot_id + 1, NOW(), schema_version, next_catalog_id, 1099511627776, 0
+FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_id = 0
+
+statement ok
+CALL ducklake_create_branch('dl', 'file_ids_at_start')
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	row_ids_at_start
+2	catalog_ids_at_start
+3	file_ids_at_start
+
+# a creation that passed its statement is refused when its commit is retried behind a creation that took the last id
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (909492, 'high', 0, 1)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'ahead')
+
+statement error con1
+COMMIT
+----
+Cannot create a branch with the id 909494, branch ids stay below 909494 and the id of a dropped branch is not reused
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl') WHERE branch_id > 3
+----
+909492	high
+909493	ahead
+
+# the same behind a snapshot of main that is past the start of the range
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id > 3
+
+statement ok
+SET VARIABLE head = (SELECT MAX(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT snapshot_id + 1, NOW(), schema_version, next_catalog_id, 1099511627777, 0
+FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_id = 0
+
+statement error con1
+COMMIT
+----
+Cannot create a branch, main has given out ids at or above 1099511627776, where the ids of branches begin
+
+query I
+SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'late'
+----
+0

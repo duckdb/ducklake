@@ -919,6 +919,12 @@ public:
 	static vector<DuckLakeBranchInfo> ReadBranches(QueryResult &result);
 	//! Every branch of the catalog
 	vector<DuckLakeBranchInfo> LoadBranches();
+	//! The statement that reads the highest id a dropped branch held, NULL when no branch was dropped yet
+	static string MaxDroppedBranchIdQuery();
+	//! The rows of the branches a commit creates, their ids ascend from the first one in the order of the creations
+	static string WriteBranchChanges(const vector<DuckLakeBranchInfo> &created, idx_t first_branch_id,
+	                                 const vector<DuckLakeBranchInfo> &dropped,
+	                                 const DuckLakeInlinedTables &inlined_tables);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
 	//! The resolved chain of every branch other than main
@@ -926,7 +932,9 @@ public:
 	//! The snapshots of a branch that the chains of the other branches continue from, the root caps for main
 	set<idx_t> LoadBranchCaps(idx_t branch_id);
 	//! The snapshots of a branch an expiry keeps, its head, the forks and the unexpired tag targets of other branches
-	set<idx_t> GetBranchProtectedSnapshots(idx_t branch_id, timestamp_tz_t start_time);
+	//! The pending forks are the snapshots the branches this transaction creates continue from
+	set<idx_t> GetBranchProtectedSnapshots(idx_t branch_id, timestamp_tz_t start_time,
+	                                       const set<idx_t> &pending_forks = set<idx_t>());
 	//! Keeps the files a branch references through its events or, with the root caps, inherits from main
 	string FileVisibilityGuard(const string &visibility_table, const string &file_id_column, const string &alias = "f",
 	                           bool include_inherited = true);

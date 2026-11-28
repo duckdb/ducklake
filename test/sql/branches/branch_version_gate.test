@@ -25,10 +25,15 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_ver
 ----
 DuckLake 1.1 does not support branches
 
-# a catalog before 2.0 has no branch table, its listing is empty
+# the branch functions are gated the same way, a catalog before 2.0 has no branch table and its listing is empty
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_version_gate_files',
     DUCKLAKE_VERSION '1.1')
+
+statement error
+CALL ducklake_create_branch('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
 
 query I
 SELECT COUNT(*) FROM ducklake_branches('dl')

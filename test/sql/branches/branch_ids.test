@@ -1,0 +1,106 @@
+# name: test/sql/branches/branch_ids.test
+# description: branch ids ascend from 1 in the order of the creations, a creation takes no id of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+# the first branch of a catalog gets the id 1, every commit continues one above the highest id
+statement ok
+CALL ducklake_create_branch('dl', 'a')
+
+statement ok
+CALL ducklake_create_branch('dl', 'b')
+
+statement ok
+CALL ducklake_create_branch('dl', 'c')
+
+# the creations of one transaction get their ids in the order of the statements, not of the names
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'zeta')
+
+statement ok
+CALL ducklake_create_branch('dl', 'alpha')
+
+statement ok
+CALL ducklake_create_branch('dl', 'mid')
+
+statement ok
+COMMIT
+
+# a creation that is rolled back uses no id
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'rolled_back')
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL ducklake_create_branch('dl', 'd')
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	a
+2	b
+3	c
+4	zeta
+5	alpha
+6	mid
+7	d
+
+# the id of a branch is above the id of the branch it continues from
+query I
+SELECT bool_and(branch_id > parent_id) FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+true
+
+# no branch was dropped, so the highest id of a dropped branch has no row yet
+query I
+SELECT COUNT(*) FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
+----
+0
+
+# the key is no option
+statement error
+CALL dl.set_option('max_dropped_branch_id', '0')
+----
+Unsupported option max_dropped_branch_id
+
+query I
+SELECT COUNT(*) FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
+----
+0
+
+# the snapshot of a creation repeats the schema version and both id counters of the snapshot before it
+query IIII
+SELECT c.snapshot_id, c.schema_version = p.schema_version, c.next_catalog_id = p.next_catalog_id,
+    c.next_file_id = p.next_file_id
+FROM meta.ducklake_snapshot c JOIN meta.ducklake_snapshot p ON p.snapshot_id = c.snapshot_id - 1
+WHERE c.snapshot_id > 1
+ORDER BY c.snapshot_id
+----
+2	true	true	true
+3	true	true	true
+4	true	true	true
+5	true	true	true
+6	true	true	true

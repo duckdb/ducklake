@@ -1,0 +1,259 @@
+# name: test/sql/branches/branch_create_drop.test
+# description: creating and listing branches
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# the function returns no rows in one column
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_create_branch('dl', 'described'))
+----
+Success	BOOLEAN
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the branch is one row, it continues from main at the snapshot that created it, the fourth of main
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	dev	0	4
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+# the creation copies nothing, no table holds a row of the new branch
+query IIII
+SELECT (SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = getvariable('dev'))
+----
+0	0	0	0
+
+# the creation is a commit of main that records the name of the branch
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 4 AND branch_id = 0
+----
+created_branch:"dev"
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 4
+----
+{branches_created=[dev]}
+
+# later commits on main stay invisible to the branch
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
+
+query I
+SELECT i FROM dev.t
+----
+2
+
+query I
+SELECT id FROM dev.current_snapshot()
+----
+4
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a name is taken in any case
+statement error
+CALL ducklake_create_branch('dl', 'dev')
+----
+A branch with the name "dev" already exists
+
+statement error
+CALL ducklake_create_branch('dl', 'DEV')
+----
+A branch with the name "DEV" already exists
+
+statement error
+CALL ducklake_create_branch('dl', 'main')
+----
+A branch cannot be named "main"
+
+statement error
+CALL ducklake_create_branch('dl', 'MAIN')
+----
+A branch cannot be named "main"
+
+statement error
+CALL ducklake_create_branch('dl', '42')
+----
+A branch cannot be named like a snapshot id, got "42"
+
+# a live snapshot tag holds its name
+statement ok
+CALL ducklake_create_tag('dl', 'release')
+
+statement error
+CALL ducklake_create_branch('dl', 'Release')
+----
+Cannot create branch "Release", a snapshot tag has this name
+
+# so does a tag this transaction creates, a tag it drops gives the name up
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_tag('dl', 'fresh')
+
+statement error
+CALL ducklake_create_branch('dl', 'fresh')
+----
+Cannot create branch "fresh", a snapshot tag has this name
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_tag('dl', 'release')
+
+statement ok
+CALL ducklake_create_branch('dl', 'release')
+
+statement ok
+ROLLBACK
+
+# a tag past its time holds its name until an expiry is committed, also inside the transaction of that expiry
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
+    expires_at) VALUES ('lapsed', 2, 0, 0, 2, TIMESTAMPTZ '2000-01-01 00:00:00+00')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [])
+
+statement error
+CALL ducklake_create_branch('dl', 'lapsed')
+----
+Cannot create branch "lapsed", a snapshot tag has this name
+
+statement ok
+ROLLBACK
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_tag WHERE tag_name = 'lapsed'
+
+# a branch this transaction creates holds its name too
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'twice')
+
+statement error
+CALL ducklake_create_branch('dl', 'TWICE')
+----
+A branch with the name "TWICE" already exists
+
+statement ok
+ROLLBACK
+
+# a historic fork selects what that snapshot saw
+statement ok
+CALL ducklake_create_branch('dl', 'past', version => 2)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS past (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'past', READ_ONLY)
+
+query I
+SELECT i FROM past.t ORDER BY i
+----
+1
+2
+
+statement ok
+DETACH past
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a branch this transaction creates lists last, without an id and at the snapshot the transaction reads
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'gone')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	dev	0	4
+2	past	0	2
+NULL	gone	0	7
+
+statement ok
+ROLLBACK
+
+# a rolled back creation leaves nothing behind
+query I
+SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'gone'
+----
+0
+
+query I
+SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
+----
+7
+
+# a prepared creation binds again when it is executed, it continues from its own commit and not from snapshot 7
+statement ok
+PREPARE create_prepared AS SELECT * FROM ducklake_create_branch('dl', 'prepared')
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+EXECUTE create_prepared
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name = 'prepared'
+----
+3	prepared	0	9

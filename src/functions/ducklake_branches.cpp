@@ -1,6 +1,7 @@
 #include "functions/ducklake_table_functions.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
+#include "common/ducklake_version.hpp"
 
 namespace duckdb {
 
@@ -12,6 +13,8 @@ struct DuckLakeBranchData : public TableFunctionData {
 	string name;
 	//! The snapshot the new branch of ducklake_create_branch continues from
 	idx_t parent_branch_snapshot = DConstants::INVALID_INDEX;
+	//! Whether the version or the timestamp option named that snapshot
+	bool fork_named = false;
 };
 
 //! Branches are managed on the DuckLake that a REST server serves
@@ -19,6 +22,37 @@ static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog
 	if (DuckLakeTransaction::Get(context, catalog).GetMetadataManager().IsRemote()) {
 		throw NotImplementedException("DuckLake REST catalogs do not support branches");
 	}
+}
+
+static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
+                                         DatabaseModificationType modification) {
+	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
+	RefuseRemoteCatalog(context, catalog);
+	if (!catalog.SupportsBranching()) {
+		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
+	}
+	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog, modification);
+	return catalog;
+}
+
+static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFunctionBindInput &input,
+                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
+	auto &catalog = GetBranchCatalog(context, input, DatabaseModificationType::CREATE_CATALOG_ENTRY);
+	auto result =
+	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
+	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(input.inputs[1], "branch");
+	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
+	result->parent_branch_snapshot =
+	    DuckLakeTableFunctionUtil::SnapshotFromOptions(context, input, catalog, "ducklake_create_branch");
+	auto &options = input.named_parameters;
+	result->fork_named = options.find("version") != options.end() || options.find("timestamp") != options.end();
+	return std::move(result);
+}
+
+static void CreateBranchExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &data = data_p.bind_data->Cast<DuckLakeBranchData>();
+	auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
+	transaction.CreateBranch(data.name, data.parent_branch_snapshot, data.fork_named);
 }
 
 static unique_ptr<FunctionData> BranchesBind(ClientContext &context, TableFunctionBindInput &input,
@@ -53,6 +87,17 @@ static unique_ptr<FunctionData> BranchesBind(ClientContext &context, TableFuncti
 		result->rows.push_back(std::move(row));
 	}
 	return std::move(result);
+}
+
+DuckLakeCreateBranchFunction::DuckLakeCreateBranchFunction()
+    : TableFunction("ducklake_create_branch",
+                    FunctionSignature()
+                        .AddPositionalOnly("catalog", LogicalType::VARCHAR)
+                        .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
+                    CreateBranchExecute, CreateBranchBind) {
+	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
+		options.Add("version", LogicalType::BIGINT).Add("timestamp", LogicalType::TIMESTAMP_TZ);
+	});
 }
 
 DuckLakeBranchesFunction::DuckLakeBranchesFunction() : DuckLakeBaseMetadataFunction("ducklake_branches", BranchesBind) {

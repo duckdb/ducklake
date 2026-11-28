@@ -30,6 +30,12 @@ SELECT * FROM ducklake_branches('dl')
 ----
 Corrupt DuckLake - a branch has no id
 
+# a creation reads the branch rows for the name it takes
+statement error
+CALL ducklake_create_branch('dl', 'second')
+----
+Corrupt DuckLake - a branch has no id
+
 # an expiry of main reads the branch rows once another branch exists
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)

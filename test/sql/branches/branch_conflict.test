@@ -1,0 +1,120 @@
+# name: test/sql/branches/branch_conflict.test
+# description: concurrent transactions that create branches
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+SET immediate_transaction_mode=true
+
+# two transactions create different branches
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'a')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'b')
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+# the first commit continues from itself, the second one was retried and continues from the snapshot it read
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+1	a	0	3
+2	b	0	2
+
+# two transactions create the same branch name, the second one fails
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'same')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'SAME')
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create branch with name SAME - but another transaction has created a branch
+
+# the failed commit took no id and no snapshot
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl') WHERE branch_name ILIKE 'same'
+----
+3	same
+
+query I
+SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
+----
+5
+
+# a branch of a snapshot that another transaction expired is not created
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+# a variable belongs to its connection
+statement ok con1
+SET VARIABLE fork = (SELECT MAX(snapshot_id) - 1 FROM ducklake_snapshots('dl'))
+
+statement ok con2
+SET VARIABLE fork = (SELECT MAX(snapshot_id) - 1 FROM ducklake_snapshots('dl'))
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'expired', version => getvariable('fork'))
+
+query I con2
+SELECT snapshot_id = getvariable('fork') FROM ducklake_expire_snapshots('dl', versions => [getvariable('fork')])
+----
+true
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Transaction conflict - attempting to create branch expired at snapshot \d+ - .* has expired the snapshot.*
+
+query I
+SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'expired'
+----
+0
+
+statement ok
+SET immediate_transaction_mode=false
