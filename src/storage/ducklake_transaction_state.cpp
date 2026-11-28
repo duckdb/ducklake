@@ -368,7 +368,7 @@ void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformat
 		ConflictCheck(table_id, other_changes.inserted_tables, "delete from table", "inserted into it");
 		ConflictCheck(table_id, other_changes.tables_inserted_inlined, "delete from table", "inserted into it");
 	}
-	CheckFileConflicts(changes, other_changes, context);
+	CheckFileConflicts(changes, other_changes, transaction_snapshot, context);
 	// inlined deletes of data file rows conflict per file in CheckFileConflicts
 	set<TableIndex> tables_deleted_inlined_rows;
 	for (auto &entry : local_changes.Changes()) {
@@ -2872,8 +2872,9 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	return batch_queries;
 }
 
-SnapshotDeletedFromFiles DuckLakeTransactionState::GetFilesDeletedOrDroppedAfterSnapshot(
-    const std::function<unique_ptr<QueryResult>(string)> &executor, bool file_events) {
+SnapshotDeletedFromFiles
+DuckLakeTransactionState::GetFilesDeletedOrDroppedAfterSnapshot(const DuckLakeCommitContext &context,
+                                                                DuckLakeSnapshot transaction_snapshot) {
 	// replacement delete files keep an older begin_snapshot, so also match on new file ids
 	// each filter gets its own scan, so it is pushed into the metadata database
 	string sql = R"(
@@ -2889,22 +2890,25 @@ SnapshotDeletedFromFiles DuckLakeTransactionState::GetFilesDeletedOrDroppedAfter
 	FROM {METADATA_CATALOG}.ducklake_data_file
 	WHERE end_snapshot IS NOT NULL AND end_snapshot > {SNAPSHOT_ID}
 	)";
-	if (file_events) {
-		sql = R"(
+	if (context.supports_file_visibility_events) {
+		// only events of the committing branch conflict, its delete files since the snapshot have its next ids
+		auto ids = context.CommitIds();
+		sql = StringUtil::Format(R"(
 	SELECT data_file_id
 	FROM {METADATA_CATALOG}.ducklake_delete_file
 	WHERE delete_file_id IN (
 		SELECT delete_file_id
 		FROM {METADATA_CATALOG}.ducklake_delete_file_visibility
-		WHERE NOT is_delete AND (snapshot_id > {SNAPSHOT_ID} OR delete_file_id >= {NEXT_FILE_ID})
+		WHERE NOT is_delete AND (snapshot_id > {SNAPSHOT_ID} OR delete_file_id >= %llu) AND branch_id = %llu
 	)
 	UNION ALL
 	SELECT data_file_id
 	FROM {METADATA_CATALOG}.ducklake_file_visibility
-	WHERE is_delete AND snapshot_id > {SNAPSHOT_ID}
-	)";
+	WHERE is_delete AND snapshot_id > {SNAPSHOT_ID} AND branch_id = %llu
+	)",
+		                         ids.Raise(transaction_snapshot.next_file_id), ids.branch_id, ids.branch_id);
 	}
-	auto result = executor(sql);
+	auto result = context.conflict_query_executor(sql);
 	result->ThrowIfError(
 	    "Failed to commit DuckLake transaction - failed to get files with deletions for conflict resolution:");
 	// parse changes made by other transactions
@@ -2922,10 +2926,13 @@ static set<DataFileIndex> GetFilesWithInlinedDeletesAfterSnapshot(TableIndex tab
 		return result;
 	}
 	// only later deletions on the committing branch conflict
+	string branch_filter;
+	if (context.supports_row_visibility) {
+		branch_filter = StringUtil::Format("branch_id = %llu AND ", context.commit_chain.BranchId());
+	}
 	auto query = StringUtil::Format("SELECT DISTINCT file_id FROM {METADATA_CATALOG}.%s WHERE %sbegin_snapshot > "
 	                                "{SNAPSHOT_ID};",
-	                                DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id),
-	                                context.supports_row_visibility ? "branch_id = {BRANCH_ID} AND " : "");
+	                                DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id), branch_filter);
 	auto query_result = context.conflict_query_executor(query);
 	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get files with "
 	                           "inlined deletions for conflict resolution:");
@@ -2964,6 +2971,7 @@ static void GetOtherFileChanges(const set<TableIndex> &tables, const SnapshotCha
 
 void DuckLakeTransactionState::CheckFileConflicts(const TransactionChangeInformation &changes,
                                                   const SnapshotChangeInformation &other_changes,
+                                                  DuckLakeSnapshot transaction_snapshot,
                                                   const DuckLakeCommitContext &context) const {
 	// deletes of the same data file conflict, whether they are written to a delete file or inlined
 	set<DataFileIndex> deleted_from_files;
@@ -3013,8 +3021,7 @@ void DuckLakeTransactionState::CheckFileConflicts(const TransactionChangeInforma
 	bool compaction_compacted_by_other = false;
 	GetOtherFileChanges(compacted_tables, other_changes, compaction_deleted_by_other, compaction_compacted_by_other);
 	if (deleted_by_other || compacted_by_other || compaction_deleted_by_other || compaction_compacted_by_other) {
-		auto other_files = GetFilesDeletedOrDroppedAfterSnapshot(context.conflict_query_executor,
-		                                                         context.supports_file_visibility_events);
+		auto other_files = GetFilesDeletedOrDroppedAfterSnapshot(context, transaction_snapshot);
 		for (auto &file : deleted_from_files) {
 			ConflictCheck(file, other_files.deleted_from_files, "delete from file",
 			              deleted_by_other ? "deleted from it" : "compacted it");
