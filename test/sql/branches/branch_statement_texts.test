@@ -62,7 +62,7 @@ CALL disable_logging()
 query III
 SELECT count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')) > 0,
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')
-        AND query NOT LIKE 'SELECT EXISTS (SELECT 1 FROM %ducklake_branch WHERE branch_id <> 0);'),
+        AND query NOT LIKE '%SELECT EXISTS (SELECT 1 FROM %ducklake_branch WHERE branch_id <> 0);%'),
     count(*) FILTER (WHERE query LIKE '%max_dropped_branch_id%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
@@ -83,9 +83,9 @@ CALL disable_logging()
 # the statement and the attempt list the branches, the attempt reads the highest dropped id and checks no snapshot
 query III
 SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;'),
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
     count(*) FILTER (WHERE query LIKE '%SELECT MAX(CAST(value AS BIGINT)) FROM %ducklake_metadata WHERE key = %'
-        AND query LIKE '%max_dropped_branch_id% AND scope IS NULL;'),
+        AND query LIKE '%max_dropped_branch_id% AND scope IS NULL;%'),
     count(*) FILTER (WHERE query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
@@ -116,11 +116,11 @@ CALL disable_logging()
 # a creation at an older snapshot checks in its commit attempt that the snapshot still exists
 query III
 SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;'),
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
     count(*) FILTER (WHERE query LIKE '%SELECT MAX(CAST(value AS BIGINT)) FROM %ducklake_metadata WHERE key = %'
-        AND query LIKE '%max_dropped_branch_id% AND scope IS NULL;'),
+        AND query LIKE '%max_dropped_branch_id% AND scope IS NULL;%'),
     count(*) FILTER (WHERE query LIKE
-        '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 3)')
+        '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 3)%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 2	1	1

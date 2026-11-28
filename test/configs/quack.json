@@ -279,12 +279,6 @@
       ]
     },
     {
-      "reason": "A quack commit batch goes through quack_query_by_name, so the client log holds no branch statement",
-      "paths": [
-        "test/sql/branches/branch_statement_texts.test"
-      ]
-    },
-    {
       "reason": "Quack selects an expiry at its commit, where a new branch keeps the tags it reads at its fork",
       "paths": [
         "test/sql/branches/branch_stale_tag_same_transaction.test"
