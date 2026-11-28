@@ -33,7 +33,7 @@ SELECT COUNT(*) FROM meta.ducklake_data_file
 
 # dev forks after the insert
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+CALL ducklake_create_branch('dl', 'dev')
 
 # main drops the partitioning and replaces the sort after the fork
 statement ok
@@ -48,16 +48,16 @@ SELECT p.begin_snapshot, p.branch_id, (SELECT e.end_snapshot FROM meta.ducklake_
     WHERE e.partition_id = p.partition_id AND e.row_branch_id = p.branch_id AND e.row_snapshot = p.begin_snapshot)
 FROM meta.ducklake_partition_info p ORDER BY p.begin_snapshot
 ----
-2	0	5
-5	0	NULL
+2	0	6
+6	0	NULL
 
 query III
 SELECT s.begin_snapshot, s.branch_id, (SELECT e.end_snapshot FROM meta.ducklake_sort_visibility e
     WHERE e.sort_id = s.sort_id AND e.row_branch_id = s.branch_id AND e.row_snapshot = s.begin_snapshot)
 FROM meta.ducklake_sort_info s ORDER BY s.begin_snapshot
 ----
-3	0	6
-6	0	NULL
+3	0	7
+7	0	NULL
 
 query I
 SELECT expression FROM meta.ducklake_sort_expression se JOIN meta.ducklake_sort_info s USING (sort_id)
@@ -83,7 +83,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 query I
 SELECT id FROM dl.current_snapshot()
 ----
-4
+5
 
 query II
 SELECT i, j FROM dl.t WHERE i = 5
@@ -103,9 +103,9 @@ SELECT COUNT(*) FROM dl.t
 # the view of dev caps main at the fork, so the sort of the fork is live there and the replacement is beyond it
 query I
 SELECT se.expression FROM meta.ducklake_sort_expression se JOIN meta.ducklake_sort_info s USING (sort_id)
-WHERE s.branch_id = 0 AND s.begin_snapshot <= 4 AND NOT EXISTS (SELECT 1 FROM meta.ducklake_sort_visibility e
+WHERE s.branch_id = 0 AND s.begin_snapshot <= 5 AND NOT EXISTS (SELECT 1 FROM meta.ducklake_sort_visibility e
     WHERE e.sort_id = s.sort_id AND e.row_branch_id = s.branch_id AND e.row_snapshot = s.begin_snapshot
-    AND e.branch_id = 0 AND e.end_snapshot <= 4)
+    AND e.branch_id = 0 AND e.end_snapshot <= 5)
 ----
 j
 
