@@ -106,7 +106,7 @@ CALL ducklake_replace_tag('dl', NULL)
 ----
 Cannot write to "dl", which is attached in read-only mode
 
-# and ahead of every check of a creation, a NULL name also reads as a snapshot id
+# and ahead of the name and option checks of a creation, a NULL name also reads as a snapshot id
 statement error
 CALL ducklake_create_tag('dl', NULL, version => 1, timestamp => '2000-01-01 00:00:00+00')
 ----
