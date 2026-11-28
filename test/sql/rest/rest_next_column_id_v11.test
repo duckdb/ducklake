@@ -26,11 +26,22 @@ set variable rest_server <variable:rest_server_con:rest_listen_uri>
 statement ok rest_db:rest_server_con
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
 query I
 SELECT response->>'$.catalog.tables[0].next_column_id'
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest?include_catalog=true', '')
 ----
 4
+
+# the server reads the next column ids of a catalog response once, with the statement that names no block
+query II rest_db:rest_server_con
+SELECT count(*) FILTER (WHERE query LIKE '%MAX(column_id) + 1%'),
+    count(*) FILTER (WHERE query LIKE '%CASE WHEN table_id%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
 
 statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS client (DATA_INLINING_ROW_LIMIT 0)
@@ -77,13 +88,11 @@ SELECT DISTINCT column_id FROM meta.ducklake_column WHERE column_name = 'c'
 statement ok rest_db:rest_server_con
 CALL disable_logging()
 
-# the server read the next column ids of its catalog responses, never the ids of a block
-query II rest_db:rest_server_con
-SELECT count(*) FILTER (WHERE query LIKE '%MAX(column_id) + 1%') > 0,
-    count(*) FILTER (WHERE query LIKE '%CASE WHEN table_id%')
-FROM duckdb_logs_parsed('DuckLakeMetadata')
+# no catalog response of the server read the ids of a block
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%CASE WHEN table_id%'
 ----
-true	0
+0
 
 statement ok
 DETACH client
