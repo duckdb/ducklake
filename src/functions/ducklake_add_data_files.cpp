@@ -1117,10 +1117,14 @@ bool DuckLakeFileProcessor::IsGivenOut(idx_t field_id, idx_t next_column_id) {
 	if (block.begin == own_block.begin) {
 		return field_id < next_column_id;
 	}
-	auto &metadata_manager = transaction.GetMetadataManager();
-	if (IsTransactionLocal(table.GetTableId()) || metadata_manager.IsRemote()) {
-		// a table of this transaction has no id of another block, a REST client cannot read the other blocks
+	if (IsTransactionLocal(table.GetTableId())) {
+		// a table of this transaction has no id of another block
 		return false;
+	}
+	auto &metadata_manager = transaction.GetMetadataManager();
+	if (metadata_manager.IsRemote()) {
+		// a REST client cannot read the other blocks, so it takes an id of one of them for given out
+		return true;
 	}
 	auto entry = other_next_column_ids.find(block.begin);
 	if (entry == other_next_column_ids.end()) {

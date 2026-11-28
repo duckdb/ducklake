@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_add_files_column_id_of_no_branch.test
-# description: a REST client adds a file with a dropped column id that no branch numbers by name, the server refuses it
+# description: a REST client refuses a file with a column id of another block, its server reads the block and decides
 # group: [rest]
 
 require ducklake
@@ -61,20 +61,36 @@ CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_old.parquet
 ----
 field ID 20000000 is not a live field
 
-# a client cannot read that block, so it takes the id for one never given out and adds the file by name
-statement ok
+# a client cannot read that block, so it takes the id for given out and refuses the file as well
+statement error
 CALL ducklake_add_data_files('client', 't', '{TEST_DIR}/{BASE_TEST_NAME}_old.parquet')
+----
+field ID 20000000 is not a live field
 
-# FIXME: the values of the dropped column read as the new column of that name, the client was sent no id of that block
+# a file of another writer with an id of that block which the table never gave out
+statement ok
+COPY (SELECT 2::INTEGER AS a, 'new'::VARCHAR AS b, 5::INTEGER AS gone) TO '{TEST_DIR}/{BASE_TEST_NAME}_other.parquet'
+(FORMAT PARQUET, FIELD_IDS {a: 1, b: 2, gone: 30000000})
+
+# the client refuses it too, it cannot tell the two files apart
+statement error
+CALL ducklake_add_data_files('client', 't', '{TEST_DIR}/{BASE_TEST_NAME}_other.parquet')
+----
+field ID 30000000 is not a live field
+
+# the server reads the block, finds the id above the ids given out and adds the file by name
+statement ok rest_db:rest_server_con
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_other.parquet')
+
 query ITI
 SELECT * FROM client.t
 ----
-1	old	777
+2	new	5
 
 query ITI rest_db:rest_server_con
 SELECT * FROM dl.t
 ----
-1	old	777
+2	new	5
 
 statement ok
 DETACH client

@@ -191,17 +191,18 @@ CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_dev.parquet
 ----
 field ID 33556480 is not a live field
 
-# a client cannot read the ids other branches gave the table and adds the file by name
-statement ok
+# a client cannot read the ids other branches gave the table, it takes the id for given out and refuses the file too
+statement error
 CALL ducklake_add_data_files('client', 't', '{TEST_DIR}/{BASE_TEST_NAME}_dev.parquet', ignore_extra_columns => true,
     allow_missing => true)
+----
+field ID 33556480 is not a live field
 
 query II
 SELECT * FROM client.t ORDER BY i
 ----
 1	NULL
 2	20
-3	NULL
 
 statement ok
 DETACH client
