@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_missing_column_mapping.test
-# description: A REST client and the served catalog report a column mapping that is missing as an unknown name map
+# description: A REST client and the served catalog report a missing column mapping and use it once its rows are back
 # group: [rest]
 
 include test/template/rest_setup.test_template

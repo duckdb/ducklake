@@ -90,13 +90,14 @@ ORDER BY snapshot_id
 4	2	3
 5	2	4
 
-# no statement of the round names the branch table or holds an id of a branch range
-query I
-SELECT COUNT(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE regexp_matches(query, '\.ducklake_branch([^_a-z]|$)')
-    OR regexp_matches(query, '(^|[^0-9.])[0-9]{13,18}([^0-9]|$)')
+# the log holds statements, and none of the round names the branch table or an id of a branch range
+query II
+SELECT count(*) > 0,
+    count(*) FILTER (WHERE regexp_matches(query, '\.ducklake_branch([^_a-z]|$)')
+        OR regexp_matches(query, '(^|[^0-9.])[0-9]{13,18}([^0-9]|$)'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-0
+true	0
 
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots()
