@@ -10,6 +10,7 @@
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/vector.hpp"
 
@@ -30,6 +31,12 @@ public:
 	static DuckLakeBranchChain Main();
 	//! Walks the parents of the branch to the root, fails on a cycle or a missing parent
 	static DuckLakeBranchChain Resolve(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id);
+	//! The branch with the id, null when there is none
+	static optional_ptr<const DuckLakeBranchInfo> FindBranch(const vector<DuckLakeBranchInfo> &branches,
+	                                                         idx_t branch_id);
+	//! The last branch whose name matches when case is ignored, null when there is none
+	static optional_ptr<const DuckLakeBranchInfo> FindBranch(const vector<DuckLakeBranchInfo> &branches,
+	                                                         const string &name);
 
 	//! The attached branch
 	idx_t BranchId() const;

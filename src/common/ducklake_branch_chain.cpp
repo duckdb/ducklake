@@ -15,14 +15,25 @@ DuckLakeBranchChain DuckLakeBranchChain::Main() {
 	return DuckLakeBranchChain(std::move(segments));
 }
 
-static optional_ptr<const DuckLakeBranchInfo> FindBranchInfo(const vector<DuckLakeBranchInfo> &branches,
-                                                             idx_t branch_id) {
+optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindBranch(const vector<DuckLakeBranchInfo> &branches,
+                                                                       idx_t branch_id) {
 	for (auto &branch : branches) {
 		if (branch.branch_id == branch_id) {
 			return &branch;
 		}
 	}
 	return nullptr;
+}
+
+optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindBranch(const vector<DuckLakeBranchInfo> &branches,
+                                                                       const string &name) {
+	optional_ptr<const DuckLakeBranchInfo> result;
+	for (auto &branch : branches) {
+		if (StringUtil::CIEquals(branch.name, name)) {
+			result = &branch;
+		}
+	}
+	return result;
 }
 
 DuckLakeBranchChain DuckLakeBranchChain::Resolve(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) {
@@ -34,7 +45,7 @@ DuckLakeBranchChain DuckLakeBranchChain::Resolve(const vector<DuckLakeBranchInfo
 		if (segments.size() > branches.size()) {
 			throw InvalidInputException("Corrupt DuckLake - the parents of branch %llu form a cycle", branch_id);
 		}
-		auto branch = FindBranchInfo(branches, current);
+		auto branch = FindBranch(branches, current);
 		if (!branch) {
 			throw InvalidInputException("Corrupt DuckLake - branch %llu in the chain of branch %llu does not exist",
 			                            current, branch_id);
