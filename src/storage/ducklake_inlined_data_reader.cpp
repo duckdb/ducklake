@@ -101,14 +101,11 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 	result->rows = metadata_manager.TransformInlinedData(*query_result, types, table_name);
 	auto &rows = *result->rows->data;
 	if (rows.Count() > 0) {
-		// the earliest read of the tables decides, a segment without a snapshot has no counter
+		// the earliest read of the tables decides, a segment without a snapshot counts its files from 0
 		idx_t first_counter = types.size() - counter_branches.size();
 		for (idx_t i = 0; i < counter_branches.size(); i++) {
 			auto counter = rows.GetValue(first_counter + i, 0);
-			if (counter.IsNull()) {
-				continue;
-			}
-			auto file_id = counter.GetValue<idx_t>();
+			idx_t file_id = counter.IsNull() ? 0 : counter.GetValue<idx_t>();
 			auto entry = next_file_ids.find(counter_branches[i]);
 			if (entry == next_file_ids.end() || file_id < entry->second) {
 				next_file_ids[counter_branches[i]] = file_id;

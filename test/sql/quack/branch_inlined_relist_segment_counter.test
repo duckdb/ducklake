@@ -36,15 +36,6 @@ SELECT rowid, i FROM dev.t ORDER BY rowid
 1	2
 2	3
 
-# the first snapshot of dev stores the file counter 1 << 40 = 1099511627776 and adds a file with that id
-statement ok
-INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) SELECT 3, NOW(), schema_version, 1099511627776, 1099511627776, 1 FROM meta.ducklake_snapshot
-    WHERE snapshot_id = 2 AND branch_id = 0
-
-statement ok
-INSERT INTO meta.ducklake_snapshot_changes VALUES (3, 'inserted_into_table:1', NULL, NULL, NULL, 1)
-
 statement ok
 COPY (SELECT 30::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_3.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
 
@@ -52,6 +43,27 @@ statement ok
 INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
     file_size_bytes, row_id_start) SELECT 1099511627776, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_3.parquet', false,
     'parquet', 1, file_size_bytes, 1099511627776 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_3.parquet')
+
+# a file of dev that the scan lists while dev has no snapshot reads as written since the inlined rows were read
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1099511627776, 2, false)
+
+statement error
+SELECT rowid, i FROM dev.t ORDER BY rowid
+----
+kept moving to files while it was read
+
+statement ok
+DELETE FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND snapshot_id = 2
+
+# the first snapshot of dev stores the file counter 1 << 40 = 1099511627776 and adds the file with that id
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 3, NOW(), schema_version, 1099511627776, 1099511627776, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 2 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, 'inserted_into_table:1', NULL, NULL, NULL, 1)
 
 statement ok
 INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1099511627776, 3, false)
