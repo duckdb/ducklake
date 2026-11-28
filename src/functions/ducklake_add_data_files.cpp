@@ -1093,7 +1093,6 @@ static bool IsRowLineageFieldId(idx_t field_id) {
 
 bool DuckLakeFileProcessor::IsGivenOut(idx_t field_id, idx_t next_column_id) {
 	if (table.GetFieldId(FieldIndex(field_id))) {
-		// a field of the table was given out, whichever branch numbered it
 		return true;
 	}
 	if (field_id > idx_t(NumericLimits<int32_t>::Maximum())) {
@@ -1116,7 +1115,7 @@ bool DuckLakeFileProcessor::IsGivenOut(idx_t field_id, idx_t next_column_id) {
 	}
 	auto entry = other_next_column_ids.find(block.begin);
 	if (entry == other_next_column_ids.end()) {
-		// a row can hold an id of a block no branch has in the table, so the block is read whoever has it
+		// a block that no branch has can hold ids of stored rows
 		auto next_id = metadata_manager.GetNextColumnIdInBlock(table.GetTableId(), block);
 		entry = other_next_column_ids.emplace(block.begin, next_id).first;
 	}
