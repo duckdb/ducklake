@@ -89,6 +89,24 @@ FROM file_halves()
 ----
 1	1	2
 
+# each retype reads which FLOAT versions are live in the lineage of its commit, for main its own rows and ends
+statement ok
+CREATE MACRO live_reads() AS TABLE
+SELECT regexp_replace(query, '\s+', ' ', 'g') AS live_read FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%c.column^_type, c.branch^_id = %' ESCAPE '^'
+
+query III
+SELECT count(*) FILTER (WHERE live_read LIKE '%c.branch^_id = 0 AND c.begin^_snapshot <= 7 AND NOT EXISTS (%' ||
+        'vis.branch^_id = 0 AND vis.end^_snapshot <= 7) FROM %ducklake^_column c WHERE (c.table^_id, ' ||
+        'c.column^_id) IN ((1, 1))%' ESCAPE '^'),
+    count(*) FILTER (WHERE live_read LIKE '%c.branch^_id = 0 AND c.begin^_snapshot <= 8 AND NOT EXISTS (%' ||
+        'vis.branch^_id = 0 AND vis.end^_snapshot <= 8) FROM %ducklake^_column c WHERE (c.table^_id, ' ||
+        'c.column^_id) IN ((2, 1))%' ESCAPE '^'),
+    count(*)
+FROM live_reads()
+----
+1	1	2
+
 # the bounds of the file of f are the FLOAT values widened to DOUBLE, a catalog chooses the digits of the text
 query IIII
 SELECT min_value::DOUBLE = 0.1::FLOAT::DOUBLE, max_value::DOUBLE = 0.7::FLOAT::DOUBLE, min_value = '0.1',
