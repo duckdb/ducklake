@@ -7868,9 +7868,8 @@ WHERE snapshot_id = (
 bool DuckLakeMetadataManager::GetTablesWithRemovedValues(idx_t after_snapshot, idx_t last_snapshot,
                                                          set<TableIndex> &result) {
 	// the changes of many snapshots are not read, the values are checked again instead
-	static constexpr idx_t MAX_SNAPSHOTS = 1000;
 	auto snapshot_count = last_snapshot - after_snapshot;
-	if (snapshot_count > MAX_SNAPSHOTS) {
+	if (snapshot_count > MAX_READ_SNAPSHOT_CHANGES) {
 		return false;
 	}
 	auto changes_result = Query(StringUtil::Format(R"(
