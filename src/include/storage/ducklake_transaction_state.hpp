@@ -280,7 +280,7 @@ public:
 	                           map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats);
 	//! Sets `recomputed_stats` when the column stats of a table were recomputed instead of cleared
 	string UpdateStatsForDroppedFiles(optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
-	                                  const DuckLakeCommitContext &context,
+	                                  DuckLakeCommitState &commit_state, const DuckLakeCommitContext &context,
 	                                  map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats,
 	                                  bool &recomputed_stats);
 	//! The committed statistics of a table with those of the fields this commit adds
@@ -298,7 +298,8 @@ public:
 	bool RecomputeGlobalStatsAfterRewrite(string &batch_query, TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                      const CompactionInformation &rewrite_changes,
 	                                      const set<DataFileIndex> &removed_source_ids,
-	                                      const DuckLakeCommitContext &context, bool &deleted_rows_remain);
+	                                      DuckLakeCommitState &commit_state, const DuckLakeCommitContext &context,
+	                                      bool &deleted_rows_remain);
 	//! The recompute of RecomputeGlobalStatsAfterRewrite into `new_stats`, without writing it. `dropped_row_count`
 	//! live rows of files dropped by this commit are still part of the net row count of the table.
 	bool TryRecomputeGlobalStats(TableIndex table_id, DuckLakeSnapshot snapshot,

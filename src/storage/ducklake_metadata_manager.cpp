@@ -1213,7 +1213,11 @@ bool DuckLakeMetadataManager::HasBranches() {
 		// the branch table only exists from 2.0 on, the probe would abort the metadata transaction
 		return false;
 	}
-	auto result = Query("SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_branch WHERE branch_id <> 0);");
+	return HasBranches([&](string query) { return Query(query); });
+}
+
+bool DuckLakeMetadataManager::HasBranches(const std::function<unique_ptr<QueryResult>(string)> &executor) {
+	auto result = executor("SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_branch WHERE branch_id <> 0);");
 	result->ThrowIfError("Failed to probe the branches of DuckLake: ");
 	for (auto &row : *result) {
 		return row.GetValue<bool>(0);
