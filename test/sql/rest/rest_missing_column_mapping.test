@@ -2,7 +2,19 @@
 # description: A REST client and the served catalog report a missing column mapping and use it once its rows are back
 # group: [rest]
 
-include test/template/rest_setup.test_template
+require ducklake
+
+require parquet
+
+# a catalog reads a name map by its id from 2.0 on, so the served lake names its version
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake
+    (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
 
 statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS dl

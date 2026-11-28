@@ -1080,8 +1080,8 @@ shared_ptr<const DuckLakeNameMap> DuckLakeCatalog::TryGetMappingById(DuckLakeTra
 	if (entry != name_maps.name_maps.end()) {
 		return entry->second;
 	}
-	if (IsREST()) {
-		// the name maps of a REST client come with its files
+	if (IsREST() || !SupportsBranching()) {
+		// the name maps of a REST client come with its files, before 2.0 no map lies below the ids of a reload
 		return nullptr;
 	}
 	// a map of another range lies below the ids the reload asks for, it is read by its id
