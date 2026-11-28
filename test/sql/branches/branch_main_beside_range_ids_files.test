@@ -73,6 +73,10 @@ INSERT INTO meta.ducklake_inlined_data_2_2 VALUES (1099511627776, 5, 30, 1), (1,
 statement ok
 INSERT INTO meta.ducklake_inlined_data_visibility VALUES (2, 1, 0, 4, 1, 5)
 
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+    VALUES (1, 2, NULL, 1099511627777, NULL)
+
 # and creates the table b with a file that holds 5 and an inlined data table that holds 6
 statement ok
 INSERT INTO meta.ducklake_table VALUES (1099511627776, '00000000-0000-0000-0000-000000000001', 5, 0, 'b', 'b/', true,
@@ -99,6 +103,10 @@ INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1099511627776, 5, false)
     (1, 1099511627776, 1099511627778, 5, false)
 
 statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+    VALUES (1, 1, NULL, 1099511627778, NULL)
+
+statement ok
 INSERT INTO meta.ducklake_file_column_stats (data_file_id, table_id, column_id, value_count, null_count, min_value,
     max_value, min_is_exact, max_is_exact) VALUES (1099511627776, 1, 1, 2, 0, '10', '11', true, true),
     (1099511627778, 1099511627776, 1, 1, 0, '5', '5', true, true)
@@ -112,6 +120,10 @@ INSERT INTO meta.ducklake_inlined_data_tables VALUES (1099511627776, 'ducklake_i
 
 statement ok
 INSERT INTO meta.ducklake_inlined_data_1099511627776_3 VALUES (1099511627777, 5, 6, 1)
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+    VALUES (1, 1099511627776, NULL, 1099511627778, NULL)
 
 # the table info of main counts its own file and no delete file
 query IIIII
@@ -244,6 +256,13 @@ query IIIIII
 FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
 ----
 2	1	0	4	1	5
+
+query IIIII
+FROM meta.ducklake_table_branch_stats ORDER BY ALL
+----
+1	1	NULL	1099511627778	NULL
+1	2	NULL	1099511627777	NULL
+1	1099511627776	NULL	1099511627778	NULL
 
 # main reads its rows, dev reads the inherited rows and its own
 query III

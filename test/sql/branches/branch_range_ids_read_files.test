@@ -47,6 +47,10 @@ statement ok
 INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1099511627776, 3, false)
 
 statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+    VALUES (1, 1, NULL, 1099511627778, NULL)
+
+statement ok
 INSERT INTO meta.ducklake_file_column_stats (data_file_id, table_id, column_id, value_count, null_count, min_value,
     max_value, min_is_exact, max_is_exact) VALUES (1099511627776, 1, 1, 2, 0, '10', '11', true, true)
 
@@ -221,6 +225,10 @@ statement ok
 INSERT INTO meta.ducklake_file_visibility VALUES (2, 1, 2199023255552, 5, false)
 
 statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+    VALUES (2, 1, NULL, 2199023255554, NULL)
+
+statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS feature (METADATA_CATALOG 'meta', BRANCH 'feature')
 
 query I
@@ -285,6 +293,10 @@ INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relat
 
 statement ok
 INSERT INTO meta.ducklake_file_visibility VALUES (909493, 1, 999999228392505342, 3, false)
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+    VALUES (909493, 1, NULL, 999999228392505344, NULL)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS last (METADATA_CATALOG 'meta', BRANCH 'last')

@@ -52,6 +52,10 @@ INSERT INTO meta.ducklake_inlined_data_visibility VALUES (1, 1, 0, 2, 1, 3)
 statement ok
 INSERT INTO meta.ducklake_inlined_data_1_1 VALUES (1, 3, 20, 1)
 
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+    VALUES (1, 1, NULL, 1099511627778, NULL)
+
 # and creates the table b, whose inlined data table is named by the id of b and the schema version of the snapshot
 statement ok
 INSERT INTO meta.ducklake_table VALUES (1099511627776, '00000000-0000-0000-0000-000000000001', 3, 0, 'b', 'b/', true,
@@ -73,6 +77,10 @@ INSERT INTO meta.ducklake_inlined_data_tables VALUES (1099511627776, 'ducklake_i
 
 statement ok
 INSERT INTO meta.ducklake_inlined_data_1099511627776_2 VALUES (1099511627776, 3, 5, 1), (1099511627777, 3, 6, 1)
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+    VALUES (1, 1099511627776, NULL, 1099511627778, NULL)
 
 # snapshot 4 of dev deletes 31 from u and 6 from b, both ends name a row id of the range
 statement ok

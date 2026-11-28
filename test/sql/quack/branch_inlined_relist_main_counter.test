@@ -55,6 +55,10 @@ statement ok
 INSERT INTO meta.ducklake_inlined_data_1_1 VALUES (1099511627776, 3, 30, 1)
 
 statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+    VALUES (1, 1, NULL, 1099511627777, NULL)
+
+statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
 
 # the file of main lies at the counter of main, the counter of dev does not cover it

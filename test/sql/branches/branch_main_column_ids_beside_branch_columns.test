@@ -79,6 +79,10 @@ INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relat
 statement ok
 INSERT INTO meta.ducklake_file_visibility VALUES (2, 1, 2199023255552, 4, false)
 
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+    VALUES (2, 1, NULL, 2199023255553, NULL)
+
 # the text of the read of the next column id of a table, with the filter on its block of column ids
 statement ok
 CREATE TEMP MACRO next_column_id_read(block_filter) AS

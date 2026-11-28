@@ -78,6 +78,10 @@ INSERT INTO meta.ducklake_file_visibility VALUES (1, 1099511627776, 109951162777
     (1, 1099511627776, 1099511627777, 4, false)
 
 statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+    VALUES (1, 1099511627776, NULL, 1099511627779, NULL)
+
+statement ok
 INSERT INTO meta.ducklake_file_partition_value VALUES (1099511627776, 1099511627776, 0, '0'),
     (1099511627777, 1099511627776, 0, '1')
 

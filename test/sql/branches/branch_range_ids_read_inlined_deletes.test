@@ -82,6 +82,10 @@ statement ok
 INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1099511627776, 4, false),
     (1, 1099511627776, 1099511627777, 4, false)
 
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+    VALUES (1, 1, NULL, 1099511627779, NULL), (1, 1099511627776, NULL, 1099511627778, NULL)
+
 # snapshot 5 of dev deletes 11 at position 1 of its file of t and 1 at position 0 of the inherited file, inlined
 statement ok
 INSERT INTO meta.ducklake_inlined_delete_1 VALUES (1099511627776, 1, 5, 1), (0, 0, 5, 1)
