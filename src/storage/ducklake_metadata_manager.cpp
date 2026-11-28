@@ -3282,6 +3282,7 @@ static string LineageStatsArmSource(const DuckLakeStatsRows &rows, const string 
 	}
 	vector<string> conditions;
 	if (!table_filter.empty()) {
+		// only a commit passes tables, and no commit runs on a branch yet
 		// LCOV_EXCL_START
 		conditions.push_back("s." + table_filter);
 		// LCOV_EXCL_STOP

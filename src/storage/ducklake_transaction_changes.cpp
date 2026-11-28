@@ -227,7 +227,9 @@ bool SnapshotChangeInformation::TryParseChangesMade(const string &changes_made, 
 		result = ParseChangesMade(changes_made);
 		return true;
 	} catch (InternalException &) {
+		// LCOV_EXCL_START: the parser raises no internal error for a changes text
 		throw;
+		// LCOV_EXCL_STOP
 	} catch (std::exception &) { // NOLINT
 		// a change type or a value of another build
 		return false;
