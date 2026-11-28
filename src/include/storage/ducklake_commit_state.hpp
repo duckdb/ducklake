@@ -104,7 +104,7 @@ struct DuckLakeCommitState {
 	                        bool can_widen = true) const;
 	//! Whether the DuckLake holds a branch besides main, asked once per attempt
 	bool HasBranches(const DuckLakeCommitContext &context);
-	//! Whether a next id lies above the ids of the committing branch, main alone keeps counting
+	//! Whether a counter passed the first id of the next branch, for main only while another branch exists
 	bool AboveCommitIds(const DuckLakeCommitContext &context, idx_t next_id);
 	//! Fails when a counter of the commit snapshot left the ids of its branch, at the head or by an allocation
 	void VerifyCommitIds(const DuckLakeCommitContext &context, bool at_head);

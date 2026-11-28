@@ -98,8 +98,7 @@ INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, p
 statement ok
 INSERT INTO meta.ducklake_delete_file_visibility VALUES (1, 1, 1099511627776, 100, false)
 
-# the conflict reads of the log that name the two event tables directly, those of them that aggregate events and
-# those whose two event filters end in the branch of main
+# the conflict reads that name both event tables directly, the aggregating ones and those whose filters end in branch 0
 statement ok
 CREATE MACRO conflict_reads() AS TABLE
 SELECT count(*) FILTER (WHERE query NOT LIKE '%GROUP BY%'

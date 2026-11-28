@@ -61,8 +61,7 @@ DELETE FROM dl.f WHERE k IN (4, 5)
 statement ok
 CALL disable_logging()
 
-# each of the four commits writes one snapshot row and one changes row, all of them under branch 0
-# the batch of a Postgres catalog is one literal that ends behind the changes row
+# each commit writes one snapshot row and one changes row under branch 0, a Postgres batch is a literal that ends there
 query IIII
 SELECT sum(len(regexp_extract_all(query, 'INSERT INTO \S+\.ducklake_snapshot \('))),
     sum(len(regexp_extract_all(query, 'ducklake_snapshot \(snapshot_id, snapshot_time, schema_version, ' ||

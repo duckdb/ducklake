@@ -53,7 +53,7 @@ static_assert(DuckLakeIdRange(DuckLakeConstants::BRANCH_ID_LIMIT - 1).end <=
                   DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START,
               "the ids of the last branch end below the transaction local row ids");
 static_assert(DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START < DuckLakeConstants::TRANSACTION_LOCAL_ID_START,
-              "and so below the transaction local ids");
+              "the transaction local row ids begin below the transaction local ids");
 static_assert(DuckLakeIdRange(0).base == 0 && DuckLakeIdRange(0).end == 1099511627776ULL &&
                   DuckLakeIdRange(0).Raise(7) == 7,
               "main keeps its plain ids");
