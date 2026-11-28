@@ -88,11 +88,13 @@ bool DuckLakeCommitState::HasBranches(const DuckLakeCommitContext &context) {
 }
 
 bool DuckLakeCommitState::AboveCommitIds(const DuckLakeCommitContext &context, idx_t next_id) {
+	auto ids = context.CommitIds();
 	return next_id > ids.end && (ids.branch_id != 0 || HasBranches(context));
 }
 
 void DuckLakeCommitState::VerifyCommitIds(const DuckLakeCommitContext &context, bool at_head) {
 	auto &snapshot = commit_snapshot;
+	auto ids = context.CommitIds();
 	for (auto next_id : {make_pair("catalog", snapshot.next_catalog_id), make_pair("file", snapshot.next_file_id)}) {
 		if (!AboveCommitIds(context, next_id.second)) {
 			continue;
@@ -113,6 +115,7 @@ void DuckLakeCommitState::VerifyCommitIds(const DuckLakeCommitContext &context, 
 
 void DuckLakeCommitState::RaiseAndVerifyNextRowId(TableIndex table_id, DuckLakeTableStats &stats,
                                                   const DuckLakeCommitContext &context) {
+	auto ids = context.CommitIds();
 	stats.next_row_id = ids.Raise(stats.next_row_id);
 	if (AboveCommitIds(context, stats.next_row_id)) {
 		throw InvalidInputException("Cannot commit on branch %llu - the next row id %llu of table %llu lies above "
@@ -1899,7 +1902,7 @@ NewDataInfo DuckLakeTransactionState::GetNewDataFiles(
 		}
 		auto &new_stats = new_globals.stats;
 		// row ids of a branch start at its base
-		new_stats.next_row_id = commit_state.ids.Raise(new_stats.next_row_id);
+		new_stats.next_row_id = context.CommitIds().Raise(new_stats.next_row_id);
 		ResolveNullOnlyBounds(table_id, table_changes, new_stats, commit_state.commit_snapshot.snapshot_id - 1,
 		                      context);
 		commit_state.PrepareFloatBounds(table_id, new_stats.column_stats);
@@ -3277,7 +3280,7 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 				attempt_changes.dropped_snapshot_tags.insert(tag.name);
 			}
 			context.set_delete_commit_snapshot(commit_snapshot.snapshot_id);
-			DuckLakeCommitState commit_state(commit_snapshot, ids);
+			DuckLakeCommitState commit_state(commit_snapshot);
 			commit_state.supports_row_visibility = context.supports_row_visibility;
 			string batch_queries;
 			if (wrote_snapshot) {

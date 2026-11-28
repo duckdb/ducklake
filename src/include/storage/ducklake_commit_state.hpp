@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include "common/ducklake_branch_chain.hpp"
 #include "common/ducklake_data_file.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "common/index.hpp"
@@ -63,12 +62,10 @@ struct CompactionInformation {
 struct DuckLakeCommitContext;
 
 struct DuckLakeCommitState {
-	DuckLakeCommitState(DuckLakeSnapshot &snapshot, DuckLakeIdRange ids_p) : commit_snapshot(snapshot), ids(ids_p) {
+	explicit DuckLakeCommitState(DuckLakeSnapshot &snapshot) : commit_snapshot(snapshot) {
 	}
 
 	DuckLakeSnapshot &commit_snapshot;
-	//! The ids the committing branch gives out
-	DuckLakeIdRange ids;
 	//! Whether the DuckLake holds a branch besides main, once the attempt asked
 	bool has_branches = false;
 	bool probed_branches = false;
