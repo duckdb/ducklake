@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_table_stats_time_travel.test
-# description: on a branch the stats rows answer a scan of the head, not a scan of an older snapshot
+# description: on a branch the stats rows answer a scan of the head, not one of an older snapshot or of a pinned attach
 # group: [branches]
 
 require ducklake
@@ -103,3 +103,58 @@ query II
 SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev'
 ----
 h	1
+
+statement ok
+DETACH dev
+
+# an attach of dev pinned at the fork reads the NULL row, the rows of dev describe its head and answer no pinned scan
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pinned (METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 3)
+
+query I
+SELECT id FROM pinned.current_snapshot()
+----
+3
+
+query II
+SELECT i, s FROM pinned.h ORDER BY i NULLS FIRST
+----
+NULL	NULL
+1	a
+
+query I
+SELECT count(*) FROM pinned.h WHERE s IS NULL
+----
+1
+
+query I
+SELECT count(*) FROM pinned.h WHERE contains(s, '')
+----
+1
+
+query II
+EXPLAIN SELECT * FROM pinned.h WHERE s IS NULL
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+statement ok
+DETACH pinned
+
+# pinned at the head of dev the scan answers as well
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pinned (METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 4)
+
+query II
+SELECT i, s FROM pinned.h
+----
+1	a
+
+query I
+SELECT count(*) FROM pinned.h WHERE s IS NULL
+----
+0
+
+query II
+EXPLAIN SELECT * FROM pinned.h WHERE s IS NULL
+----
+physical_plan	<!REGEX>:.*Empty Result.*
