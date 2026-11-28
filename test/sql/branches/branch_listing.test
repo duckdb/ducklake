@@ -129,7 +129,7 @@ DETACH dl
 # an attach at a branch lists the whole catalog, not the branches it reads through
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'early')
+    METADATA_CATALOG 'meta', BRANCH 'early', READ_ONLY)
 
 query IIII
 SELECT * FROM ducklake_branches('dl')
