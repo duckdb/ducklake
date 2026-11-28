@@ -368,6 +368,25 @@ SELECT i FROM dev.k ORDER BY i
 7
 8
 
+# main dropped k and expired snapshots, neither names k as changed, so dev reads the row of main for it
+query I
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dev' AND table_name = 'k'
+----
+2
+
+query I
+SELECT stats(i) FROM dev.k LIMIT 1
+----
+<REGEX>:.*has_null\D*false.*max\D*8\D.*min\D*7\D.*
+
+# dev has rows of its own for t and f
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' AND table_name IN ('t', 'f')
+ORDER BY table_name
+----
+f	42
+t	42
+
 statement ok
 DETACH dev
 

@@ -1133,7 +1133,7 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 	auto &cache = GetObjectCacheInstance();
 	auto key = StatsCacheKey(snapshot.next_file_id, table_id);
 	auto cached = cache.Get<DuckLakeTableStatsCacheEntry>(key);
-	if (cached && cached->schema_version == snapshot.schema_version) {
+	if (cached && cached->schema_version == snapshot.schema_version && cached->snapshot_branch == snapshot.branch_id) {
 		if (!cached->has_stats) {
 			// cached negative result
 			return nullptr;
@@ -1176,10 +1176,10 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 		auto stats_entry = lake_stats->table_stats.find(current_id);
 		if (stats_entry == lake_stats->table_stats.end()) {
 			// cache negative result to avoid repeated metadata queries on empty tables
-			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version);
+			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version, snapshot.branch_id);
 		} else {
-			entry =
-			    make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version, std::move(*stats_entry->second));
+			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version, snapshot.branch_id,
+			                                                      std::move(*stats_entry->second));
 		}
 		if (current_id == table_id) {
 			requested_entry = entry;

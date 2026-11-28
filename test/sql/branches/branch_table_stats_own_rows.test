@@ -1,0 +1,254 @@
+# name: test/sql/branches/branch_table_stats_own_rows.test
+# description: a branch attach reads the stats rows of its own branch, at a head of main and at a head of its own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (10), (20)
+
+# dev forks at the head and has no snapshot of its own
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+
+# the rows of dev, with a count main never has for t and neither a size nor column rows for u
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+VALUES (1, 1, 42, 1099511627776, 500), (1, 2, 7, 1099511627776, NULL)
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_column_stats (branch_id, table_id, column_id, contains_null, contains_nan,
+    min_value, max_value, extra_stats, min_is_exact, max_is_exact)
+VALUES (1, 1, 1, false, NULL, '1', '3', NULL, true, true)
+
+statement ok
+INSERT INTO dl.t VALUES (100)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the head of dev is the fork, a snapshot of main
+query I
+SELECT id FROM dev.current_snapshot()
+----
+4
+
+query I
+SELECT branch_id FROM meta.ducklake_snapshot WHERE snapshot_id = 4
+----
+0
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# dev reads the counts of its own rows, main the counts of main
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+t	42
+u	7
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY table_name
+----
+t	4
+u	2
+
+# one statement took the size the row of u lacks from the files of the view of dev
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dev' AND query LIKE '%SUM(file_size_bytes)%'
+    AND query LIKE '%(v.branch_id = 0 AND v.snapshot_id <= 4) OR v.branch_id = 1%'
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dev' AND query LIKE '%SUM(file_size_bytes)%'
+----
+1
+
+# the bounds of dev, the insert of main after the fork is none of them
+query I
+SELECT stats(i) FROM dev.t LIMIT 1
+----
+<REGEX>:.*has_null\D*false.*max\D*3\D.*min\D*1\D.*
+
+query I
+SELECT stats(i) FROM dl.t LIMIT 1
+----
+<REGEX>:.*has_null\D*false.*max\D*100\D.*min\D*1\D.*
+
+# a table row without column rows gives no column statistics
+query I
+SELECT stats(j) FROM dev.u LIMIT 1
+----
+{'has_no_null': true, 'has_null': true}
+
+query II
+EXPLAIN SELECT i FROM dev.t
+----
+physical_plan	<REGEX>:.*~42 rows.*
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 3
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+3
+
+# the answers of the aggregates come from the scan
+query III
+SELECT min(i), max(i), count(*) FROM dev.t
+----
+1	3	3
+
+query I
+SELECT j FROM dev.u WHERE j > 10
+----
+20
+
+statement ok
+DETACH dev
+
+# other bounds in the row of dev are the bounds the next attach reads, no other source takes part
+statement ok
+DELETE FROM meta.ducklake_table_branch_column_stats WHERE branch_id = 1 AND table_id = 1 AND column_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_column_stats (branch_id, table_id, column_id, contains_null, contains_nan,
+    min_value, max_value, extra_stats, min_is_exact, max_is_exact)
+VALUES (1, 1, 1, false, NULL, '100', '200', NULL, true, true)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT stats(i) FROM dev.t LIMIT 1
+----
+<REGEX>:.*has_null\D*false.*max\D*200\D.*min\D*100\D.*
+
+statement ok
+DETACH dev
+
+# the first snapshot of dev stores its raised allocators, 1 << 40 = 1099511627776
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 5, NOW(), schema_version, 1099511627776, 1099511627777, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 4 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (5, 'inserted_into_table:1', NULL, NULL, NULL, 1)
+
+# it adds a file of dev to t, the file id and the row id are the first of the range of dev
+statement ok
+COPY (SELECT 30::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_5.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1099511627776, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_5.parquet', false,
+    'parquet', 1, file_size_bytes, 1099511627776 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_5.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1099511627776, 5, false)
+
+# and the rows of dev for t describe the inherited file and its own
+statement ok
+DELETE FROM meta.ducklake_table_branch_stats WHERE branch_id = 1 AND table_id = 1
+
+statement ok
+SET VARIABLE t_size = (SELECT SUM(file_size_bytes) FROM meta.ducklake_data_file
+    WHERE data_file_id IN (0, 1099511627776))
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+VALUES (1, 1, 4, 1099511627777, getvariable('t_size'))
+
+statement ok
+DELETE FROM meta.ducklake_table_branch_column_stats WHERE branch_id = 1 AND table_id = 1 AND column_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_column_stats (branch_id, table_id, column_id, contains_null, contains_nan,
+    min_value, max_value, extra_stats, min_is_exact, max_is_exact)
+VALUES (1, 1, 1, false, NULL, '1', '30', NULL, true, true)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT id FROM dev.current_snapshot()
+----
+5
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+3
+30
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+t	4
+u	7
+
+query I
+SELECT stats(i) FROM dev.t LIMIT 1
+----
+<REGEX>:.*has_null\D*false.*max\D*30\D.*min\D*1\D.*
+
+# the bounds of main, 1 to 100, would keep the scan
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 30
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query I
+SELECT i FROM dev.t WHERE i > 3
+----
+30
+
+query III
+SELECT min(i), max(i), count(*) FROM dev.t
+----
+1	30	4
+
+# the rows of main for t are the ones its commits wrote
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+4	4
+
+query IIII
+SELECT table_id, column_id, min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 1
+----
+1	1	1	100

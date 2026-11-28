@@ -359,6 +359,14 @@ identifier_set_t DuckLakeTableEntry::GetNotNullFields() const {
 }
 
 unique_ptr<BaseStatistics> DuckLakeTableEntry::GetStatistics(ClientContext &context, column_t column_id) {
+	// DuckDB asks without the snapshot of the scan, a branch answers through the scan function alone
+	if (catalog.Cast<DuckLakeCatalog>().OnBranch()) {
+		return nullptr;
+	}
+	return GetScanStatistics(context, column_id);
+}
+
+unique_ptr<BaseStatistics> DuckLakeTableEntry::GetScanStatistics(ClientContext &context, column_t column_id) {
 	if (IsVirtualColumn(column_id)) {
 		// virtual columns (rowid, filename, file_row_number, ...) carry no column statistics
 		return nullptr;
@@ -500,16 +508,16 @@ bool DuckLakeTableEntry::AddedColumn(FieldIndex field_index) {
 }
 
 bool DuckLakeTableEntry::CanUseGlobalStats(DuckLakeTransaction &transaction) const {
-	return !IsTransactionLocal() && !transaction.HasTransactionLocalInserts(GetTableId()) &&
-	       !transaction.GetCatalog().OnBranch();
+	return !IsTransactionLocal() && !transaction.HasTransactionLocalInserts(GetTableId());
 }
 
 shared_ptr<DuckLakeTableStats> DuckLakeTableEntry::GetTableStats(DuckLakeTransaction &transaction) {
 	if (!CanUseGlobalStats(transaction)) {
 		return nullptr;
 	}
-	auto &dl_catalog = catalog.Cast<DuckLakeCatalog>();
-	return dl_catalog.GetTableStats(transaction, GetTableId());
+	auto stats = catalog.Cast<DuckLakeCatalog>().GetTableStats(transaction, GetTableId());
+	// rows that do not describe the snapshot the attach reads only seed a commit
+	return stats && stats->current ? stats : nullptr;
 }
 
 idx_t DuckLakeTableEntry::GetNetDataFileRowCount(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot) {
@@ -1843,9 +1851,18 @@ TableStorageInfo DuckLakeTableEntry::GetStorageInfo(ClientContext &context) {
 	TableStorageInfo storage_info;
 	storage_info.cardinality = 0;
 	auto &transaction = DuckLakeTransaction::Get(context, ParentCatalog());
-	if (CanUseGlobalStats(transaction)) {
-		auto &dl_catalog = catalog.Cast<DuckLakeCatalog>();
+	if (!CanUseGlobalStats(transaction)) {
+		return storage_info;
+	}
+	auto &dl_catalog = catalog.Cast<DuckLakeCatalog>();
+	if (!dl_catalog.OnBranch()) {
 		storage_info.cardinality = dl_catalog.GetTableRecordCount(transaction, GetTableId());
+		return storage_info;
+	}
+	// the record counts of a lineage come with its stats
+	auto stats = GetTableStats(transaction);
+	if (stats && !stats->record_count_unknown) {
+		storage_info.cardinality = stats->record_count;
 	}
 	return storage_info;
 }

@@ -1,0 +1,230 @@
+# name: test/sql/branches/branch_table_stats_at_fork.test
+# description: a branch without stats rows reads the rows of main while main has not named the table since the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (10), (20)
+
+statement ok
+CREATE TABLE dl.e (i INTEGER)
+
+statement ok
+INSERT INTO dl.e SELECT range FROM range(10)
+
+# dev forks at the head and has neither a snapshot nor a stats row of its own
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# main committed nothing since the fork, so its rows describe the view of dev
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+e	10
+t	3
+u	2
+
+query I
+SELECT stats(i) FROM dev.t LIMIT 1
+----
+<REGEX>:.*has_null\D*false.*max\D*3\D.*min\D*1\D.*
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 3
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query II
+EXPLAIN SELECT i FROM dev.t
+----
+physical_plan	<REGEX>:.*~3 rows.*
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+3
+
+statement ok
+DETACH dev
+
+# a commit of main that names no table leaves its rows known
+statement ok
+CALL ducklake_create_tag('dl', 'release', version => 2)
+
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 6
+----
+7	created_tag:"release"
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+e	10
+t	3
+u	2
+
+query I
+SELECT stats(i) FROM dev.t LIMIT 1
+----
+<REGEX>:.*has_null\D*false.*max\D*3\D.*min\D*1\D.*
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 3
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+statement ok
+DETACH dev
+
+# an insert of main names u, the row of main for it describes the view of dev no more
+statement ok
+INSERT INTO dl.u VALUES (99)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+e	10
+t	3
+u	0
+
+query I
+SELECT stats(j) FROM dev.u LIMIT 1
+----
+{'has_no_null': true, 'has_null': true}
+
+# the bounds of the fork would fold the filter away
+query II
+EXPLAIN SELECT j FROM dev.u WHERE j > 20
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+query I
+SELECT j FROM dev.u ORDER BY j
+----
+10
+20
+
+query I
+SELECT stats(i) FROM dev.t LIMIT 1
+----
+<REGEX>:.*has_null\D*false.*max\D*3\D.*min\D*1\D.*
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 3
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+statement ok
+DETACH dev
+
+# main empties t and fills it again, its bounds 7 to 8 would fold the filter of dev away
+statement ok
+TRUNCATE dl.t
+
+statement ok
+INSERT INTO dl.t VALUES (7), (8)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT count(*) FROM dev.t WHERE i < 5
+----
+3
+
+query II
+SELECT min(i), max(i) FROM dev.t
+----
+1	3
+
+query I
+SELECT stats(i) FROM dev.t LIMIT 1
+----
+{'has_no_null': true, 'has_null': true}
+
+statement ok
+DETACH dev
+
+# main replaces the ten rows of e by ten others, so its count equals the count of dev
+statement ok
+SET VARIABLE removed = (SELECT filename FROM dl.e LIMIT 1)
+
+statement ok
+CALL ducklake_remove_data_files('dl', 'e', getvariable('removed'))
+
+statement ok
+INSERT INTO dl.e SELECT range FROM range(100, 110)
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 3
+----
+10
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 3
+----
+100	109
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query III
+SELECT min(i), max(i), count(*) FROM dev.e
+----
+0	9	10
+
+query I
+SELECT count(*) FROM dev.e WHERE i < 50
+----
+10
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+e	0
+t	0
+u	0
+
+# main reads its own rows throughout
+query III
+SELECT min(i), max(i), count(*) FROM dl.e
+----
+100	109	10
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY table_name
+----
+e	10
+t	2
+u	3

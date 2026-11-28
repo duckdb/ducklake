@@ -1,0 +1,369 @@
+# name: test/sql/branches/branch_table_stats_unknown_changes.test
+# description: a branch attach reads beside changes of main it cannot read and takes no stats rows of main then
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+SET VARIABLE schema_version = (SELECT schema_version FROM meta.ducklake_snapshot WHERE snapshot_id = 2)
+
+statement ok
+SET VARIABLE next_catalog_id = (SELECT next_catalog_id FROM meta.ducklake_snapshot WHERE snapshot_id = 2)
+
+statement ok
+SET VARIABLE next_file_id = (SELECT next_file_id FROM meta.ducklake_snapshot WHERE snapshot_id = 2)
+
+# a snapshot of main past the fork without a changes row
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (3, NOW(), getvariable('schema_version'), getvariable('next_catalog_id'),
+    getvariable('next_file_id'), 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dev' AND table_name = 't'
+----
+0
+
+query I
+SELECT stats(i) FROM dev.t LIMIT 1
+----
+{'has_no_null': true, 'has_null': true}
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 3
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+query I
+SELECT count(*) FROM dev.t WHERE i > 1
+----
+2
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+3
+
+statement ok
+DETACH dev
+
+# its changes row holds no text
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, NULL, NULL, NULL, NULL, 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dev' AND table_name = 't'
+----
+0
+
+query I
+SELECT stats(i) FROM dev.t LIMIT 1
+----
+{'has_no_null': true, 'has_null': true}
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 3
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+query I
+SELECT count(*) FROM dev.t WHERE i > 1
+----
+2
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+3
+
+statement ok
+DETACH dev
+
+# a change type this build does not know
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, 'frobnicated_table:1', NULL, NULL, NULL, 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dev' AND table_name = 't'
+----
+0
+
+query I
+SELECT stats(i) FROM dev.t LIMIT 1
+----
+{'has_no_null': true, 'has_null': true}
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 3
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+query I
+SELECT count(*) FROM dev.t WHERE i > 1
+----
+2
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+3
+
+statement ok
+DETACH dev
+
+# a table id that is no number
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, 'inserted_into_table:x', NULL, NULL, NULL, 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dev' AND table_name = 't'
+----
+0
+
+query I
+SELECT stats(i) FROM dev.t LIMIT 1
+----
+{'has_no_null': true, 'has_null': true}
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 3
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+query I
+SELECT count(*) FROM dev.t WHERE i > 1
+----
+2
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+3
+
+statement ok
+DETACH dev
+
+# a quoted name that does not end
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, 'created_table:"main', NULL, NULL, NULL, 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dev' AND table_name = 't'
+----
+0
+
+query I
+SELECT stats(i) FROM dev.t LIMIT 1
+----
+{'has_no_null': true, 'has_null': true}
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 3
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+query I
+SELECT count(*) FROM dev.t WHERE i > 1
+----
+2
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+3
+
+statement ok
+DETACH dev
+
+# main reads beside these rows, its scans read no changes
+query I
+SELECT count(*) FROM dl.t
+----
+3
+
+# changes that name no table leave the row of main known
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, 'created_tag:"a"', NULL, NULL, NULL, 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dev' AND table_name = 't'
+----
+3
+
+query I
+SELECT stats(i) FROM dev.t LIMIT 1
+----
+<REGEX>:.*has_null\D*false.*max\D*3\D.*min\D*1\D.*
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 3
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query I
+SELECT count(*) FROM dev.t WHERE i > 1
+----
+2
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+3
+
+statement ok
+DETACH dev
+
+# the changes of 1000 snapshots past the fork are read
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT range, NOW(), getvariable('schema_version'), getvariable('next_catalog_id'),
+    getvariable('next_file_id'), 0 FROM range(4, 1003)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes SELECT range, 'altered_view:7', NULL, NULL, NULL, 0 FROM range(4, 1003)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dev' AND table_name = 't'
+----
+3
+
+query I
+SELECT stats(i) FROM dev.t LIMIT 1
+----
+<REGEX>:.*has_null\D*false.*max\D*3\D.*min\D*1\D.*
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 3
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query I
+SELECT count(*) FROM dev.t WHERE i > 1
+----
+2
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+3
+
+statement ok
+DETACH dev
+
+# the changes of 1001 snapshots are not
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (1003, NOW(), getvariable('schema_version'), getvariable('next_catalog_id'),
+    getvariable('next_file_id'), 0)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (1003, 'altered_view:7', NULL, NULL, NULL, 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dev' AND table_name = 't'
+----
+0
+
+query I
+SELECT stats(i) FROM dev.t LIMIT 1
+----
+{'has_no_null': true, 'has_null': true}
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 3
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+query I
+SELECT count(*) FROM dev.t WHERE i > 1
+----
+2
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+3
+
+statement ok
+DETACH dev
+
+query II
+SELECT count(*), max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id > 2
+----
+1001	1003
+
+query III
+SELECT min(i), max(i), count(*) FROM dl.t
+----
+1	3	3
