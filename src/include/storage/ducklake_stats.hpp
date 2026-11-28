@@ -141,7 +141,7 @@ struct DuckLakeTableStats {
 	bool record_count_unknown = false;
 	idx_t table_size_bytes = 0;
 	idx_t next_row_id = 0;
-	//! Rows of the attached branch, or known rows of the branch that owns the read snapshot
+	//! Rows of the attached branch, or rows of the branch that owns the read snapshot known to describe that snapshot
 	bool current = true;
 	map<FieldIndex, DuckLakeColumnStats> column_stats;
 
