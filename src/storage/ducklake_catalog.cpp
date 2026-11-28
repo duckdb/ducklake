@@ -1422,8 +1422,9 @@ bool DuckLakeCatalog::TryGetConfigOption(const string &option, string &result, S
 	return true;
 }
 
-idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, SchemaIndex schema_index, TableIndex table_index,
-                                            optional_ptr<const map<string, string>> table_options) const {
+idx_t DuckLakeCatalog::ConfiguredInliningRowLimit(ClientContext &context, SchemaIndex schema_index,
+                                                  TableIndex table_index,
+                                                  optional_ptr<const map<string, string>> table_options) const {
 	string value_str;
 	if (TryGetConfigOption("data_inlining_row_limit", value_str, schema_index, table_index, table_options)) {
 		return Value(value_str).GetValue<idx_t>();
@@ -1432,6 +1433,15 @@ idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, SchemaIndex 
 	idx_t row_limit = 10;
 	context.TryGetCurrentSetting("ducklake_default_data_inlining_row_limit", row_limit);
 	return row_limit;
+}
+
+idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, SchemaIndex schema_index, TableIndex table_index,
+                                            optional_ptr<const map<string, string>> table_options) const {
+	// an attach at a branch writes rows and deletions to files
+	if (OnBranch()) {
+		return 0;
+	}
+	return ConfiguredInliningRowLimit(context, schema_index, table_index, table_options);
 }
 
 idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, DuckLakeTableEntry &table) const {
@@ -1463,12 +1473,15 @@ idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, DuckLakeTableEnt
 idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, const Identifier &table_name, SchemaIndex schema_id,
                                         TableIndex table_id, const ColumnList &columns,
                                         optional_ptr<const map<string, string>> table_options) {
-	idx_t limit = DataInliningRowLimit(context, schema_id, table_id, table_options);
+	idx_t limit = ConfiguredInliningRowLimit(context, schema_id, table_id, table_options);
 	if (limit == 0) {
 		return 0;
 	}
-	auto &transaction = DuckLakeTransaction::Get(context, *this);
-	auto obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
+	string obstacle = "the DuckLake is attached at a branch";
+	if (!OnBranch()) {
+		auto &transaction = DuckLakeTransaction::Get(context, *this);
+		obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
+	}
 	if (!obstacle.empty()) {
 		DUCKDB_LOG_WARNING(context,
 		                   "DuckLake writes the rows of table %s to files instead of inlining them, because %s",
