@@ -846,6 +846,7 @@
         "test/sql/branches/branch_table_stats_at_fork.test",
         "test/sql/branches/branch_table_stats_cache.test",
         "test/sql/branches/branch_table_stats_changed_by_parent.test",
+        "test/sql/branches/branch_table_stats_combined_changes.test",
         "test/sql/branches/branch_table_stats_count_scans.test",
         "test/sql/branches/branch_table_stats_missing_sizes.test",
         "test/sql/branches/branch_table_stats_nested.test",
