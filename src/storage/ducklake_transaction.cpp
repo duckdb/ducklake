@@ -1953,7 +1953,6 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 	context.supports_file_visibility_events = ducklake_catalog.SupportsFileVisibilityEvents();
 	context.supports_row_visibility = ducklake_catalog.SupportsRowVisibility();
 	context.commit_chain = ducklake_catalog.AttachedChain();
-	context.commit_branch_name = ducklake_catalog.AttachedBranchName();
 	if (ducklake_catalog.OnBranch()) {
 		context.verify_commit_chain = [&]() {
 			return ducklake_catalog.VerifyAttachedChain(metadata_manager->LoadBranches());

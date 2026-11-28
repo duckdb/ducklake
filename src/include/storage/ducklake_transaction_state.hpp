@@ -201,8 +201,6 @@ struct DuckLakeCommitContext {
 	bool supports_row_visibility = false;
 	//! The chain of the branch the commit continues, main unless the committer attached a branch
 	DuckLakeBranchChain commit_chain = DuckLakeBranchChain::Main();
-	//! The name the committer attached the branch of the commit with
-	string commit_branch_name;
 	//! Fails when the branch of the commit changed since it was attached, returns the highest fork of a child on it
 	std::function<optional_idx()> verify_commit_chain = []() {
 		return optional_idx();
