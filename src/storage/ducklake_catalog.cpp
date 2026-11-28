@@ -1503,6 +1503,14 @@ void DuckLakeCatalog::VerifyWritable() const {
 	}
 }
 
+void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string &hint) const {
+	auto message = StringUtil::Format("A DuckLake attached at a branch does not support %s yet", what);
+	if (!hint.empty()) {
+		message += ": " + hint;
+	}
+	throw NotImplementedException(message);
+}
+
 bool DuckLakeCatalog::UseHiveFilePattern(bool default_value, DuckLakeTableEntry &table) const {
 	auto &schema = table.ParentSchema().Cast<DuckLakeSchemaEntry>();
 	return UseHiveFilePattern(default_value, schema.GetSchemaId(), table.GetTableId(), &table.GetTableOptions());

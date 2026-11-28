@@ -47,6 +47,10 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 	}
 	if (!result->dry_run) {
 		ducklake_catalog.VerifyWritable();
+		if (ducklake_catalog.OnBranch()) {
+			ducklake_catalog.ThrowUnsupportedOnBranch(type == CleanupType::OLD_FILES ? "cleaning up files"
+			                                                                         : "deleting orphaned files");
+		}
 	}
 	bool cleanup_all = false;
 	Value cleanup_all_value;

@@ -29,6 +29,9 @@ static DuckLakeCatalog &GetTagCatalog(ClientContext &context, TableFunctionBindI
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "snapshot tags");
 	}
 	catalog.VerifyWritable();
+	if (catalog.OnBranch()) {
+		catalog.ThrowUnsupportedOnBranch("snapshot tags");
+	}
 	if (input.binder) {
 		input.binder->GetStatementProperties().RegisterDBModify(catalog, context, modification);
 	}

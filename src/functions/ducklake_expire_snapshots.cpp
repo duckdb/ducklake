@@ -45,6 +45,9 @@ static unique_ptr<FunctionData> DuckLakeExpireSnapshotsBind(ClientContext &conte
 	}
 	if (!result->dry_run) {
 		ducklake_catalog.VerifyWritable();
+		if (ducklake_catalog.OnBranch()) {
+			ducklake_catalog.ThrowUnsupportedOnBranch("expiring snapshots");
+		}
 	}
 	auto &filter = result->filter;
 	auto versions_entry = input.named_parameters.find("versions");

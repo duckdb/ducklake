@@ -22,6 +22,9 @@ static unique_ptr<FunctionData> DuckLakeRemoveDataFilesBind(ClientContext &conte
                                                             vector<Identifier> &names) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	catalog.VerifyWritable();
+	if (catalog.OnBranch()) {
+		catalog.ThrowUnsupportedOnBranch("deleting or updating rows");
+	}
 	if (input.inputs[1].IsNull()) {
 		throw InvalidInputException("Table name cannot be NULL");
 	}
