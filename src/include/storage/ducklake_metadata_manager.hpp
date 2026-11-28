@@ -932,7 +932,6 @@ public:
 	//! The snapshots of a branch that the chains of the other branches continue from, the root caps for main
 	set<idx_t> LoadBranchCaps(idx_t branch_id);
 	//! The snapshots of a branch an expiry keeps, its head, the forks and the unexpired tag targets of other branches
-	//! The pending forks are the snapshots the branches this transaction creates continue from
 	set<idx_t> GetBranchProtectedSnapshots(idx_t branch_id, timestamp_tz_t start_time,
 	                                       const set<idx_t> &pending_forks = set<idx_t>());
 	//! Keeps the files a branch references through its events or, with the root caps, inherits from main
