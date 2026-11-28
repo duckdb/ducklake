@@ -115,6 +115,18 @@ CALL ducklake_create_branch('dl', 'row_ids_at_start')
 statement ok
 DELETE FROM meta.ducklake_table_stats WHERE table_id = 999
 
+# a stats row without a counter cannot be compared, the creation fails with a plain error
+statement ok
+INSERT INTO meta.ducklake_table_stats (table_id, record_count, file_size_bytes) VALUES (999, 0, 0)
+
+statement error
+CALL ducklake_create_branch('dl', 'beside_no_counter')
+----
+Corrupt DuckLake - the stats of table 999 have no next row id
+
+statement ok
+DELETE FROM meta.ducklake_table_stats WHERE table_id = 999
+
 # a snapshot of main whose next catalog id is past the start of the range
 statement ok
 SET VARIABLE head = (SELECT MAX(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
