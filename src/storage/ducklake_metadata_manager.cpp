@@ -3395,7 +3395,10 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::ParseLineageTableStats(
 		if (row.IsNull(2)) {
 			SnapshotChangeInformation changes;
 			if (!row.IsNull(1) && SnapshotChangeInformation::TryParseChangesMade(row.GetValue<string>(1), changes)) {
-				changed_tables[position] = changes.TablesWithChangedStats();
+				// an older release names the table of a compaction as compacted, which counts as a change here
+				auto &changed = changed_tables[position];
+				changed = changes.TablesWithChangedStats();
+				changed.insert(changes.tables_compacted.begin(), changes.tables_compacted.end());
 			}
 			continue;
 		}

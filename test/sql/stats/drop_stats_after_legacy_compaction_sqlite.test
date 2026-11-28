@@ -1,5 +1,5 @@
 # name: test/sql/stats/drop_stats_after_legacy_compaction_sqlite.test
-# description: on a SQLite catalog a file drop behind a compaction of an older release keeps no stats read before it
+# description: on a SQLite catalog a file drop behind a compaction of an older release recomputes the table stats
 # group: [stats]
 
 require ducklake
@@ -55,13 +55,13 @@ SELECT i FROM dl.t ORDER BY i
 4
 5
 
-# the count follows the dropped file, the bounds read before the compaction are not recomputed
+# the retry does not count the compaction as a change of the table, so the stats follow the file that is left
 query III
 SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
 ----
 1	2	5
 
-query I
-SELECT count(*) FROM meta.ducklake_table_column_stats
+query III
+SELECT column_id, min_value, max_value FROM meta.ducklake_table_column_stats
 ----
-0
+1	4	5

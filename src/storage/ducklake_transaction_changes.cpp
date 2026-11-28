@@ -240,7 +240,7 @@ set<TableIndex> SnapshotChangeInformation::TablesWithChangedStats() const {
 	set<TableIndex> result;
 	for (auto tables :
 	     {&altered_tables, &inserted_tables, &tables_deleted_from, &tables_inserted_inlined, &tables_deleted_inlined,
-	      &tables_flushed_inlined, &tables_compacted, &tables_merge_adjacent, &tables_rewrite_delete}) {
+	      &tables_flushed_inlined, &tables_merge_adjacent, &tables_rewrite_delete}) {
 		result.insert(tables->begin(), tables->end());
 	}
 	return result;
