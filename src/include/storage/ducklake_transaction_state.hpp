@@ -153,8 +153,8 @@ struct DuckLakeCommitContext {
 	std::function<vector<Identifier>(TableIndex)> get_inlined_table_names = [](TableIndex) {
 		return vector<Identifier> {};
 	};
-	//! Net (delete-adjusted) row count of a table's regular data files.
-	std::function<idx_t(TableIndex)> get_net_data_file_row_count = [](TableIndex) {
+	//! Net (delete-adjusted) row count of a table's regular data files at the snapshot
+	std::function<idx_t(TableIndex, DuckLakeSnapshot)> get_net_data_file_row_count = [](TableIndex, DuckLakeSnapshot) {
 		return 0;
 	};
 	//! Builds a DuckLakeStats map from a vector of per-snapshot global stats (retry path).

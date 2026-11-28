@@ -1262,6 +1262,12 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
                                                        const DuckLakeCommitContext &context, bool &deleted_rows_remain,
                                                        idx_t dropped_row_count, DuckLakeTableStats &new_stats) {
 	deleted_rows_remain = false;
+	if (context.commit_chain.OnBranch()) {
+		// LCOV_EXCL_START: a branch attach is read only until branches write
+		// the net row count is not exact under a chain, so the stats of a branch are not recomputed
+		return false;
+		// LCOV_EXCL_STOP
+	}
 	if (tables_changed_by_others.find(table_id) != tables_changed_by_others.end()) {
 		return false; // the stats below are read at the transaction snapshot, which misses the other commits
 	}
@@ -1291,11 +1297,14 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 	new_stats = DuckLakeTableStats();
 	new_stats.next_row_id = current_stats->next_row_id; // monotonic - carried forward, never recomputed
 	idx_t parquet_gross_rows = 0;
+	// the files this attempt wrote have the ids its branch gives out from the snapshot on
+	snapshot.next_file_id = context.CommitIds().Raise(snapshot.next_file_id);
 
 	// 1. Merge the per-file stats of the post-rewrite parquet files = (pre-commit visible files - removed) + new files.
 	auto result = context.query_metadata_with_snapshot(
 	    snapshot, DuckLakeMetadataManager::ReadFileColumnStatsForTableSql(table_id, context.supports_v1_1_metadata,
-	                                                                      context.supports_file_visibility_events));
+	                                                                      context.supports_file_visibility_events,
+	                                                                      context.commit_chain));
 	result->ThrowIfError("Failed to read per-file column stats for rewrite from DuckLake: ");
 	bool has_exactness = DuckLakeMetadataManager::ResultHasColumn(*result, "min_is_exact");
 	idx_t last_file_id = 0;
@@ -1372,7 +1381,7 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 	//    That holds iff the gross row count of the post-rewrite files equals the net (delete-adjusted) data-file count.
 	//    (Covers partial rewrites with delete_threshold > 0, leftover delete files, and inlined file deletions.)
 	//    The net count still includes the rows of the files dropped by this commit.
-	if (parquet_gross_rows + dropped_row_count != context.get_net_data_file_row_count(table_id)) {
+	if (parquet_gross_rows + dropped_row_count != context.get_net_data_file_row_count(table_id, snapshot)) {
 		deleted_rows_remain = true;
 		return false;
 	}
