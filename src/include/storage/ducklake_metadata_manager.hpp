@@ -825,6 +825,8 @@ public:
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots);
 	//! Deletes the ends of a kind whose version row is gone
 	void DeleteOrphanRowEnds(const RowVisibilityKind &kind);
+	//! Deletes the ends of main on the inlined versions of a table that none of the given payloads holds any more
+	void DeleteOrphanInlinedRowEnds(TableIndex table_id, const vector<Identifier> &payloads, idx_t listed_snapshot);
 	virtual vector<DuckLakeTableSizeInfo> GetTableSizes(DuckLakeSnapshot snapshot);
 	//! The tables with more than one live data file within the size bounds of the merge
 	unordered_set<idx_t> GetTablesWithMergeCandidates(const DuckLakeMergeAdjacentOptions &options);

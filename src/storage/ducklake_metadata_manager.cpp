@@ -8234,6 +8234,41 @@ WHERE NOT EXISTS (
 	ends->ThrowIfError(StringUtil::Format("Failed to delete from ducklake_%s_visibility in DuckLake: ", kind.kind));
 }
 
+//! The payloads one probe of the inlined end sweep unions, the compound select limit of SQLite is 500
+static constexpr idx_t SWEEP_PROBE_PAYLOADS = 200;
+
+void DuckLakeMetadataManager::DeleteOrphanInlinedRowEnds(TableIndex table_id, const vector<Identifier> &payloads,
+                                                         idx_t listed_snapshot) {
+	auto col_names = InlinedColNames();
+	// a version born after the listed snapshot can live in a payload the listing missed, its end waits
+	// without a payload every end up to that snapshot goes, no version of the table is left
+	vector<string> predicates {StringUtil::Format("e.row_snapshot <= %llu", listed_snapshot)};
+	// one probe per group of payloads, a subquery per payload exceeds the expression depth of DuckDB
+	for (idx_t group = 0; group < payloads.size(); group += SWEEP_PROBE_PAYLOADS) {
+		auto group_end = MinValue<idx_t>(group + SWEEP_PROBE_PAYLOADS, payloads.size());
+		vector<string> versions;
+		for (idx_t i = group; i < group_end; i++) {
+			versions.push_back(StringUtil::Format("SELECT %s, %s, %s FROM {METADATA_CATALOG}.%s", col_names.row_id,
+			                                      col_names.branch_id, col_names.begin_snapshot, payloads[i]));
+		}
+		predicates.push_back(StringUtil::Format(R"(NOT EXISTS (
+    SELECT 1
+    FROM (
+        %s
+    ) r
+    WHERE r.%s = e.row_id AND r.%s = e.row_branch_id AND r.%s = e.row_snapshot
+))",
+		                                        StringUtil::Join(versions, "\n        UNION ALL "), col_names.row_id,
+		                                        col_names.branch_id, col_names.begin_snapshot));
+	}
+	auto ends = Execute(StringUtil::Format(R"(
+DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility AS e
+WHERE e.table_id = %d AND e.branch_id = 0 AND e.row_branch_id = 0 AND %s;)",
+	                                       table_id.index, StringUtil::Join(predicates, " AND ")));
+	ends->ThrowIfError(StringUtil::Format(
+	    "Failed to delete the ends of table %d from ducklake_inlined_data_visibility in DuckLake: ", table_id.index));
+}
+
 //! The kind whose version rows a catalog table holds, none for a table without versioned rows
 static optional_ptr<const DuckLakeMetadataManager::RowVisibilityKind> V2_0RowCompanionKind(const string &table) {
 	for (auto &kind : DuckLakeMetadataManager::RowVisibilityKinds()) {
@@ -8493,13 +8528,22 @@ WHERE scope = 'schema' AND NOT EXISTS(
 	// above. Runs after the drop block, so dropped tables are already unregistered and this needs
 	// no table_id filter.
 	{
+		// read before the listing, so every payload of a version born up to this snapshot is listed
+		idx_t listed_snapshot = 0;
+		if (row_visibility) {
+			listed_snapshot = transaction.GetSnapshot().snapshot_id;
+		}
 		auto inlined = Query("SELECT table_id, table_name FROM {METADATA_CATALOG}.ducklake_inlined_data_tables;");
 		inlined->ThrowIfError("Failed to list inlined-data tables for cleanup in DuckLake: ");
 		auto col_names = InlinedColNames();
+		// the payloads of a table, whose ends are swept over all of them
+		map<idx_t, vector<Identifier>> table_payloads;
 		for (auto &row : *inlined) {
 			auto inlined_table_name = row.GetValue<Identifier>(1);
 			if (row_visibility) {
-				VerifyInlinedTableName(inlined_table_name, TableIndex(row.GetValue<idx_t>(0)));
+				auto table_id = row.GetValue<idx_t>(0);
+				VerifyInlinedTableName(inlined_table_name, TableIndex(table_id));
+				table_payloads[table_id].push_back(inlined_table_name);
 			}
 			unique_ptr<QueryResult> result;
 			if (row_visibility) {
@@ -8521,16 +8565,23 @@ WHERE %s IS NOT NULL AND NOT EXISTS(
 			result->ThrowIfError(StringUtil::Format("Failed to delete from %s in DuckLake: ", inlined_table_name));
 		}
 		if (row_visibility) {
-			// the ends of those versions, the end row alone spans the snapshots that could read its version
-			auto ends = Execute(StringUtil::Format(R"(
-DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility AS e
+			// the tables with an end no snapshot of main spans any more, the range alone must not delete an end
+			auto ended = Query(StringUtil::Format(R"(
+SELECT DISTINCT e.table_id
+FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility AS e
 WHERE e.branch_id = 0 AND e.row_branch_id = 0 AND NOT EXISTS (
     SELECT 1
     FROM {METADATA_CATALOG}.ducklake_snapshot
     WHERE snapshot_id >= e.row_snapshot AND snapshot_id < e.end_snapshot%s
 );)",
-			                                       main_filter));
-			ends->ThrowIfError("Failed to delete from ducklake_inlined_data_visibility in DuckLake: ");
+			                                      main_filter));
+			ended->ThrowIfError("Failed to list the tables with unreachable inlined ends for cleanup in DuckLake: ");
+			for (auto &row : *ended) {
+				// an end goes once its version left every payload of its table, an end beside its version stays
+				// a table without a listed payload is gone, a cleanup that failed midway left its ends behind
+				auto table_id = row.GetValue<idx_t>(0);
+				DeleteOrphanInlinedRowEnds(TableIndex(table_id), table_payloads[table_id], listed_snapshot);
+			}
 		}
 	}
 
