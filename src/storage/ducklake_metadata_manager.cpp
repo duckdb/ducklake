@@ -3247,14 +3247,23 @@ static string TableStatsQuery(const string &select_list, bool include_column_sta
 	return query + ";\n";
 }
 
-string DuckLakeMetadataManager::GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids) {
-	string select_list =
-	    "table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, "
-	    "max_value, extra_stats";
+//! The columns TransformGlobalStatsRow reads in their order, each behind the alias prefix of its side of the join
+static string GlobalStatsColumns(const string &table_stats_prefix, const string &column_stats_prefix,
+                                 bool include_exactness) {
+	vector<string> columns {table_stats_prefix + "table_id",        column_stats_prefix + "column_id",
+	                        table_stats_prefix + "record_count",    table_stats_prefix + "next_row_id",
+	                        table_stats_prefix + "file_size_bytes", column_stats_prefix + "contains_null",
+	                        column_stats_prefix + "contains_nan",   column_stats_prefix + "min_value",
+	                        column_stats_prefix + "max_value",      column_stats_prefix + "extra_stats"};
 	if (include_exactness) {
-		select_list += ", min_is_exact, max_is_exact";
+		columns.push_back(column_stats_prefix + "min_is_exact");
+		columns.push_back(column_stats_prefix + "max_is_exact");
 	}
-	return TableStatsQuery(select_list, true, table_ids);
+	return StringUtil::Join(columns, ", ");
+}
+
+string DuckLakeMetadataManager::GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids) {
+	return TableStatsQuery(GlobalStatsColumns("", "", include_exactness), true, table_ids);
 }
 
 //! The segments whose stats rows a chain reads, those that can hold a snapshot of their own in its view
@@ -3310,9 +3319,7 @@ static string LineageChangesSql(idx_t branch_id, idx_t cap) {
 
 string DuckLakeMetadataManager::LineageTableStatsQuery(const DuckLakeBranchChain &chain,
                                                        const vector<TableIndex> &table_ids) {
-	static const string STATS_COLUMNS =
-	    "s.table_id, c.column_id, s.record_count, s.next_row_id, s.file_size_bytes, c.contains_null, "
-	    "c.contains_nan, c.min_value, c.max_value, c.extra_stats, c.min_is_exact, c.max_is_exact";
+	static const string STATS_COLUMNS = GlobalStatsColumns("s.", "c.", true);
 	string table_filter;
 	if (!table_ids.empty()) {
 		// LCOV_EXCL_START: only a commit passes tables, and no commit runs on a branch yet
