@@ -1451,7 +1451,8 @@ static string RecomputedGlobalStatsSql(TableIndex table_id, DuckLakeTableStats s
 	new_globals.initialized = true;
 	new_globals.stats = std::move(stats);
 	return DuckLakeMetadataManager::UpdateGlobalTableStatsSql(
-	    DuckLakeTransaction::ConvertNewGlobalStats(table_id, new_globals), context.supports_v1_1_metadata);
+	    DuckLakeTransaction::ConvertNewGlobalStats(table_id, new_globals), context.supports_v1_1_metadata,
+	    context.StatsRows());
 }
 
 bool DuckLakeTransactionState::RecomputeGlobalStatsAfterRewrite(
@@ -1501,9 +1502,9 @@ static idx_t GetDroppedRowCount(TableIndex table_id, const map<TableIndex, Dropp
 	return entry == dropped_file_stats.end() ? 0 : entry->second.row_count;
 }
 
-static string DeleteTableColumnStatsSql(TableIndex table_id) {
-	return StringUtil::Format("DELETE FROM {METADATA_CATALOG}.ducklake_table_column_stats WHERE table_id=%d;",
-	                          table_id.index);
+static string DeleteTableColumnStatsSql(TableIndex table_id, const DuckLakeStatsRows &rows) {
+	return StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s;", rows.column_stats,
+	                          rows.Restrict(StringUtil::Format("table_id=%d", table_id.index)));
 }
 
 static optional_ptr<DuckLakeTableStats> GetCurrentTableStats(TableIndex table_id, optional_ptr<DuckLakeStats> dl_stats,
@@ -1528,9 +1529,10 @@ static string WriteGlobalTableStatsSql(TableIndex table_id, DuckLakeNewGlobalSta
 		new_globals.stats.column_stats.clear();
 	}
 	auto result = DuckLakeMetadataManager::UpdateGlobalTableStatsSql(
-	    DuckLakeTransaction::ConvertNewGlobalStats(table_id, new_globals), context.supports_v1_1_metadata);
+	    DuckLakeTransaction::ConvertNewGlobalStats(table_id, new_globals), context.supports_v1_1_metadata,
+	    context.StatsRows());
 	if (clear_column_stats) {
-		result += DeleteTableColumnStatsSql(table_id);
+		result += DeleteTableColumnStatsSql(table_id, context.StatsRows());
 	}
 	return result;
 }
@@ -1693,7 +1695,8 @@ string DuckLakeTransactionState::WriteAddedFieldStats(const vector<DuckLakeAdded
 		new_globals.stats.column_stats =
 		    entry.table.get().GetAddedFieldStats(entry.fields, current_stats->record_count);
 		result += DuckLakeMetadataManager::InsertTableColumnStatsSql(
-		    DuckLakeTransaction::ConvertNewGlobalStats(entry.table_id, new_globals), context.supports_v1_1_metadata);
+		    DuckLakeTransaction::ConvertNewGlobalStats(entry.table_id, new_globals), context.supports_v1_1_metadata,
+		    context.StatsRows());
 		added_field_stats[entry.table_id] = std::move(new_globals.stats.column_stats);
 	}
 	return result;
@@ -2856,12 +2859,12 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	    flushed_inlined_tables, flushed_inlined_file_deletions, deleted_payloads, context.InlinedColNames(),
 	    context.supports_row_visibility);
 	// the live files and inlined rows decide the stats that this commit cannot update from memory
-	batch_queries += DuckLakeMetadataManager::RefreshTableSizesSql(refreshed_table_sizes, refreshed_record_counts,
-	                                                               context.supports_file_visibility_events);
+	batch_queries += DuckLakeMetadataManager::RefreshTableSizesSql(
+	    refreshed_table_sizes, refreshed_record_counts, context.supports_file_visibility_events, context.commit_chain);
 	for (auto &table_id : refreshed_record_counts) {
 		// no other transaction changed the table, so the inlined tables of the snapshot are the registered ones
-		batch_queries +=
-		    DuckLakeMetadataManager::AddInlinedRowCountsSql(table_id, context.get_inlined_table_names(table_id));
+		batch_queries += DuckLakeMetadataManager::AddInlinedRowCountsSql(
+		    table_id, context.get_inlined_table_names(table_id), context.InlinedColNames(), context.commit_chain);
 	}
 
 	// Tracking for tables that had schema changes

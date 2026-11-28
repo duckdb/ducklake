@@ -596,6 +596,7 @@
         "test/sql/branches/branch_main_range_end_recompute.test",
         "test/sql/branches/branch_main_retry_beside_range_ids.test",
         "test/sql/branches/branch_table_stats_keys.test",
+        "test/sql/branches/branch_table_stats_main_untouched.test",
         "test/sql/branches/schema_versions_branch_column.test",
         "test/sql/migration/v20_inlined_visibility_collisions.test",
         "test/sql/migration/v20_inlined_registry_names.test",

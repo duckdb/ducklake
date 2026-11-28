@@ -101,6 +101,18 @@ struct DuckLakeInlinedColNames {
 struct DuckLakeStatsRows {
 	static constexpr const char *BRANCH_TABLE_STATS = "ducklake_table_branch_stats";
 	static constexpr const char *BRANCH_COLUMN_STATS = "ducklake_table_branch_column_stats";
+
+	//! Branch 0 is main, whose statements name no branch
+	explicit DuckLakeStatsRows(idx_t branch_id);
+
+	idx_t branch_id;
+	string table_stats;
+	string column_stats;
+	//! The branch in front of the values of a row, empty for main
+	string value;
+
+	//! The condition on the rows of the branch alone, unchanged for main
+	string Restrict(const string &condition, const string &alias = string()) const;
 };
 
 struct CTERequirement {
@@ -778,14 +790,17 @@ public:
 	static string InsertSnapshotSql(bool write_branch_id);
 	static string WriteSnapshotChangesSql(const SnapshotChangeInfo &change_info,
 	                                      const DuckLakeSnapshotCommit &commit_info, bool write_branch_id);
-	static string UpdateGlobalTableStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness);
-	static string InsertTableColumnStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness);
-	//! Set the stored table sizes to the size of the live data files, and the known record counts of the given tables
-	//! to the rows of the live data files
+	static string UpdateGlobalTableStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness,
+	                                        const DuckLakeStatsRows &rows);
+	static string InsertTableColumnStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness,
+	                                        const DuckLakeStatsRows &rows);
+	//! Set the stored table sizes of the branch of the chain to the size of the live data files of its view, and the
+	//! known record counts of the given tables to the rows of those files
 	static string RefreshTableSizesSql(const set<TableIndex> &table_ids, const set<TableIndex> &record_count_tables,
-	                                   bool file_events);
-	//! Add the rows stored in the inlined data tables to a known record count
-	static string AddInlinedRowCountsSql(TableIndex table_id, const vector<Identifier> &inlined_table_names);
+	                                   bool file_events, const DuckLakeBranchChain &chain);
+	//! Add the rows the inlined data tables store in the view of the chain to a known record count of its branch
+	static string AddInlinedRowCountsSql(TableIndex table_id, const vector<Identifier> &inlined_table_names,
+	                                     const DuckLakeInlinedColNames &col_names, const DuckLakeBranchChain &chain);
 	static SnapshotChangeInfo
 	GetSnapshotAndStatsAndChanges(SnapshotAndStats &current_snapshot,
 	                              const std::function<unique_ptr<QueryResult>(string)> &executor, const string &query,

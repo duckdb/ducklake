@@ -210,6 +210,10 @@ struct DuckLakeCommitContext {
 	DuckLakeIdRange CommitIds() const {
 		return DuckLakeIdRange(commit_chain.BranchId());
 	}
+	//! The stats rows the commit writes, those of the committing branch
+	DuckLakeStatsRows StatsRows() const {
+		return DuckLakeStatsRows(commit_chain.BranchId());
+	}
 };
 
 //! Holds the per-transaction mutable change state (new/dropped/renamed catalog entries, local file
