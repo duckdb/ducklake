@@ -40,10 +40,7 @@
         "test/sql/partitioning/epoch_version_gate.test",
         "test/sql/stats/stats_exactness_inlined.test",
         "test/sql/types/null_type_version_gate.test",
-        "test/sql/macros/null_default_version_gate.test",
-        "test/sql/alter/column_id_bound_v11.test",
-        "test/sql/alter/column_id_statements_versions.test",
-        "test/sql/rest/rest_next_column_id_v11.test"
+        "test/sql/macros/null_default_version_gate.test"
       ]
     },
     {
