@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_table_stats_second_root.test
-# description: a branch of a root other than main reads the stats rows of that root and no row of main
+# description: a root other than main and a branch of it read the stats rows of that root and no row of main
 # group: [branches]
 
 require ducklake
@@ -167,3 +167,56 @@ query III
 SELECT min(i), max(i), count(*) FROM dl.t
 ----
 1	100	4
+
+# island by itself reads its own rows
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS island (METADATA_CATALOG 'meta', BRANCH 'island')
+
+query I
+SELECT id FROM island.current_snapshot()
+----
+3
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'island'
+----
+t	3
+
+query I
+SELECT stats(i) FROM island.t LIMIT 1
+----
+<REGEX>:.*has_null\D*false.*max\D*3\D.*min\D*1\D.*
+
+query II
+EXPLAIN SELECT i FROM island.t WHERE i > 3
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query I
+SELECT i FROM island.t ORDER BY i
+----
+1
+2
+3
+
+statement ok
+CALL disable_logging()
+
+# the one statement of a root has one arm, it reads no changes and names no table of main
+query IIII
+SELECT count(*),
+    count(*) FILTER (WHERE statement LIKE '%SELECT 0 AS segment, NULL AS changes, s.table_id, c.column_id, ' ||
+        's.record_count, s.next_row_id, s.file_size_bytes, c.contains_null, c.contains_nan, c.min_value, ' ||
+        'c.max_value, c.extra_stats, c.min_is_exact, c.max_is_exact FROM %ducklake_table_branch_stats s LEFT JOIN ' ||
+        '(SELECT * FROM %ducklake_table_branch_column_stats WHERE branch_id = 4) c ON c.table_id = s.table_id ' ||
+        'WHERE s.branch_id = 4 ORDER BY table_id ASC NULLS FIRST ;%'),
+    count(*) FILTER (WHERE statement LIKE '%UNION ALL%' OR statement LIKE '%NOT EXISTS%'
+        OR statement LIKE '%ducklake_snapshot_changes%'),
+    count(*) FILTER (WHERE statement LIKE '%ducklake_table_stats%' OR statement LIKE '%ducklake_table_column_stats%')
+FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS statement FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE catalog = 'island' AND query LIKE '%ducklake_table_branch_stats%' AND query NOT LIKE '%LIMIT 0%')
+----
+1	1	0	0
