@@ -8822,7 +8822,7 @@ idx_t DuckLakeMetadataManager::GetNextColumnId(TableIndex table_id, const DuckLa
 	}
 	auto max_id = GetMaxColumnId(table_id, string());
 	if (!max_id.IsValid()) {
-		// LCOV_EXCL_START
+		// LCOV_EXCL_START: every table has a column row
 		throw InternalException("Invalid result for GetNextColumnId");
 		// LCOV_EXCL_STOP
 	}

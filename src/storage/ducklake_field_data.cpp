@@ -165,7 +165,7 @@ shared_ptr<DuckLakeFieldData> DuckLakeFieldData::FromColumns(const ColumnList &c
 		field_data->Add(std::move(field_id));
 	}
 	if (column_id > DuckLakeColumnIdBlock::HOME_END) {
-		// LCOV_EXCL_START
+		// LCOV_EXCL_START: no statement names 16.7 million fields
 		throw InvalidInputException("Cannot create a table with %d fields, a table is created with at most %d",
 		                            column_id - 1, DuckLakeColumnIdBlock::HOME_END - 1);
 		// LCOV_EXCL_STOP
