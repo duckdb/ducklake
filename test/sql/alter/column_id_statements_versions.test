@@ -24,12 +24,7 @@ COPY (SELECT 100::INTEGER AS i, 500::INTEGER AS j) TO '{TEST_DIR}/{BASE_TEST_NAM
 statement ok
 CREATE TEMP TABLE slot_reads(version VARCHAR, next_column_id_reads BIGINT, block_reads BIGINT)
 
-# the text of the read of the next column id of a table, with the filter on its block of column ids
-statement ok
-CREATE TEMP MACRO next_column_id_read(block_filter) AS
-    'MAX\(column_id\) AS column_id FROM \S+ducklake_column WHERE table_id=\d+' || block_filter ||
-    '\s+UNION ALL\s+SELECT MAX\(column_id\) AS column_id FROM \S+ducklake_file_column_stats WHERE table_id=\d+' ||
-    block_filter || '\s+\) AS column_ids'
+include test/template/next_column_id_read.test_template
 
 foreach version 1.0 1.1 2.0-dev1
 
