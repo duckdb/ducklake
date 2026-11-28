@@ -616,7 +616,8 @@
         "test/sql/migration/v20_inlined_orphan_deletions.test",
         "test/sql/migration/v20_inlined_rows_after_first_batch.test",
         "test/sql/migration/v20_inlined_interrupted_step.test",
-        "test/sql/deletion_inlining/inlined_file_delete_branch_column.test"
+        "test/sql/deletion_inlining/inlined_file_delete_branch_column.test",
+        "test/sql/compaction/merge_adjacent_time_filters_beside_branch_snapshot.test"
       ]
     },
     {
@@ -822,7 +823,8 @@
         "test/sql/branches/branch_tag_above_fork.test",
         "test/sql/branches/branch_tag_rows.test",
         "test/sql/branches/branch_version_gate.test",
-        "test/sql/branches/branch_version_space.test"
+        "test/sql/branches/branch_version_space.test",
+        "test/sql/compaction/compaction_candidates_beside_branch_events.test"
       ]
     },
     {
