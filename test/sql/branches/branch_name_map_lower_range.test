@@ -1,0 +1,158 @@
+# name: test/sql/branches/branch_name_map_lower_range.test
+# description: a branch attach reads a file of its own through a name map main wrote with a low id after its first load
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t(i INTEGER, j INTEGER)
+
+# main adds a file without field ids before the fork, its name map takes the id 0 and the file the id 1
+statement ok
+COPY (SELECT 1::INTEGER AS i, 10::INTEGER AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_main_2.parquet' (FORMAT PARQUET)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_main_2.parquet')
+
+query III
+SELECT data_file_id, table_id, mapping_id FROM meta.ducklake_data_file
+----
+1	1	0
+
+# dev forks main at 2, its first snapshot stores its raised allocators and adds one file, 1 << 40 = 1099511627776
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+COPY (SELECT 2::INTEGER AS i, 20::INTEGER AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_3.parquet'
+    (FORMAT PARQUET, FIELD_IDS {i: 1, j: 2})
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1099511627776, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_3.parquet', false,
+    'parquet', 1, file_size_bytes, 1099511627776 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_3.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1099511627776, 3, false)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 3, NOW(), schema_version, 1099511627776, 1099511627777, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 2 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, NULL, NULL, NULL, NULL, 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# dev reads the inherited file through the name map 0, so this attach has loaded its name maps
+query II
+SELECT i, j FROM dev.t ORDER BY i
+----
+1	10
+2	20
+
+# main adds a file that holds the column j alone after the fork, its name map takes the next id of main
+statement ok
+COPY (SELECT 30::INTEGER AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_main_3.parquet' (FORMAT PARQUET)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_main_3.parquet', allow_missing => true)
+
+query IIII
+SELECT mapping_id, table_id, source_name, target_field_id FROM meta.ducklake_column_mapping
+JOIN meta.ducklake_name_mapping USING (mapping_id) ORDER BY mapping_id, column_id
+----
+0	1	i	1
+0	1	j	2
+2	1	j	2
+
+# the second snapshot of dev adds a file without field ids that the name map 2 of main maps
+statement ok
+COPY (SELECT 40::INTEGER AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_4.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start, mapping_id) SELECT 1099511627777, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_4.parquet',
+    false, 'parquet', 1, file_size_bytes, 1099511627777, 2
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_4.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1099511627777, 4, false)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 4, NOW(), schema_version, 1099511627776, 1099511627778, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 3 AND branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 1)
+
+# an attach of dev that loads its name maps now reads the new file through the name map 2
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_late (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT i, j FROM dev_late.t ORDER BY j
+----
+1	10
+2	20
+NULL	40
+
+# the attach that loaded its name maps before main wrote the name map 2 reads the same rows
+query I
+SELECT id FROM dev.current_snapshot()
+----
+4
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT i, j FROM dev.t ORDER BY j
+----
+1	10
+2	20
+NULL	40
+
+statement ok
+CALL disable_logging()
+
+# its reload asks for the ids at or above the file counter of its first load, then it reads the name map 2 by its id
+query I
+SELECT list(regexp_extract(query,
+    'USING \(mapping_id\)\s+WHERE mapping_id (.*?)\s+ORDER BY mapping_id ASC, parent_column ASC NULLS FIRST', 1)
+    ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column_mapping%'
+----
+['>= 1099511627777', 'IN (2)']
+
+# main reads its own two files and none of dev
+query II
+SELECT i, j FROM lake.t ORDER BY j
+----
+1	10
+NULL	30
+
+statement ok
+DETACH dev_late
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

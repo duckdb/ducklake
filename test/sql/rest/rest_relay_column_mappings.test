@@ -1,0 +1,76 @@
+# name: test/sql/rest/rest_relay_column_mappings.test
+# description: A server that serves a REST client refuses to send a file with a column mapping, which it cannot read
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+# the table has no inlined data table, so its scan reads the files and their column mappings and nothing else
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake
+    (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t(a INTEGER, b VARCHAR)
+
+# a file without field ids, its columns are matched by name
+statement ok
+COPY (SELECT 1 AS a, 'one' AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet'
+
+statement ok rest_db:rest_server_con
+CALL ducklake_add_data_files('rest_lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet')
+
+# the lake of the relay is a client of the first server
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+# the first server sends the file with its column mapping
+query III
+SELECT status, json_array_length(response->'$.extended_files'), json_array_length(response->'$.column_mappings')
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{"extended": true}')
+----
+200	1	1
+
+query III
+SELECT status, json_array_length(response->'$.insertions'), json_array_length(response->'$.column_mappings')
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/changes',
+    '{"changes": "insertions", "start_snapshot_id": 0}')
+----
+200	1	1
+
+# the relay cannot read the column mapping by its id and refuses, it does not send the file without it
+query ITI
+SELECT status, response->>'$.error.type', response->>'$.error.message' LIKE
+    'DuckLake REST catalogs do not support metadata queries in SQL:%ducklake_column_mapping%WHERE mapping_id IN (0)%'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/tables/1/scan', '{"extended": true}')
+----
+501	Not implemented	true
+
+query ITI
+SELECT status, response->>'$.error.type', response->>'$.error.message' LIKE
+    'DuckLake REST catalogs do not support metadata queries in SQL:%ducklake_column_mapping%WHERE mapping_id IN (0)%'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/tables/1/changes',
+    '{"changes": "insertions", "start_snapshot_id": 0}')
+----
+501	Not implemented	true
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+include test/template/rest_teardown.test_template
