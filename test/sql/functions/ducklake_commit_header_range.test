@@ -1,0 +1,141 @@
+# name: test/sql/functions/ducklake_commit_header_range.test
+# description: a staged commit is refused when its header has a column the server does not read or counters above main
+# group: [functions]
+
+require ducklake
+
+load {TEST_DIR}/ducklake_commit_header_range_host.db
+
+# the metadata of a lake in the schema of the database, as on a server that runs staged commits
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/ducklake_commit_header_range.db' AS dl (
+    DATA_PATH '{TEST_DIR}/ducklake_commit_header_range_files', DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+COPY FROM DATABASE __ducklake_metadata_dl TO ducklake_commit_header_range_host
+
+statement ok
+DETACH dl
+
+query I
+SELECT count(*) FROM ducklake_snapshot
+----
+2
+
+# the staging tables of the session, as a client creates them before it calls ducklake_commit
+statement ok
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_data_file(data_file_id BIGINT, table_id BIGINT, file_order BIGINT,
+    path VARCHAR, path_is_relative BOOLEAN, file_format VARCHAR, record_count BIGINT, file_size_bytes BIGINT,
+    footer_size BIGINT, row_id_start BIGINT, partition_id BIGINT, encryption_key VARCHAR, mapping_id UBIGINT,
+    partial_max BIGINT, begin_snapshot BIGINT, compaction_id BIGINT, row_group_count BIGINT,
+    created_by_ducklake BOOLEAN);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_data_file_column_stats(data_file_id BIGINT, table_id BIGINT,
+    column_id BIGINT, column_size_bytes BIGINT, has_num_values BOOLEAN, num_values BIGINT, has_null_count BOOLEAN,
+    null_count BIGINT, has_min BOOLEAN, min_value VARCHAR, has_max BOOLEAN, max_value VARCHAR, has_contains_nan BOOLEAN,
+    contains_nan BOOLEAN, any_valid BOOLEAN, extra_stats VARCHAR, min_is_exact BOOLEAN, max_is_exact BOOLEAN);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_data_file_partition(local_file_id BIGINT,
+    partition_column_idx BIGINT, partition_value VARCHAR);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_delete_file(table_id BIGINT, data_file_path VARCHAR,
+    data_file_id BIGINT, file_name VARCHAR, format VARCHAR, delete_count BIGINT, file_size_bytes BIGINT,
+    footer_size BIGINT, encryption_key VARCHAR, begin_snapshot BIGINT, max_snapshot BIGINT, source VARCHAR,
+    overwrites_existing_delete BOOLEAN, overwrite_delete_file_id BIGINT, overwrite_delete_file_path VARCHAR,
+    attached_local_file_id BIGINT, row_group_count BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_inlined_data(table_id BIGINT, has_preserved_row_ids BOOLEAN);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_inlined_row(table_id BIGINT, row_order BIGINT,
+    preserved_row_id BIGINT, value_literals VARCHAR);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_inlined_column_stats(table_id BIGINT, column_id BIGINT,
+    column_size_bytes BIGINT, has_num_values BOOLEAN, num_values BIGINT, has_null_count BOOLEAN, null_count BIGINT,
+    has_min BOOLEAN, min_value VARCHAR, has_max BOOLEAN, max_value VARCHAR, has_contains_nan BOOLEAN,
+    contains_nan BOOLEAN, any_valid BOOLEAN, extra_stats VARCHAR, min_is_exact BOOLEAN, max_is_exact BOOLEAN);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_inlined_delete(table_id BIGINT, inlined_table_name VARCHAR,
+    deleted_row_id BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_inlined_file_delete(table_id BIGINT, file_id BIGINT,
+    deleted_row_id BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_dropped_file(path VARCHAR, data_file_id BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_tables_deleted_from(table_id BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_tables_delete_attempted(table_id BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_flushed_inlined(inlined_table_name VARCHAR, schema_version BIGINT,
+    flush_snapshot_id BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_compaction(compaction_id BIGINT, table_id BIGINT,
+    compaction_type VARCHAR, row_id_start BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_compaction_source(compaction_id BIGINT, source_order BIGINT,
+    source_data_file_id BIGINT, source_path VARCHAR, source_row_count BIGINT, source_begin_snapshot BIGINT,
+    source_max_partial_file_snapshot BIGINT, source_inlined_delete_count BIGINT, last_delete_file_id BIGINT,
+    last_delete_path VARCHAR, last_delete_row_count BIGINT, last_delete_end_snapshot BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_name_map(map_id UBIGINT, table_id BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_name_map_entry(map_id UBIGINT, entry_id BIGINT,
+    parent_entry_id BIGINT, source_name VARCHAR, target_field_id BIGINT, hive_partition BOOLEAN);
+
+statement ok
+CREATE TEMPORARY TABLE ducklake_staged_commit(commit_author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR,
+    transaction_snapshot_id BIGINT, data_path VARCHAR, path_separator VARCHAR, transaction_next_catalog_id UBIGINT,
+    transaction_next_file_id UBIGINT)
+
+# a header that names the head of main with counters past the first id of a branch range, 1 << 40 = 1099511627776
+statement ok
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, 1099511627777, 1099511627777
+FROM ducklake_snapshot WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
+
+# without a branch main counts on, the commit stores the counters
+query III
+SELECT * FROM ducklake_commit('main', 1, max_retry_count => 0)
+----
+2	1	false
+
+query IIII
+SELECT snapshot_id, next_catalog_id, next_file_id, branch_id FROM ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1
+----
+2	1099511627777	1099511627777	0
+
+# the header of another build, it names a branch in a ninth column
+statement ok
+DROP TABLE ducklake_staged_commit
+
+statement ok
+CREATE TEMPORARY TABLE ducklake_staged_commit(commit_author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR,
+    transaction_snapshot_id BIGINT, data_path VARCHAR, path_separator VARCHAR, transaction_next_catalog_id UBIGINT,
+    transaction_next_file_id UBIGINT, commit_branch_id BIGINT)
+
+statement ok
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id, 1
+FROM ducklake_snapshot WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
+
+# the server reads the header by position, so it commits no header with a column it does not know
+statement error
+SELECT * FROM ducklake_commit('main', 1, max_retry_count => 0)
+----
+Server-side ducklake_commit: the staged commit header has 9 columns, this server reads 8
+
+query I
+SELECT count(*) FROM ducklake_snapshot
+----
+3
+
+# beside a branch a header whose counters lie above the ids of main is refused, also when the commit gives out no id
+statement ok
+DROP TABLE ducklake_staged_commit
+
+statement ok
+CREATE TEMPORARY TABLE ducklake_staged_commit(commit_author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR,
+    transaction_snapshot_id BIGINT, data_path VARCHAR, path_separator VARCHAR, transaction_next_catalog_id UBIGINT,
+    transaction_next_file_id UBIGINT)
+
+statement ok
+INSERT INTO ducklake_branch VALUES (1, 'dev', 0, 1)
+
+statement ok
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+FROM ducklake_snapshot WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
+
+statement error
+SELECT * FROM ducklake_commit('main', 1, max_retry_count => 0)
+----
+<REGEX>:.*Failed to commit DuckLake transaction\.\nCannot commit on branch 0 - the commit continues snapshot 2 of branch 0 with the next catalog id 1099511627777, above the ids 0 to 1099511627775 of the branch.*
+
+query I
+SELECT count(*) FROM ducklake_snapshot
+----
+3

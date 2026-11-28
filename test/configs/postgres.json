@@ -76,7 +76,8 @@
       "paths": [
         "test/sql/attach/ducklake_main_database.test",
         "test/sql/attach/ducklake_main_database_reopen.test",
-        "test/sql/functions/ducklake_commit_unknown_publication.test"
+        "test/sql/functions/ducklake_commit_unknown_publication.test",
+        "test/sql/functions/ducklake_commit_header_range.test"
       ]
     },
     {
