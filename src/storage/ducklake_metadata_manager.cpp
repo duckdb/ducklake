@@ -14,6 +14,7 @@
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/type_visitor.hpp"
+#include "storage/ducklake_branch_stubs.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "common/ducklake_types.hpp"
 #include "storage/ducklake_schema_entry.hpp"
@@ -7578,7 +7579,7 @@ string DuckLakeMetadataManager::SnapshotAndStatsAndChangesQuery(bool include_exa
     WHERE (%s) AND %s)",
 		                                       head_predicate, HeadSnapshotFilter(head_predicate));
 	}
-	return R"(
+	string snapshot_arm = R"(
 SELECT
     snapshot_id,
     schema_version,
@@ -7587,8 +7588,8 @@ SELECT
     COALESCE((
             SELECT STRING_AGG(changes_made, ',')
             FROM {METADATA_CATALOG}.ducklake_snapshot_changes c
-            WHERE )" +
-	       changes_filter + R"(
+            WHERE )" + changes_filter +
+	                      R"(
             ),'') AS changes,
     NULL AS table_id,
     NULL AS column_id,
@@ -7600,7 +7601,12 @@ SELECT
     NULL AS min_value,
     NULL AS max_value,
     NULL AS extra_stats)" +
-	       snapshot_arm_padding + snapshot_arm_tail + R"(
+	                      snapshot_arm_padding + snapshot_arm_tail;
+	// a commit that keeps no table statistics reads the head and the changes alone
+	if (!DuckLakeBranchStubs::KeepsTableStats(commit_branch_id)) {
+		return snapshot_arm + ";";
+	}
+	return snapshot_arm + R"(
 UNION ALL
 SELECT
     NULL,

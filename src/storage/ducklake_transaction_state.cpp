@@ -1801,10 +1801,23 @@ void DuckLakeTransactionState::ResolveNullOnlyBounds(TableIndex table_id, const 
 	}
 }
 
+//! The row id the next data file of the table starts at on a branch
+static idx_t GetBranchNextRowId(idx_t branch_id, TableIndex table_id, const DuckLakeCommitContext &context) {
+	auto result = context.query_metadata(DuckLakeBranchStubs::NextRowIdSql(branch_id, table_id));
+	result->ThrowIfError("Failed to get the next row id of a branch from DuckLake: ");
+	idx_t read_value = 0;
+	for (auto &row : *result) {
+		read_value = row.GetValue<idx_t>(0);
+	}
+	return DuckLakeBranchStubs::NextRowId(read_value, branch_id);
+}
+
 NewDataInfo DuckLakeTransactionState::GetNewDataFiles(
     string &batch_query, DuckLakeCommitState &commit_state, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
     const DuckLakeCommitContext &context, map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats) {
 	NewDataInfo result;
+	auto branch_id = commit_state.commit_snapshot.branch_id;
+	bool keeps_table_stats = DuckLakeBranchStubs::KeepsTableStats(branch_id);
 	unique_ptr<DuckLakeStats> dl_stats;
 	if (stats) {
 		dl_stats = context.build_stats_map(*stats);
@@ -1821,26 +1834,31 @@ NewDataInfo DuckLakeTransactionState::GetNewDataFiles(
 		}
 		// get the global table stats
 		DuckLakeNewGlobalStats new_globals;
-		shared_ptr<DuckLakeTableStats> current_stats_pin;
-		auto current_stats = GetCurrentTableStats(table_id, dl_stats.get(), context, current_stats_pin);
-		if (current_stats) {
-			InitializeGlobalStats(table_id, *current_stats, new_globals);
-		}
-		auto dropped_row_count = GetDroppedRowCount(table_id, attempt_dropped_file_stats);
-		bool clear_column_stats = ApplyDroppedFileStats(table_id, new_globals, attempt_dropped_file_stats);
-		bool adds_fields = added_field_stats.find(table_id) != added_field_stats.end();
-		if (clear_column_stats && current_stats && !current_stats->record_count_unknown && !adds_fields &&
-		    !DeletesRemainingFiles(table_changes, dropped_files)) {
-			// merge the new data on top of the recomputed stats of the remaining files
-			DuckLakeTableStats recomputed;
-			if (TryRecomputeGlobalStatsAfterDrop(table_id, dropped_row_count, context, recomputed)) {
-				new_globals.stats = std::move(recomputed);
-				clear_column_stats = false;
-			}
-		}
 		auto &new_stats = new_globals.stats;
-		ResolveNullOnlyBounds(table_id, table_changes, new_stats, commit_state.commit_snapshot.snapshot_id - 1,
-		                      context);
+		bool clear_column_stats = false;
+		if (keeps_table_stats) {
+			shared_ptr<DuckLakeTableStats> current_stats_pin;
+			auto current_stats = GetCurrentTableStats(table_id, dl_stats.get(), context, current_stats_pin);
+			if (current_stats) {
+				InitializeGlobalStats(table_id, *current_stats, new_globals);
+			}
+			auto dropped_row_count = GetDroppedRowCount(table_id, attempt_dropped_file_stats);
+			clear_column_stats = ApplyDroppedFileStats(table_id, new_globals, attempt_dropped_file_stats);
+			bool adds_fields = added_field_stats.find(table_id) != added_field_stats.end();
+			if (clear_column_stats && current_stats && !current_stats->record_count_unknown && !adds_fields &&
+			    !DeletesRemainingFiles(table_changes, dropped_files)) {
+				// merge the new data on top of the recomputed stats of the remaining files
+				DuckLakeTableStats recomputed;
+				if (TryRecomputeGlobalStatsAfterDrop(table_id, dropped_row_count, context, recomputed)) {
+					new_globals.stats = std::move(recomputed);
+					clear_column_stats = false;
+				}
+			}
+			ResolveNullOnlyBounds(table_id, table_changes, new_stats, commit_state.commit_snapshot.snapshot_id - 1,
+			                      context);
+		} else {
+			new_stats.next_row_id = GetBranchNextRowId(branch_id, table_id, context);
+		}
 		commit_state.PrepareFloatBounds(table_id, new_stats.column_stats);
 		vector<DuckLakeDeleteFile> delete_files;
 		vector<DuckLakeRehomedFileDeletion> rehomed_deletions;
@@ -1914,7 +1932,9 @@ NewDataInfo DuckLakeTransactionState::GetNewDataFiles(
 			}
 		}
 		// update the global stats for this table based on the newly written data
-		batch_query += WriteGlobalTableStatsSql(table_id, new_globals, clear_column_stats, context);
+		if (keeps_table_stats) {
+			batch_query += WriteGlobalTableStatsSql(table_id, new_globals, clear_column_stats, context);
+		}
 	}
 	return result;
 }
@@ -2701,7 +2721,9 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		batch_queries += DuckLakeMetadataManager::DropDataFiles(
 		    dropped_indexes, context.supports_file_visibility_events, context.commit_chain);
 		bool recomputed_stats = false;
-		batch_queries += UpdateStatsForDroppedFiles(stats, context, attempt_dropped_file_stats, recomputed_stats);
+		if (DuckLakeBranchStubs::KeepsTableStats(commit_snapshot.branch_id)) {
+			batch_queries += UpdateStatsForDroppedFiles(stats, context, attempt_dropped_file_stats, recomputed_stats);
+		}
 		if (recomputed_stats && commit_snapshot.next_file_id == initial_next_file_id) {
 			// cached stats are keyed by the next file id, which a commit without new files keeps
 			commit_snapshot.next_file_id++;
@@ -3169,7 +3191,9 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			if (i > 0 || context.check_conflicts_first || attempt_changes.HasRefChanges()) {
 				// a retry, or a commit of catalog-wide names, checks for conflicts first
 				commit_stats_snapshot = CheckForConflicts(transaction_snapshot, attempt_changes, context);
-				stats = &commit_stats_snapshot.stats;
+				if (DuckLakeBranchStubs::KeepsTableStats(context.commit_chain.BranchId())) {
+					stats = &commit_stats_snapshot.stats;
+				}
 			} else {
 				commit_stats_snapshot.snapshot = context.get_snapshot();
 			}
