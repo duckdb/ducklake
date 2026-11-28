@@ -5748,12 +5748,20 @@ string DuckLakeMetadataManager::WriteColumnIdPairs(const map<TableIndex, set<Fie
 	return StringUtil::Join(pairs, ", ");
 }
 
-//! Rewrites the bounds of the files below next_file_id that match file_filter, and of the tables holding such a file
+//! Rewrites the bounds of the files below the file counter of the commit that match file_filter, and of their tables
 static string RewriteColumnStatsBoundsSql(const map<TableIndex, set<FieldIndex>> &columns, const string &bounds,
-                                          idx_t next_file_id, const string &file_filter = string()) {
+                                          const DuckLakeSnapshot &commit_snapshot,
+                                          const string &file_filter = string()) {
 	auto column_pairs = DuckLakeMetadataManager::WriteColumnIdPairs(columns);
 	if (column_pairs.empty()) {
 		return string();
+	}
+	// the bounds of a file are one row for every lineage that reads it
+	if (commit_snapshot.branch_id != 0) {
+		// LCOV_EXCL_START: a branch attach is read only until branches write
+		throw NotImplementedException("Changing a column from FLOAT to DOUBLE or to a finer timestamp unit is not "
+		                              "supported on a branch yet");
+		// LCOV_EXCL_STOP
 	}
 	string file_condition;
 	string table_condition;
@@ -5764,7 +5772,7 @@ static string RewriteColumnStatsBoundsSql(const map<TableIndex, set<FieldIndex>>
 	}
 	return StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_file_column_stats SET %s "
 	                          "WHERE (table_id, column_id) IN (%s) AND data_file_id < %d%s;",
-	                          bounds, column_pairs, next_file_id, file_condition) +
+	                          bounds, column_pairs, commit_snapshot.next_file_id, file_condition) +
 	       StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_table_column_stats SET %s "
 	                          "WHERE (table_id, column_id) IN (%s)%s;",
 	                          bounds, column_pairs, table_condition);
@@ -5772,20 +5780,20 @@ static string RewriteColumnStatsBoundsSql(const map<TableIndex, set<FieldIndex>>
 
 string DuckLakeMetadataManager::WriteFloatWidenedStats(const map<TableIndex, set<FieldIndex>> &widened_columns,
                                                        const map<TableIndex, set<FieldIndex>> &cleared_columns,
-                                                       idx_t next_file_id) {
+                                                       const DuckLakeSnapshot &commit_snapshot) {
 	string widened_bounds;
 	for (auto bound : {"min_value", "max_value"}) {
 		widened_bounds += widened_bounds.empty() ? "" : ", ";
 		widened_bounds +=
 		    StringUtil::Format("%s = CAST(CAST(CAST(%s AS REAL) AS DOUBLE PRECISION) AS VARCHAR)", bound, bound);
 	}
-	return RewriteColumnStatsBoundsSql(widened_columns, widened_bounds, next_file_id) +
-	       RewriteColumnStatsBoundsSql(cleared_columns, "min_value = NULL, max_value = NULL", next_file_id);
+	return RewriteColumnStatsBoundsSql(widened_columns, widened_bounds, commit_snapshot) +
+	       RewriteColumnStatsBoundsSql(cleared_columns, "min_value = NULL, max_value = NULL", commit_snapshot);
 }
 
 string DuckLakeMetadataManager::WriteRefinedTimestampStats(const map<TableIndex, set<FieldIndex>> &refined_columns,
-                                                           idx_t next_file_id) {
-	return RewriteColumnStatsBoundsSql(refined_columns, "min_value = NULL, max_value = NULL", next_file_id,
+                                                           const DuckLakeSnapshot &commit_snapshot) {
+	return RewriteColumnStatsBoundsSql(refined_columns, "min_value = NULL, max_value = NULL", commit_snapshot,
 	                                   "mapping_id IS NOT NULL");
 }
 
