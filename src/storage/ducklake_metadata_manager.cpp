@@ -1260,7 +1260,7 @@ string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchIn
 		auto ids = StringUtil::Join(dropped_ids, ", ", [](idx_t branch_id) { return to_string(branch_id); });
 		// every catalog that reaches 2.0 carries the prefixed names of 1.1
 		DuckLakeInlinedColNames col_names(true);
-		// the commit writes none of the inlined tables, so their deletes run under the bounded lock wait
+		// a drop alone writes none of the inlined tables, so the deletes on them run under the bounded lock wait
 		bool has_inlined_tables = !inlined_tables.payloads.empty() || !inlined_tables.deletion_tables.empty();
 		if (has_inlined_tables) {
 			result += inlined_tables.bound_lock_wait;
