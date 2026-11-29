@@ -243,9 +243,10 @@ public:
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
 	                        const DuckLakeCommitContext &context) const;
 
+	//! The data files deleted from or ended after the transaction snapshot, on a branch by commits of that branch
 	static SnapshotDeletedFromFiles
 	GetFilesDeletedOrDroppedAfterSnapshot(const std::function<unique_ptr<QueryResult>(string)> &executor,
-	                                      bool file_events);
+	                                      bool file_events, const DuckLakeBranchChain &commit_chain);
 
 	string WriteSnapshotChanges(DuckLakeCommitState &commit_state, TransactionChangeInformation &changes,
 	                            const DuckLakeCommitContext &context) const;

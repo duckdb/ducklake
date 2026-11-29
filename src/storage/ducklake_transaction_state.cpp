@@ -2878,7 +2878,8 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 }
 
 SnapshotDeletedFromFiles DuckLakeTransactionState::GetFilesDeletedOrDroppedAfterSnapshot(
-    const std::function<unique_ptr<QueryResult>(string)> &executor, bool file_events) {
+    const std::function<unique_ptr<QueryResult>(string)> &executor, bool file_events,
+    const DuckLakeBranchChain &commit_chain) {
 	// replacement delete files keep an older begin_snapshot, so also match on new file ids
 	// each filter gets its own scan, so it is pushed into the metadata database
 	string sql = R"(
@@ -2895,19 +2896,25 @@ SnapshotDeletedFromFiles DuckLakeTransactionState::GetFilesDeletedOrDroppedAfter
 	WHERE end_snapshot IS NOT NULL AND end_snapshot > {SNAPSHOT_ID}
 	)";
 	if (file_events) {
-		sql = R"(
+		// a commit on a branch conflicts with the later events of its own branch alone
+		string branch_filter;
+		if (commit_chain.OnBranch()) {
+			branch_filter = StringUtil::Format(" AND branch_id = %llu", commit_chain.BranchId());
+		}
+		sql = StringUtil::Format(R"(
 	SELECT data_file_id
 	FROM {METADATA_CATALOG}.ducklake_delete_file
 	WHERE delete_file_id IN (
 		SELECT delete_file_id
 		FROM {METADATA_CATALOG}.ducklake_delete_file_visibility
-		WHERE NOT is_delete AND (snapshot_id > {SNAPSHOT_ID} OR delete_file_id >= {NEXT_FILE_ID})
+		WHERE NOT is_delete AND (snapshot_id > {SNAPSHOT_ID} OR delete_file_id >= {NEXT_FILE_ID})%s
 	)
 	UNION ALL
 	SELECT data_file_id
 	FROM {METADATA_CATALOG}.ducklake_file_visibility
-	WHERE is_delete AND snapshot_id > {SNAPSHOT_ID}
-	)";
+	WHERE is_delete AND snapshot_id > {SNAPSHOT_ID}%s
+	)",
+		                         branch_filter, branch_filter);
 	}
 	auto result = executor(sql);
 	result->ThrowIfError(
@@ -3018,8 +3025,8 @@ void DuckLakeTransactionState::CheckFileConflicts(const TransactionChangeInforma
 	bool compaction_compacted_by_other = false;
 	GetOtherFileChanges(compacted_tables, other_changes, compaction_deleted_by_other, compaction_compacted_by_other);
 	if (deleted_by_other || compacted_by_other || compaction_deleted_by_other || compaction_compacted_by_other) {
-		auto other_files = GetFilesDeletedOrDroppedAfterSnapshot(context.conflict_query_executor,
-		                                                         context.supports_file_visibility_events);
+		auto other_files = GetFilesDeletedOrDroppedAfterSnapshot(
+		    context.conflict_query_executor, context.supports_file_visibility_events, context.commit_chain);
 		for (auto &file : deleted_from_files) {
 			ConflictCheck(file, other_files.deleted_from_files, "delete from file",
 			              deleted_by_other ? "deleted from it" : "compacted it");
