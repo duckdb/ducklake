@@ -109,7 +109,7 @@ SELECT * FROM dl.t AT (VERSION => 'bare')
 ----
 Corrupt DuckLake - snapshot 3 has no schema version, next catalog id or next file id
 
-# the row of main under another name is main, and the name main still reads it
+# the row of main under another name is main, and the name main still reads it, in any case
 statement ok
 DELETE FROM meta.ducklake_branch WHERE branch_id = 0
 
@@ -123,6 +123,11 @@ SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'trunk')
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'main')
+----
+[2, 3, 4, 5]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'MAIN')
 ----
 [2, 3, 4, 5]
 
