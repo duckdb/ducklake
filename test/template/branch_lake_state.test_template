@@ -1,14 +1,10 @@
-# Appends the state of the DuckLake to the table lake_state, one row per include
-# The columns are checksums over the rows of the metadata catalog meta of a 2.0 DuckLake (meta over every row,
-# main and branch_1 over the rows of branch 0 and of branch 1, table_stats over the two table statistics tables) and
-# the number of files under the data path {DATA_PATH}/{BASE_TEST_NAME}_files
-# A row belongs to the branch its branch column names, else to the branch whose id range holds its file id, else to
-# main. The checksums come from one statement that reads the tables of meta alone, which a quack catalog can run
+# Appends a row to lake_state, checksums of the fixed tables of the metadata catalog meta and the number of data files
 
 statement ok
 CREATE TEMP TABLE IF NOT EXISTS lake_state (meta VARCHAR, main VARCHAR, branch_1 VARCHAR, table_stats VARCHAR,
     files BIGINT)
 
+# a row belongs to the branch its branch column names, else to the one whose id range holds its file id, else to main
 statement ok
 INSERT INTO lake_state (meta, main, branch_1, table_stats)
 SELECT md5(string_agg(r, chr(10) ORDER BY r)), md5(string_agg(r, chr(10) ORDER BY r) FILTER (WHERE b = 0)),
