@@ -849,6 +849,7 @@
     {
       "reason": "Creates, drops or lists branches, which a REST client cannot: the functions refuse a REST catalog",
       "paths": [
+        "test/sql/branches/branch_concurrent_commits.test",
         "test/sql/branches/branch_conflict.test",
         "test/sql/branches/branch_create_drop.test",
         "test/sql/branches/branch_create_fork.test",
