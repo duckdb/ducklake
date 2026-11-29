@@ -232,7 +232,7 @@ SELECT count(*), count(delete_file) FROM ducklake_list_files('dev', 't')
 ----
 3	2
 
-# kid forks from dev behind a delete on another file, then a transaction of dev empties that file
+# dev deletes a row of another file and kid forks from dev at that snapshot, then a transaction of dev empties the file
 statement ok
 DELETE FROM dev.t WHERE i = 11
 
