@@ -356,7 +356,6 @@
         "test/sql/branches/branch_write_stats_cache.test",
         "test/sql/branches/branch_write_stats_drops.test",
         "test/sql/branches/branch_write_stats_first_write.test",
-        "test/sql/branches/branch_write_stats_inlined_rows.test",
         "test/sql/branches/branch_write_stats_long_history.test",
         "test/sql/branches/branch_write_stats_main_untouched.test",
         "test/sql/branches/branch_write_stats_open_reader.test",

@@ -115,66 +115,71 @@ FROM dev_bounds(1)
 ----
 [(1, 20)]
 
-# dev ends its own file last, a commit that ends files beside an unknown count finds the view empty all the same
+# dev ends its own file last, the commit asks for no row of the view, so the count stays unknown beside the bounds
 statement ok
 DELETE FROM dev.t
 
 query IT
 FROM dev_row(1, 't')
 ----
-0	true
+NULL	true
 
 query T
 FROM dev_bounds(1)
 ----
-[(NULL, NULL)]
+[(1, 20)]
 
-# the reload ends with the count and the bounds of the new rows
+query I
+SELECT count(*) FROM dev.t
+----
+0
+
+# the reload leaves the count unknown, the bounds hold the new rows
 statement ok
 INSERT INTO dev.t VALUES (7), (8)
 
 query IT
 FROM dev_row(1, 't')
 ----
-2	true
+NULL	true
 
 query T
 FROM dev_bounds(1)
 ----
-[(7, 8)]
+[(1, 20)]
 
-query II
-EXPLAIN SELECT i FROM dev.t WHERE i > 8
+query I
+SELECT i FROM dev.t WHERE i > 7
 ----
-physical_plan	<REGEX>:.*Empty Result.*
+8
 
-# dev truncates u, no row of its view remains, so the count is known again and the bounds are reset
+# dev truncates u, the files are not files dev wrote, the count is unknown and the bounds stay
 statement ok
 TRUNCATE dev.u
 
 query IT
 FROM dev_row(2, 'u')
 ----
-0	true
+NULL	true
 
 query T
 FROM dev_bounds(2)
 ----
-[(NULL, NULL)]
+[(1, 13)]
 
-# the reload ends with the count and the bounds of the new rows
+# the reload leaves the count unknown, the bounds hold the new rows
 statement ok
 INSERT INTO dev.u VALUES (5), (6)
 
 query IT
 FROM dev_row(2, 'u')
 ----
-2	true
+NULL	true
 
 query T
 FROM dev_bounds(2)
 ----
-[(5, 6)]
+[(1, 13)]
 
 query III
 SELECT count(*), min(i), max(i) FROM dev.u
@@ -197,12 +202,17 @@ COMMIT
 query IT
 FROM dev_row(2, 'u')
 ----
-3	true
+NULL	true
 
 query T
 FROM dev_bounds(2)
 ----
-[(7, 9)]
+[(1, 13)]
+
+query III
+SELECT count(*), min(i), max(i) FROM dev.u
+----
+3	7	9
 
 # dev adds two files to w and ends one of them, the rows of a file dev wrote are subtracted
 statement ok
@@ -266,7 +276,7 @@ SELECT count(*), min(i), max(i) FROM dev.x
 ----
 3	11	13
 
-# dev removes the other file too, the view is empty and the count is zero
+# dev removes the other file too, the view is empty and the count stays unknown
 statement ok
 SET VARIABLE x_file = (SELECT data_file FROM ducklake_list_files('dev', 'x'))
 
@@ -276,12 +286,12 @@ CALL ducklake_remove_data_files('dev', 'x', [getvariable('x_file')])
 query IT
 FROM dev_row(4, 'x')
 ----
-0	true
+NULL	true
 
 query T
 FROM dev_bounds(4)
 ----
-[(NULL, NULL)]
+[(1, 13)]
 
 # dev reads the file written by hand and ends it, the row it stores for e is the first one of its lineage
 query I
@@ -296,22 +306,22 @@ query IIIII
 SELECT branch_id, table_id, record_count, next_row_id, file_size_bytes FROM meta.ducklake_table_branch_stats
 WHERE table_id = 5
 ----
-1	5	0	1099511627776	0
+1	5	NULL	1099511627776	0
 
 query I
 SELECT count(*) FROM dev.e
 ----
 0
 
-# the counts that are known are those of the rows a scan returns
+# the one count that is known is that of the rows a scan returns
 query IT
 SELECT table_id, record_count FROM meta.ducklake_table_branch_stats ORDER BY table_id
 ----
-1	2
-2	3
+1	NULL
+2	NULL
 3	8
-4	0
-5	0
+4	NULL
+5	NULL
 
 query IIIII
 SELECT (SELECT count(*) FROM dev.t), (SELECT count(*) FROM dev.u), (SELECT count(*) FROM dev.w),

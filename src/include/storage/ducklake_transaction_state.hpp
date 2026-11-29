@@ -286,13 +286,10 @@ public:
 	void ResolveNullOnlyBounds(TableIndex table_id, const LocalTableDataChanges &table_changes,
 	                           DuckLakeTableStats &stats, idx_t snapshot_id,
 	                           const DuckLakeCommitContext &context) const;
-	//! Whether the files the commit drops hold the last rows of the table in the view of its chain
-	bool DropsLastRows(TableIndex table_id, const DuckLakeCommitState &commit_state,
-	                   const DuckLakeCommitContext &context) const;
 	//! Lowers the table stats by the files dropped this commit, true if the column stats no longer describe the rows
 	bool ApplyDroppedFileStats(TableIndex table_id, DuckLakeNewGlobalStats &new_stats,
 	                           map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats,
-	                           const DuckLakeCommitState &commit_state, const DuckLakeCommitContext &context);
+	                           const DuckLakeCommitContext &context);
 	//! Sets `recomputed_stats` when the column stats of a table were recomputed instead of cleared
 	string UpdateStatsForDroppedFiles(optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                                  DuckLakeCommitState &commit_state, const DuckLakeCommitContext &context,

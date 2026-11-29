@@ -7660,19 +7660,6 @@ string DuckLakeMetadataManager::DropDataFiles(const set<DataFileIndex> &dropped_
 	return FlushDrop("ducklake_data_file", "data_file_id", dropped_files);
 }
 
-string DuckLakeMetadataManager::GetRemainingDataFileCountSql(TableIndex table_id, const set<DataFileIndex> &file_ids,
-                                                             bool file_events, const DuckLakeBranchChain &chain) {
-	return StringUtil::Format(R"(
-SELECT COUNT(*)
-FROM %s data
-WHERE data.table_id = %d
-  AND data.data_file_id NOT IN (%s)
-  AND {SNAPSHOT_ID} >= data.begin_snapshot
-  AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL);)",
-	                          DataFileSource(file_events, chain, "{METADATA_CATALOG}", table_id.index), table_id.index,
-	                          GenerateIDList(file_ids));
-}
-
 string DuckLakeMetadataManager::GetDeleteCountForDataFilesSql(TableIndex table_id, const set<DataFileIndex> &file_ids,
                                                               const Identifier &inlined_deletion_table,
                                                               bool file_events, const DuckLakeBranchChain &chain) {

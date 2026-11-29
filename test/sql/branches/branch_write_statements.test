@@ -206,13 +206,14 @@ WHERE query LIKE '%INSERT INTO %ducklake_file_visibility SELECT DISTINCT 1, v.ta
 ----
 1
 
-# the stats rows of dev say that the table is empty, their bounds are reset
-query I
-SELECT count(*) FROM dev_statements()
-WHERE query LIKE '%ducklake_table_branch_stats SET record_count=0, file_size_bytes=0, next_row_id=1099511627777 WHERE %'
-  AND query LIKE '%(VALUES (1, CAST(NULL AS BOOLEAN), CAST(NULL AS BOOLEAN), NULL, NULL, NULL, CAST(NULL AS BOOLEAN), %'
+# the stats row of dev keeps no count, the commit read no row of the view to find one
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_table_branch_stats SET record_count=NULL, file_size_bytes=%'
+                        AND query LIKE '%, next_row_id=1099511627777 WHERE branch_id = 1 AND table_id=1;%'),
+       count(*) FILTER (WHERE query LIKE '%SELECT COUNT(*)%')
+FROM dev_statements()
 ----
-1
+1	0
 
 # no statement of the three commits names branch 0 outside a capped segment or creates a table
 query II

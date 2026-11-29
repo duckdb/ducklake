@@ -43,7 +43,7 @@ SELECT id FROM dev.current_snapshot()
 ----
 4
 
-# dev truncates and reloads t, its stats rows describe one row of 9999 from here on
+# dev truncates and reloads t, its stats rows hold no count and bounds up to 9999 from here on
 statement ok con2
 DELETE FROM dev.t
 
@@ -54,7 +54,7 @@ query II
 SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats),
        (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats)
 ----
-(1, 2)	(9999, 9999)
+(NULL, 2)	(1, 9999)
 
 # the reader still reads the seven rows of its snapshot, no filter is folded by the rows of the later head
 query III con1
@@ -97,7 +97,7 @@ SELECT list(i ORDER BY i) FROM dev.t
 [9999]
 
 query II con1
-EXPLAIN SELECT i FROM dev.t WHERE i < 100
+EXPLAIN SELECT i FROM dev.t WHERE i < 0
 ----
 physical_plan	<REGEX>:.*Empty Result.*
 

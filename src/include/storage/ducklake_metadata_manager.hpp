@@ -754,9 +754,6 @@ public:
 	static string LatestInlinedTableQuery(idx_t table_id);
 	static string DropDataFiles(const set<DataFileIndex> &dropped_files, bool file_events,
 	                            const DuckLakeBranchChain &chain);
-	//! The number of data files of the table in the view of the chain at the snapshot besides the given ones
-	static string GetRemainingDataFileCountSql(TableIndex table_id, const set<DataFileIndex> &file_ids,
-	                                           bool file_events, const DuckLakeBranchChain &chain);
 	//! The deletes recorded against the given data files of the table at the snapshot
 	static string GetDeleteCountForDataFilesSql(TableIndex table_id, const set<DataFileIndex> &file_ids,
 	                                            const Identifier &inlined_deletion_table, bool file_events,

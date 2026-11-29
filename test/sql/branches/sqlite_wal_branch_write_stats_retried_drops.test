@@ -45,7 +45,7 @@ statement ok
 ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# round 1, two transactions each end one of the two inherited files of t, the retried one leaves no row
+# round 1, two transactions each end one of the two inherited files of t, the retried one leaves no row of the view
 statement ok con1
 BEGIN
 
@@ -70,12 +70,12 @@ SELECT count(*) FROM dev.t
 ----
 0
 
-# the retried commit read the view its head leaves, the table is empty and the row says so
+# the retried commit subtracts nothing either and asks for no row of the view, the count stays unknown
 query II
 SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 1),
        (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 1)
 ----
-(0, 0)	(NULL, NULL)
+(NULL, 0)	(1, 13)
 
 statement ok
 INSERT INTO dev.t VALUES (5), (6)
@@ -84,7 +84,7 @@ query II
 SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 1),
        (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 1)
 ----
-(2, 2)	(5, 6)
+(NULL, 2)	(1, 13)
 
 # round 2, two transactions each end one of the two files dev wrote into u, both counts are subtracted
 statement ok
@@ -170,7 +170,7 @@ SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_ta
 ----
 (NULL, 1)	(1, 80)
 
-# round 5, two inserts into t, the retried one continues the row ids and the count
+# round 5, two inserts into t, the retried one continues the row ids
 statement ok con1
 BEGIN
 
@@ -192,7 +192,7 @@ query II
 SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 1),
        (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 1)
 ----
-(5, 5)	(5, 9)
+(NULL, 5)	(1, 13)
 
 # round 6, an insert behind a delete of the same table is a conflict of the branch as it is on main, nothing is stored
 statement ok con1
@@ -218,7 +218,7 @@ query II
 SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 1),
        (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 1)
 ----
-(5, 5)	(5, 9)
+(NULL, 5)	(1, 13)
 
 # main reads its own rows through all of it
 query IIII
