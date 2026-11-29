@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_table_stats_cache.test
-# description: an open branch attach drops the stats rows of an ancestor once its head moves to a snapshot of its own
+# description: an open branch attach reads the stats rows again once its head moves to a snapshot of its own
 # group: [branches]
 
 require ducklake
@@ -95,7 +95,7 @@ SELECT database_name, estimated_size FROM duckdb_tables() WHERE database_name IN
 feature	42
 other	42
 
-# the first snapshot of each copies the counters of the head of dev, feature gets a row of its own and other none
+# the first snapshot of each copies the counters of the head of dev, feature names t and gets a row of its own
 statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
     branch_id) SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 2 FROM meta.ducklake_snapshot
@@ -108,7 +108,7 @@ INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, 
 
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (4, 'inserted_into_table:1', NULL, NULL, NULL, 2),
-    (4, 'inserted_into_table:1', NULL, NULL, NULL, 3)
+    (4, NULL, NULL, NULL, NULL, 3)
 
 statement ok
 INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
@@ -124,12 +124,12 @@ SELECT id FROM other.current_snapshot()
 ----
 4
 
-# neither open attach serves the row of dev it read at the head of dev
+# feature reads its own row, other wrote none and keeps the row of dev, which named t in no commit past the fork
 query II
 SELECT database_name, estimated_size FROM duckdb_tables() WHERE database_name IN ('feature', 'other') ORDER BY ALL
 ----
 feature	7
-other	0
+other	42
 
 query II
 EXPLAIN SELECT i FROM feature.t

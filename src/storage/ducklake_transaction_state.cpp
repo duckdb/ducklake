@@ -1586,7 +1586,7 @@ optional_ptr<DuckLakeTableStats> DuckLakeTransactionState::GetCommitTableStats(
 		}
 	}
 	if (!seed.stats.initialized) {
-		if (!seed.stats.current) {
+		if (!seed.stats.known) {
 			// an entry that may describe a later state has no size, the files of the view give it
 			refreshed_table_sizes.insert(table_id);
 		}

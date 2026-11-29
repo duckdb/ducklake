@@ -44,6 +44,10 @@ INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relat
 statement ok
 INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1000, 3, false)
 
+# dev holds a stats row of t without a count, so it does not read the row of main for the row it wrote
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats VALUES (1, 1, NULL, 1099511627776, NULL)
+
 query II
 SELECT MAX(next_file_id) FILTER (WHERE branch_id = 0) < 1000, MAX(next_file_id) FROM meta.ducklake_snapshot
 ----

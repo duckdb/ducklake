@@ -526,9 +526,9 @@ public:
 	static unique_ptr<DuckLakeSnapshot> ParseSnapshot(QueryResult &result,
 	                                                  optional_ptr<string> catalog_version = nullptr);
 	static vector<DuckLakeGlobalStatsInfo> ParseGlobalTableStats(QueryResult &result);
-	//! The entries of a lineage read, the head is the snapshot the rows were read at
-	static vector<DuckLakeGlobalStatsInfo> ParseLineageTableStats(QueryResult &result, const DuckLakeBranchChain &chain,
-	                                                              DuckLakeSnapshot head);
+	//! The entries of a lineage read of the chain
+	static vector<DuckLakeGlobalStatsInfo> ParseLineageTableStats(QueryResult &result,
+	                                                              const DuckLakeBranchChain &chain);
 	//! Take the table sizes that stats rows lack from the live data files of the source
 	static void FillMissingTableSizes(vector<DuckLakeGlobalStatsInfo> &stats,
 	                                  const std::function<unique_ptr<QueryResult>(string)> &executor,
