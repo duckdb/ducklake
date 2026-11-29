@@ -115,11 +115,34 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE 
 ----
 1	true	false	false
 
+statement ok con2
+CALL truncate_duckdb_logs()
+
+statement ok con2
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'other')
+
+statement ok con2
+INSERT INTO dl.keep VALUES (3)
+
+statement ok con2
+CALL disable_logging()
+
+# a commit that drops no branch bounds no lock wait, here the creation of a branch and an insert
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%lock_timeout%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot\b')
+----
+2	0
+
 query I
 SELECT i FROM dl.keep ORDER BY i
 ----
 1
 2
+3
 
 statement ok
 DETACH dl
@@ -158,8 +181,24 @@ CALL ducklake_drop_branch('dl', 'dev')
 statement ok con1
 ROLLBACK
 
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 statement ok con2
 CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL disable_logging()
+
+# the batch of a drop that has no inlined table to delete from bounds no lock wait
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%lock_timeout%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+1	0
 
 # the first inlined row brings an inlined table, from then on a drop bounds the wait of its delete on that table
 statement ok
