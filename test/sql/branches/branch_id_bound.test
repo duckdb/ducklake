@@ -223,6 +223,23 @@ SELECT branch_id, branch_name FROM ducklake_branches('dl')
 2	catalog_ids_at_start
 3	file_ids_at_start
 
+# a commit that only drops creates no branch, so it is not refused while the row ids of main are past the start
+statement ok
+INSERT INTO meta.ducklake_table_stats VALUES (999, 0, 1099511627777, 0)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'file_ids_at_start')
+
+statement ok
+DELETE FROM meta.ducklake_table_stats WHERE table_id = 999
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	row_ids_at_start
+2	catalog_ids_at_start
+
 # a creation that passed its statement is refused when its commit is retried behind a creation that took the last id
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (909492, 'high', 0, 1)

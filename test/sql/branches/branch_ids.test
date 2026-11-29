@@ -135,6 +135,31 @@ SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
 ----
 6
 
+# among the branches a transaction creates a drop takes the one of the name alone, in another case of it too
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'stays_first')
+
+statement ok
+CALL ducklake_create_branch('dl', 'goes')
+
+statement ok
+CALL ducklake_create_branch('dl', 'stays_last')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'GOES')
+
+query I
+SELECT branch_name FROM ducklake_branches('dl') WHERE branch_id IS NULL
+----
+stays_first
+stays_last
+
+statement ok
+ROLLBACK
+
 # the first drop writes the id of the dropped branch, here the highest id, and the next branch gets the id above it
 statement ok
 CALL ducklake_drop_branch('dl', 'd')
