@@ -46,6 +46,10 @@ INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 1)
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (2, 'nested', 1, 2)
 
+# kid continues from own at the snapshot own holds itself
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (10, 'kid', 1, 4)
+
 # island has no parent and no snapshot
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (3, 'island', NULL, NULL)
@@ -66,6 +70,12 @@ query I
 SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'nested')
 ----
 [2]
+
+# the head of kid is the snapshot of own
+statement error
+SELECT * FROM dl.t AT (VERSION => 'kid')
+----
+Reading branch "kid" requires attaching it with the BRANCH option
 
 statement error
 SELECT * FROM dl.t AT (VERSION => 'island')
@@ -184,6 +194,29 @@ Reading branch "own" requires attaching it with the BRANCH option
 
 statement ok
 DETACH nested
+
+# kid reads own up to its head, so the name of own reads that head and not snapshot 4 of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', READ_ONLY)
+
+query I
+SELECT id FROM kid.current_snapshot()
+----
+4
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 'own')
+----
+[2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 'main')
+----
+[2, 3]
+
+statement ok
+DETACH kid
 
 # island with a snapshot of its own reads nothing of main, so the name main is no version of its attach
 statement ok
