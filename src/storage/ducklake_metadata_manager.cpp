@@ -7798,9 +7798,15 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::ParseSnapshot(QueryResult 
 			throw InvalidInputException("Corrupt DuckLake - multiple snapshots returned from database");
 		}
 		auto snapshot_id = row.GetValue<idx_t>(0);
-		auto schema_version = row.GetValue<idx_t>(1);
-		auto next_catalog_id = row.GetValue<idx_t>(2);
-		auto next_file_id = row.GetValue<idx_t>(3);
+		idx_t schema_version = 0;
+		idx_t next_catalog_id = 0;
+		idx_t next_file_id = 0;
+		if (!TryReadValue(row, 1, schema_version) || !TryReadValue(row, 2, next_catalog_id) ||
+		    !TryReadValue(row, 3, next_file_id)) {
+			throw InvalidInputException("Corrupt DuckLake - snapshot %llu has no schema version, next catalog id or "
+			                            "next file id",
+			                            snapshot_id);
+		}
 		snapshot = make_uniq<DuckLakeSnapshot>(snapshot_id, schema_version, next_catalog_id, next_file_id);
 		if (catalog_version && result.ColumnCount() > 4 && !row.IsNull(4)) {
 			*catalog_version = row.GetValue<string>(4);
