@@ -1567,18 +1567,6 @@ optional_ptr<DuckLakeTableStats> DuckLakeTransactionState::GetCommitTableStats(
 	// the first write of a branch to the statistics of a table starts from the entry of its lineage
 	DuckLakeNewGlobalStats seed;
 	seed.stats = *current_stats;
-	if (!seed.stats.changes_read) {
-		// an attach gives up on a long history, a commit reads all of it before it stores the entry
-		auto head = commit_state.commit_snapshot;
-		head.snapshot_id--;
-		head.branch_id = context.commit_chain.OwnerOf(head.snapshot_id);
-		auto lineage_stats = context.get_lineage_table_stats(head, table_id);
-		auto decided_stats = context.build_stats_map(lineage_stats);
-		auto decided = decided_stats->table_stats.find(table_id);
-		if (decided != decided_stats->table_stats.end()) {
-			seed.stats = *decided->second;
-		}
-	}
 	if (!seed.stats.initialized) {
 		if (!seed.stats.known) {
 			// an entry that may describe a later state has no size, the files of the view give it

@@ -579,10 +579,10 @@ string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnaps
 	return PostgresQuery(remote_query);
 }
 
-string PostgresMetadataManager::GetLineageTableStatsQuery(DuckLakeSnapshot head, const vector<TableIndex> &table_ids,
-                                                          bool whole_history) const {
+string PostgresMetadataManager::GetLineageTableStatsQuery(DuckLakeSnapshot head,
+                                                          const vector<TableIndex> &table_ids) const {
 	// one statement reads the rows of a branch and what it committed past the head or its cap from the same state
-	auto remote_query = DuckLakeMetadataManager::GetLineageTableStatsQuery(head, table_ids, whole_history);
+	auto remote_query = DuckLakeMetadataManager::GetLineageTableStatsQuery(head, table_ids);
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	return PostgresQuery(remote_query);

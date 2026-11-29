@@ -159,11 +159,6 @@ struct DuckLakeCommitContext {
 	};
 	//! Builds a DuckLakeStats map from a vector of per-snapshot global stats (retry path).
 	std::function<unique_ptr<DuckLakeStats>(vector<DuckLakeGlobalStatsInfo> &)> build_stats_map;
-	//! The stats entry of the lineage of the commit for a table at the head, read over every change of its ancestors
-	std::function<vector<DuckLakeGlobalStatsInfo>(DuckLakeSnapshot, TableIndex)> get_lineage_table_stats =
-	    [](DuckLakeSnapshot, TableIndex) {
-		    return vector<DuckLakeGlobalStatsInfo> {};
-	    };
 	//! Invalidates the cached schema in the catalog for a given schema version.
 	std::function<void(idx_t)> invalidate_schema_cache = [](idx_t) {
 	};

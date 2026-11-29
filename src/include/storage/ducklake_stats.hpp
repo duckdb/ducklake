@@ -145,8 +145,6 @@ struct DuckLakeTableStats {
 	bool known = true;
 	//! The rows are of the attached branch, its first write to the table inserts the rows of an ancestor as its own
 	bool initialized = true;
-	//! What the branch of the rows committed past the read snapshot or its cap was read
-	bool changes_read = true;
 	map<FieldIndex, DuckLakeColumnStats> column_stats;
 
 	void MergeStats(FieldIndex col_id, const DuckLakeColumnStats &file_stats);
