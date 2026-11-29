@@ -193,6 +193,96 @@ FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 ----
 1	[2, 11, 12, 13]
 
+# a transaction that deletes one row of a file and then the others ends the file and commits the delete file it wrote
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 30
+
+statement ok
+DELETE FROM dev.t WHERE i IN (31, 32)
+
+statement ok
+COMMIT
+
+query IIII
+SELECT (SELECT snapshot_id FROM meta.ducklake_file_visibility WHERE data_file_id = 1099511627779 AND is_delete),
+       delete_count, partial_max,
+       (SELECT snapshot_id FROM meta.ducklake_delete_file_visibility v WHERE v.delete_file_id = d.delete_file_id)
+FROM meta.ducklake_delete_file d WHERE data_file_id = 1099511627779
+----
+8	1	NULL	8
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7))
+----
+[2, 11, 12, 13, 41]	[2, 11, 12, 13, 30, 31, 32, 41]
+
+query IIII
+FROM dev.table_changes('t', 8, 8) ORDER BY ALL
+----
+8	1099511627780	delete	30
+8	1099511627781	delete	31
+8	1099511627782	delete	32
+
+# the listing of dev holds neither the ended file nor its delete file
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('dev', 't')
+----
+3	2
+
+# kid forks from dev behind a delete on another file, then a transaction of dev empties that file
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 12
+
+statement ok
+DELETE FROM dev.t WHERE i = 13
+
+statement ok
+COMMIT
+
+# the delete file kid reads stays and ends, its successor begins at the commit that ends the data file
+query IIIT
+SELECT delete_count, partial_max, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE data_file_id = 1099511627777 ORDER BY ALL
+----
+1	NULL	9	false
+1	NULL	10	true
+2	10	10	false
+
+query II
+SELECT (SELECT snapshot_id FROM meta.ducklake_file_visibility WHERE data_file_id = 1099511627777 AND is_delete),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+10	0
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 9)),
+       (SELECT list(i ORDER BY i) FROM kid.t), (SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 8))
+----
+[2, 41]	[2, 12, 13, 41]	[2, 12, 13, 41]	[2, 11, 12, 13, 41]
+
+query IIII
+FROM dev.table_changes('t', 9, 10) ORDER BY ALL
+----
+9	1099511627777	delete	11
+10	1099511627778	delete	12
+10	1099511627779	delete	13
+
 # every row of the branch has its own row id, main holds what it held
 query III
 SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), (SELECT count(DISTINCT rowid) = count(*) FROM dev.u),
