@@ -1,5 +1,5 @@
 # name: test/sql/branches/stubs/stub_id_base.test
-# description: the ids of a branch start at its id shifted by 40 bits, a branch id beyond 909493 cannot commit
+# description: the ids of a branch span the 40 bits below its id, a branch id beyond 909493 cannot commit
 # group: [stubs]
 
 require ducklake
@@ -79,3 +79,75 @@ query II
 SELECT (SELECT count(DISTINCT main) FROM lake_state), (SELECT count(DISTINCT rowid) = count(*) FROM last.t)
 ----
 1	true
+
+# edge holds a snapshot of its own whose file counter is the last id of its range, one below the base of branch 5
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, 'edge', 0, 2)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 3, NOW(), schema_version, 4398046511104, 5497558138879, 4 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 2 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, NULL, NULL, NULL, NULL, 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS edge (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'edge', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_lake_state.test_template
+
+# a commit of two files needs an id of the next branch, it fails for good and leaves no row and no file
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO edge.t VALUES (40)
+
+statement ok
+INSERT INTO edge.t VALUES (41)
+
+statement error
+COMMIT
+----
+<REGEX>:.*transaction\.\nCorrupt DuckLake - the ids of branch 4 lie outside the id range of the branch.*
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# a commit of one file takes the last id, its counter is the end of the range and the next commit has no id left
+statement ok
+INSERT INTO edge.t VALUES (42)
+
+query II
+SELECT snapshot_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 4 ORDER BY snapshot_id
+----
+3	5497558138879
+4	5497558138880
+
+query I
+SELECT data_file_id FROM meta.ducklake_file_visibility WHERE branch_id = 4
+----
+5497558138879
+
+statement error
+INSERT INTO edge.t VALUES (43)
+----
+<REGEX>:.*transaction\.\nCorrupt DuckLake - the ids of branch 4 lie outside the id range of the branch.*
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM edge.t), (SELECT count(DISTINCT rowid) = count(*) FROM edge.t)
+----
+[1, 42]	true
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1

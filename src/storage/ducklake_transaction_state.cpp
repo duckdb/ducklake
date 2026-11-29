@@ -1801,6 +1801,16 @@ void DuckLakeTransactionState::ResolveNullOnlyBounds(TableIndex table_id, const 
 	}
 }
 
+//! The first id past the id range of a branch, every branch owns as many ids as main
+static idx_t BranchIdRangeEnd(idx_t branch_id) {
+	return DuckLakeBranchStubs::AllocatorBase(branch_id) + DuckLakeBranchStubs::AllocatorBase(1);
+}
+
+[[noreturn]] static void ThrowOutsideBranchIdRange(idx_t branch_id) {
+	throw InvalidInputException("Corrupt DuckLake - the ids of branch %llu lie outside the id range of the branch",
+	                            branch_id);
+}
+
 //! The row id the next data file of the table starts at on a branch
 static idx_t GetBranchNextRowId(idx_t branch_id, TableIndex table_id, const DuckLakeCommitContext &context) {
 	auto result = context.query_metadata(DuckLakeBranchStubs::NextRowIdSql(branch_id, table_id));
@@ -1930,6 +1940,10 @@ NewDataInfo DuckLakeTransactionState::GetNewDataFiles(
 				// force an increment of file_id to signal a data change if we have only inlined data changes
 				commit_state.commit_snapshot.next_file_id++;
 			}
+		}
+		if (!keeps_table_stats && new_stats.next_row_id > BranchIdRangeEnd(branch_id)) {
+			// the new rows need row ids past the range of the branch
+			ThrowOutsideBranchIdRange(branch_id);
 		}
 		// update the global stats for this table based on the newly written data
 		if (keeps_table_stats) {
@@ -3211,12 +3225,10 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			commit_snapshot.next_catalog_id = MaxValue(commit_snapshot.next_catalog_id, allocator_base);
 			commit_snapshot.next_file_id = MaxValue(commit_snapshot.next_file_id, allocator_base);
 			if (context.commit_chain.OnBranch()) {
-				// every branch owns as many ids as main, which owns those below the base of branch 1
-				auto allocator_end = allocator_base + DuckLakeBranchStubs::AllocatorBase(1);
+				// a counter at the end of the range has no id left
+				auto allocator_end = BranchIdRangeEnd(commit_branch_id);
 				if (commit_snapshot.next_catalog_id >= allocator_end || commit_snapshot.next_file_id >= allocator_end) {
-					throw InvalidInputException(
-					    "Corrupt DuckLake - the ids of branch %llu lie outside the id range of the branch",
-					    commit_branch_id);
+					ThrowOutsideBranchIdRange(commit_branch_id);
 				}
 			}
 			commit_snapshot.snapshot_id++;
@@ -3263,6 +3275,13 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 				batch_queries +=
 				    CommitChanges(commit_state, attempt_changes, stats, context, attempt_dropped_file_stats);
 				batch_queries += WriteSnapshotChanges(commit_state, attempt_changes, context);
+			}
+			if (context.commit_chain.OnBranch()) {
+				// what the attempt allocated ends within the range, a counter at its end is a full range
+				auto allocator_end = BranchIdRangeEnd(commit_branch_id);
+				if (commit_snapshot.next_catalog_id > allocator_end || commit_snapshot.next_file_id > allocator_end) {
+					ThrowOutsideBranchIdRange(commit_branch_id);
+				}
 			}
 			// on a catalog that commits each statement, running the batch already sends the commit
 			commit_sent = context.publishes_with_batch;

@@ -134,3 +134,50 @@ SELECT i, rowid FROM dl.t ORDER BY i
 1	0
 2	1
 3	2
+
+# the file of the last row of dev is moved to the last row id of the range of dev, one below the base of branch 2
+statement ok
+DETACH dev
+
+statement ok
+CREATE TEMP TABLE moved_file AS SELECT * FROM meta.ducklake_data_file WHERE row_id_start = 1099511627782
+
+statement ok
+DELETE FROM meta.ducklake_data_file WHERE row_id_start = 1099511627782
+
+statement ok
+INSERT INTO meta.ducklake_data_file SELECT * REPLACE (2199023255551 AS row_id_start) FROM moved_file
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT i, rowid FROM dev.t WHERE i = 16
+----
+16	2199023255551
+
+include test/template/branch_lake_state.test_template
+
+# a row more needs a row id of the next branch, the commit fails for good and leaves no row and no file
+statement error
+INSERT INTO dev.t VALUES (17)
+----
+<REGEX>:.*transaction\.\nCorrupt DuckLake - the ids of branch 1 lie outside the id range of the branch.*
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# the other table of dev keeps its own counter
+statement ok
+INSERT INTO dev.u VALUES (101)
+
+query II
+SELECT i, rowid FROM dev.u ORDER BY i
+----
+100	1099511627776
+101	1099511627777
