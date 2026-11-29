@@ -840,19 +840,41 @@ NewNameMapInfo DuckLakeTransactionState::GetNewNameMaps(DuckLakeCommitState &com
 
 vector<DuckLakeDeleteFileInfo>
 DuckLakeTransactionState::GetNewDeleteFiles(const DuckLakeCommitState &commit_state,
-                                            vector<DuckLakeOverwrittenDeleteFile> &overwritten_delete_files) const {
+                                            vector<DuckLakeOverwrittenDeleteFile> &overwritten_delete_files,
+                                            vector<DuckLakeOverwrittenDeleteFile> &kept_delete_files) const {
 	vector<DuckLakeDeleteFileInfo> result;
+	auto commit_branch_id = commit_state.commit_snapshot.branch_id;
+	auto &youngest_child_fork = commit_state.youngest_child_fork;
 	// handle delete files made to existing files
 	for (auto &entry : local_changes.Changes()) {
 		auto table_id = commit_state.GetTableId(entry.first);
 		auto &table_changes = entry.second;
 		for (auto &file_entry : table_changes.new_delete_files) {
 			for (auto &file : file_entry.second) {
-				if (file.overwritten_delete_file.delete_file_id.IsValid()) {
-					// track the old delete file for deletion from metadata and disk
-					overwritten_delete_files.push_back(file.overwritten_delete_file);
+				auto &overwritten_file = file.overwritten_delete_file;
+				bool overwrites_file = overwritten_file.delete_file_id.IsValid();
+				if (overwrites_file && overwritten_file.branch_id != commit_branch_id) {
+					// LCOV_EXCL_START
+					throw InvalidInputException("A commit cannot replace the delete file of another branch");
+					// LCOV_EXCL_STOP
 				}
 				auto delete_file = DuckLakeTransaction::GetNewDeleteFile(table_id, commit_state, file);
+				bool decides_begin = commit_branch_id != 0 && file.source == DeleteFileSource::REGULAR;
+				if (decides_begin) {
+					// the delete file of a branch begins at the commit unless it replaces a file in place
+					delete_file.begin_snapshot = optional_idx();
+				}
+				if (decides_begin && overwrites_file && youngest_child_fork.IsValid() &&
+				    overwritten_file.begin_snapshot.GetIndex() <= youngest_child_fork.GetIndex()) {
+					// a child reads the old file, so it stays and ends where the new file begins
+					kept_delete_files.push_back(overwritten_file);
+				} else if (overwrites_file) {
+					// track the old delete file for deletion from metadata and disk
+					overwritten_delete_files.push_back(overwritten_file);
+					if (decides_begin) {
+						delete_file.begin_snapshot = overwritten_file.begin_snapshot;
+					}
+				}
 				result.push_back(std::move(delete_file));
 			}
 		}
@@ -2749,10 +2771,12 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	if (has_table_data_changes) {
 		// write new delete files
 		vector<DuckLakeOverwrittenDeleteFile> overwritten_delete_files;
-		auto file_list = GetNewDeleteFiles(commit_state, overwritten_delete_files);
+		vector<DuckLakeOverwrittenDeleteFile> kept_delete_files;
+		auto file_list = GetNewDeleteFiles(commit_state, overwritten_delete_files, kept_delete_files);
 		batch_queries += DuckLakeMetadataManager::DeleteOverwrittenDeleteFiles(overwritten_delete_files,
 		                                                                       relative_paths(overwritten_delete_files),
 		                                                                       context.supports_file_visibility_events);
+		batch_queries += DuckLakeMetadataManager::EndKeptDeleteFiles(kept_delete_files, context.commit_chain);
 		batch_queries += DuckLakeMetadataManager::WriteNewDeleteFiles(
 		    file_list, table_relative_paths(file_list, &DuckLakeDeleteFileInfo::path), context.supports_v1_1_metadata,
 		    context.supports_file_visibility_events);

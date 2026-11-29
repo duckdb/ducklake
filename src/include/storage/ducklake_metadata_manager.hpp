@@ -750,6 +750,9 @@ public:
 	//! Caller supplies one resolved path per overwritten file, in the same order.
 	static string DeleteOverwrittenDeleteFiles(const vector<DuckLakeOverwrittenDeleteFile> &overwritten_files,
 	                                           const vector<DuckLakePath> &resolved_paths, bool file_events);
+	//! Ends the delete files a commit on a branch replaces but keeps for the children of the branch
+	static string EndKeptDeleteFiles(const vector<DuckLakeOverwrittenDeleteFile> &kept_files,
+	                                 const DuckLakeBranchChain &chain);
 	//! Caller supplies one resolved path per new delete file, in the same order.
 	static string WriteNewDeleteFiles(const vector<DuckLakeDeleteFileInfo> &new_delete_files,
 	                                  const vector<DuckLakePath> &resolved_paths, bool write_row_group_count,

@@ -54,6 +54,20 @@ bool DuckLakeDeleteData::HasEmbeddedSnapshots() const {
 	return !snapshot_ids.empty();
 }
 
+void DuckLakeDeleteData::TrimToSnapshot(idx_t snapshot_id) {
+	idx_t kept_count = 0;
+	for (idx_t i = 0; i < deleted_rows.size(); i++) {
+		if (snapshot_ids[i] > snapshot_id) {
+			continue;
+		}
+		deleted_rows[kept_count] = deleted_rows[i];
+		snapshot_ids[kept_count] = snapshot_ids[i];
+		kept_count++;
+	}
+	deleted_rows.resize(kept_count);
+	snapshot_ids.resize(kept_count);
+}
+
 optional_idx DuckLakeDeleteData::GetSnapshotForPosition(idx_t position) const {
 	auto it = scan_snapshot_map.find(position);
 	if (it != scan_snapshot_map.end()) {

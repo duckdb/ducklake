@@ -89,6 +89,14 @@ struct DuckLakeDeleteFileWriter {
 	                              DuckLakeDeleteFile &delete_file, idx_t commit_snapshot);
 };
 
+//! What the scan of a branch read about the deletes of a data file beside the copy of its delete file
+struct DuckLakeScannedDeletes {
+	//! The snapshots of the inlined file deletions that other branches of the chain wrote, by row position
+	unordered_map<idx_t, idx_t> inherited_inlined_deletions;
+	//! The committed delete file the copy was read from, unset when the transaction holds one of its own
+	DuckLakeOverwrittenDeleteFile delete_file;
+};
+
 struct DuckLakeDeleteMap {
 	void AddExtendedFileInfo(DuckLakeFileListExtendedEntry file_entry) {
 		auto filename = file_entry.file.path;
@@ -109,11 +117,27 @@ struct DuckLakeDeleteMap {
 	void ClearDeletes(const string &filename) {
 		lock_guard<mutex> guard(lock);
 		delete_data_map.erase(filename);
+		scanned_deletes_map.erase(filename);
 	}
 
 	void AddDeleteData(const string &filename, shared_ptr<DuckLakeDeleteData> delete_data) {
 		lock_guard<mutex> guard(lock);
 		delete_data_map.emplace(filename, std::move(delete_data));
+	}
+
+	void AddScannedDeletes(const string &filename, DuckLakeScannedDeletes scanned_deletes) {
+		lock_guard<mutex> guard(lock);
+		scanned_deletes_map.emplace(filename, std::move(scanned_deletes));
+	}
+
+	//! Empty for a data file the scan of a branch read no deletes of
+	DuckLakeScannedDeletes GetScannedDeletes(const string &filename) {
+		lock_guard<mutex> guard(lock);
+		auto entry = scanned_deletes_map.find(filename);
+		if (entry == scanned_deletes_map.end()) {
+			return DuckLakeScannedDeletes();
+		}
+		return entry->second;
 	}
 
 	//! The file lists of the scans, read again for a file that a concurrent flush or compaction added to a scan
@@ -123,6 +147,7 @@ private:
 	mutex lock;
 	unordered_map<string, DuckLakeFileListExtendedEntry> file_map;
 	unordered_map<string, shared_ptr<DuckLakeDeleteData>> delete_data_map;
+	unordered_map<string, DuckLakeScannedDeletes> scanned_deletes_map;
 };
 
 class DuckLakeDelete : public PhysicalOperator {
@@ -179,10 +204,12 @@ public:
 private:
 	void FlushDelete(DuckLakeTransaction &transaction, ClientContext &context, DuckLakeDeleteGlobalState &global_state,
 	                 const string &filename, ColumnDataCollection &deleted_rows) const;
+	//! The scanned deletes are those of a branch, on main the entry of the data file names its delete file
 	void FlushDeleteWithSnapshots(DuckLakeTransaction &transaction, ClientContext &context,
 	                              DuckLakeDeleteGlobalState &global_state, const string &filename,
 	                              const DuckLakeFileListExtendedEntry &data_file_info,
-	                              DuckLakeDeleteData &existing_delete_data, const set<idx_t> &sorted_deletes,
+	                              optional_ptr<DuckLakeDeleteData> existing_delete_data,
+	                              const DuckLakeScannedDeletes &scanned_deletes, const set<idx_t> &sorted_deletes,
 	                              DuckLakeDeleteFile &delete_file) const;
 	//! Try to drop a file if all rows are deleted. Returns true if the file was dropped.
 	bool TryDropFullyDeletedFile(DuckLakeTransaction &transaction, const DuckLakeDeleteFile &delete_file,
