@@ -6,6 +6,11 @@
 
 namespace duckdb {
 
+idx_t DuckLakeIdRange::ThrowBranchIdLimit(idx_t branch_id) {
+	throw InvalidInputException("Corrupt DuckLake - branch id %llu exceeds the maximum branch id %llu", branch_id,
+	                            DuckLakeConstants::BRANCH_ID_LIMIT - 1);
+}
+
 DuckLakeBranchChain::DuckLakeBranchChain(vector<DuckLakeBranchSegment> segments_p) : segments(std::move(segments_p)) {
 }
 
@@ -163,6 +168,12 @@ bool DuckLakeBranchChain::Contains(idx_t branch_id, idx_t snapshot_id) const {
 
 idx_t DuckLakeBranchChain::OwnerOf(idx_t snapshot_id) const {
 	return SegmentOf(snapshot_id).branch_id;
+}
+
+void DuckLakeBranchChain::VerifyBranchIds() const {
+	for (auto &segment : segments) {
+		DuckLakeIdRange::VerifyBranchId(segment.branch_id);
+	}
 }
 
 } // namespace duckdb

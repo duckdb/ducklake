@@ -1,0 +1,211 @@
+# name: test/sql/rest/rest_next_column_id_beside_branch.test
+# description: a REST server sends the next column id of main beside a column of a branch and replays a column under it
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t VALUES (1)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client (DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT * FROM client.t
+----
+1
+
+# the next column id of every table of the catalog the server sends
+statement ok
+CREATE TEMP MACRO next_column_ids() AS TABLE
+    SELECT tbl->>'$.table_name' AS table_name, tbl->>'$.next_column_id' AS next_column_id
+    FROM (SELECT unnest(from_json(response->'$.catalog.tables', '["json"]')) AS tbl
+        FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest?include_catalog=true', ''))
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query II
+SELECT * FROM next_column_ids()
+----
+t	2
+
+# the server reads the next column ids of a catalog response once
+query II rest_db:rest_server_con
+SELECT count(*) FILTER (WHERE query LIKE '%MAX(column_id) + 1%'), count(*) FILTER (WHERE query LIKE '%CASE WHEN%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+# dev forks main at 2 and creates a table of its own at its snapshot 3, 1099511627776 is the first id of branch 1
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 3, NOW(), schema_version + 1, 1099511627777, 1099511627776, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 2 AND branch_id = 0
+
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, 'created_table:"main"."scratch"', NULL, NULL, NULL, 1)
+
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_table SELECT 1099511627776, uuid(), 3, schema_id, 'scratch', 'scratch/', path_is_relative, 1
+FROM meta.ducklake_table WHERE table_id = 1
+
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_column VALUES (1, 3, 1099511627776, 1, 'k', 'int32', NULL, NULL, true, NULL, 'literal',
+    'duckdb', 1)
+
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_schema_versions VALUES (3, 2, 1099511627776, 1)
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query II
+SELECT * FROM next_column_ids()
+----
+t	2
+
+# a table that the response does not hold causes no second read
+query II rest_db:rest_server_con
+SELECT count(*) FILTER (WHERE query LIKE '%MAX(column_id) + 1%'), count(*) FILTER (WHERE query LIKE '%CASE WHEN%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+# dev adds a column to the table of main under the first id of its block
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_column VALUES (33556480, 3, 1, 33556480, 'd', 'int32', NULL, NULL, true, NULL, 'literal',
+    'duckdb', 1)
+
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_schema_versions VALUES (3, 2, 1, 1)
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# the column of dev does not move the next column id of main
+query II
+SELECT * FROM next_column_ids()
+----
+t	2
+
+# the first read finds an id of another block in a table of the response, the second reads the blocks of main
+query II rest_db:rest_server_con
+SELECT count(*) FILTER (WHERE query LIKE '%MAX(column_id) + 1%'), count(*) FILTER (WHERE regexp_matches(query,
+    '\) AS column_ids\s+WHERE CASE WHEN table_id >= 0 AND table_id < 1099511627776 THEN column_id < 16777216 ' ||
+    'ELSE column_id >= 16777216 AND column_id < 33554432 END\s+GROUP BY table_id'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+# the client numbers the column it adds from the next column id it was sent and writes a file with that id
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE client.t ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO client.t VALUES (2, 20)
+
+statement ok
+COMMIT
+
+# the server replays the change and gives the column the same id, so the value of the file is read
+query II
+SELECT * FROM client.t ORDER BY i
+----
+1	NULL
+2	20
+
+query II rest_db:rest_server_con
+SELECT * FROM dl.t ORDER BY i
+----
+1	NULL
+2	20
+
+query I rest_db:rest_server_con
+SELECT column_id FROM meta.ducklake_column WHERE column_name = 'j'
+----
+2
+
+query II
+SELECT DISTINCT name, field_id FROM parquet_schema('{TEST_DIR}/{BASE_TEST_NAME}_files/**/*.parquet')
+WHERE field_id IS NOT NULL ORDER BY field_id
+----
+i	1
+j	2
+
+# a copy of the table of main under the id 1099511627777, an id of the range of branch 1
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_table SELECT 1099511627777, uuid(), begin_snapshot, schema_id, 'born_on_dev', 'born_on_dev/',
+    path_is_relative, branch_id FROM meta.ducklake_table WHERE table_id = 1
+
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_column SELECT column_id, begin_snapshot, 1099511627777, column_order, column_name,
+    column_type, initial_default, default_value, nulls_allowed, parent_column, default_value_type,
+    default_value_dialect, branch_id FROM meta.ducklake_column WHERE table_id = 1 AND branch_id = 0
+
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_schema_versions SELECT begin_snapshot, schema_version, 1099511627777, branch_id
+FROM meta.ducklake_schema_versions WHERE table_id = 1 AND branch_id = 0
+
+# main numbers the fields it adds to such a table from 16777216, also when the table holds no such id yet
+query II
+SELECT * FROM next_column_ids() ORDER BY table_name
+----
+born_on_dev	16777216
+t	3
+
+# a file with the column of dev, which main does not have
+statement ok
+COPY (SELECT 3::INTEGER AS i, 30::INTEGER AS d) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev.parquet'
+(FORMAT PARQUET, FIELD_IDS {i: 1, d: 33556480})
+
+# the server reads that dev gave the id out, so the file is one of this table with a column main does not have
+statement error rest_db:rest_server_con
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_dev.parquet', ignore_extra_columns => true,
+    allow_missing => true)
+----
+field ID 33556480 is not a live field
+
+# a client cannot read the ids other branches gave the table, it takes the id for given out and refuses the file too
+statement error
+CALL ducklake_add_data_files('client', 't', '{TEST_DIR}/{BASE_TEST_NAME}_dev.parquet', ignore_extra_columns => true,
+    allow_missing => true)
+----
+field ID 33556480 is not a live field
+
+query II
+SELECT * FROM client.t ORDER BY i
+----
+1	NULL
+2	20
+
+statement ok
+DETACH client
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))

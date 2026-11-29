@@ -1,0 +1,288 @@
+# name: test/sql/branches/branch_main_beside_range_ids.test
+# description: main reads, creates and expires its own catalog entries beside entries with ids of a branch range
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t(i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3)
+
+# dev is branch 1 and forks main at 2, the ids it allocates lie in its range from 1 << 40 = 1099511627776 on
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (3, NOW(), 2, 1099511627782, 1099511627776, 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, 'created_schema:"s",created_table:"s"."b",' ||
+    'created_view:"s"."w",created_scalar_macro:"s"."plus",altered_table:1099511627778,altered_view:1099511627777',
+    NULL, NULL, NULL, 1)
+
+# the snapshot of dev creates the schema s with the view w over t, the table b and the macro plus
+statement ok
+INSERT INTO meta.ducklake_schema VALUES (1099511627776, '00000000-0000-0000-0000-000000000001', 3, 's', 's/', true,
+    NULL, 1)
+
+statement ok
+INSERT INTO meta.ducklake_view VALUES (1099511627777, '00000000-0000-0000-0000-000000000002', 3, 1099511627776, 'w',
+    'duckdb', 'SELECT (i * 2) AS d FROM main.t', '', 1)
+
+statement ok
+INSERT INTO meta.ducklake_table VALUES (1099511627778, '00000000-0000-0000-0000-000000000003', 3, 1099511627776, 'b',
+    'b/', true, 1)
+
+statement ok
+INSERT INTO meta.ducklake_column VALUES (1, 3, 1099511627778, 1, 'k', 'int32', NULL, 'NULL', true, NULL, 'literal',
+    'duckdb', 1), (2, 3, 1099511627778, 2, 'v', 'varchar', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 1)
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions VALUES (3, 2, 1099511627778, 1)
+
+# b is partitioned by a bucket of k and sorted by v
+statement ok
+INSERT INTO meta.ducklake_partition_info VALUES (1099511627779, 1099511627778, 3, 1)
+
+statement ok
+INSERT INTO meta.ducklake_partition_column VALUES (1099511627779, 1099511627778, 0, 1, 'bucket(2)')
+
+statement ok
+INSERT INTO meta.ducklake_sort_info VALUES (1099511627780, 1099511627778, 3, 1)
+
+statement ok
+INSERT INTO meta.ducklake_sort_expression VALUES (1099511627780, 1099511627778, 0, 'v', 'duckdb', 'DESC', 'NULLS_LAST')
+
+statement ok
+INSERT INTO meta.ducklake_macro VALUES (1099511627776, 1099511627781, 'plus', 3, 1)
+
+statement ok
+INSERT INTO meta.ducklake_macro_impl VALUES (1099511627781, 0, 'duckdb', '(x + y)', 'scalar')
+
+statement ok
+INSERT INTO meta.ducklake_macro_parameters VALUES (1099511627781, 0, 0, 'x', 'unknown', 'NULL', 'unknown'),
+    (1099511627781, 0, 1, 'y', 'unknown', '2', 'int32')
+
+# the comments of b, of its column v, of w and of its column d
+statement ok
+INSERT INTO meta.ducklake_tag VALUES (1099511627778, 3, 'comment', 'born on dev', 1),
+    (1099511627777, 3, 'comment', 'view of dev', 1)
+
+statement ok
+INSERT INTO meta.ducklake_column_tag VALUES (1099511627778, 2, 3, 'comment', 'payload', 1)
+
+statement ok
+INSERT INTO meta.ducklake_view_column_tag VALUES (1099511627777, 'd', 3, 'comment', 'twice i', 1)
+
+# the catalog of main holds its own schema and table and no view or macro, its table info lists its own table
+query III
+SELECT (SELECT COUNT(*) FROM duckdb_schemas() WHERE database_name = 'lake'), (SELECT COUNT(*) FROM duckdb_views()
+    WHERE database_name = 'lake' AND NOT internal), (SELECT COUNT(*) FROM duckdb_functions()
+    WHERE database_name = 'lake' AND NOT internal)
+----
+1	0	0
+
+query IIIII
+SELECT table_name, schema_id, table_id, file_count, delete_file_count FROM ducklake_table_info('lake')
+----
+t	0	1	1	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# main creates a table and adds a column, then a schema, a table, a view and a macro under the names of dev
+statement ok
+CREATE TABLE lake.c(j INTEGER)
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN j INTEGER
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE TABLE lake.s.b(z INTEGER)
+
+statement ok
+CREATE VIEW lake.s.w AS SELECT 7 AS seven
+
+statement ok
+CREATE MACRO lake.s.plus(x) AS x + 100
+
+statement ok
+CALL disable_logging()
+
+# the log holds statements, and none of these commits of main names the branch table or an id of a branch range
+query II
+SELECT count(*) > 0,
+    count(*) FILTER (WHERE regexp_matches(query, '\.ducklake_branch([^_a-z]|$)')
+        OR regexp_matches(query, '(^|[^0-9.])[0-9]{13,18}([^0-9]|$)'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0
+
+# the snapshots of main keep plain counters that continue from its head 2
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+WHERE branch_id = 0 AND snapshot_id >= 2 ORDER BY snapshot_id
+----
+2	1	2	1
+3	2	3	1
+4	3	3	1
+5	4	4	1
+6	5	5	1
+7	6	6	1
+8	7	7	1
+
+# the ids main allocated for s, w, plus and b are the next small ones, the new column of t is its second
+query IIII
+SELECT (SELECT schema_id FROM meta.ducklake_schema WHERE schema_name = 's' AND branch_id = 0),
+    (SELECT view_id FROM meta.ducklake_view WHERE branch_id = 0), (SELECT macro_id FROM meta.ducklake_macro
+    WHERE branch_id = 0), (SELECT column_id FROM meta.ducklake_column WHERE column_name = 'j' AND table_id = 1)
+----
+3	5	6	2
+
+query IIIII
+SELECT table_name, schema_id, table_id, file_count, delete_file_count FROM ducklake_table_info('lake')
+ORDER BY table_id
+----
+t	0	1	1	0
+c	0	2	0	0
+b	3	4	0	0
+
+# each lineage reads its own entries of the shared names
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query IIII
+SELECT lake.s.plus(1), dev.s.plus(1), (SELECT seven FROM lake.s.w), (SELECT SUM(d) FROM dev.s.w)
+----
+101	3	7	12
+
+query IIII
+SELECT (SELECT list(column_name) FROM (DESCRIBE lake.s.b)), (SELECT list(column_name) FROM (DESCRIBE dev.s.b)),
+    (SELECT list(column_name) FROM (DESCRIBE lake.t)), (SELECT list(column_name) FROM (DESCRIBE dev.t))
+----
+[z]	[k, v]	[i, j]	[i]
+
+statement ok
+DETACH dev
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# main drops its entries of the shared names
+statement ok
+DROP MACRO lake.s.plus
+
+statement ok
+DROP VIEW lake.s.w
+
+statement ok
+DROP TABLE lake.s.b
+
+statement ok
+DROP SCHEMA lake.s
+
+statement ok
+CALL disable_logging()
+
+# the log holds statements, and none of these commits of main names the branch table or an id of a branch range
+query II
+SELECT count(*) > 0,
+    count(*) FILTER (WHERE regexp_matches(query, '\.ducklake_branch([^_a-z]|$)')
+        OR regexp_matches(query, '(^|[^0-9.])[0-9]{13,18}([^0-9]|$)'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0
+
+# main expires every snapshot it can and cleans up
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('lake', older_than => now())
+----
+[0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+
+statement ok
+CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
+
+# the fork and the head of main remain, the ended entries of main are gone and those of dev are in place
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+[2, 12, 13]
+
+query III
+SELECT 'schema', schema_id, schema_name FROM meta.ducklake_schema
+UNION ALL SELECT 'table', table_id, table_name FROM meta.ducklake_table
+UNION ALL SELECT 'view', view_id, view_name FROM meta.ducklake_view
+UNION ALL SELECT 'macro', macro_id, macro_name FROM meta.ducklake_macro
+UNION ALL SELECT 'macro impl', macro_id, sql FROM meta.ducklake_macro_impl
+UNION ALL SELECT 'partition', partition_id, transform FROM meta.ducklake_partition_info
+    JOIN meta.ducklake_partition_column USING (partition_id)
+UNION ALL SELECT 'sort', sort_id, expression FROM meta.ducklake_sort_info
+    JOIN meta.ducklake_sort_expression USING (sort_id)
+UNION ALL SELECT 'version of dev', table_id, schema_version::VARCHAR FROM meta.ducklake_schema_versions
+    WHERE branch_id = 1
+ORDER BY ALL
+----
+macro	1099511627781	plus
+macro impl	1099511627781	(x + y)
+partition	1099511627779	bucket(2)
+schema	0	main
+schema	1099511627776	s
+sort	1099511627780	v
+table	1	t
+table	2	c
+table	1099511627778	b
+version of dev	1099511627778	2
+view	1099511627777	w
+
+# dev reads its entries as before
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query IIIII
+SELECT table_name, schema_id, table_id, file_count, delete_file_count FROM ducklake_table_info('dev')
+ORDER BY table_name
+----
+b	1099511627776	1099511627778	0	0
+t	0	1	1	0
+
+query III
+SELECT dev.s.plus(1, y := 10), (SELECT list(d ORDER BY d) FROM dev.s.w), (SELECT list(column_name)
+    FROM (DESCRIBE dev.s.b))
+----
+11	[2, 4, 6]	[k, v]
+
+query IIII
+SELECT (SELECT comment FROM duckdb_tables() WHERE database_name = 'dev' AND table_name = 'b'),
+    (SELECT comment FROM duckdb_columns() WHERE database_name = 'dev' AND table_name = 'b' AND column_name = 'v'),
+    (SELECT comment FROM duckdb_views() WHERE database_name = 'dev' AND view_name = 'w'),
+    (SELECT comment FROM duckdb_columns() WHERE database_name = 'dev' AND table_name = 'w')
+----
+born on dev	payload	view of dev	twice i
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

@@ -1,0 +1,84 @@
+# name: test/sql/rest/rest_missing_column_mapping.test
+# description: A REST client and the served catalog report a missing column mapping and use it once its rows are back
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+# a catalog reads a name map by its id from 2.0 on, so the served lake names its version
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake
+    (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t(a INTEGER, b VARCHAR)
+
+# a file without field ids, its columns are matched by name
+statement ok
+COPY (SELECT 1 AS a, 'one' AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet')
+
+query III rest_db:rest_server_con
+SELECT mapping_id, table_id, type FROM __ducklake_metadata_rest_lake.ducklake_column_mapping
+----
+0	1	map_by_name
+
+query IIIIII rest_db:rest_server_con
+SELECT mapping_id, column_id, source_name, target_field_id, parent_column, is_partition
+FROM __ducklake_metadata_rest_lake.ducklake_name_mapping ORDER BY column_id
+----
+0	0	a	1	NULL	false
+0	1	b	2	NULL	false
+
+# the rows of the column mapping are removed from the metadata by hand
+statement ok rest_db:rest_server_con
+DELETE FROM __ducklake_metadata_rest_lake.ducklake_name_mapping
+
+statement ok rest_db:rest_server_con
+DELETE FROM __ducklake_metadata_rest_lake.ducklake_column_mapping
+
+# the server sends the file without its column mapping, the client cannot ask for it
+statement error
+SELECT a, b FROM dl.t
+----
+Invalid Input Error: Unknown name map id 0 when trying to map file
+
+# the served catalog asks for the name map by its id and finds none
+statement error rest_db:rest_server_con
+SELECT a, b FROM rest_lake.t
+----
+Invalid Input Error: Unknown name map id 0 when trying to map file
+
+# once the rows are back the client is sent the column mapping and the served catalog finds it by its id
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column_mapping VALUES (0, 1, 'map_by_name')
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_name_mapping VALUES (0, 0, 'a', 1, NULL, false),
+    (0, 1, 'b', 2, NULL, false)
+
+query II
+SELECT a, b FROM dl.t
+----
+1	one
+
+query II rest_db:rest_server_con
+SELECT a, b FROM rest_lake.t
+----
+1	one
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

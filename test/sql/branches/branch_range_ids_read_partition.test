@@ -1,0 +1,192 @@
+# name: test/sql/branches/branch_range_ids_read_partition.test
+# description: a branch attach prunes and scans the files of a table a branch created with a partition spec of its range
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t(i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3)
+
+# dev is branch 1 and forks main at 2, the ids it allocates lie in its range from 1 << 40 = 1099511627776 on
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+# the first snapshot of dev stores its raised allocators after two catalog ids, the second after two file ids
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (3, NOW(), 2, 1099511627778, 1099511627776, 1), (4, NOW(), 2, 1099511627778, 1099511627778, 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, 'created_table:"main"."b",altered_table:1099511627776', NULL,
+    NULL, NULL, 1), (4, 'inserted_into_table:1099511627776', NULL, NULL, NULL, 1)
+
+# snapshot 3 of dev creates the table b in the schema of main, partitioned by a bucket of k
+statement ok
+INSERT INTO meta.ducklake_table VALUES (1099511627776, '00000000-0000-0000-0000-000000000001', 3, 0, 'b', 'b/', true,
+    1)
+
+statement ok
+INSERT INTO meta.ducklake_column VALUES (1, 3, 1099511627776, 1, 'k', 'int32', NULL, 'NULL', true, NULL, 'literal',
+    'duckdb', 1), (2, 3, 1099511627776, 2, 'v', 'varchar', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 1)
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions VALUES (3, 2, 1099511627776, 1)
+
+statement ok
+INSERT INTO meta.ducklake_partition_info VALUES (1099511627777, 1099511627776, 3, 1)
+
+statement ok
+INSERT INTO meta.ducklake_partition_column VALUES (1099511627777, 1099511627776, 0, 1, 'bucket(2)')
+
+# snapshot 4 of dev adds one file per bucket, the keys 1 and 4 hash to bucket 0 and the key 3 to bucket 1
+statement ok
+COPY (SELECT k::INTEGER AS k, v::VARCHAR AS v FROM (VALUES (1, 'one'), (4, 'four')) x(k, v))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_bucket_0.parquet' (FORMAT PARQUET, FIELD_IDS {k: 1, v: 2})
+
+statement ok
+COPY (SELECT 3::INTEGER AS k, 'three'::VARCHAR AS v) TO '{TEST_DIR}/{BASE_TEST_NAME}_bucket_1.parquet'
+    (FORMAT PARQUET, FIELD_IDS {k: 1, v: 2})
+
+# the files name the table and the spec by id, their rows take the row ids from the base of dev
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start, partition_id) SELECT 1099511627776, 1099511627776,
+    '{TEST_DIR}/{BASE_TEST_NAME}_bucket_0.parquet', false, 'parquet', 2, file_size_bytes, 1099511627776, 1099511627777
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_bucket_0.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start, partition_id) SELECT 1099511627777, 1099511627776,
+    '{TEST_DIR}/{BASE_TEST_NAME}_bucket_1.parquet', false, 'parquet', 1, file_size_bytes, 1099511627778, 1099511627777
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_bucket_1.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1099511627776, 1099511627776, 4, false),
+    (1, 1099511627776, 1099511627777, 4, false)
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+    VALUES (1, 1099511627776, NULL, 1099511627779, NULL)
+
+statement ok
+INSERT INTO meta.ducklake_file_partition_value VALUES (1099511627776, 1099511627776, 0, '0'),
+    (1099511627777, 1099511627776, 0, '1')
+
+# the bounds of k in the file of bucket 0 hold the key 3, so the bounds alone do not prune it
+statement ok
+INSERT INTO meta.ducklake_file_column_stats (data_file_id, table_id, column_id, value_count, null_count, min_value,
+    max_value, min_is_exact, max_is_exact) VALUES (1099511627776, 1099511627776, 1, 2, 0, '1', '4', true, true),
+    (1099511627776, 1099511627776, 2, 2, 0, 'four', 'one', true, true),
+    (1099511627777, 1099511627776, 1, 1, 0, '3', '3', true, true),
+    (1099511627777, 1099511627776, 2, 1, 0, 'three', 'three', true, true)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT id FROM dev.current_snapshot()
+----
+4
+
+query I
+SELECT changes['tables_inserted_into'] FROM dev.snapshots() WHERE snapshot_id = 4
+----
+[1099511627776]
+
+# the table info prints the id of the table and counts its files
+query IIIII
+SELECT table_name, schema_id, table_id, file_count, file_size_bytes = (SELECT SUM(file_size_bytes)
+    FROM meta.ducklake_data_file df WHERE df.table_id = ti.table_id)
+FROM ducklake_table_info('dev') ti ORDER BY table_name
+----
+b	0	1099511627776	2	true
+t	0	1	1	true
+
+# the rows of b read as the base of dev plus their position
+query III
+SELECT rowid, k, v FROM dev.b ORDER BY rowid
+----
+1099511627776	1	one
+1099511627777	4	four
+1099511627778	3	three
+
+query I
+SELECT COUNT(*) FROM dev.b
+----
+3
+
+# the partition spec of dev prunes the file of the other bucket
+query II
+EXPLAIN ANALYZE SELECT * FROM dev.b WHERE k = 3
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+query III
+SELECT rowid, k, v FROM dev.b WHERE k = 3
+----
+1099511627778	3	three
+
+# the bounds of the files prune by a filter on v and on the row id
+query II
+EXPLAIN ANALYZE SELECT * FROM dev.b WHERE v = 'three'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+query III
+SELECT rowid, k, v FROM dev.b WHERE rowid = 1099511627777
+----
+1099511627777	4	four
+
+query IIIII
+FROM dev.table_changes('b', 3, 4) ORDER BY ALL
+----
+4	1099511627776	insert	1	one
+4	1099511627777	insert	4	four
+4	1099511627778	insert	3	three
+
+query II
+SELECT data_file LIKE '%_bucket_0.parquet', delete_file FROM ducklake_list_files('dev', 'b') ORDER BY data_file
+----
+true	NULL
+false	NULL
+
+# at the snapshot that created it the table is empty, below it the table does not exist
+query I
+SELECT COUNT(*) FROM dev.b AT (VERSION => 3)
+----
+0
+
+statement error
+SELECT * FROM dev.b AT (VERSION => 2)
+----
+does not exist
+
+# main does not read the table of dev
+statement error
+SELECT * FROM lake.b
+----
+does not exist
+
+query III
+SELECT table_name, schema_id, table_id FROM ducklake_table_info('lake')
+----
+t	0	1
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

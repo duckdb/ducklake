@@ -1,0 +1,128 @@
+# name: test/sql/branches/branch_main_retry_beside_range_ids.test
+# description: a retried commit on main continues the plain counters of main beside counters of a branch range
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+query I
+SELECT table_id FROM meta.ducklake_table WHERE table_name = 't'
+----
+1
+
+# dev forks at the first insert, its snapshots 3 to 5 store counters of its range from 1 << 40 = 1099511627776 on
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+loop n 3 6
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT {n}, NOW(), schema_version, 1099511627777, 1099511627778, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 2 AND branch_id = 0
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, NULL, NULL, NULL, NULL, 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 1)
+
+# the last snapshot of dev drops the table on dev
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (5, 'dropped_table:1', NULL, NULL, NULL, 1)
+
+statement ok
+SET immediate_transaction_mode = true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the second commit retries after the first one and reads the head of main, not the higher counters of dev
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (3)
+
+statement ok con2
+INSERT INTO dl.t VALUES (4)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the two new snapshots of main continue the plain counters of its head
+query III
+SELECT snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id > 3
+ORDER BY snapshot_id
+----
+4	2	3
+5	2	4
+
+# the log holds statements, and none of the round names the branch table or an id of a branch range
+query II
+SELECT count(*) > 0,
+    count(*) FILTER (WHERE regexp_matches(query, '\.ducklake_branch([^_a-z]|$)')
+        OR regexp_matches(query, '(^|[^0-9.])[0-9]{13,18}([^0-9]|$)'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots()
+----
+[0, 1, 2, 3, 4, 5]
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+1
+2
+3
+4
+
+# the snapshots of dev keep their counters beside the snapshots of main with the same ids
+query IIII
+SELECT snapshot_id, branch_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE snapshot_id >= 3
+ORDER BY snapshot_id, branch_id
+----
+3	0	2	2
+3	1	1099511627777	1099511627778
+4	0	2	3
+4	1	1099511627777	1099511627778
+5	0	2	4
+5	1	1099511627777	1099511627778
+
+statement ok
+DETACH dl

@@ -1044,6 +1044,10 @@ set<idx_t> DuckLakeCatalog::GetLoadedNameMapIds() {
 
 void DuckLakeCatalog::AddNameMaps(vector<DuckLakeColumnMappingInfo> column_mappings) {
 	lock_guard<mutex> guard(name_maps_lock);
+	AddMissingNameMaps(std::move(column_mappings));
+}
+
+void DuckLakeCatalog::AddMissingNameMaps(vector<DuckLakeColumnMappingInfo> column_mappings) {
 	for (auto &column_mapping : column_mappings) {
 		if (name_maps.name_maps.find(column_mapping.mapping_id) == name_maps.name_maps.end()) {
 			name_maps.Add(DuckLakeNameMap::FromColumnMapping(std::move(column_mapping)));
@@ -1059,10 +1063,7 @@ void DuckLakeCatalog::LoadNameMaps(DuckLakeTransaction &transaction) {
 	}
 	// name map entry not found - try to load any new ones
 	auto &metadata_manager = transaction.GetMetadataManager();
-	auto new_name_maps = metadata_manager.GetColumnMappings(loaded_name_map_index);
-	for (auto &column_mapping : new_name_maps) {
-		name_maps.Add(DuckLakeNameMap::FromColumnMapping(std::move(column_mapping)));
-	}
+	AddMissingNameMaps(metadata_manager.GetColumnMappings(loaded_name_map_index));
 	loaded_name_map_index = snapshot.next_file_id;
 }
 
@@ -1075,6 +1076,16 @@ shared_ptr<const DuckLakeNameMap> DuckLakeCatalog::TryGetMappingById(DuckLakeTra
 	}
 	LoadNameMaps(transaction);
 	// try to fetch the name map again
+	entry = name_maps.name_maps.find(mapping_id);
+	if (entry != name_maps.name_maps.end()) {
+		return entry->second;
+	}
+	if (IsREST() || !SupportsBranching()) {
+		// the name maps of a REST client come with its files, a catalog before 2.0 keeps the statements it had
+		return nullptr;
+	}
+	// a map of another range lies below the ids the reload asks for, it is read by its id
+	AddMissingNameMaps(transaction.GetMetadataManager().GetColumnMappings(set<idx_t> {mapping_id.index}));
 	entry = name_maps.name_maps.find(mapping_id);
 	if (entry != name_maps.name_maps.end()) {
 		return entry->second;
@@ -1122,7 +1133,7 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 	auto &cache = GetObjectCacheInstance();
 	auto key = StatsCacheKey(snapshot.next_file_id, table_id);
 	auto cached = cache.Get<DuckLakeTableStatsCacheEntry>(key);
-	if (cached && cached->schema_version == snapshot.schema_version) {
+	if (cached && cached->schema_version == snapshot.schema_version && cached->snapshot_branch == snapshot.branch_id) {
 		if (!cached->has_stats) {
 			// cached negative result
 			return nullptr;
@@ -1165,10 +1176,10 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 		auto stats_entry = lake_stats->table_stats.find(current_id);
 		if (stats_entry == lake_stats->table_stats.end()) {
 			// cache negative result to avoid repeated metadata queries on empty tables
-			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version);
+			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version, snapshot.branch_id);
 		} else {
-			entry =
-			    make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version, std::move(*stats_entry->second));
+			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version, snapshot.branch_id,
+			                                                      std::move(*stats_entry->second));
 		}
 		if (current_id == table_id) {
 			requested_entry = entry;

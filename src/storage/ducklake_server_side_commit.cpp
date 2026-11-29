@@ -18,6 +18,8 @@
 
 namespace duckdb {
 
+static constexpr idx_t COMMIT_HEADER_COLUMN_COUNT = 8;
+
 template <class CONTAINER>
 static string JoinIds(const CONTAINER &ids) {
 	return StringUtil::Join(ids, ",", [](const idx_t &id) { return to_string(id); });
@@ -145,6 +147,12 @@ DuckLakeServerSideCommitResult DuckLakeServerSideCommit::Run() {
 
 void DuckLakeServerSideCommit::ReadCommitHeader() {
 	auto result = ScanStagedTable(DuckLakeStagedTableType::COMMIT_HEADER);
+	if (result->ColumnCount() != COMMIT_HEADER_COLUMN_COUNT) {
+		// a header of another build can name a lineage this server does not read
+		throw InvalidInputException("Server-side ducklake_commit: the staged commit header has %llu columns, this "
+		                            "server reads %llu",
+		                            result->ColumnCount(), COMMIT_HEADER_COLUMN_COUNT);
+	}
 	auto header = result->begin();
 	if (header == result->end()) {
 		throw IOException("Server-side ducklake_commit: no staged commit header");
@@ -759,7 +767,7 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 	ctx.inlined_file_deletion_table_exists = [this](TableIndex table_id) {
 		return InlinedFileDeletionTableExists(table_id);
 	};
-	ctx.get_net_data_file_row_count = [this](TableIndex table_id) -> idx_t {
+	ctx.get_net_data_file_row_count = [this](TableIndex table_id, DuckLakeSnapshot snapshot) -> idx_t {
 		Identifier inlined_deletion_table;
 		if (InlinedFileDeletionTableExists(table_id)) {
 			inlined_deletion_table = DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id);
@@ -767,7 +775,7 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 		auto sql = SubstitutePlaceholders(DuckLakeMetadataManager::GetNetDataFileRowCountSql(
 		                                      table_id, inlined_deletion_table, supports_file_visibility_events,
 		                                      DuckLakeBranchChain::Main(), false, true),
-		                                  transaction_snapshot);
+		                                  snapshot);
 		auto result = RunQuery(sql, "read net data file row count");
 		for (auto &row : *result) {
 			return row.GetValue<idx_t>(0);

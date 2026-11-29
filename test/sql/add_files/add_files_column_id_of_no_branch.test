@@ -1,0 +1,118 @@
+# name: test/sql/add_files/add_files_column_id_of_no_branch.test
+# description: a file with the id of a dropped column that no branch numbers for the table is a file of the table
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(a INTEGER, b VARCHAR)
+
+# the table once had a column under the id 20000000, an id of the block main has in a table another branch created
+statement ok
+INSERT INTO meta.ducklake_column VALUES (20000000, 1, 1, 20000000, 'gone', 'int32', NULL, NULL, true, NULL, 'literal',
+    'duckdb', 0)
+
+statement ok
+INSERT INTO meta.ducklake_column_visibility VALUES (0, 1, 20000000, 0, 1, 1)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a column of that name is added again, it is another column under the next id of main
+statement ok
+ALTER TABLE dl.t ADD COLUMN gone INTEGER
+
+query IT
+SELECT column_id, column_name FROM meta.ducklake_column WHERE table_id = 1 ORDER BY column_id
+----
+1	a
+2	b
+3	gone
+20000000	gone
+
+# a file the table wrote while it had the dropped column, a file with the id after it, a file of another writer
+statement ok
+COPY (SELECT 1::INTEGER AS a, 'old'::VARCHAR AS b, 777::INTEGER AS gone) TO '{TEST_DIR}/{BASE_TEST_NAME}_old.parquet'
+(FORMAT PARQUET, FIELD_IDS {a: 1, b: 2, gone: 20000000})
+
+statement ok
+COPY (SELECT 2::INTEGER AS a, 'above'::VARCHAR AS b, 888::INTEGER AS gone)
+TO '{TEST_DIR}/{BASE_TEST_NAME}_above.parquet' (FORMAT PARQUET, FIELD_IDS {a: 1, b: 2, gone: 20000001})
+
+statement ok
+COPY (SELECT 3::INTEGER AS a, 'ice'::VARCHAR AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_ice.parquet'
+(FORMAT PARQUET, FIELD_IDS {a: 1, b: 5})
+
+include test/template/next_column_id_read.test_template
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the table gave the id out, so the file is one of this table with a column the table does not have
+statement error
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_old.parquet')
+----
+field ID 20000000 is not a live field
+
+# the first added file of the schema version reads the next id of main, the id of the file costs a read of its block
+query IIII
+SELECT count(*), count(*) FILTER (WHERE regexp_matches(query, next_column_id_read(''))),
+    count(*) FILTER (WHERE regexp_matches(query, next_column_id_read(' AND column_id < 16777216'))),
+    count(*) FILTER (WHERE regexp_matches(query,
+        next_column_id_read(' AND column_id >= 16777216 AND column_id < 33554432')))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(column_id)%'
+----
+3	1	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the id after the largest id of that block was never given out, so the file is added by name
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_above.parquet')
+
+query II
+SELECT count(*), count(*) FILTER (WHERE regexp_matches(query,
+    next_column_id_read(' AND column_id >= 16777216 AND column_id < 33554432')))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(column_id)%'
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the next id of main is 4 beside the dropped id, so the id 5 was never given out and the file is added by name
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_ice.parquet', allow_missing => true)
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(column_id)%'
+----
+0
+
+statement ok
+CALL disable_logging()
+
+# the values of the dropped column are no values of the new column
+query ITI
+SELECT * FROM dl.t ORDER BY a
+----
+2	above	888
+3	ice	NULL

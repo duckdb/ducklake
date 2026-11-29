@@ -1,4 +1,5 @@
 #include "storage/ducklake_field_data.hpp"
+#include "common/ducklake_branch_chain.hpp"
 #include "common/ducklake_util.hpp"
 
 #include "duckdb/common/enum_util.hpp"
@@ -162,6 +163,12 @@ shared_ptr<DuckLakeFieldData> DuckLakeFieldData::FromColumns(const ColumnList &c
 		const auto &initial_default = initial_defaults.empty() ? Value() : initial_defaults[col.Logical().index];
 		auto field_id = DuckLakeFieldId::FieldIdFromColumn(col, column_id, context, false, initial_default);
 		field_data->Add(std::move(field_id));
+	}
+	if (column_id > DuckLakeColumnIdBlock::HOME_END) {
+		// LCOV_EXCL_START: no statement names 16.7 million fields
+		throw InvalidInputException("Cannot create a table with %d fields, a table is created with at most %d",
+		                            column_id - 1, DuckLakeColumnIdBlock::HOME_END - 1);
+		// LCOV_EXCL_STOP
 	}
 	return field_data;
 }

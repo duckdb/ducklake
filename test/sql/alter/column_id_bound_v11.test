@@ -1,0 +1,92 @@
+# name: test/sql/alter/column_id_bound_v11.test
+# description: a catalog before 2.0 gives out the column ids up to 2147483447, the field ids above it are reserved
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+# the table once gave out the column id 2147483445 to a column that is gone, which leaves it two column ids
+statement ok
+INSERT INTO meta.ducklake_column VALUES (2147483445, 1, 1, 1, 2147483445, 'gone', 'int32', NULL, NULL, true, NULL,
+    'literal', 'duckdb')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a column that needs three ids would take the reserved field id 2147483448
+statement error
+ALTER TABLE dl.t ADD COLUMN s STRUCT(p INTEGER, q INTEGER)
+----
+Cannot add columns to table "t" - the change needs column ids up to 2147483448
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+1
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN a INTEGER
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN b INTEGER
+
+query II
+SELECT column_id, column_name FROM meta.ducklake_column ORDER BY column_id
+----
+1	i
+2147483445	gone
+2147483446	a
+2147483447	b
+
+statement ok
+INSERT INTO dl.t VALUES (1, 2, 3)
+
+statement ok
+INSERT INTO dl.t VALUES (4, 5, 6)
+
+query I
+SELECT i FROM dl.t WHERE b = 6
+----
+4
+
+# a compaction writes the snapshot id and the row id of every row under two of the reserved ids
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+query II
+SELECT DISTINCT name, field_id FROM parquet_schema('{TEST_DIR}/{BASE_TEST_NAME}_files/**/*.parquet')
+WHERE field_id > 1 ORDER BY field_id
+----
+a	2147483446
+b	2147483447
+_ducklake_internal_snapshot_id	2147483539
+_ducklake_internal_row_id	2147483540
+
+query IIIII
+SELECT snapshot_id, rowid, i, a, b FROM dl.t ORDER BY i
+----
+4	0	1	2	3
+5	1	4	5	6
+
+query I
+SELECT i FROM dl.t WHERE b = 6
+----
+4
+
+# no id is left
+statement error
+ALTER TABLE dl.t ADD COLUMN c INTEGER
+----
+needs column ids up to 2147483448, the column ids of a table end at 2147483447

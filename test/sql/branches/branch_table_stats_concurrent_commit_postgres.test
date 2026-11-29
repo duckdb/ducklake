@@ -1,0 +1,161 @@
+# name: test/sql/branches/branch_table_stats_concurrent_commit_postgres.test
+# description: a reader of a branch under READ COMMITTED drops the stats rows of a table a later commit of it names
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.t VALUES (7), (8)
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (10), (20)
+
+# dev forks at 5, its first snapshot stores its raised allocators, 1 << 40 = 1099511627776
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 5)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 6, NOW(), schema_version, 1099511627776, 1099511627776, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 5 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, NULL, NULL, NULL, NULL, 1)
+
+# the rows of dev describe its head, the five rows of t and the two of u
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats SELECT 1, table_id, record_count, 1099511627776, file_size_bytes
+FROM meta.ducklake_table_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_column_stats SELECT 1, * FROM meta.ducklake_table_column_stats
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED',
+    BRANCH 'dev')
+
+# a reader resolves the head of dev
+statement ok reader
+BEGIN
+
+query I reader
+SELECT id FROM dev.current_snapshot()
+----
+6
+
+# a commit of dev ends the file of 1, 2 and 3 and narrows the rows of dev for t to 7 and 8
+statement ok writer
+BEGIN
+
+statement ok writer
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 7, NOW(), schema_version, next_catalog_id, next_file_id + 1, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 6 AND branch_id = 1
+
+statement ok writer
+INSERT INTO meta.ducklake_snapshot_changes VALUES (7, 'deleted_from_table:1', NULL, NULL, NULL, 1)
+
+statement ok writer
+INSERT INTO meta.ducklake_file_visibility SELECT 1, table_id, data_file_id, 7, TRUE FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND is_delete = FALSE AND snapshot_id = 2
+
+statement ok writer
+UPDATE meta.ducklake_table_branch_stats SET record_count = 2 WHERE branch_id = 1 AND table_id = 1
+
+statement ok writer
+UPDATE meta.ducklake_table_branch_column_stats SET min_value = '7', max_value = '8'
+WHERE branch_id = 1 AND table_id = 1
+
+statement ok writer
+COMMIT
+
+# the reader keeps its head, where 1, 2 and 3 are live
+query I reader
+SELECT id FROM dev.current_snapshot()
+----
+6
+
+query I reader
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+3
+7
+8
+
+# its statements see the commit, the rows of dev for t describe snapshot 7 and bound no scan of snapshot 6
+query I reader
+SELECT count(*) FROM dev.t WHERE i < 5
+----
+3
+
+query II reader
+EXPLAIN SELECT i FROM dev.t WHERE i < 5
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+# the commit does not name u, so the reader still plans with the rows of dev for u
+query II reader
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+t	0
+u	2
+
+query II reader
+EXPLAIN SELECT j FROM dev.u WHERE j > 20
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query I reader
+SELECT j FROM dev.u ORDER BY j
+----
+10
+20
+
+statement ok reader
+ROLLBACK
+
+# the next transaction of the reader resolves snapshot 7, which the rows of dev describe
+query I reader
+SELECT id FROM dev.current_snapshot()
+----
+7
+
+query II reader
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+t	2
+u	2
+
+query II reader
+EXPLAIN SELECT i FROM dev.t WHERE i < 5
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query I reader
+SELECT i FROM dev.t ORDER BY i
+----
+7
+8

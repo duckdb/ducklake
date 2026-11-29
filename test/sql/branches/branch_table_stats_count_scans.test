@@ -1,0 +1,168 @@
+# name: test/sql/branches/branch_table_stats_count_scans.test
+# description: on a branch count, min and max scan the data, the net row count of a chain is not exact
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t(i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3), (4), (5), (6)
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+statement ok
+DELETE FROM lake.t WHERE i = 2
+
+# the second table holds an inlined delete of main
+statement ok
+CREATE TABLE lake.u(i INTEGER)
+
+statement ok
+INSERT INTO lake.u VALUES (1), (2), (3), (4)
+
+statement ok
+CALL ducklake_set_option('lake', 'data_inlining_row_limit', 10)
+
+statement ok
+DELETE FROM lake.u WHERE i = 1
+
+query I
+SELECT id FROM lake.current_snapshot()
+----
+7
+
+statement ok
+SET VARIABLE t_table = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 't')
+
+statement ok
+SET VARIABLE u_table = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'u')
+
+statement ok
+SET VARIABLE t_file = (SELECT data_file_id FROM meta.ducklake_data_file WHERE table_id = getvariable('t_table'))
+
+statement ok
+SET VARIABLE u_file = (SELECT data_file_id FROM meta.ducklake_data_file WHERE table_id = getvariable('u_table'))
+
+# dev forks main at 7 with the snapshots 8 and 9 of its own, which store its raised allocators
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 7)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 8, NOW(), schema_version, 1099511627776, 1099511627777, 1
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 7
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 9, NOW(), schema_version, 1099511627776, 1099511627778, 1
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 7
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (8, 'deleted_from_table:2', NULL, NULL, NULL, 1),
+    (9, 'deleted_from_table:1', NULL, NULL, NULL, 1)
+
+# the cumulative delete file of dev for t holds the dates of main and its own 9, its add event is back dated to 3
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, p::BIGINT AS pos, s::BIGINT AS _ducklake_internal_snapshot_id FROM
+    (VALUES (0, 3), (1, 4), (2, 9)) v(p, s)) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_t_delete.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes, partial_max) SELECT 1099511627777, getvariable('t_table'), getvariable('t_file'),
+    '{TEST_DIR}/{BASE_TEST_NAME}_dev_t_delete.parquet', false, 'parquet', 3, file_size_bytes, 9
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_t_delete.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility VALUES (1, getvariable('t_table'), 1099511627777, 3, false)
+
+# the delete file of dev for u holds the inlined date of main and its own 8, its add event is at 8
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, p::BIGINT AS pos, s::BIGINT AS _ducklake_internal_snapshot_id FROM
+    (VALUES (0, 7), (1, 8)) v(p, s)) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_u_delete.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes, partial_max) SELECT 1099511627776, getvariable('u_table'), getvariable('u_file'),
+    '{TEST_DIR}/{BASE_TEST_NAME}_dev_u_delete.parquet', false, 'parquet', 2, file_size_bytes, 8
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_u_delete.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility VALUES (1, getvariable('u_table'), 1099511627776, 8, false)
+
+# the rows of dev hold the count the net row count statement renders for the chain, 1 for either table
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+VALUES (1, getvariable('t_table'), 1, 1099511627776, 1000), (1, getvariable('u_table'), 1, 1099511627776, 1000)
+
+# the bounds of those rows are exact and wider than the data
+statement ok
+INSERT INTO meta.ducklake_table_branch_column_stats (branch_id, table_id, column_id, contains_null, contains_nan,
+    min_value, max_value, extra_stats, min_is_exact, max_is_exact)
+VALUES (1, getvariable('t_table'), 1, false, NULL, '0', '100', NULL, true, true),
+    (1, getvariable('u_table'), 1, false, NULL, '0', '100', NULL, true, true)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the aggregates scan, the count and the bounds of the rows would answer 1, 0 and 100
+query III
+SELECT count(*), min(i), max(i) FROM dev.t
+----
+3	4	6
+
+query III
+SELECT count(*), min(i), max(i) FROM dev.u
+----
+2	3	4
+
+query I
+SELECT count(*) FROM dev.t
+----
+3
+
+# the rows of dev give the statistics of a scan of its head
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+t	1
+u	1
+
+query I
+SELECT stats(i) FROM dev.t LIMIT 1
+----
+<REGEX>:.*has_null\D*false.*max\D*100\D.*min\D*0\D.*
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 100
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+statement ok
+CALL disable_logging()
+
+# the log holds statements of dev, and none of them read a net row count
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE query LIKE '%SUM(record_count)%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+true	0
+
+# main answers its aggregates from its own rows
+query III
+SELECT count(*), min(i), max(i) FROM lake.t
+----
+4	3	6

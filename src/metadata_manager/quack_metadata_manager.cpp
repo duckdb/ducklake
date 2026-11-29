@@ -109,8 +109,8 @@ void QuackMetadataManager::ProbeServerCapabilities() {
 
 //! Whether the commit has to take the client-side path
 static bool RequiresClientSideCommit(DuckLakeTransaction &transaction) {
-	// the server-side commit cannot create inlined-data tables, delete flushed inlined data, rewrite delete files,
-	// expire snapshots or commit on a branch
+	// the server-side commit cannot create inlined-data tables, delete flushed inlined data, rewrite delete files or
+	// expire snapshots, and it commits on main
 	return transaction.GetRequiresNewInlinedTable() || !transaction.GetFlushedInlinedTables().empty() ||
 	       !transaction.GetFlushedInlinedFileDeletions().empty() ||
 	       transaction.GetLocalChanges().HasDatedNewDeletes() || transaction.ExpiresSnapshotsOnCommit() ||

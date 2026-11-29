@@ -141,6 +141,8 @@ struct DuckLakeTableStats {
 	bool record_count_unknown = false;
 	idx_t table_size_bytes = 0;
 	idx_t next_row_id = 0;
+	//! The rows are of the branch that owns the read snapshot and describe that snapshot
+	bool current = true;
 	map<FieldIndex, DuckLakeColumnStats> column_stats;
 
 	void MergeStats(FieldIndex col_id, const DuckLakeColumnStats &file_stats);

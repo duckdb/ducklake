@@ -1,0 +1,117 @@
+# name: test/sql/branches/branch_column_id_fork_in_past.test
+# description: a branch forked before main added a column and compacted reads its own column, not the one of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# main adds x under the id 2 and rewrites its two files into one that holds x, while the catalog holds no branch
+statement ok
+ALTER TABLE dl.t ADD COLUMN x INTEGER DEFAULT 7
+
+query IIII
+CALL ducklake_merge_adjacent_files('dl')
+----
+main	t	2	1
+
+# dev forks main at 3, before x, and adds y at its snapshot 4 under the first id of its block, with a file
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 4, NOW(), 2, 1099511627776, 1099511627777, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, 'altered_table:1,inserted_into_table:1', NULL, NULL, NULL, 1)
+
+statement ok
+INSERT INTO meta.ducklake_column VALUES (33556480, 4, 1, 33556480, 'y', 'varchar', 'foo', 'foo', true, NULL, 'literal',
+    'duckdb', 1)
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions VALUES (4, 2, 1, 1)
+
+statement ok
+COPY (SELECT 10::INTEGER AS i, 'bar'::VARCHAR AS y) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_4.parquet'
+(FORMAT PARQUET, FIELD_IDS {i: 1, y: 33556480})
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1099511627776, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_4.parquet', false,
+    'parquet', 1, file_size_bytes, 1099511627776
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_4.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1099511627776, 4, false)
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+    VALUES (1, 1, NULL, 1099511627777, NULL)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE dev.t)
+----
+i	INTEGER
+y	VARCHAR
+
+# the rows of the rewritten file read the default of y, the values of x in that file are no values of y
+query II
+SELECT * FROM dev.t ORDER BY i
+----
+1	foo
+2	foo
+10	bar
+
+query I
+SELECT i FROM dev.t WHERE y = 'foo' ORDER BY i
+----
+1
+2
+
+query I
+SELECT i FROM dev.t WHERE y = 'bar'
+----
+10
+
+query I
+SELECT count(*) FROM dev.t WHERE y = '7'
+----
+0
+
+query I
+SELECT * FROM dev.t AT (VERSION => 3) ORDER BY i
+----
+1
+2
+
+query II
+SELECT * FROM dl.t ORDER BY i
+----
+1	7
+2	7
+
+statement ok
+DETACH dev

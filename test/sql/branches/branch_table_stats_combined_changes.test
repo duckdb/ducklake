@@ -1,0 +1,136 @@
+# name: test/sql/branches/branch_table_stats_combined_changes.test
+# description: a commit of main that changes the stats rows of a table and renames or drops it still names the table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# one table per commit of main and one it leaves alone, each with 1, 2 and 3 in one file and 7 and 8 in another
+foreach tbl ren drp renf ctl
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (7), (8)
+
+endloop
+
+# dev forks at the head
+query I
+SELECT id FROM dl.current_snapshot()
+----
+12
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 12)
+
+# a commit drops the first file of a table and renames the table
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.ren WHERE i < 5
+
+statement ok
+ALTER TABLE dl.ren RENAME TO ren2
+
+statement ok
+COMMIT
+
+# a commit drops the first file of a table and drops the table
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.drp WHERE i < 5
+
+statement ok
+DROP TABLE dl.drp
+
+statement ok
+COMMIT
+
+# a commit renames a table and drops its first file
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.renf RENAME TO renf2
+
+statement ok
+DELETE FROM dl.renf2 WHERE i < 5
+
+statement ok
+COMMIT
+
+# each commit names its table as deleted from beside the rename or the drop
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 12 ORDER BY snapshot_id
+----
+13	created_table:"main"."ren2",deleted_from_table:1
+14	dropped_table:2,deleted_from_table:2
+15	created_table:"main"."renf2",deleted_from_table:3
+
+# the rows of main hold the bounds of the files that stay, those of the dropped table as well
+query IIII
+SELECT table_id, column_id, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY table_id
+----
+1	1	7	8
+2	1	7	8
+3	1	7	8
+4	1	1	8
+
+query II
+EXPLAIN SELECT i FROM dl.ren2 WHERE i < 5
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# dev reads the row of main for the table main left alone and no row for the three it named
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+ctl	5
+drp	0
+ren	0
+renf	0
+
+query II
+EXPLAIN SELECT i FROM dev.ctl WHERE i > 8
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+# the bounds main stored for the three tables would fold the filter of dev away
+foreach tbl ren drp renf
+
+query I
+SELECT stats(i) FROM dev.{tbl} LIMIT 1
+----
+{'has_no_null': true, 'has_null': true}
+
+query I
+SELECT count(*) FROM dev.{tbl} WHERE i < 5
+----
+3
+
+query III
+SELECT min(i), max(i), count(*) FROM dev.{tbl}
+----
+1	8	5
+
+endloop

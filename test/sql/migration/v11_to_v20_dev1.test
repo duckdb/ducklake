@@ -75,6 +75,13 @@ SELECT COUNT(*) > 0, COUNT(*) FILTER (WHERE branch_id IS DISTINCT FROM 0) FROM m
 ----
 true	0
 
+# the migration creates the stats tables of the branches, which hold no row
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_table_branch_stats),
+    (SELECT COUNT(*) FROM meta.ducklake_table_branch_column_stats)
+----
+0	0
+
 query I
 SELECT * FROM dl.t
 ----

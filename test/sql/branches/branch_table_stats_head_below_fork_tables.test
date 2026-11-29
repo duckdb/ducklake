@@ -1,0 +1,115 @@
+# name: test/sql/branches/branch_table_stats_head_below_fork_tables.test
+# description: below an expired fork a branch attach reads the stats rows of the tables main did not name past its head
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (10), (20)
+
+statement ok
+INSERT INTO dl.t VALUES (7), (8)
+
+# snapshot 6 drops the file of 1, 2 and 3, the bounds of main for t are 7 to 8 from here on
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+# dev forks at 6 and is attached while its fork exists
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT id FROM dev.current_snapshot()
+----
+6
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+t	2
+u	2
+
+# main goes on with a commit that names no table, then the row of dev goes as a drop removes it
+statement ok
+CREATE TABLE dl.other (k INTEGER)
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 1
+
+# no branch protects the fork any more, main expires it and keeps its changes
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [6])
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+[0, 1, 2, 3, 4, 5, 7, 8]
+
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 6
+----
+deleted_from_table:1
+
+# the open attach of dev reads the newest snapshot of main below its fork, where 1, 2 and 3 are live
+query I
+SELECT id FROM dev.current_snapshot()
+----
+5
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+3
+7
+8
+
+# the fork named t, the row of main describes t at the fork and bounds no scan of snapshot 5
+query I
+SELECT count(*) FROM dev.t WHERE i < 5
+----
+3
+
+# no snapshot of main past 5 names u, the row of main describes u at snapshot 5 as well
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+t	0
+u	2
+
+query II
+EXPLAIN SELECT j FROM dev.u WHERE j > 20
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query I
+SELECT j FROM dev.u ORDER BY j
+----
+10
+20
+
+statement ok
+DETACH dev

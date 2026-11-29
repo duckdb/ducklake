@@ -1,0 +1,268 @@
+# name: test/sql/branches/branch_table_stats_pinned_head.test
+# description: a pinned branch attach reads the stats rows of the owner of its head for the tables it did not name since
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.t VALUES (7), (8)
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (10), (20)
+
+# snapshot 6 of main names u, its rows count five rows of t and three of u from here on
+statement ok
+INSERT INTO dl.u VALUES (30)
+
+# dev and bare fork at 6, bare has neither a snapshot nor a stats row of its own
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 6), (2, 'bare', 0, 6)
+
+# the first snapshot of dev stores its raised allocators, 1 << 40 = 1099511627776, and ends the file of 30
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 7, NOW(), schema_version, 1099511627776, 1099511627776, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 6 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (7, 'deleted_from_table:2', NULL, NULL, NULL, 1)
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility SELECT 1, table_id, data_file_id, 7, TRUE FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND is_delete = FALSE AND snapshot_id = 6
+
+# the second snapshot of dev names t and not u, it ends the file of 1, 2 and 3
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 8, NOW(), schema_version, next_catalog_id, next_file_id + 1, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 7 AND branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (8, 'deleted_from_table:1', NULL, NULL, NULL, 1)
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility SELECT 1, table_id, data_file_id, 8, TRUE FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND is_delete = FALSE AND snapshot_id = 2
+
+# the rows of dev describe its head, 7 and 8 in t and 10 and 20 in u
+statement ok
+SET VARIABLE t_size = (SELECT file_size_bytes FROM meta.ducklake_data_file WHERE table_id = 1 AND row_id_start = 3)
+
+statement ok
+SET VARIABLE u_size = (SELECT file_size_bytes FROM meta.ducklake_data_file WHERE table_id = 2 AND row_id_start = 0)
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+VALUES (1, 1, 2, 1099511627776, getvariable('t_size')), (1, 2, 2, 1099511627776, getvariable('u_size'))
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_column_stats (branch_id, table_id, column_id, contains_null, contains_nan,
+    min_value, max_value, extra_stats, min_is_exact, max_is_exact)
+VALUES (1, 1, 1, false, NULL, '7', '8', NULL, true, true), (1, 2, 1, false, NULL, '10', '20', NULL, true, true)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# pinned at its first snapshot dev reads the five rows of t, which its rows of the head do not count
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS first (METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 7)
+
+query I
+SELECT id FROM first.current_snapshot()
+----
+7
+
+query I
+SELECT i FROM first.t ORDER BY i
+----
+1
+2
+3
+7
+8
+
+query I
+SELECT j FROM first.u ORDER BY j
+----
+10
+20
+
+# dev named t past the pinned snapshot and not u, so the attach reads the row of u alone
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'first' ORDER BY table_name
+----
+t	0
+u	2
+
+statement ok
+DETACH first
+
+# at its head dev reads both rows
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT id FROM dev.current_snapshot()
+----
+8
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+t	2
+u	2
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i < 5
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query II
+EXPLAIN SELECT j FROM dev.u WHERE j > 20
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+7
+8
+
+statement ok
+DETACH dev
+
+# pinned below its fork bare reads a snapshot of main, which named u past it and not t
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS below (METADATA_CATALOG 'meta', BRANCH 'bare', SNAPSHOT_VERSION 5)
+
+query I
+SELECT id FROM below.current_snapshot()
+----
+5
+
+query I
+SELECT j FROM below.u ORDER BY j
+----
+10
+20
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'below' ORDER BY table_name
+----
+t	5
+u	0
+
+statement ok
+DETACH below
+
+# at its fork bare reads both rows of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS bare (METADATA_CATALOG 'meta', BRANCH 'bare')
+
+query I
+SELECT id FROM bare.current_snapshot()
+----
+6
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'bare' ORDER BY table_name
+----
+t	5
+u	3
+
+statement ok
+DETACH bare
+
+# a third snapshot of dev has no changes row, pinned below it dev cannot tell what it names and reads neither row
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 9, NOW(), schema_version, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 8 AND branch_id = 1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS second (METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 8)
+
+query I
+SELECT id FROM second.current_snapshot()
+----
+8
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'second' ORDER BY table_name
+----
+t	0
+u	0
+
+statement ok
+DETACH second
+
+statement ok
+CALL disable_logging()
+
+# the one stats read of each attach without its line breaks
+statement ok
+CREATE MACRO stats_read(lake) AS TABLE SELECT regexp_replace(query, '\s+', ' ', 'g') AS statement
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = lake AND query LIKE '%ducklake_table_branch_stats%' AND query NOT LIKE '%LIMIT 0%'
+
+# the changes it holds, by branch and by the snapshot they are read past
+statement ok
+CREATE MACRO changes_arms(lake) AS TABLE SELECT unnest(regexp_extract_all(statement,
+    'ducklake_snapshot_changes WHERE (branch_id = \d+ AND snapshot_id > \d+ AND snapshot_id <= \d+)\)', 1)) AS arm
+FROM stats_read(lake) ORDER BY arm
+
+# main is read past its cap and dev past the head it owns
+query I
+SELECT arm FROM changes_arms('first')
+----
+branch_id = 0 AND snapshot_id > 6 AND snapshot_id <= 1006
+branch_id = 1 AND snapshot_id > 7 AND snapshot_id <= 1007
+
+query I
+SELECT arm FROM changes_arms('dev')
+----
+branch_id = 0 AND snapshot_id > 6 AND snapshot_id <= 1006
+branch_id = 1 AND snapshot_id > 8 AND snapshot_id <= 1008
+
+# main owns the head of bare and is read past it, no arm reads the changes of bare
+query I
+SELECT arm FROM changes_arms('below')
+----
+branch_id = 0 AND snapshot_id > 5 AND snapshot_id <= 1005
+
+query I
+SELECT arm FROM changes_arms('bare')
+----
+branch_id = 0 AND snapshot_id > 6 AND snapshot_id <= 1006
+
+# the count that makes the changes of the owner complete is taken past the same snapshot
+query IIII
+SELECT (SELECT count(*) FROM stats_read('first')
+        WHERE statement LIKE '%ducklake_snapshot WHERE branch_id = 1 AND snapshot_id > 7) - 7, 0)%'),
+    (SELECT count(*) FROM stats_read('dev')
+        WHERE statement LIKE '%ducklake_snapshot WHERE branch_id = 1 AND snapshot_id > 8) - 8, 0)%'),
+    (SELECT count(*) FROM stats_read('below')
+        WHERE statement LIKE '%ducklake_snapshot WHERE branch_id = 0 AND snapshot_id > 5) - 5, 0)%'),
+    (SELECT count(*) FROM stats_read('bare')
+        WHERE statement LIKE '%ducklake_snapshot WHERE branch_id = 0 AND snapshot_id > 6) - 6, 0)%')
+----
+1	1	1	1

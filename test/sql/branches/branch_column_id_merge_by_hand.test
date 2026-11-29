@@ -1,0 +1,247 @@
+# name: test/sql/branches/branch_column_id_merge_by_hand.test
+# description: a merge written by hand keeps the column ids of the branch and rewrites no file, main reads its columns
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(a INTEGER, s STRUCT(p INTEGER))
+
+statement ok
+INSERT INTO dl.t VALUES (1, {'p': 10})
+
+# dev forks main at 2 and adds a nested field and a column at its snapshot 3, with ids from 33556480 and a file
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 3, NOW(), 2, 1099511627776, 1099511627777, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 2 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, 'altered_table:1,inserted_into_table:1', NULL, NULL, NULL, 1)
+
+statement ok
+INSERT INTO meta.ducklake_column VALUES
+    (33556480, 3, 1, 33556480, 'q', 'struct', NULL, NULL, true, 2, 'literal', 'duckdb', 1),
+    (33556481, 3, 1, 33556481, 'x', 'int32', NULL, NULL, true, 33556480, 'literal', 'duckdb', 1),
+    (33556482, 3, 1, 33556482, 'y', 'varchar', NULL, NULL, true, NULL, 'literal', 'duckdb', 1)
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions VALUES (3, 2, 1, 1)
+
+statement ok
+COPY (SELECT 2::INTEGER AS a, {'p': 20::INTEGER, 'q': {'x': 7::INTEGER}} AS s, 'dev'::VARCHAR AS y)
+TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_3.parquet' (FORMAT PARQUET,
+    FIELD_IDS {a: 1, s: {__duckdb_field_id: 2, p: 3, q: {__duckdb_field_id: 33556480, x: 33556481}}, y: 33556482})
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1099511627776, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_3.parquet', false,
+    'parquet', 1, file_size_bytes, 1099511627776
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_3.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1099511627776, 3, false)
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+    VALUES (1, 1, NULL, 1099511627777, NULL)
+
+# main goes on with a field of its own and a row
+statement ok
+ALTER TABLE dl.t ADD COLUMN s.r INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (3, {'p': 30, 'r': 31})
+
+query I
+SELECT column_id FROM meta.ducklake_column WHERE column_name = 'r'
+----
+4
+
+# the merge at snapshot 5 of main, the columns of dev get rows of main with their ids and its file an add event of main
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 5, NOW(), schema_version + 1, next_catalog_id, next_file_id, 0 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 4 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (5, 'altered_table:1,inserted_into_table:1', NULL, NULL, NULL, 0)
+
+statement ok
+INSERT INTO meta.ducklake_column SELECT column_id, 5, table_id, column_order, column_name, column_type,
+    initial_default, default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, 0
+FROM meta.ducklake_column WHERE branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions VALUES (5, 3, 1, 0)
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (0, 1, 1099511627776, 5, false)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE dl.t)
+----
+a	INTEGER
+s	STRUCT(p INTEGER, r INTEGER, q STRUCT(x INTEGER))
+y	VARCHAR
+
+query III
+SELECT * FROM dl.t ORDER BY a
+----
+1	{'p': 10, 'r': NULL, 'q': NULL}	NULL
+2	{'p': 20, 'r': NULL, 'q': {'x': 7}}	dev
+3	{'p': 30, 'r': 31, 'q': NULL}	NULL
+
+query I
+SELECT a FROM dl.t WHERE y = 'dev'
+----
+2
+
+query I
+SELECT a FROM dl.t WHERE s.q.x = 7
+----
+2
+
+query II
+SELECT * FROM dl.t AT (VERSION => 4) ORDER BY a
+----
+1	{'p': 10, 'r': NULL}
+3	{'p': 30, 'r': 31}
+
+# the data path holds the two files main wrote, no file was rewritten
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet')
+----
+2
+
+query IIII
+SELECT DISTINCT column_id, column_name, parent_column, branch_id FROM meta.ducklake_column WHERE column_id > 4
+ORDER BY branch_id, column_id
+----
+33556480	q	2	0
+33556481	x	33556480	0
+33556482	y	NULL	0
+33556480	q	2	1
+33556481	x	33556480	1
+33556482	y	NULL	1
+
+include test/template/next_column_id_read.test_template
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# main numbers below 16777216, so a new column would lie below the merged ones
+statement error
+ALTER TABLE dl.t ADD COLUMN w INTEGER
+----
+Cannot add columns to table "t" - its column id 33556482 lies above the column ids this branch gives the table
+
+statement ok
+CALL disable_logging()
+
+# the refused change read the next column id of main, which stays on the table of this schema version
+query III
+SELECT count(*), count(*) FILTER (WHERE regexp_matches(query, next_column_id_read(''))),
+    count(*) FILTER (WHERE regexp_matches(query, next_column_id_read(' AND column_id < 16777216')))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(column_id)%'
+----
+2	1	1
+
+statement error
+ALTER TABLE dl.t ADD COLUMN s.q.z INTEGER
+----
+Cannot add columns to table "t" - its column id 33556482 lies above the column ids this branch gives the table
+
+# a copy of the file of dev, and the same with y under an id of the block of dev that dev never gave out
+statement ok
+COPY (SELECT 4::INTEGER AS a, {'p': 40::INTEGER, 'q': {'x': 8::INTEGER}} AS s, 'again'::VARCHAR AS y)
+TO '{TEST_DIR}/{BASE_TEST_NAME}_copy.parquet' (FORMAT PARQUET,
+    FIELD_IDS {a: 1, s: {__duckdb_field_id: 2, p: 3, q: {__duckdb_field_id: 33556480, x: 33556481}}, y: 33556482})
+
+statement ok
+COPY (SELECT 5::INTEGER AS a, {'p': 50::INTEGER, 'q': {'x': 9::INTEGER}} AS s, 'ahead'::VARCHAR AS y)
+TO '{TEST_DIR}/{BASE_TEST_NAME}_ahead.parquet' (FORMAT PARQUET,
+    FIELD_IDS {a: 1, s: {__duckdb_field_id: 2, p: 3, q: {__duckdb_field_id: 33556480, x: 33556481}}, y: 33556490})
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_copy.parquet', allow_missing => true)
+
+statement ok
+CALL disable_logging()
+
+# every field id of the copy is a field of main, which needs no read
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(column_id)%'
+----
+0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_ahead.parquet', allow_missing => true)
+
+statement ok
+CALL disable_logging()
+
+# one read of the block of dev answers that 33556490 was never given out, so the file is added by name
+query II
+SELECT count(*), count(*) FILTER (WHERE regexp_matches(query,
+    next_column_id_read(' AND column_id >= 33556480 AND column_id < 33558528')))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(column_id)%'
+----
+1	1
+
+query III
+SELECT * FROM dl.t ORDER BY a
+----
+1	{'p': 10, 'r': NULL, 'q': NULL}	NULL
+2	{'p': 20, 'r': NULL, 'q': {'x': 7}}	dev
+3	{'p': 30, 'r': 31, 'q': NULL}	NULL
+4	{'p': 40, 'r': NULL, 'q': {'x': 8}}	again
+5	{'p': 50, 'r': NULL, 'q': {'x': 9}}	ahead
+
+# a change of a merged column that numbers no field works
+statement ok
+ALTER TABLE dl.t RENAME COLUMN y TO y2
+
+query II
+SELECT a, y2 FROM dl.t ORDER BY a
+----
+1	NULL
+2	dev
+3	NULL
+4	again
+5	ahead
