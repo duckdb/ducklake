@@ -384,7 +384,16 @@ SinkResultType DuckLakeDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 				if (!file_name.IsValid()) {
 					throw InternalException("Filename cannot be NULL!");
 				}
-				local_state.filenames.emplace(file_index, file_name.GetValue().GetString());
+				auto file_path = file_name.GetValue().GetString();
+				auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
+				// a branch cannot end an inlined row yet, the statement fails before it writes a delete file
+				if (catalog.OnBranch() &&
+				    delete_map->GetExtendedFileInfo(file_path).data_type == DuckLakeDataType::INLINED_DATA) {
+					catalog.ThrowUnsupportedOnBranch(
+					    "deleting or updating inlined rows",
+					    "flush them with ducklake_flush_inlined_data on an attach of main");
+				}
+				local_state.filenames.emplace(file_index, std::move(file_path));
 			}
 		}
 		local_state.file_row_numbers.push_back(file_row_numbers.GetValueUnsafe(i));
@@ -748,11 +757,6 @@ PhysicalOperator &DuckLakeDelete::PlanDelete(ClientContext &context, PhysicalPla
                                              DuckLakeTableEntry &table, PhysicalOperator &child_plan,
                                              vector<idx_t> row_id_indexes, string encryption_key,
                                              bool allow_duplicates) {
-	auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
-	// a read only attach fails with the error of the statement
-	if (catalog.OnBranch() && !catalog.GetAttached().IsReadOnly()) {
-		catalog.ThrowUnsupportedOnBranch("deleting or updating rows");
-	}
 	vector<reference<PhysicalTableScan>> delete_sources;
 	FindDeleteSources(child_plan, table, delete_sources);
 	auto delete_map = make_shared_ptr<DuckLakeDeleteMap>();
