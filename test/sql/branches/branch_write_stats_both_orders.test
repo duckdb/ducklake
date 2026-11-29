@@ -33,8 +33,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# what a catalog logged, the statements that name a table of the branches, a row of branch 1 or the branch table,
-# and those of dev that name branch 0 outside the capped segment of main, the read of the stats lineage aside
+# the logged statements of a catalog that name a branch, a branch table or branch 0 past the cap, the lineage read apart
 statement ok
 CREATE MACRO commit_reads(name) AS TABLE
 SELECT CASE WHEN counted THEN branch_names ELSE 0 END AS branch_names,
