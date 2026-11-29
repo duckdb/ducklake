@@ -71,7 +71,7 @@ SELECT table_id, file_size_bytes > 0 FROM meta.ducklake_table_stats ORDER BY tab
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
 
-# dev reads the row of main for the table main left alone and no row for the flushed one
+# for dev the row of main describes the table main left alone and no row describes the flushed one
 query II
 SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
 ----
