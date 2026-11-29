@@ -1,0 +1,226 @@
+# name: test/sql/branches/branch_write_delete_nested.test
+# description: a child of a branch deletes on top of the delete file its chain reads, whatever snapshot it forks at
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1, 9)
+
+# the delete file of main holds the snapshots 3 and 4
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+# dev forks from main at 4
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+# three children of dev, forked at its snapshot 5, at its fork 4 and below its fork at 3
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'own', 1, 5), (3, 'at_fork', 1, 4), (4, 'below', 1, 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'own', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_fork (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'at_fork', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS below (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'below', DATA_INLINING_ROW_LIMIT 0)
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM own.t),
+       (SELECT list(i ORDER BY i) FROM at_fork.t), (SELECT list(i ORDER BY i) FROM below.t)
+----
+[4, 5, 6, 7, 8, 20]	[4, 5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]
+
+# each child deletes the row 4 at the first snapshot of its own
+statement ok
+DELETE FROM own.t WHERE i = 4
+
+statement ok
+DELETE FROM at_fork.t WHERE i = 4
+
+statement ok
+DELETE FROM below.t WHERE i = 4
+
+# dev deletes after own forked, the delete file own reads stays and ends
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+query IIIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dev.t),
+       (SELECT list(i ORDER BY i) FROM own.t), (SELECT list(i ORDER BY i) FROM at_fork.t),
+       (SELECT list(i ORDER BY i) FROM below.t)
+----
+[3, 4, 5, 6, 7, 8]	[4, 6, 7, 8, 20]	[5, 6, 7, 8]	[3, 5, 6, 7, 8]	[2, 3, 5, 6, 7, 8]
+
+# each child copied the delete file of its chain up to the cap of the segment that wrote it
+query IIII
+SELECT delete_file_id // 1099511627776, delete_file_id % 1099511627776, delete_count, partial_max
+FROM meta.ducklake_delete_file ORDER BY ALL
+----
+0	2	2	4
+1	0	3	5
+1	2	4	7
+2	0	4	6
+3	0	3	5
+4	0	2	4
+
+query IIIT
+SELECT branch_id, delete_file_id % 1099511627776, snapshot_id, is_delete::BOOLEAN
+FROM meta.ducklake_delete_file_visibility ORDER BY ALL
+----
+0	2	3	false
+1	0	5	false
+1	0	7	true
+1	2	7	false
+2	0	6	false
+3	0	5	false
+4	0	4	false
+
+query IIII
+SELECT branch_id, snapshot_id, next_catalog_id // 1099511627776, next_file_id % 1099511627776
+FROM meta.ducklake_snapshot WHERE branch_id > 0 ORDER BY ALL
+----
+1	5	1	1
+1	6	1	2
+1	7	1	3
+2	6	2	1
+3	5	3	1
+4	4	4	1
+
+# every lineage reads its own history below its head
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM own.t AT (VERSION => 5)),
+       (SELECT list(i ORDER BY i) FROM own.t AT (VERSION => 4)),
+       (SELECT list(i ORDER BY i) FROM own.t AT (VERSION => 3)),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6))
+----
+[4, 5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]	[4, 5, 6, 7, 8, 20]
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM at_fork.t AT (VERSION => 4)),
+       (SELECT list(i ORDER BY i) FROM at_fork.t AT (VERSION => 3)),
+       (SELECT list(i ORDER BY i) FROM below.t AT (VERSION => 3)),
+       (SELECT list(i ORDER BY i) FROM below.t AT (VERSION => 2))
+----
+[3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]	[1, 2, 3, 4, 5, 6, 7, 8]
+
+# the feeds across the forks date every delete once, in the numbering of the lineage
+query IIII
+FROM own.table_changes('t', 3, 6) ORDER BY ALL
+----
+3	0	delete	1
+4	1	delete	2
+5	2	delete	3
+6	3	delete	4
+
+query IIII
+FROM at_fork.table_changes('t', 3, 5) ORDER BY ALL
+----
+3	0	delete	1
+4	1	delete	2
+5	3	delete	4
+
+query IIII
+FROM below.table_changes('t', 3, 4) ORDER BY ALL
+----
+3	0	delete	1
+4	3	delete	4
+
+query IIII
+FROM dev.table_changes('t', 3, 7) ORDER BY ALL
+----
+3	0	delete	1
+4	1	delete	2
+5	2	delete	3
+6	1099511627776	insert	20
+7	4	delete	5
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('own', 'main', 't', 6, 6)),
+       (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('at_fork', 'main', 't', 5, 5)),
+       (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('below', 'main', 't', 4, 4)),
+       (SELECT count(*) FROM ducklake_table_insertions('below', 'main', 't', 2, 4))
+----
+[4]	[4]	[4]	8
+
+# each attach reads one delete file on the inherited data file
+query IIII
+SELECT (SELECT delete_file_count FROM ducklake_table_info('dev')),
+       (SELECT delete_file_count FROM ducklake_table_info('own')),
+       (SELECT delete_file_count FROM ducklake_table_info('at_fork')),
+       (SELECT delete_file_count FROM ducklake_table_info('below'))
+----
+1	1	1	1
+
+query IIII
+SELECT (SELECT count(delete_file) FROM ducklake_list_files('dev', 't')),
+       (SELECT count(delete_file) FROM ducklake_list_files('own', 't')),
+       (SELECT count(delete_file) FROM ducklake_list_files('at_fork', 't')),
+       (SELECT count(delete_file) FROM ducklake_list_files('below', 't'))
+----
+1	1	1	1
+
+# a second delete of own replaces its delete file in place, no chain forks from own
+statement ok
+DELETE FROM own.t WHERE i = 5
+
+query IIII
+SELECT delete_file_id % 1099511627776, delete_count, partial_max,
+       (SELECT snapshot_id FROM meta.ducklake_delete_file_visibility WHERE branch_id = 2)
+FROM meta.ducklake_delete_file WHERE delete_file_id // 1099511627776 = 2
+----
+1	5	7	6
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM own.t), (SELECT list(i ORDER BY i) FROM own.t AT (VERSION => 6))
+----
+[6, 7, 8]	[5, 6, 7, 8]
+
+query IIII
+SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), (SELECT count(DISTINCT rowid) = count(*) FROM own.t),
+       (SELECT count(DISTINCT rowid) = count(*) FROM at_fork.t), (SELECT count(DISTINCT rowid) = count(*) FROM below.t)
+----
+true	true	true	true
+
+include test/template/branch_write_invariants.test_template

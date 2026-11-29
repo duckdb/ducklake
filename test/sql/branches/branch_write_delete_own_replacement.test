@@ -1,0 +1,324 @@
+# name: test/sql/branches/branch_write_delete_own_replacement.test
+# description: a branch replaces its own delete file in place unless a child reads it, then the file stays and ends
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1, 9)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# dev forks from main at 3
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the delete files of dev, their events and the files scheduled for deletion
+statement ok
+CREATE MACRO dev_delete_files() AS TABLE
+SELECT delete_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
+WHERE delete_file_id >= 1099511627776 ORDER BY ALL
+
+statement ok
+CREATE MACRO dev_delete_events() AS TABLE
+SELECT delete_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility
+WHERE branch_id = 1 ORDER BY ALL
+
+# whether the logged commit of dev holds the given numbers of statements that delete rows and that end the delete file
+# a child reads (a quack log is not counted)
+statement ok
+CREATE MACRO commit_log(delete_count, end_count) AS TABLE
+SELECT CASE WHEN counted THEN deletes = delete_count AND ends = end_count AND statements > 0 ELSE true END AS expected
+FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
+             count(*) FILTER (WHERE statement LIKE '%DELETE FROM %') AS deletes,
+             count(*) FILTER (WHERE statement LIKE '%ducklake_delete_file_visibility SELECT DISTINCT 1, %'
+                              AND statement LIKE '%, v.delete_file_id, 6, TRUE FROM %'
+                              AND statement LIKE '%AND v.delete_file_id IN (1099511627777) AND NOT EXISTS (%') AS ends,
+             count(*) AS statements
+      FROM (SELECT unnest(string_split(regexp_replace(query, '\s+', ' ', 'g'), ';')) AS statement
+            FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'))
+
+# without a child the second delete replaces the first delete file in place, from the snapshot the first began at
+include test/template/branch_lake_state.test_template
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+query III
+FROM dev_delete_files()
+----
+1099511627776	2	4
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+query III
+FROM dev_delete_files()
+----
+1099511627777	3	5
+
+query IIT
+FROM dev_delete_events()
+----
+1099511627777	4	false
+
+query I
+SELECT data_file_id FROM meta.ducklake_files_scheduled_for_deletion
+----
+1099511627776
+
+# the commit deleted the row and the event of the replaced file
+query I
+FROM commit_log(2, 0)
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[4, 5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]
+
+# every snapshot of dev reports the rows its statement deleted
+query IT
+SELECT 4, list(i ORDER BY i) FROM dev.table_changes('t', 4, 4) WHERE change_type = 'delete'
+UNION ALL SELECT 5, list(i ORDER BY i) FROM dev.table_changes('t', 5, 5) WHERE change_type = 'delete'
+ORDER BY 1
+----
+4	[2]
+5	[3]
+
+# kid forks from dev at 5 and reads the delete file of dev
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM kid.t), (SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 4))
+----
+[4, 5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]
+
+# the next delete of dev keeps the file kid reads, ends it by an event of dev and deletes no row
+include test/template/branch_lake_state.test_template
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 4
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+query III
+FROM dev_delete_files()
+----
+1099511627777	3	5
+1099511627778	4	6
+
+query IIT
+FROM dev_delete_events()
+----
+1099511627777	4	false
+1099511627777	6	true
+1099511627778	6	false
+
+query I
+SELECT data_file_id FROM meta.ducklake_files_scheduled_for_deletion
+----
+1099511627776
+
+query I
+FROM commit_log(0, 1)
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5)),
+       (SELECT list(i ORDER BY i) FROM kid.t), (SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 4))
+----
+[5, 6, 7, 8]	[4, 5, 6, 7, 8]	[4, 5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]
+
+query IT
+SELECT 4, list(i ORDER BY i) FROM dev.table_changes('t', 4, 4) WHERE change_type = 'delete'
+UNION ALL SELECT 5, list(i ORDER BY i) FROM dev.table_changes('t', 5, 5) WHERE change_type = 'delete'
+UNION ALL SELECT 6, list(i ORDER BY i) FROM dev.table_changes('t', 6, 6) WHERE change_type = 'delete'
+ORDER BY 1
+----
+4	[2]
+5	[3]
+6	[4]
+
+# a third delete replaces the second file in place, kid reads no row of it
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 3)
+----
+1
+
+query III
+FROM dev_delete_files()
+----
+1099511627777	3	5
+1099511627779	5	7
+
+query IIT
+FROM dev_delete_events()
+----
+1099511627777	4	false
+1099511627777	6	true
+1099511627779	6	false
+
+query I
+SELECT data_file_id FROM meta.ducklake_files_scheduled_for_deletion ORDER BY ALL
+----
+1099511627776
+1099511627778
+
+query IIIII
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5)), (SELECT list(i ORDER BY i) FROM kid.t),
+       (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[6, 7, 8]	[5, 6, 7, 8]	[4, 5, 6, 7, 8]	[4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]
+
+query IT
+SELECT 4, list(i ORDER BY i) FROM dev.table_changes('t', 4, 4) WHERE change_type = 'delete'
+UNION ALL SELECT 5, list(i ORDER BY i) FROM dev.table_changes('t', 5, 5) WHERE change_type = 'delete'
+UNION ALL SELECT 6, list(i ORDER BY i) FROM dev.table_changes('t', 6, 6) WHERE change_type = 'delete'
+UNION ALL SELECT 7, list(i ORDER BY i) FROM dev.table_changes('t', 7, 7) WHERE change_type = 'delete'
+ORDER BY 1
+----
+4	[2]
+5	[3]
+6	[4]
+7	[5]
+
+# the feeds across the forks report every delete once, at the snapshot of the lineage
+query IIII
+FROM dev.table_changes('t', 3, 7) ORDER BY ALL
+----
+3	0	delete	1
+4	1	delete	2
+5	2	delete	3
+6	3	delete	4
+7	4	delete	5
+
+query IIII
+FROM kid.table_changes('t', 3, 5) ORDER BY ALL
+----
+3	0	delete	1
+4	1	delete	2
+5	2	delete	3
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 3, 7)),
+       (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('kid', 'main', 't', 3, 5)),
+       (SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 7)),
+       (SELECT count(*) FROM ducklake_table_insertions('kid', 'main', 't', 2, 5))
+----
+[1, 2, 3, 4, 5]	[1, 2, 3]	8	8
+
+# each attach reads one delete file on the data file
+query III
+SELECT (SELECT delete_file_count FROM ducklake_table_info('dev')),
+       (SELECT delete_file_count FROM ducklake_table_info('kid')),
+       (SELECT delete_file_count FROM ducklake_table_info('dl'))
+----
+1	1	1
+
+query III
+SELECT (SELECT count(delete_file) FROM ducklake_list_files('dev', 't')),
+       (SELECT count(delete_file) FROM ducklake_list_files('kid', 't')),
+       (SELECT count(delete_file) FROM ducklake_list_files('dl', 't'))
+----
+1	1	1
+
+include test/template/branch_write_invariants.test_template
+
+# a cleanup of main removes the two replaced files of dev, which no attach reads at any version
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT max(files) - min(files), (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+2	0
+
+query IIIII
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)), (SELECT list(i ORDER BY i) FROM kid.t),
+       (SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 4))
+----
+[6, 7, 8]	[5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]	[4, 5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]
+
+query II
+SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), (SELECT count(DISTINCT rowid) = count(*) FROM kid.t)
+----
+true	true
