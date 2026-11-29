@@ -224,3 +224,12 @@ FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS statement FROM duckdb_log
     WHERE catalog = 'island' AND query LIKE '%ducklake_table_branch_stats%' AND query NOT LIKE '%LIMIT 0%')
 ----
 1	1	0	0
+
+# its arm joins the changes with commas and reads none as an empty text, Postgres and Quack log the quotes doubled
+query II
+SELECT len(regexp_extract_all(query, 'STRING_AGG')),
+    len(regexp_extract_all(query, 'THEN COALESCE\(STRING_AGG\(changes_made, ''+,''+\), ''+\) END FROM'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'island' AND query LIKE '%ducklake_table_branch_stats%' AND query NOT LIKE '%LIMIT 0%'
+----
+1	1
