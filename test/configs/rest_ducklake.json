@@ -836,6 +836,8 @@
         "test/sql/branches/branch_write_delete_inherited.test",
         "test/sql/branches/branch_write_delete_nested.test",
         "test/sql/branches/branch_write_delete_own_replacement.test",
+        "test/sql/branches/branch_write_delete_partial_files.test",
+        "test/sql/branches/branch_write_encrypted.test",
         "test/sql/branches/branch_write_first_commit.test",
         "test/sql/branches/branch_write_inlining_rerouted.test",
         "test/sql/branches/branch_write_main_maintenance.test",
