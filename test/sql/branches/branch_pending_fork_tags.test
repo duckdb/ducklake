@@ -134,10 +134,11 @@ BEGIN
 statement ok
 CALL ducklake_create_branch('dl', 'below', version => 4)
 
+# the line of the error ends behind the snapshot id, the text of the tag listing goes on with the begin snapshot
 statement error
 SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [1], dry_run => true)
 ----
-Corrupt DuckLake - a snapshot tag has no snapshot id
+<REGEX>:.*Corrupt DuckLake - a snapshot tag has no snapshot id\n.*
 
 statement ok
 ROLLBACK
@@ -149,7 +150,7 @@ CALL ducklake_create_branch('dl', 'below', version => 4)
 statement error
 CALL ducklake_expire_snapshots('dl', versions => [1])
 ----
-Corrupt DuckLake - a snapshot tag has no snapshot id
+<REGEX>:.*Corrupt DuckLake - a snapshot tag has no snapshot id\n.*
 
 statement ok
 DETACH dl
