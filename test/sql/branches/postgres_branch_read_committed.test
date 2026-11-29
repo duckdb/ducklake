@@ -101,5 +101,37 @@ mid	2
 older	2
 newer	6
 
+# a transaction that drops a tag named main, written by hand, reads the head it saw, not a snapshot committed since
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO branches_rc.ducklake_snapshot_tag (tag_name, snapshot_id,
+    snapshot_branch_id, branch_id, begin_snapshot, expires_at) VALUES (''main'', 2, 0, 0, 6, NULL)')
+
+query I
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'main')
+----
+1
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT COUNT(*) FROM dl.t
+----
+2
+
+statement ok con2
+INSERT INTO dl.t VALUES (3)
+
+statement ok con1
+CALL ducklake_drop_tag('dl', 'main')
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'main')
+----
+2
+
+statement ok con1
+ROLLBACK
+
 statement ok
 DETACH dl

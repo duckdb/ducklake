@@ -346,3 +346,35 @@ statement error
 SELECT * FROM dl.t AT (VERSION => 'rel')
 ----
 No snapshot tag with the name "rel" exists, nor does a branch
+
+# a transaction that drops a tag named main reads the head it saw by the name, not a snapshot committed since
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
+    expires_at) VALUES ('main', 2, 0, 0, 14, NULL)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 3, 4, 6, 8]
+
+statement ok con2
+INSERT INTO dl.t VALUES (15)
+
+statement ok con1
+CALL ducklake_drop_tag('dl', 'main')
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'main')
+----
+[2, 3, 4, 6, 8]
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'main')
+----
+[2, 3, 4, 6, 8, 15]
