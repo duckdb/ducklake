@@ -1,0 +1,137 @@
+# name: test/sql/branches/branch_table_stats_cache_heads.test
+# description: two heads of a branch with one file counter and one schema version share no cached stats entry
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev forks at 2, its first snapshot stores its raised allocators, 1 << 40 = 1099511627776
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 3, NOW(), schema_version, 1099511627776, 1099511627776, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 2 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, NULL, NULL, NULL, NULL, 1)
+
+# the rows of dev describe its head, the three inlined rows of main
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+VALUES (1, 1, 3, 1099511627776, 0)
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_column_stats (branch_id, table_id, column_id, contains_null, contains_nan,
+    min_value, max_value, extra_stats, min_is_exact, max_is_exact)
+VALUES (1, 1, 1, false, NULL, '1', '3', NULL, true, true)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT id FROM dev.current_snapshot()
+----
+3
+
+# at its first snapshot dev counts three rows and its bounds fold a filter past 3 away
+query I
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dev' AND table_name = 't'
+----
+3
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 3
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dev' AND query LIKE '%ducklake_table_branch_stats%'
+----
+1
+
+# the second snapshot of dev keeps the file counter and the schema version of the first
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 3 AND branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, 'inlined_insert:1', NULL, NULL, NULL, 1)
+
+query III
+SELECT snapshot_id, schema_version, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id
+----
+3	1	1099511627776
+4	1	1099511627776
+
+# it inserts 100 as an inlined row of dev, and the rows of dev describe the four rows
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_1 VALUES (1099511627776, 4, 100, 1)
+
+statement ok
+DELETE FROM meta.ducklake_table_branch_stats WHERE branch_id = 1 AND table_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+VALUES (1, 1, 4, 1099511627777, 0)
+
+statement ok
+DELETE FROM meta.ducklake_table_branch_column_stats WHERE branch_id = 1 AND table_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_column_stats (branch_id, table_id, column_id, contains_null, contains_nan,
+    min_value, max_value, extra_stats, min_is_exact, max_is_exact)
+VALUES (1, 1, 1, false, NULL, '1', '100', NULL, true, true)
+
+# the open attach reads the new head and the rows of dev as they describe it
+query I
+SELECT id FROM dev.current_snapshot()
+----
+4
+
+query I
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dev' AND table_name = 't'
+----
+4
+
+# the bounds of the first head would fold the filter away and lose the row
+query I
+SELECT i FROM dev.t WHERE i > 3
+----
+100
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 100
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+statement ok
+CALL disable_logging()
+
+# each head read the stats rows once
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dev' AND query LIKE '%ducklake_table_branch_stats%'
+----
+2

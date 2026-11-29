@@ -294,6 +294,8 @@
         "test/sql/branches/branch_table_changes_across_fork.test",
         "test/sql/branches/branch_table_stats_at_fork.test",
         "test/sql/branches/branch_table_stats_cache.test",
+        "test/sql/branches/branch_table_stats_cache_heads.test",
+        "test/sql/branches/branch_table_stats_cache_open_reader.test",
         "test/sql/branches/branch_table_stats_changed_by_parent.test",
         "test/sql/branches/branch_table_stats_combined_changes.test",
         "test/sql/branches/branch_table_stats_count_scans.test",
