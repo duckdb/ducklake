@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_conflict.test
-# description: concurrent transactions that create branches
+# description: concurrent transactions that create and drop branches
 # group: [branches]
 
 require ducklake
@@ -154,6 +154,100 @@ query I
 SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'expired_head'
 ----
 0
+
+# two transactions drop the same branch, the second commit fails
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'same')
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'same')
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop branch with name same - but another transaction has dropped it already
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	a
+2	b
+
+query I
+SELECT value FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
+----
+3
+
+# a branch is not dropped once another branch continues from it, the commit behind another commit reads the rows again
+statement ok con1
+BEGIN
+
+statement ok con3
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'a')
+
+statement ok con3
+CALL ducklake_drop_branch('dl', 'A')
+
+statement ok
+INSERT INTO meta.ducklake_branch SELECT 60, 'child', branch_id, 1 FROM meta.ducklake_branch WHERE branch_name = 'a'
+
+statement ok con2
+INSERT INTO dl.t VALUES (5)
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to drop branch with name a - but another transaction has created a branch
+
+statement error con3
+COMMIT
+----
+<REGEX>:.*drop branch with name a - but another transaction has created a branch that continues from it.*
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	a
+2	b
+60	child
+
+# the conflict stands right behind the head of the error, a name is not taken for a lock wait that ran out
+statement ok
+CALL ducklake_create_branch('dl', 'lock timeout')
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'lock timeout')
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'lock timeout')
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*DuckLake transaction.\sTransaction conflict - attempting to drop branch with name lock timeout.*
 
 statement ok
 SET immediate_transaction_mode=false

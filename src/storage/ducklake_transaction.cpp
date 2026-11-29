@@ -1683,6 +1683,9 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		return metadata_manager->CommittedInlinedDeletionTableExists(
 		    DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id));
 	};
+	context.list_inlined_tables = [&]() {
+		return metadata_manager->ListInlinedTables();
+	};
 	context.get_snapshot = [&]() {
 		return GetSnapshot();
 	};
@@ -1762,6 +1765,13 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 			return string("Another transaction changed options at the same time, and a retry would undo what the "
 			              "statements of this transaction wrote to the metadata, such as expired snapshots. Run the "
 			              "transaction again.\n");
+		}
+		// the bounded lock wait of a branch drop ran out, only the error of a statement is shorter without its query
+		auto server_error = metadata_manager->CommitErrorWithoutQuery(message);
+		if (!state->dropped_branches.empty() && server_error.size() < message.size() &&
+		    StringUtil::Contains(server_error, "lock timeout")) {
+			return string("A branch drop does not wait for a lock on an inlined table. Another transaction holds one, "
+			              "run the drop again once it ended.\n");
 		}
 		return metadata_manager->CommitErrorHint(message);
 	};
@@ -2220,6 +2230,37 @@ void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_s
 	branch.parent_branch_snapshot = parent_branch_snapshot;
 	branch.fork_named = fork_named;
 	state->new_branches.push_back(std::move(branch));
+}
+
+void DuckLakeTransaction::DropBranch(const string &name) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	if (StringUtil::CIEquals(name, "main")) {
+		throw InvalidInputException("The main branch cannot be dropped");
+	}
+	auto &new_branches = state->new_branches;
+	auto pending = DuckLakeBranchChain::FindBranch(new_branches, name);
+	if (pending) {
+		// a branch this transaction created leaves no trace, its expiries no longer keep what the branch read
+		new_branches.erase_at(NumericCast<idx_t>(pending.get() - new_branches.data()));
+		ExpireReleasedSnapshots();
+		return;
+	}
+	auto branches = GetMetadataManager().LoadBranches();
+	auto committed = state->FindLiveBranch(name, branches);
+	if (!committed) {
+		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
+	}
+	if (committed->branch_id == 0) {
+		// the row of main under another name
+		throw InvalidInputException("The main branch cannot be dropped");
+	}
+	auto child = DuckLakeBranchChain::FindChild(branches, committed->branch_id, state->dropped_branches);
+	if (child) {
+		throw InvalidInputException("Cannot drop branch \"%s\", branch \"%s\" continues from it", committed->name,
+		                            child->name);
+	}
+	// what the branch kept from an expiry is released by the commit of the drop, not inside this transaction
+	state->dropped_branches.push_back(*committed);
 }
 
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {

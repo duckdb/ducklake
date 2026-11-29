@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_create_drop.test
-# description: creating and listing branches
+# description: creating, listing and dropping branches
 # group: [branches]
 
 require ducklake
@@ -261,5 +261,180 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 # the function returns no row
 query I
 SELECT COUNT(*) FROM ducklake_create_branch('dl', 'counted')
+----
+0
+
+# the drop returns no rows in one column either
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_drop_branch('dl', 'dev'))
+----
+Success	BOOLEAN
+
+# main is never dropped and a name that no branch has is refused
+statement error
+CALL ducklake_drop_branch('dl', 'main')
+----
+The main branch cannot be dropped
+
+statement error
+CALL ducklake_drop_branch('dl', 'nope')
+----
+A branch with the name "nope" does not exist
+
+statement error
+CALL ducklake_drop_branch('dl', NULL)
+----
+Branch name cannot be NULL or empty
+
+statement error
+CALL ducklake_drop_branch('dl', '')
+----
+Branch name cannot be NULL or empty
+
+# dev commits once after its fork, where it drops the table and the file of the first insert
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT 5, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('dev')
+FROM meta.ducklake_snapshot WHERE snapshot_id = 4 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (5, NULL, NULL, NULL, NULL, getvariable('dev'))
+
+statement ok
+INSERT INTO meta.ducklake_table_visibility
+SELECT getvariable('dev'), table_id, branch_id, begin_snapshot, 5 FROM meta.ducklake_table WHERE table_name = 't'
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility
+SELECT getvariable('dev'), table_id, data_file_id, 5, TRUE
+FROM meta.ducklake_file_visibility WHERE branch_id = 0 AND snapshot_id = 2
+
+query IIII
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_table_visibility WHERE branch_id = getvariable('dev'))
+----
+1	1	1	1
+
+# what the branch ended does not touch main
+query I
+SELECT COUNT(*) FROM dl.t
+----
+3
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+# the branch is gone with its snapshot, its changes, its event and the end it wrote
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+2	past
+3	prepared
+4	counted
+
+query IIII
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_table_visibility WHERE branch_id = getvariable('dev'))
+----
+0	0	0	0
+
+# the drop is a commit of main that records the name of the branch
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 11 AND branch_id = 0
+----
+dropped_branch:"dev"
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 11
+----
+{branches_dropped=[dev]}
+
+query I
+SELECT COUNT(*) FROM dl.t
+----
+3
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
+----
+No branch with the name "dev" exists
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a branch that is dropped and created again in one transaction is a new branch with a new id
+statement ok
+CALL ducklake_create_branch('dl', 'redo')
+
+statement ok
+SET VARIABLE redo = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'redo')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'redo')
+
+# the listing leaves out a branch this transaction drops
+query I
+SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'redo'
+----
+0
+
+statement ok
+CALL ducklake_create_branch('dl', 'redo')
+
+statement ok
+COMMIT
+
+query I
+SELECT branch_id = getvariable('redo') + 1 FROM ducklake_branches('dl') WHERE branch_name = 'redo'
+----
+true
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 13
+----
+{branches_created=[redo], branches_dropped=[redo]}
+
+# a drop that is rolled back leaves the branch
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'REDO')
+
+query I
+SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'redo'
+----
+0
+
+statement ok
+ROLLBACK
+
+query I
+SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'redo'
+----
+1
+
+# the drop returns no row
+query I
+SELECT COUNT(*) FROM ducklake_drop_branch('dl', 'counted')
+----
+0
+
+query I
+SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'counted'
 ----
 0

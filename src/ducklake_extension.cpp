@@ -132,6 +132,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	DuckLakeCreateBranchFunction create_branch;
 	loader.RegisterFunction(create_branch);
 
+	DuckLakeDropBranchFunction drop_branch;
+	loader.RegisterFunction(drop_branch);
+
 	DuckLakeBranchesFunction branches;
 	loader.RegisterFunction(branches);
 

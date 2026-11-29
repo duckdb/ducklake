@@ -1,0 +1,125 @@
+# name: test/sql/branches/postgres_branch_drop_lock_wait.test
+# description: a drop on Postgres fails at once instead of waiting for the lock of an open expiry on an inlined table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_drop_lock_wait CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_drop_lock_wait', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.keep(i INTEGER)
+
+statement ok
+INSERT INTO dl.keep VALUES (1)
+
+# g lives in the third and fourth snapshot, with an inlined row
+statement ok
+CREATE TABLE dl.g(i INTEGER)
+
+statement ok
+INSERT INTO dl.g VALUES (1)
+
+statement ok
+DROP TABLE dl.g
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the expiry drops the inlined table of g in its open transaction, which locks the table until the transaction ends
+statement ok con1
+BEGIN
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [3, 4]) ORDER BY snapshot_id
+----
+3
+4
+
+# the drop still reads the registration of that table, its delete does not wait for the lock
+statement error con2
+CALL ducklake_drop_branch('dl', 'dev')
+----
+A branch drop does not wait for a lock on an inlined table. Another transaction holds one
+
+statement error con2
+CALL ducklake_drop_branch('dl', 'dev')
+----
+Another transaction holds one, run the drop again once it ended.
+
+# the failed drop holds nothing, main commits while the expiry is still open
+statement ok con2
+INSERT INTO dl.keep VALUES (2)
+
+query II con2
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	dev
+
+statement ok con1
+COMMIT
+
+# with the expiry ended the drop goes through
+statement ok con2
+CALL truncate_duckdb_logs()
+
+statement ok con2
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok con2
+CALL disable_logging()
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+
+query II
+SELECT * FROM postgres_query('pg', 'SELECT (SELECT count(*) FROM branch_drop_lock_wait.ducklake_branch),
+    (SELECT value FROM branch_drop_lock_wait.ducklake_metadata WHERE key = ''max_dropped_branch_id'')')
+----
+1	1
+
+# the batch bounds the lock wait ahead of its first delete on an inlined table and lifts the bound behind the last
+query IIII
+SELECT count(*),
+    bool_and(query LIKE '%SET LOCAL lock_timeout = 1;%DELETE FROM %ducklake_inlined_data_1_1% WHERE %'
+        AND query LIKE '%_ducklake_branch_id% IN (1);%SET LOCAL lock_timeout TO DEFAULT;%DELETE FROM %'
+        AND query LIKE '%lock_timeout TO DEFAULT;%DELETE FROM %ducklake_file_visibility WHERE branch_id IN (1);%'),
+    bool_or(regexp_matches(split_part(query, 'SET LOCAL lock_timeout = 1;', 1),
+        'DELETE FROM \S+ducklake_inlined_(data|delete)_\d')),
+    bool_or(regexp_matches(split_part(query, 'SET LOCAL lock_timeout TO DEFAULT;', 2),
+        'DELETE FROM \S+ducklake_inlined_(data|delete)_\d'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+1	true	false	false
+
+query I
+SELECT i FROM dl.keep ORDER BY i
+----
+1
+2
+
+statement ok
+DETACH dl

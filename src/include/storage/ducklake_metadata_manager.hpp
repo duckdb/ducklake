@@ -470,6 +470,8 @@ public:
 	virtual unique_ptr<QueryResult> ExecuteInTransaction(string &query);
 	//! Runs statements that drop metadata tables atomically, failing where the drop would wait for their readers
 	virtual unique_ptr<QueryResult> ExecuteDropInTransaction(string &query);
+	//! The statement that bounds the lock waits of the statements behind it in a transaction, or lifts the bound
+	virtual string LockWaitSql(bool bounded) const;
 
 	virtual unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &query);
 	virtual unique_ptr<QueryResult> Query(string &query);
@@ -705,6 +707,8 @@ public:
 	static unordered_set<string> ReadTableNames(QueryResult &result);
 	//! The statement that reads the registered inlined data tables
 	static string InlinedDataTablesQuery();
+	//! The inlined data tables and inlined deletion tables of the catalog, each sorted by name
+	DuckLakeInlinedTables ListInlinedTables();
 	//! The listing of the inlined deletion tables the transaction's snapshot shares
 	shared_ptr<const unordered_set<string>> InlinedDeletionTables();
 	//! Also drops the empty inlined data tables of the replaced tables
@@ -875,7 +879,7 @@ public:
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots);
 	//! Deletes the ends of a kind whose version row is gone
 	void DeleteOrphanRowEnds(const RowVisibilityKind &kind);
-	//! The statement that deletes them
+	//! The statement that deletes them, a branch drop runs it in its commit batch
 	static string DeleteOrphanRowEndsSql(const RowVisibilityKind &kind);
 	virtual vector<DuckLakeTableSizeInfo> GetTableSizes(DuckLakeSnapshot snapshot);
 	//! The tables with more than one live data file within the size bounds of the merge
@@ -925,7 +929,14 @@ public:
 	vector<DuckLakeBranchInfo> LoadBranches();
 	//! The statement that reads the highest id a dropped branch held, NULL when no branch was dropped yet
 	static string MaxDroppedBranchIdQuery();
-	//! The rows of the branches a commit creates, their ids ascend from the first one in the order of the creations
+	//! A catalog table with the columns that hold the id of a branch
+	struct BranchKeyedTable {
+		string table;
+		vector<string> branch_columns;
+	};
+	//! The catalog tables a branch drop clears, the branch row last
+	static vector<BranchKeyedTable> BranchKeyedTables();
+	//! The statements of the branches a commit drops and creates, a drop clears every row keyed by the branch
 	static string WriteBranchChanges(const vector<DuckLakeBranchInfo> &created, idx_t first_branch_id,
 	                                 const vector<DuckLakeBranchInfo> &dropped,
 	                                 const DuckLakeInlinedTables &inlined_tables);

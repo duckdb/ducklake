@@ -71,6 +71,15 @@ CALL ducklake_create_branch('dl', 'none_left')
 ----
 Cannot create a branch with the id 909494, branch ids stay below 909494 and the id of a dropped branch is not reused
 
+# the drop of the branch with the last id frees no id
+statement ok
+CALL ducklake_drop_branch('dl', 'last_b')
+
+statement error
+CALL ducklake_create_branch('dl', 'none_left')
+----
+Cannot create a branch with the id 909494, branch ids stay below 909494 and the id of a dropped branch is not reused
+
 # a row at the limit that was written by hand is listed, the rows read are not checked against the limit
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (909494, 'beyond', 0, 1)
@@ -81,7 +90,6 @@ SELECT branch_id, branch_name FROM ducklake_branches('dl')
 0	main
 909491	near
 909492	last_a
-909493	last_b
 909494	beyond
 
 statement error
@@ -89,9 +97,35 @@ CALL ducklake_create_branch('dl', 'none_left')
 ----
 Cannot create a branch with the id 909495, branch ids stay below 909494 and the id of a dropped branch is not reused
 
-# rows deleted by hand leave no trace, the ids start at 1 again
+# a commit that only drops is not checked against the limit, so the rows written by hand can be dropped
+statement ok
+CALL ducklake_drop_branch('dl', 'beyond')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'near')
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+909492	last_a
+
+query I
+SELECT value FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
+----
+909494
+
+statement error
+CALL ducklake_create_branch('dl', 'none_left')
+----
+Cannot create a branch with the id 909495, branch ids stay below 909494 and the id of a dropped branch is not reused
+
+# the rows and the highest dropped id deleted by hand leave no trace, the ids start at 1 again
 statement ok
 DELETE FROM meta.ducklake_branch WHERE branch_id <> 0
+
+statement ok
+DELETE FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
 
 # the row ids of main reach into the range of the first branch
 statement ok

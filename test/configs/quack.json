@@ -81,6 +81,8 @@
         "test/sql/settings/set_option_concurrent_insert_expiry.test",
         "test/sql/settings/set_option_read_committed_reset_race.test",
         "test/sql/tags/postgres_tags_read_committed.test",
+        "test/sql/branches/postgres_branch_drop_lock_wait.test",
+        "test/sql/branches/postgres_branch_drop_read_committed.test",
         "test/sql/general/postgres_nul_byte_text.test",
         "test/sql/data_inlining/postgres_new_inlined_table_keeps_cache.test",
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",

@@ -1226,10 +1226,77 @@ string DuckLakeMetadataManager::MaxDroppedBranchIdQuery() {
 	                          SQLString(DuckLakeConstants::MAX_DROPPED_BRANCH_ID_KEY));
 }
 
+vector<DuckLakeMetadataManager::BranchKeyedTable> DuckLakeMetadataManager::BranchKeyedTables() {
+	vector<BranchKeyedTable> tables;
+	tables.push_back({"ducklake_file_visibility", {"branch_id"}});
+	tables.push_back({"ducklake_delete_file_visibility", {"branch_id"}});
+	for (auto &kind : RowVisibilityKinds()) {
+		// an end names the branch that wrote it and the branch its version row was born on
+		tables.push_back({RowVisibilityTableName(kind.kind), {"branch_id", "row_branch_id"}});
+		BranchKeyedTable row_table {RowTableName(kind.kind), {"branch_id"}};
+		if (kind.kind == "snapshot_tag") {
+			// a tag also names the branch of the snapshot it tags
+			row_table.branch_columns.push_back("snapshot_branch_id");
+		}
+		tables.push_back(std::move(row_table));
+	}
+	tables.push_back({RowVisibilityTableName("inlined_data"), {"branch_id", "row_branch_id"}});
+	tables.push_back({"ducklake_schema_versions", {"branch_id"}});
+	tables.push_back({"ducklake_snapshot_changes", {"branch_id"}});
+	tables.push_back({"ducklake_snapshot", {"branch_id"}});
+	tables.push_back({"ducklake_branch", {"branch_id"}});
+	return tables;
+}
+
 string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchInfo> &created, idx_t first_branch_id,
                                                    const vector<DuckLakeBranchInfo> &dropped,
                                                    const DuckLakeInlinedTables &inlined_tables) {
 	string result;
+	if (!dropped.empty()) {
+		set<idx_t> dropped_ids;
+		for (auto &branch : dropped) {
+			dropped_ids.insert(branch.branch_id);
+		}
+		auto ids = StringUtil::Join(dropped_ids, ", ", [](idx_t branch_id) { return to_string(branch_id); });
+		// every catalog that reaches 2.0 carries the prefixed names of 1.1
+		DuckLakeInlinedColNames col_names(true);
+		// the commit writes none of the inlined tables, so their deletes run under the bounded lock wait
+		bool has_inlined_tables = !inlined_tables.payloads.empty() || !inlined_tables.deletion_tables.empty();
+		if (has_inlined_tables) {
+			result += inlined_tables.bound_lock_wait;
+		}
+		for (auto &table : inlined_tables.payloads) {
+			result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s IN (%s);\n", table,
+			                             col_names.branch_id, ids);
+		}
+		for (auto &table : inlined_tables.deletion_tables) {
+			result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id IN (%s);\n", table, ids);
+		}
+		if (has_inlined_tables) {
+			result += inlined_tables.lift_lock_wait;
+		}
+		for (auto &table : BranchKeyedTables()) {
+			vector<string> filters;
+			for (auto &column : table.branch_columns) {
+				filters.push_back(StringUtil::Format("%s IN (%s)", column, ids));
+			}
+			result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s;\n", table.table,
+			                             StringUtil::Join(filters, " OR "));
+		}
+		// the ends of the tags of other branches that named a snapshot of a dropped branch
+		result += DeleteOrphanRowEndsSql(RowKind("snapshot_tag")) + "\n";
+		// the key holds the highest id a dropped branch held, it only rises
+		auto key = SQLString::ToString(DuckLakeConstants::MAX_DROPPED_BRANCH_ID_KEY);
+		auto max_dropped_id = *dropped_ids.rbegin();
+		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = "
+		                             "CAST(GREATEST(CAST(value AS BIGINT), %llu) AS VARCHAR) WHERE key = %s AND scope "
+		                             "IS NULL;\n",
+		                             max_dropped_id, key);
+		result += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_metadata SELECT %s, '%llu', NULL, NULL "
+		                             "WHERE NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = "
+		                             "%s AND scope IS NULL);\n",
+		                             key, max_dropped_id, key);
+	}
 	for (idx_t i = 0; i < created.size(); i++) {
 		auto &branch = created[i];
 		result += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_branch (branch_id, branch_name, "
@@ -5251,6 +5318,11 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ExecuteDropInTransaction(string
 	return ExecuteInTransaction(query);
 }
 
+string DuckLakeMetadataManager::LockWaitSql(bool) const {
+	// only a catalog whose statements wait for table locks bounds the wait
+	return string();
+}
+
 unique_ptr<QueryResult> DuckLakeMetadataManager::ExecuteInTransaction(string &query) {
 	auto batch = "BEGIN TRANSACTION;\n" + query + "\nCOMMIT;";
 	auto result = Query(batch);
@@ -6379,6 +6451,26 @@ unordered_set<string> DuckLakeMetadataManager::ListInlinedDeletionTables() {
 
 string DuckLakeMetadataManager::InlinedDataTablesQuery() {
 	return "SELECT table_id, table_name FROM {METADATA_CATALOG}.ducklake_inlined_data_tables;";
+}
+
+DuckLakeInlinedTables DuckLakeMetadataManager::ListInlinedTables() {
+	DuckLakeInlinedTables tables;
+	auto payloads = Query(InlinedDataTablesQuery());
+	payloads->ThrowIfError("Failed to list the inlined data tables of DuckLake: ");
+	for (auto &row : *payloads) {
+		tables.payloads.push_back(row.GetValue<Identifier>(1));
+	}
+	std::sort(tables.payloads.begin(), tables.payloads.end());
+	// the deletion tables are not registered, the listing of the schema names them
+	for (auto &name : ListInlinedDeletionTables()) {
+		if (InlinedDeletionTableId(name).IsValid()) {
+			tables.deletion_tables.push_back(Identifier(name));
+		}
+	}
+	std::sort(tables.deletion_tables.begin(), tables.deletion_tables.end());
+	tables.bound_lock_wait = LockWaitSql(true);
+	tables.lift_lock_wait = LockWaitSql(false);
+	return tables;
 }
 
 shared_ptr<const unordered_set<string>> DuckLakeMetadataManager::InlinedDeletionTables() {

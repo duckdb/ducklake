@@ -493,6 +493,14 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 }
 
 void DuckLakeTransactionState::CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const {
+	for (auto &branch : dropped_branches) {
+		if (!DuckLakeBranchChain::FindBranch(branches, branch.branch_id)) {
+			ThrowNameConflict(branch.name, "drop branch", "dropped it already");
+		}
+		if (DuckLakeBranchChain::FindChild(branches, branch.branch_id, dropped_branches)) {
+			ThrowNameConflict(branch.name, "drop branch", "created a branch that continues from it");
+		}
+	}
 	for (auto &branch : new_branches) {
 		if (FindLiveBranch(branch.name, branches)) {
 			ThrowNameConflict(branch.name, "create branch", "created a branch with this name already");
@@ -1957,6 +1965,21 @@ NewDataInfo DuckLakeTransactionState::GetNewDataFiles(
 	if (stats) {
 		dl_stats = context.build_stats_map(*stats);
 	}
+	// the ends of a branch that is gone are not rehomed
+	unique_ptr<set<idx_t>> live_branches;
+	auto branch_is_live = [&](idx_t branch_id) {
+		if (!live_branches) {
+			// read by the first end of the attempt, a branch this commit drops is gone too
+			live_branches = make_uniq<set<idx_t>>();
+			auto branches = context.conflict_query_executor(DuckLakeMetadataManager::BranchesQuery());
+			for (auto &branch : DuckLakeMetadataManager::ReadBranches(*branches)) {
+				if (!DuckLakeBranchChain::FindBranch(dropped_branches, branch.branch_id)) {
+					live_branches->insert(branch.branch_id);
+				}
+			}
+		}
+		return live_branches->count(branch_id) > 0;
+	};
 	for (auto &entry : local_changes.Changes()) {
 		auto table_id = commit_state.GetTableId(entry.first);
 		if (IsTransactionLocal(table_id)) {
@@ -2005,6 +2028,9 @@ NewDataInfo DuckLakeTransactionState::GetNewDataFiles(
 				delete_files.push_back(std::move(delete_file));
 			}
 			for (auto &rehomed : data_file.rehomed_deletions) {
+				if (!branch_is_live(rehomed.branch_id)) {
+					continue;
+				}
 				// the end of another branch on a row of this flushed file, keyed by the file id of this commit
 				rehomed_deletions.push_back({data_file.id, rehomed.position, rehomed.snapshot_id, rehomed.branch_id});
 			}
@@ -2687,9 +2713,14 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		batch_queries += DuckLakeMetadataManager::DropSchemas(dropped_schema_ids, context.supports_row_visibility);
 	}
 	batch_queries += DuckLakeMetadataManager::WriteSnapshotTagChanges(new_snapshot_tags, dropped_snapshot_tags);
+	DuckLakeInlinedTables inlined_tables;
+	if (!dropped_branches.empty()) {
+		// every attempt lists again, a commit since the last listing can have created an inlined table
+		inlined_tables = context.list_inlined_tables();
+	}
 	batch_queries +=
 	    DuckLakeMetadataManager::WriteBranchChanges(GetNewBranches(commit_snapshot, transaction_changes, context),
-	                                                next_branch_id, dropped_branches, DuckLakeInlinedTables());
+	                                                next_branch_id, dropped_branches, inlined_tables);
 	auto relative_paths = [&](const auto &entries) {
 		vector<DuckLakePath> result;
 		result.reserve(entries.size());

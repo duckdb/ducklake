@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_fork_expiry.test
-# description: the snapshot a branch continues from is kept by an expiry, also while the branch is being created
+# description: an expiry keeps the snapshot a branch continues from until the drop of the branch is committed
 # group: [branches]
 
 require ducklake
@@ -117,3 +117,75 @@ query I
 SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'expired_here'
 ----
 0
+
+# a second branch continues from the snapshot of past
+statement ok
+CALL ducklake_create_branch('dl', 'twin', version => 2)
+
+# a drop releases nothing inside its transaction, the snapshot both branches continue from stays
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'past')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'twin')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2], dry_run => true)
+----
+
+statement ok
+ROLLBACK
+
+# once the drop of one of them is committed the other one still keeps the snapshot
+statement ok
+CALL ducklake_drop_branch('dl', 'past')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2], dry_run => true)
+----
+
+# with both drops committed the snapshot can be expired
+statement ok
+CALL ducklake_drop_branch('dl', 'twin')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2], dry_run => true)
+----
+2
+
+# an expiry that kept the snapshot of a branch its transaction created takes it once the transaction drops the branch
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'transient', version => 4)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4])
+----
+
+statement ok
+CALL ducklake_drop_branch('dl', 'transient')
+
+statement ok
+COMMIT
+
+query I
+SELECT COUNT(*) FROM ducklake_snapshots('dl') WHERE snapshot_id = 4
+----
+0
+
+# the commit holds the expiry alone, the branch left no trace
+query I
+SELECT changes FROM ducklake_snapshots('dl') ORDER BY snapshot_id DESC LIMIT 1
+----
+{snapshots_expired=[4]}
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+2	guarded

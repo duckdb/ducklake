@@ -83,6 +83,20 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
     (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
+# once the branch is dropped nothing reads the tag and the snapshot is free to expire
+query I
+SELECT COUNT(*) FROM ducklake_expire_snapshots('dl', versions => [2], dry_run => true)
+----
+0
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2], dry_run => true)
+----
+2
+
 # a tag born above the fork of a pending branch is outside its view and protects nothing from it
 statement ok
 CALL ducklake_create_tag('dl', 'late', version => 1)

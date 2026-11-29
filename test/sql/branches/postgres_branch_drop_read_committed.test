@@ -1,0 +1,115 @@
+# name: test/sql/branches/postgres_branch_drop_read_committed.test
+# description: a drop under READ COMMITTED clears the inlined tables another connection created after it began
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(100)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok con1
+BEGIN
+
+# the read lists the deletion tables at the snapshot of the transaction, there are none yet
+query I con1
+SELECT COUNT(*) FROM dl.t
+----
+100
+
+# a variable belongs to its connection
+statement ok con2
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+# another connection creates a table whose inlined delete creates its deletion table, with a deletion of dev
+statement ok con2
+CREATE TABLE dl.u AS SELECT range AS i FROM range(100)
+
+statement ok con2
+DELETE FROM dl.u WHERE i = 5
+
+query II con2
+SELECT table_id, table_name FROM meta.ducklake_table ORDER BY table_id
+----
+1	t
+2	u
+
+statement ok con2
+INSERT INTO meta.ducklake_inlined_delete_2
+SELECT file_id, 6, begin_snapshot, getvariable('dev') FROM meta.ducklake_inlined_delete_2
+
+# an inlined insert creates the inlined table of u, into which dev inserts a row and ends the row of main
+statement ok con2
+INSERT INTO dl.u VALUES (1000)
+
+statement ok con2
+INSERT INTO meta.ducklake_inlined_data_2_2 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+SELECT _ducklake_row_id + 1, _ducklake_begin_snapshot + 1, 1001, getvariable('dev')
+FROM meta.ducklake_inlined_data_2_2
+
+statement ok con2
+INSERT INTO meta.ducklake_inlined_data_visibility
+SELECT 2, _ducklake_row_id, _ducklake_branch_id, _ducklake_begin_snapshot, getvariable('dev'),
+    _ducklake_begin_snapshot + 1
+FROM meta.ducklake_inlined_data_2_2 WHERE i = 1000
+
+query III con2
+SELECT (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_2_2 WHERE _ducklake_branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_visibility
+        WHERE table_id = 2 AND branch_id = getvariable('dev'))
+----
+1	1	1
+
+# the drop sees the newer head, the tables of u are not in the listings of the snapshot it started from
+statement ok con1
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok con1
+COMMIT
+
+query I
+SELECT branch_name FROM ducklake_branches('dl')
+----
+main
+
+# the deletion of the dropped branch is gone from the table created after the transaction began, that of main stays
+query II con2
+SELECT (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = 0)
+----
+0	1
+
+# so are the inlined row of the dropped branch and the end it wrote, the row of main stays
+query IIII con2
+SELECT (SELECT COUNT(*) FROM meta.ducklake_inlined_data_2_2 WHERE _ducklake_branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_visibility
+        WHERE branch_id = getvariable('dev') OR row_branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_visibility),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_2_2)
+----
+0	0	0	1
+
+query I
+SELECT COUNT(*) FROM dl.u
+----
+100
+
+statement ok
+DETACH dl

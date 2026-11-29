@@ -521,6 +521,11 @@ unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string
 	return ExecuteInTransaction(batch);
 }
 
+string PostgresMetadataManager::LockWaitSql(bool bounded) const {
+	// the default is the wait the session has without the bound
+	return bounded ? StringUtil::Format("%s;\n", BOUND_LOCK_WAIT) : "SET LOCAL lock_timeout TO DEFAULT;\n";
+}
+
 void PostgresMetadataManager::ClearCache() {
 	// clear the cache of the metadata catalog alone, a global clear breaks queries running in other Postgres catalogs
 	auto &catalog = transaction.GetCatalog();

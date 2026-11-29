@@ -264,6 +264,35 @@ SELECT changes['branches_created'][1] FROM ducklake_snapshots('dl') WHERE snapsh
 ----
 o'k "q",c:{SNAPSHOT_ID}
 
+# beside the drop of another branch the new branch continues from the snapshot the transaction reads
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'o''k "q",c:{SNAPSHOT_ID}')
+
+statement ok
+CALL ducklake_create_branch('dl', 'beside_drop')
+
+statement ok
+COMMIT
+
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'beside_drop'
+----
+beside_drop	0	17
+
+# the name of the dropped branch is recorded as it was given
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 18 AND branch_id = 0
+----
+created_branch:"beside_drop",dropped_branch:"o'k ""q"",c:{SNAPSHOT_ID}"
+
+query I
+SELECT changes['branches_dropped'][1] FROM ducklake_snapshots('dl') WHERE snapshot_id = 18
+----
+o'k "q",c:{SNAPSHOT_ID}
+
 # what main reads at the snapshots the branches were created at
 query I
 SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 2)
@@ -305,7 +334,7 @@ DETACH br
 
 endloop
 
-foreach branch beside_tag beside_expiry beside_idle_expiry beside_lapsed_tag beside_option
+foreach branch beside_tag beside_expiry beside_idle_expiry beside_lapsed_tag beside_option beside_drop
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -391,12 +420,12 @@ COMMIT
 query III
 SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'retried'
 ----
-retried	0	17
+retried	0	18
 
 query II
-SELECT MAX(snapshot_id), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 17)) FROM ducklake_snapshots('dl')
+SELECT MAX(snapshot_id), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 18)) FROM ducklake_snapshots('dl')
 ----
-19	[1, 2, 3, 4]
+20	[1, 2, 3, 4]
 
 statement ok
 DETACH dl

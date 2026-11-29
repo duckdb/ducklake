@@ -31,6 +31,10 @@ struct DuckLakeCommitContext {
 	string snapshot_and_stats_query;
 	//! Whether the inlined file deletion table of a table exists, it is created lazily
 	std::function<bool(TableIndex)> inlined_file_deletion_table_exists;
+	//! The inlined data tables and inlined deletion tables of the catalog, a branch drop clears their rows
+	std::function<DuckLakeInlinedTables()> list_inlined_tables = []() {
+		return DuckLakeInlinedTables();
+	};
 	//! Returns the latest snapshot for the first commit attempt.
 	std::function<DuckLakeSnapshot()> get_snapshot;
 	//! What the expiries of the transaction delete in the commit attempt, read after the latest snapshot
@@ -239,7 +243,7 @@ public:
 	                                                 const vector<pair<idx_t, idx_t>> &targets);
 	//! Validates the branch changes against the committed branches and takes the ids of the new ones
 	void PrepareBranchChanges(const DuckLakeCommitContext &context, const SnapshotAndStats &head);
-	//! Fails when a committed branch conflicts with a branch this commit creates
+	//! Fails when a committed branch conflicts with a branch this commit creates or drops
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const;
 	//! Fails when a new branch that cannot fork at the commit continues from a snapshot that was expired meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context, idx_t head_snapshot_id) const;

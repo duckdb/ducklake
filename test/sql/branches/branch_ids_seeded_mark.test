@@ -50,6 +50,16 @@ SELECT value, scope FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_
 70	NULL
 of a schema	schema
 
+# a drop raises the row without a scope to the id of the dropped branch and leaves the row of the schema
+statement ok
+CALL ducklake_drop_branch('dl', 'second')
+
+query II
+SELECT value, scope FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id' ORDER BY value
+----
+72	NULL
+of a schema	schema
+
 # a value that is no number fails the creation instead of handing out an id that a dropped branch held
 statement ok
 DELETE FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id' AND scope IS NULL
@@ -65,4 +75,4 @@ Could not convert string 'seventy' to INT64
 query I
 SELECT COUNT(*) FROM ducklake_branches('dl')
 ----
-3
+2

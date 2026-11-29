@@ -116,6 +116,12 @@
       "paths": [
         "test/sql/quack/partial_file_count.test"
       ]
+    },
+    {
+      "reason": "duckdb_columns lists every schema of the PostgreSQL database, also the catalogs of other tests",
+      "paths": [
+        "test/sql/branches/branch_keyed_tables.test"
+      ]
     }
   ]
 }

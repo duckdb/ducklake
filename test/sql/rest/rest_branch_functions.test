@@ -24,6 +24,16 @@ DESCRIBE SELECT * FROM ducklake_create_branch('dl', 'dev')
 DuckLake REST catalogs do not support branches
 
 statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+DESCRIBE SELECT * FROM ducklake_drop_branch('dl', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
 FROM ducklake_branches('dl')
 ----
 DuckLake REST catalogs do not support branches

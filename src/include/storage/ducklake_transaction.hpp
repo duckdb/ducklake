@@ -362,6 +362,8 @@ public:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags();
 	//! Creates a branch that continues from the snapshot, fork_named says whether an option of the call named it
 	void CreateBranch(const string &name, idx_t parent_branch_snapshot, bool fork_named);
+	//! Drops the branch of the name unless it is main or another branch continues from it
+	void DropBranch(const string &name);
 	//! The committed branches this transaction has not dropped, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 
