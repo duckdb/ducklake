@@ -112,11 +112,16 @@ true
 statement ok
 CALL truncate_duckdb_logs()
 
-query IIII
+query III
 SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)),
-       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM dl.t)
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 3))
 ----
-[4, 5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]
+[4, 5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 3, 4, 5, 6, 7, 8]
 
 # every snapshot of dev reports the rows its statement deleted
 query IT
@@ -191,11 +196,15 @@ true
 statement ok
 CALL truncate_duckdb_logs()
 
-query IIII
-SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5)),
-       (SELECT list(i ORDER BY i) FROM kid.t), (SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 4))
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5))
 ----
-[5, 6, 7, 8]	[4, 5, 6, 7, 8]	[4, 5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]
+[5, 6, 7, 8]	[4, 5, 6, 7, 8]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM kid.t), (SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 4))
+----
+[4, 5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]
 
 query IT
 SELECT 4, list(i ORDER BY i) FROM dev.table_changes('t', 4, 4) WHERE change_type = 'delete'
@@ -237,12 +246,21 @@ SELECT data_file_id FROM meta.ducklake_files_scheduled_for_deletion ORDER BY ALL
 1099511627776
 1099511627778
 
-query IIIII
+query III
 SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)),
-       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5)), (SELECT list(i ORDER BY i) FROM kid.t),
-       (SELECT list(i ORDER BY i) FROM dl.t)
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5))
 ----
-[6, 7, 8]	[5, 6, 7, 8]	[4, 5, 6, 7, 8]	[4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]
+[6, 7, 8]	[5, 6, 7, 8]	[4, 5, 6, 7, 8]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t
+----
+[4, 5, 6, 7, 8]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 3, 4, 5, 6, 7, 8]
 
 query IT
 SELECT 4, list(i ORDER BY i) FROM dev.table_changes('t', 4, 4) WHERE change_type = 'delete'
@@ -273,13 +291,17 @@ FROM kid.table_changes('t', 3, 5) ORDER BY ALL
 4	1	delete	2
 5	2	delete	3
 
-query IIII
+query II
 SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 3, 7)),
-       (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('kid', 'main', 't', 3, 5)),
-       (SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 7)),
+       (SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 7))
+----
+[1, 2, 3, 4, 5]	8
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('kid', 'main', 't', 3, 5)),
        (SELECT count(*) FROM ducklake_table_insertions('kid', 'main', 't', 2, 5))
 ----
-[1, 2, 3, 4, 5]	[1, 2, 3]	8	8
+[1, 2, 3]	8
 
 # each attach reads one delete file on the data file
 query III
@@ -310,14 +332,22 @@ FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 ----
 2	0
 
-query IIIII
+query III
 SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)),
-       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)), (SELECT list(i ORDER BY i) FROM kid.t),
-       (SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 4))
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4))
 ----
-[6, 7, 8]	[5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]	[4, 5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]
+[6, 7, 8]	[5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]
 
 query II
-SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), (SELECT count(DISTINCT rowid) = count(*) FROM kid.t)
+SELECT (SELECT list(i ORDER BY i) FROM kid.t), (SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 4))
 ----
-true	true
+[4, 5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]
+
+foreach lake dev kid
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+endloop

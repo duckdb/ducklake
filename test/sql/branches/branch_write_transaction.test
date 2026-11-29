@@ -270,11 +270,15 @@ SELECT (SELECT snapshot_id FROM meta.ducklake_file_visibility WHERE data_file_id
 ----
 10	0
 
-query IIII
-SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 9)),
-       (SELECT list(i ORDER BY i) FROM kid.t), (SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 8))
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 9))
 ----
-[2, 41]	[2, 12, 13, 41]	[2, 12, 13, 41]	[2, 11, 12, 13, 41]
+[2, 41]	[2, 12, 13, 41]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM kid.t), (SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 8))
+----
+[2, 12, 13, 41]	[2, 11, 12, 13, 41]
 
 query IIII
 FROM dev.table_changes('t', 9, 10) ORDER BY ALL

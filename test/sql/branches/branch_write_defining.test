@@ -158,21 +158,34 @@ FROM commit_reads('dev')
 1	0	0	true
 
 # rows
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dev.t)
+query I
+SELECT list(i ORDER BY i) FROM dl.t
 ----
-[2, 10]	[3, 20]
+[2, 10]
 
-query II
-SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dev.t)
+query I
+SELECT list(i ORDER BY i) FROM dev.t
 ----
-2	2
+[3, 20]
+
+foreach lake dl dev
+
+query I
+SELECT count(*) FROM {lake}.t
+----
+2
+
+endloop
 
 # heads and keys, both lineages hold the snapshots 4 and 5
-query II
-SELECT (SELECT id FROM dl.current_snapshot()), (SELECT id FROM dev.current_snapshot())
+foreach lake dl dev
+
+query I
+SELECT id FROM {lake}.current_snapshot()
 ----
-5	5
+5
+
+endloop
 
 query IIII
 SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE snapshot_id >= 4
@@ -199,20 +212,33 @@ SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id >= 3 ORDER BY 
 5	{tables_deleted_from=[1]}
 
 # time travel
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 2)), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 2))
-----
-[1, 2, 3]	[1, 2, 3]
+foreach lake dl dev
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 3))
+query I
+SELECT list(i ORDER BY i) FROM {lake}.t AT (VERSION => 2)
 ----
-[2, 3]	[2, 3]
+[1, 2, 3]
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4))
+endloop
+
+foreach lake dl dev
+
+query I
+SELECT list(i ORDER BY i) FROM {lake}.t AT (VERSION => 3)
 ----
-[2, 3, 10]	[2, 3, 20]
+[2, 3]
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)
+----
+[2, 3, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)
+----
+[2, 3, 20]
 
 statement error
 SELECT * FROM dl.t AT (VERSION => 6)
@@ -304,10 +330,14 @@ SELECT i, rowid FROM dl.t ORDER BY i
 2	1
 10	3
 
-query II
-SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), (SELECT count(DISTINCT rowid) = count(*) FROM dl.t)
+foreach lake dev dl
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
 ----
-true	true
+true
+
+endloop
 
 # main answers its counts, bounds and filters from what main wrote
 query IIII
@@ -330,19 +360,33 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     DATA_INLINING_ROW_LIMIT 0)
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dev.t)
+query I
+SELECT list(i ORDER BY i) FROM dl.t
 ----
-[2, 10]	[3, 20]
+[2, 10]
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4))
+query I
+SELECT list(i ORDER BY i) FROM dev.t
 ----
-[2, 3, 10]	[2, 3, 20]
+[3, 20]
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 3))
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)
 ----
-[2, 3]	[2, 3]
+[2, 3, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)
+----
+[2, 3, 20]
+
+foreach lake dl dev
+
+query I
+SELECT list(i ORDER BY i) FROM {lake}.t AT (VERSION => 3)
+----
+[2, 3]
+
+endloop
 
 include test/template/branch_write_invariants.test_template

@@ -57,10 +57,15 @@ SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.duckla
 ----
 1	1099511627776	4	false
 
-query II
-SELECT id, (SELECT id FROM dl.current_snapshot()) FROM dev.current_snapshot()
+query I
+SELECT id FROM dev.current_snapshot()
 ----
-4	3
+4
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+3
 
 query II
 SELECT i, rowid FROM dev.t ORDER BY i
@@ -185,9 +190,11 @@ SELECT list(i ORDER BY i) FROM dev.t
 ----
 [1, 2, 10]
 
-query IIIII
-SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dl.t), (SELECT count(DISTINCT rowid) = count(*) FROM dev.t),
-       (SELECT count(DISTINCT rowid) = count(*) FROM own.t), (SELECT count(DISTINCT rowid) = count(*) FROM feature.t),
-       (SELECT count(DISTINCT rowid) = count(*) FROM below.t)
+foreach lake dl dev own feature below
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
 ----
-true	true	true	true	true
+true
+
+endloop

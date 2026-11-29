@@ -127,11 +127,15 @@ SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE branch_id = 1 OR
 1	5
 1	6
 
-query II
-SELECT (SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM dev.t),
-       (SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM dl.t)
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM dev.t
 ----
-[2, 3, 4, 5, 6, 12, 13, 14, 15, 16]	[1, 2, 3, 4, 5, 6, 11, 12, 13, 14, 15]
+[2, 3, 4, 5, 6, 12, 13, 14, 15, 16]
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM dl.t
+----
+[1, 2, 3, 4, 5, 6, 11, 12, 13, 14, 15]
 
 # the conflict read of the retry named the events of dev alone
 query II
@@ -300,11 +304,15 @@ SELECT snapshot_id, list(i ORDER BY i) FROM dev.table_changes('t', 5, 12) GROUP 
 11	[12]
 12	[4]
 
-query III
-SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(DISTINCT rowid) = count(*) FROM dev.t),
-       (SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM dl.t)
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(DISTINCT rowid) = count(*) FROM dev.t)
 ----
-[5, 6, 13, 14, 15, 16]	true	[1, 2, 3, 4, 5, 6, 11, 12, 13, 14, 15]
+[5, 6, 13, 14, 15, 16]	true
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM dl.t
+----
+[1, 2, 3, 4, 5, 6, 11, 12, 13, 14, 15]
 
 include test/template/branch_lake_state.test_template
 

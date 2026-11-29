@@ -124,9 +124,14 @@ SELECT count(DISTINCT main) FROM lake_state
 ----
 1
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(DISTINCT rowid) = count(*) FROM dev.t)
+query I
+SELECT list(i ORDER BY i) FROM dl.t
 ----
-[3, 4, 5, 6, 12, 13, 14, 15, 16]	true
+[3, 4, 5, 6, 12, 13, 14, 15, 16]
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM dev.t
+----
+true
 
 include test/template/branch_write_invariants.test_template

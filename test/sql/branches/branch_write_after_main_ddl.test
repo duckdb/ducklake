@@ -184,9 +184,14 @@ SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(*) FROM dev.u),
 ----
 [2, 10]	0	[2, 3, 10]
 
-query II
-SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), (SELECT list(i ORDER BY i) FROM dl.t)
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM dev.t
 ----
-true	[1, 2, 4]
+true
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 4]
 
 include test/template/branch_write_invariants.test_template

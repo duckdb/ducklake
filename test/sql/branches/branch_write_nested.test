@@ -95,17 +95,35 @@ SELECT count(DISTINCT main) FROM lake_state
 1
 
 # each attach reads the rows of its own lineage
-query III
-SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dev1.t),
-       (SELECT list(i ORDER BY i) FROM dev2.t)
+query I
+SELECT list(i ORDER BY i) FROM dl.t
 ----
-[1, 2, 3, 4, 5, 6]	[2, 3, 4, 5, 10]	[1, 2, 3, 4, 6, 20]
+[1, 2, 3, 4, 5, 6]
 
-query III
-SELECT (SELECT list(i ORDER BY i) FROM feature_own.t), (SELECT list(i ORDER BY i) FROM feature_at.t),
-       (SELECT list(i ORDER BY i) FROM feature_below.t)
+query I
+SELECT list(i ORDER BY i) FROM dev1.t
 ----
-[3, 4, 5, 6, 10, 30]	[1, 2, 3, 5, 6, 40]	[1, 2, 50]
+[2, 3, 4, 5, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM dev2.t
+----
+[1, 2, 3, 4, 6, 20]
+
+query I
+SELECT list(i ORDER BY i) FROM feature_own.t
+----
+[3, 4, 5, 6, 10, 30]
+
+query I
+SELECT list(i ORDER BY i) FROM feature_at.t
+----
+[1, 2, 3, 5, 6, 40]
+
+query I
+SELECT list(i ORDER BY i) FROM feature_below.t
+----
+[1, 2, 50]
 
 # the snapshots of each branch continue the head of its chain
 query II
@@ -141,30 +159,56 @@ FROM meta.ducklake_delete_file ORDER BY ALL
 4	1	1	1	NULL
 5	1	0	1	NULL
 
-query IIIII
-SELECT (SELECT max(rowid) FILTER (WHERE i = 10) FROM dev1.t), (SELECT max(rowid) FILTER (WHERE i = 20) FROM dev2.t),
-       (SELECT max(rowid) FILTER (WHERE i = 30) FROM feature_own.t),
-       (SELECT max(rowid) FILTER (WHERE i = 40) FROM feature_at.t),
-       (SELECT max(rowid) FILTER (WHERE i = 50) FROM feature_below.t)
+query I
+SELECT max(rowid) FILTER (WHERE i = 10) FROM dev1.t
 ----
-1099511627776	2199023255552	3298534883328	4398046511104	5497558138880
+1099511627776
 
-query IIIII
-SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev1.t), (SELECT count(DISTINCT rowid) = count(*) FROM dev2.t),
-       (SELECT count(DISTINCT rowid) = count(*) FROM feature_own.t),
-       (SELECT count(DISTINCT rowid) = count(*) FROM feature_at.t),
-       (SELECT count(DISTINCT rowid) = count(*) FROM feature_below.t)
+query I
+SELECT max(rowid) FILTER (WHERE i = 20) FROM dev2.t
 ----
-true	true	true	true	true
+2199023255552
+
+query I
+SELECT max(rowid) FILTER (WHERE i = 30) FROM feature_own.t
+----
+3298534883328
+
+query I
+SELECT max(rowid) FILTER (WHERE i = 40) FROM feature_at.t
+----
+4398046511104
+
+query I
+SELECT max(rowid) FILTER (WHERE i = 50) FROM feature_below.t
+----
+5497558138880
+
+foreach lake dev1 dev2 feature_own feature_at feature_below
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+endloop
 
 # time travel and the feeds follow the chain of each child
-query IIII
+query II
 SELECT (SELECT list(i ORDER BY i) FROM feature_own.t AT (VERSION => 5)),
-       (SELECT list(i ORDER BY i) FROM feature_own.t AT (VERSION => 3)),
-       (SELECT list(i ORDER BY i) FROM feature_at.t AT (VERSION => 4)),
-       (SELECT list(i ORDER BY i) FROM feature_below.t AT (VERSION => 2))
+       (SELECT list(i ORDER BY i) FROM feature_own.t AT (VERSION => 3))
 ----
-[2, 3, 4, 5, 6, 10]	[1, 2, 3, 4, 5, 6]	[1, 2, 3, 4, 5, 6, 40]	[1, 2, 3]
+[2, 3, 4, 5, 6, 10]	[1, 2, 3, 4, 5, 6]
+
+query I
+SELECT list(i ORDER BY i) FROM feature_at.t AT (VERSION => 4)
+----
+[1, 2, 3, 4, 5, 6, 40]
+
+query I
+SELECT list(i ORDER BY i) FROM feature_below.t AT (VERSION => 2)
+----
+[1, 2, 3]
 
 query IIII
 FROM feature_own.table_changes('t', 4, 7) ORDER BY ALL

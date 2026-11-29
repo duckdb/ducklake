@@ -244,11 +244,14 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2]
 
-query III
-SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), (SELECT count(DISTINCT rowid) = count(*) FROM feature.t),
-       (SELECT count(DISTINCT rowid) = count(*) FROM high.t)
+foreach branch dev feature high
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {branch}.t
 ----
-true	true	true
+true
+
+endloop
 
 # two rules for the errors of a DuckDB metadata catalog retry a commit, one finds the name of the branch nightly
 statement ok

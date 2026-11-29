@@ -59,11 +59,25 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS below (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'below', DATA_INLINING_ROW_LIMIT 0)
 
-query IIII
-SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM own.t),
-       (SELECT list(i ORDER BY i) FROM at_fork.t), (SELECT list(i ORDER BY i) FROM below.t)
+query I
+SELECT list(i ORDER BY i) FROM dev.t
 ----
-[4, 5, 6, 7, 8, 20]	[4, 5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]
+[4, 5, 6, 7, 8, 20]
+
+query I
+SELECT list(i ORDER BY i) FROM own.t
+----
+[4, 5, 6, 7, 8]
+
+query I
+SELECT list(i ORDER BY i) FROM at_fork.t
+----
+[3, 4, 5, 6, 7, 8]
+
+query I
+SELECT list(i ORDER BY i) FROM below.t
+----
+[2, 3, 4, 5, 6, 7, 8]
 
 # each child deletes the row 4 at the first snapshot of its own
 statement ok
@@ -86,12 +100,30 @@ SELECT count(DISTINCT main) FROM lake_state
 ----
 1
 
-query IIIII
-SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dev.t),
-       (SELECT list(i ORDER BY i) FROM own.t), (SELECT list(i ORDER BY i) FROM at_fork.t),
-       (SELECT list(i ORDER BY i) FROM below.t)
+query I
+SELECT list(i ORDER BY i) FROM dl.t
 ----
-[3, 4, 5, 6, 7, 8]	[4, 6, 7, 8, 20]	[5, 6, 7, 8]	[3, 5, 6, 7, 8]	[2, 3, 5, 6, 7, 8]
+[3, 4, 5, 6, 7, 8]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[4, 6, 7, 8, 20]
+
+query I
+SELECT list(i ORDER BY i) FROM own.t
+----
+[5, 6, 7, 8]
+
+query I
+SELECT list(i ORDER BY i) FROM at_fork.t
+----
+[3, 5, 6, 7, 8]
+
+query I
+SELECT list(i ORDER BY i) FROM below.t
+----
+[2, 3, 5, 6, 7, 8]
 
 # each child copied the delete file of its chain up to the cap of the segment that wrote it
 query IIII
@@ -129,21 +161,29 @@ FROM meta.ducklake_snapshot WHERE branch_id > 0 ORDER BY ALL
 4	4	4	1
 
 # every lineage reads its own history below its head
-query IIII
+query III
 SELECT (SELECT list(i ORDER BY i) FROM own.t AT (VERSION => 5)),
        (SELECT list(i ORDER BY i) FROM own.t AT (VERSION => 4)),
-       (SELECT list(i ORDER BY i) FROM own.t AT (VERSION => 3)),
-       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6))
+       (SELECT list(i ORDER BY i) FROM own.t AT (VERSION => 3))
 ----
-[4, 5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]	[4, 5, 6, 7, 8, 20]
+[4, 5, 6, 7, 8]	[3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]
 
-query IIII
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)
+----
+[4, 5, 6, 7, 8, 20]
+
+query II
 SELECT (SELECT list(i ORDER BY i) FROM at_fork.t AT (VERSION => 4)),
-       (SELECT list(i ORDER BY i) FROM at_fork.t AT (VERSION => 3)),
-       (SELECT list(i ORDER BY i) FROM below.t AT (VERSION => 3)),
+       (SELECT list(i ORDER BY i) FROM at_fork.t AT (VERSION => 3))
+----
+[3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM below.t AT (VERSION => 3)),
        (SELECT list(i ORDER BY i) FROM below.t AT (VERSION => 2))
 ----
-[3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]	[1, 2, 3, 4, 5, 6, 7, 8]
+[2, 3, 4, 5, 6, 7, 8]	[1, 2, 3, 4, 5, 6, 7, 8]
 
 # the feeds across the forks date every delete once, in the numbering of the lineage
 query IIII
@@ -176,13 +216,21 @@ FROM dev.table_changes('t', 3, 7) ORDER BY ALL
 6	1099511627776	insert	20
 7	4	delete	5
 
-query IIII
-SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('own', 'main', 't', 6, 6)),
-       (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('at_fork', 'main', 't', 5, 5)),
-       (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('below', 'main', 't', 4, 4)),
+query I
+SELECT list(i ORDER BY i) FROM ducklake_table_deletions('own', 'main', 't', 6, 6)
+----
+[4]
+
+query I
+SELECT list(i ORDER BY i) FROM ducklake_table_deletions('at_fork', 'main', 't', 5, 5)
+----
+[4]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('below', 'main', 't', 4, 4)),
        (SELECT count(*) FROM ducklake_table_insertions('below', 'main', 't', 2, 4))
 ----
-[4]	[4]	[4]	8
+[4]	8
 
 # each attach reads one delete file on the inherited data file
 query IIII
@@ -217,10 +265,13 @@ SELECT (SELECT list(i ORDER BY i) FROM own.t), (SELECT list(i ORDER BY i) FROM o
 ----
 [6, 7, 8]	[5, 6, 7, 8]
 
-query IIII
-SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), (SELECT count(DISTINCT rowid) = count(*) FROM own.t),
-       (SELECT count(DISTINCT rowid) = count(*) FROM at_fork.t), (SELECT count(DISTINCT rowid) = count(*) FROM below.t)
+foreach lake dev own at_fork below
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
 ----
-true	true	true	true
+true
+
+endloop
 
 include test/template/branch_write_invariants.test_template

@@ -77,11 +77,14 @@ SELECT list(i ORDER BY i) FROM dev2.t
 ----
 [1, 20]
 
-query III
-SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dl.t), (SELECT count(DISTINCT rowid) = count(*) FROM dev.t),
-       (SELECT count(DISTINCT rowid) = count(*) FROM dev2.t)
+foreach lake dl dev dev2
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
 ----
-true	true	true
+true
+
+endloop
 
 # a transaction writes one attached database
 statement ok

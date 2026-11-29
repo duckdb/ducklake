@@ -236,9 +236,14 @@ SELECT count(DISTINCT main) FROM lake_state
 ----
 1
 
-query II
-SELECT (SELECT count(*) FROM dev.t), (SELECT list(i ORDER BY i) FROM dl.t)
+query I
+SELECT count(*) FROM dev.t
 ----
-0	[1, 2, 3]
+0
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
 
 include test/template/branch_write_invariants.test_template

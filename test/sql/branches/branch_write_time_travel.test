@@ -57,20 +57,34 @@ SELECT count(DISTINCT main) FROM lake_state
 1
 
 # a version is a snapshot of the lineage of the attach, 4 and 5 are other snapshots on each side
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 3))
-----
-[1, 2]	[1, 2]
+foreach lake dl dev
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4))
+query I
+SELECT list(i ORDER BY i) FROM {lake}.t AT (VERSION => 3)
 ----
-[1, 2, 3]	[1, 2, 10]
+[1, 2]
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5))
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)
 ----
-[1, 2, 3, 4]	[1, 2, 10, 11]
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)
+----
+[1, 2, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)
+----
+[1, 2, 3, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5)
+----
+[1, 2, 10, 11]
 
 # the version after the head of an attach is no snapshot of it, also where the other side holds that id
 statement error
@@ -101,29 +115,45 @@ SET VARIABLE main6 = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id
 statement ok
 SET VARIABLE dev5 = (SELECT snapshot_time FROM dev.snapshots() WHERE snapshot_id = 5)
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('main4'))),
-       (SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('main4')))
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('main4'))
 ----
-[1, 2, 3]	[1, 2]
+[1, 2, 3]
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('dev4'))),
-       (SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('dev4')))
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('main4'))
 ----
-[1, 2, 3]	[1, 2, 10]
+[1, 2]
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('main6'))),
-       (SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('main6')))
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('dev4'))
 ----
-[1, 2, 3, 4, 5]	[1, 2, 10]
+[1, 2, 3]
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('dev5'))),
-       (SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('dev5')))
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('dev4'))
 ----
-[1, 2, 3, 4, 5]	[1, 2, 10, 11]
+[1, 2, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('main6'))
+----
+[1, 2, 3, 4, 5]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('main6'))
+----
+[1, 2, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('dev5'))
+----
+[1, 2, 3, 4, 5]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('dev5'))
+----
+[1, 2, 10, 11]
 
 # the snapshots of an attach are those of its lineage, with the changes of its own branch past the fork
 query IT
@@ -133,17 +163,25 @@ SELECT snapshot_id, changes FROM dev.snapshots() WHERE snapshot_id >= 3 ORDER BY
 4	{tables_inserted_into=[1]}
 5	{tables_inserted_into=[1]}
 
-query II
-SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM dev.snapshots()),
-       (SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots())
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM dev.snapshots()
 ----
-[0, 1, 2, 3, 4, 5]	[0, 1, 2, 3, 4, 5, 6]
+[0, 1, 2, 3, 4, 5]
 
-query IIII
-SELECT (SELECT id FROM dev.current_snapshot()), (SELECT id FROM dev.last_committed_snapshot()),
-       (SELECT id FROM dl.current_snapshot()), (SELECT id FROM dl.last_committed_snapshot())
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots()
 ----
-5	5	6	6
+[0, 1, 2, 3, 4, 5, 6]
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT id FROM dev.last_committed_snapshot())
+----
+5	5
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT id FROM dl.last_committed_snapshot())
+----
+6	6
 
 # a feed over a range that spans the fork reports the shared history once and then the changes of its own side
 query IIII
@@ -179,17 +217,26 @@ SELECT list(i ORDER BY i) FROM dl.table_insertions('t', 3, 5)
 ----
 [2, 3, 4]
 
-query II
-SELECT (SELECT count(*) FROM dev.table_deletions('t', 2, 5)), (SELECT count(*) FROM dl.table_deletions('t', 2, 6))
+query I
+SELECT count(*) FROM dev.table_deletions('t', 2, 5)
 ----
-0	0
+0
+
+query I
+SELECT count(*) FROM dl.table_deletions('t', 2, 6)
+----
+0
 
 statement error
 FROM dev.table_changes('t', 2, 6)
 ----
 No snapshot found at version 6
 
-query II
-SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), (SELECT count(DISTINCT rowid) = count(*) FROM dl.t)
+foreach lake dev dl
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
 ----
-true	true
+true
+
+endloop
