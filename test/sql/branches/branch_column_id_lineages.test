@@ -114,11 +114,17 @@ SELECT * FROM feature.t ORDER BY i
 2	{'p': 20, 'q': NULL}	foo	5
 10	{'p': 100, 'q': {'r': 1000}}	bar	5
 
-# main rewrites its three files into one that holds its column x
+# main rewrites its three files into one that holds its column x, as it does before the two branch rows exist
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id IN (1, 2)
+
 query IIII
 CALL ducklake_merge_adjacent_files('dl')
 ----
 main	t	3	1
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3), (2, 'feature', 1, 4)
 
 query III
 SELECT * FROM dl.t ORDER BY i

@@ -125,8 +125,15 @@ ALTER TABLE dl.rety ALTER x TYPE DOUBLE
 statement ok
 CALL ducklake_rewrite_data_files('dl', 'rew', delete_threshold => 0)
 
+# main merges before the branch row exists, beside it a merge leaves the files that began at or below the fork
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 1
+
 statement ok
 CALL ducklake_merge_adjacent_files('dl', 'mrg')
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 47)
 
 statement ok
 INSERT INTO dl.fl VALUES (100)
