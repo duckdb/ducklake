@@ -83,7 +83,7 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 		types.push_back(std::move(type));
 	}
 	if (transaction->GetCatalog().SupportsBranching()) {
-		// every file is written on main until branches write, so a flush since the read allocates from its head
+		// only main flushes, so a flush since the read allocates from the head of main
 		result->columns.push_back(
 		    "(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = 0)");
 	} else {

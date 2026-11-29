@@ -2598,7 +2598,7 @@ ORDER BY column_order ASC)",
 
 string DuckLakeMetadataManager::InlinedTableRegistrations(bool row_visibility, const DuckLakeBranchChain &chain,
                                                           optional_idx table_id) {
-	// a branch attach is read only, so every registration has a version row of main or none and main reads them all
+	// a branch registers no inlined table, so every registration has a version row of main or none
 	if (!row_visibility || !chain.OnBranch()) {
 		return "{METADATA_CATALOG}.ducklake_inlined_data_tables";
 	}
