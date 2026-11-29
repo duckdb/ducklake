@@ -1559,6 +1559,43 @@ static string WriteGlobalTableStatsSql(TableIndex table_id, DuckLakeNewGlobalSta
 	return result;
 }
 
+optional_ptr<DuckLakeTableStats> DuckLakeTransactionState::GetCommitTableStats(
+    string &batch_query, TableIndex table_id, optional_ptr<DuckLakeStats> dl_stats, DuckLakeCommitState &commit_state,
+    const DuckLakeCommitContext &context, shared_ptr<DuckLakeTableStats> &stats_pin) {
+	auto seeded = seeded_table_stats.find(table_id);
+	if (seeded != seeded_table_stats.end()) {
+		return &seeded->second;
+	}
+	auto current_stats = GetCurrentTableStats(table_id, dl_stats, context, stats_pin);
+	if (!current_stats || current_stats->initialized) {
+		return current_stats;
+	}
+	// the first write of a branch to the statistics of a table starts from the entry of its lineage
+	DuckLakeNewGlobalStats seed;
+	seed.stats = *current_stats;
+	if (!seed.stats.changes_read) {
+		// an attach gives up on a long history, a commit reads all of it before it stores the entry
+		auto head = commit_state.commit_snapshot;
+		head.snapshot_id--;
+		head.branch_id = context.commit_chain.OwnerOf(head.snapshot_id);
+		auto lineage_stats = context.get_lineage_table_stats(head, table_id);
+		auto decided_stats = context.build_stats_map(lineage_stats);
+		auto decided = decided_stats->table_stats.find(table_id);
+		if (decided != decided_stats->table_stats.end()) {
+			seed.stats = *decided->second;
+		}
+	}
+	if (!seed.stats.initialized) {
+		if (!seed.stats.current) {
+			// an entry that may describe a later state has no size, the files of the view give it
+			refreshed_table_sizes.insert(table_id);
+		}
+		batch_query += WriteGlobalTableStatsSql(table_id, seed, false, commit_state, context);
+		seed.stats.initialized = true;
+	}
+	return &seeded_table_stats.emplace(table_id, std::move(seed.stats)).first->second;
+}
+
 bool DuckLakeTransactionState::ApplyDroppedFileStats(
     TableIndex table_id, DuckLakeNewGlobalStats &new_stats,
     map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats) {
@@ -1629,7 +1666,8 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 		}
 
 		shared_ptr<DuckLakeTableStats> current_stats_pin;
-		auto current_stats = GetCurrentTableStats(table_id, dl_stats.get(), context, current_stats_pin);
+		auto current_stats =
+		    GetCommitTableStats(result, table_id, dl_stats.get(), commit_state, context, current_stats_pin);
 		if (!current_stats) {
 			throw InternalException("Missing DuckLake table stats for table with dropped data files");
 		}
@@ -1696,6 +1734,7 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStatsAfterDrop(TableIndex table
 
 string DuckLakeTransactionState::WriteAddedFieldStats(const vector<DuckLakeAddedFields> &added_fields,
                                                       optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
+                                                      DuckLakeCommitState &commit_state,
                                                       const DuckLakeCommitContext &context) {
 	string result;
 	unique_ptr<DuckLakeStats> dl_stats;
@@ -1704,7 +1743,8 @@ string DuckLakeTransactionState::WriteAddedFieldStats(const vector<DuckLakeAdded
 	}
 	for (auto &entry : added_fields) {
 		shared_ptr<DuckLakeTableStats> current_stats_pin;
-		auto current_stats = GetCurrentTableStats(entry.table_id, dl_stats.get(), context, current_stats_pin);
+		auto current_stats =
+		    GetCommitTableStats(result, entry.table_id, dl_stats.get(), commit_state, context, current_stats_pin);
 		if (!current_stats) {
 			// the first insert writes the statistics of every column
 			continue;
@@ -1909,7 +1949,8 @@ NewDataInfo DuckLakeTransactionState::GetNewDataFiles(
 		// get the global table stats
 		DuckLakeNewGlobalStats new_globals;
 		shared_ptr<DuckLakeTableStats> current_stats_pin;
-		auto current_stats = GetCurrentTableStats(table_id, dl_stats.get(), context, current_stats_pin);
+		auto current_stats =
+		    GetCommitTableStats(batch_query, table_id, dl_stats.get(), commit_state, context, current_stats_pin);
 		if (current_stats) {
 			InitializeGlobalStats(table_id, *current_stats, new_globals);
 		}
@@ -2583,6 +2624,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
                                                map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats) {
 	committed_table_options.clear();
 	added_field_stats.clear();
+	seeded_table_stats.clear();
 	refreshed_table_sizes.clear();
 	set<TableIndex> refreshed_record_counts;
 	auto &commit_snapshot = commit_state.commit_snapshot;
@@ -2738,7 +2780,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		batch_queries += DuckLakeMetadataManager::WriteNewColumns(result.new_columns, context.supports_row_visibility);
 		batch_queries += DuckLakeMetadataManager::WriteDroppedNewColumns(result.dropped_new_columns,
 		                                                                 context.supports_row_visibility);
-		batch_queries += WriteAddedFieldStats(result.added_fields, stats, context);
+		batch_queries += WriteAddedFieldStats(result.added_fields, stats, commit_state, context);
 		batch_queries += context.write_inlined_tables(commit_snapshot, result.new_inlined_data_tables,
 		                                              commit_state.replaced_inlined_tables);
 		batch_queries += DuckLakeMetadataManager::WriteNewSortKeys(existing_catalog.sorts, result.new_sort_keys,
@@ -2882,6 +2924,19 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	batch_queries += DuckLakeMetadataManager::GenerateDeleteFlushedInlinedData(
 	    flushed_inlined_tables, flushed_inlined_file_deletions, deleted_payloads, context.InlinedColNames(),
 	    context.supports_row_visibility);
+	if (context.commit_chain.OnBranch()) {
+		// a refresh updates the rows of the branch, which its first write to a table inserts
+		unique_ptr<DuckLakeStats> dl_stats;
+		if (stats) {
+			dl_stats = context.build_stats_map(*stats);
+		}
+		auto refreshed_tables = refreshed_table_sizes;
+		refreshed_tables.insert(refreshed_record_counts.begin(), refreshed_record_counts.end());
+		for (auto &table_id : refreshed_tables) {
+			shared_ptr<DuckLakeTableStats> stats_pin;
+			GetCommitTableStats(batch_queries, table_id, dl_stats.get(), commit_state, context, stats_pin);
+		}
+	}
 	// the live files and inlined rows decide the stats that this commit cannot update from memory
 	batch_queries += DuckLakeMetadataManager::RefreshTableSizesSql(
 	    refreshed_table_sizes, refreshed_record_counts, context.supports_file_visibility_events, context.commit_chain);

@@ -42,7 +42,8 @@ public:
 
 	string GetColumnTypeInternal(const LogicalType &type) override;
 	string GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness) const override;
-	string GetLineageTableStatsQuery(DuckLakeSnapshot head, const vector<TableIndex> &table_ids) const override;
+	string GetLineageTableStatsQuery(DuckLakeSnapshot head, const vector<TableIndex> &table_ids,
+	                                 bool whole_history) const override;
 	bool ListsInlinedDeletionTables() const override {
 		return true;
 	}

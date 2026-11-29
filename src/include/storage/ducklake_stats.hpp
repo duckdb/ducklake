@@ -143,6 +143,10 @@ struct DuckLakeTableStats {
 	idx_t next_row_id = 0;
 	//! The rows are of the branch that owns the read snapshot and describe that snapshot
 	bool current = true;
+	//! The rows are of the attached branch, its first write to the table inserts the rows of an ancestor as its own
+	bool initialized = true;
+	//! What the branch of the rows committed past the read snapshot or its cap was read
+	bool changes_read = true;
 	map<FieldIndex, DuckLakeColumnStats> column_stats;
 
 	void MergeStats(FieldIndex col_id, const DuckLakeColumnStats &file_stats);

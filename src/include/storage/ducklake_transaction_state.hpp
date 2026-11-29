@@ -159,6 +159,11 @@ struct DuckLakeCommitContext {
 	};
 	//! Builds a DuckLakeStats map from a vector of per-snapshot global stats (retry path).
 	std::function<unique_ptr<DuckLakeStats>(vector<DuckLakeGlobalStatsInfo> &)> build_stats_map;
+	//! The stats entry of the lineage of the commit for a table at the head, read over every change of its ancestors
+	std::function<vector<DuckLakeGlobalStatsInfo>(DuckLakeSnapshot, TableIndex)> get_lineage_table_stats =
+	    [](DuckLakeSnapshot, TableIndex) {
+		    return vector<DuckLakeGlobalStatsInfo> {};
+	    };
 	//! Invalidates the cached schema in the catalog for a given schema version.
 	std::function<void(idx_t)> invalidate_schema_cache = [](idx_t) {
 	};
@@ -293,9 +298,15 @@ public:
 	//! The committed statistics of a table with those of the fields this commit adds
 	void InitializeGlobalStats(TableIndex table_id, const DuckLakeTableStats &current_stats,
 	                           DuckLakeNewGlobalStats &new_globals) const;
+	//! The statistics a commit continues for a table, a branch first inserts those of its lineage as rows of its own
+	optional_ptr<DuckLakeTableStats> GetCommitTableStats(string &batch_query, TableIndex table_id,
+	                                                     optional_ptr<DuckLakeStats> dl_stats,
+	                                                     DuckLakeCommitState &commit_state,
+	                                                     const DuckLakeCommitContext &context,
+	                                                     shared_ptr<DuckLakeTableStats> &stats_pin);
 	//! Writes the statistics of the older rows for the fields this commit adds
 	string WriteAddedFieldStats(const vector<DuckLakeAddedFields> &added_fields,
-	                            optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
+	                            optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats, DuckLakeCommitState &commit_state,
 	                            const DuckLakeCommitContext &context);
 	CompactionInformation GetCompactionChanges(DuckLakeCommitState &commit_state, CompactionType type);
 	//! After a REWRITE_DELETES compaction, recompute EXACT global stats for `table_id` from the post-rewrite file set
@@ -379,6 +390,8 @@ public:
 	vector<DuckLakeConfigOption> committed_table_options;
 	//! The statistics written for the fields that this commit adds to existing tables
 	map<TableIndex, map<FieldIndex, DuckLakeColumnStats>> added_field_stats;
+	//! The statistics this commit inserted for the tables its branch had no rows of, by table
+	map<TableIndex, DuckLakeTableStats> seeded_table_stats;
 	//! The tables whose stored size this commit reads back from their live data files
 	set<TableIndex> refreshed_table_sizes;
 	//! The tables other transactions changed after the snapshot of a retried commit

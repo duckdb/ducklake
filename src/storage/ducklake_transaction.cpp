@@ -1910,6 +1910,9 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		auto table = get_table_entry(table_id);
 		return table ? table->GetNetDataFileRowCount(*this, snapshot) : 0;
 	};
+	context.get_lineage_table_stats = [&](DuckLakeSnapshot head, TableIndex table_id) {
+		return metadata_manager->GetLineageTableStats(head, {table_id}, true);
+	};
 	context.build_stats_map = [&](vector<DuckLakeGlobalStatsInfo> &stats) {
 		// flushed data commits across a concurrent alter, so its stats take the latest schema
 		auto stats_snapshot = transaction_changes.tables_flushed_inlined.empty() ? transaction_snapshot : GetSnapshot();

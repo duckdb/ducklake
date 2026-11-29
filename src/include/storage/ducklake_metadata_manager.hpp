@@ -517,7 +517,7 @@ public:
 	static string GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids = {});
 	//! Per table the stats rows of the nearest segment of a chain and what a branch committed past the head or its cap
 	static string LineageTableStatsQuery(const DuckLakeBranchChain &chain, DuckLakeSnapshot head,
-	                                     const vector<TableIndex> &table_ids = {});
+	                                     const vector<TableIndex> &table_ids = {}, bool whole_history = false);
 	//! The filter that selects the head of the snapshots the predicate matches
 	static string HeadSnapshotFilter(const string &head_predicate);
 	//! The head of the snapshots the predicate selects with the catalog version and its branch
@@ -549,6 +549,9 @@ public:
 	//! The global stats of every table of the snapshot, or of the given tables
 	virtual vector<DuckLakeGlobalStatsInfo> GetGlobalTableStats(DuckLakeSnapshot snapshot,
 	                                                            const vector<TableIndex> &table_ids = {});
+	//! The stats entries of the attached lineage at the head, the whole history form is the read of a commit
+	vector<DuckLakeGlobalStatsInfo> GetLineageTableStats(DuckLakeSnapshot head, const vector<TableIndex> &table_ids,
+	                                                     bool whole_history);
 	//! Get the record count of every table that has global stats
 	virtual map<TableIndex, idx_t> GetTableRecordCounts(DuckLakeSnapshot snapshot);
 	//! The projection lists the top-level columns that the scan reads, all of them if it is not set
@@ -821,7 +824,8 @@ public:
 	//! The query of the conflict check, which must read the latest snapshot and the table stats consistently
 	virtual string GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness) const;
 	//! The lineage read of the attached chain, a catalog that shows concurrent commits reads it in one statement
-	virtual string GetLineageTableStatsQuery(DuckLakeSnapshot head, const vector<TableIndex> &table_ids) const;
+	virtual string GetLineageTableStatsQuery(DuckLakeSnapshot head, const vector<TableIndex> &table_ids,
+	                                         bool whole_history) const;
 	//! On a branch the stats rows are the entries of the lineage of the chain at the head the result holds
 	static SnapshotChangeInfo ParseSnapshotAndStatsAndChanges(QueryResult &result, SnapshotAndStats &current_snapshot,
 	                                                          const DuckLakeBranchChain &chain);

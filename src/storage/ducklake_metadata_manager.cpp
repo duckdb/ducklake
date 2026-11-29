@@ -3308,13 +3308,17 @@ static string LineageStatsArmSource(const DuckLakeStatsRows &rows, const string 
 }
 
 //! What a branch committed past the bound as one text, NULL unless every snapshot past it has its changes
-static string LineageChangesSql(idx_t branch_id, idx_t bound) {
+static string LineageChangesSql(idx_t branch_id, idx_t bound, bool whole_history) {
+	string last_snapshot;
+	if (!whole_history) {
+		last_snapshot =
+		    StringUtil::Format(" AND snapshot_id <= %llu", bound + DuckLakeMetadataManager::MAX_READ_SNAPSHOT_CHANGES);
+	}
 	return StringUtil::Format(
 	    "(SELECT CASE WHEN COUNT(*) = COALESCE((SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot "
 	    "WHERE branch_id = %llu AND snapshot_id > %llu) - %llu, 0) THEN COALESCE(STRING_AGG(changes_made, ','), '') "
-	    "END FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE branch_id = %llu AND snapshot_id > %llu AND "
-	    "snapshot_id <= %llu)",
-	    branch_id, bound, bound, branch_id, bound, bound + DuckLakeMetadataManager::MAX_READ_SNAPSHOT_CHANGES);
+	    "END FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE branch_id = %llu AND snapshot_id > %llu%s)",
+	    branch_id, bound, bound, branch_id, bound, last_snapshot);
 }
 
 //! A segment of a lineage read, the source of its stats rows and what its branch committed past its bound
@@ -3328,7 +3332,7 @@ struct LineageStatsArm {
 //! The segments a lineage read takes its stats rows from, without a head every ancestor is bound by its cap
 static vector<LineageStatsArm> LineageStatsArms(const DuckLakeBranchChain &chain,
                                                 optional_ptr<const DuckLakeSnapshot> head,
-                                                const vector<TableIndex> &table_ids) {
+                                                const vector<TableIndex> &table_ids, bool whole_history = false) {
 	string table_filter;
 	if (!table_ids.empty()) {
 		table_filter = StringUtil::Format("table_id IN (%s)", GenerateIDList(table_ids));
@@ -3349,7 +3353,7 @@ static vector<LineageStatsArm> LineageStatsArms(const DuckLakeBranchChain &chain
 		bool owns_head = head && segment.branch_id == head->branch_id;
 		auto bound = owns_head ? optional_idx(head->snapshot_id) : segment.last_snapshot;
 		if (bound.IsValid()) {
-			arm.changes = LineageChangesSql(segment.branch_id, bound.GetIndex());
+			arm.changes = LineageChangesSql(segment.branch_id, bound.GetIndex(), whole_history);
 		}
 		arms.push_back(std::move(arm));
 	}
@@ -3357,9 +3361,9 @@ static vector<LineageStatsArm> LineageStatsArms(const DuckLakeBranchChain &chain
 }
 
 string DuckLakeMetadataManager::LineageTableStatsQuery(const DuckLakeBranchChain &chain, DuckLakeSnapshot head,
-                                                       const vector<TableIndex> &table_ids) {
+                                                       const vector<TableIndex> &table_ids, bool whole_history) {
 	static const string STATS_COLUMNS = GlobalStatsColumns("s.", "c.", true);
-	auto lineage = LineageStatsArms(chain, &head, table_ids);
+	auto lineage = LineageStatsArms(chain, &head, table_ids, whole_history);
 	vector<string> arms;
 	// the stats arms come first, they give the columns their types
 	for (auto &arm : lineage) {
@@ -3379,9 +3383,9 @@ string DuckLakeMetadataManager::LineageTableStatsQuery(const DuckLakeBranchChain
 	return "\n" + StringUtil::Join(arms, "\nUNION ALL\n") + "\nORDER BY table_id ASC NULLS FIRST\n;\n";
 }
 
-string DuckLakeMetadataManager::GetLineageTableStatsQuery(DuckLakeSnapshot head,
-                                                          const vector<TableIndex> &table_ids) const {
-	return LineageTableStatsQuery(transaction.GetCatalog().AttachedChain(), head, table_ids);
+string DuckLakeMetadataManager::GetLineageTableStatsQuery(DuckLakeSnapshot head, const vector<TableIndex> &table_ids,
+                                                          bool whole_history) const {
+	return LineageTableStatsQuery(transaction.GetCatalog().AttachedChain(), head, table_ids, whole_history);
 }
 
 vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::ParseGlobalTableStats(QueryResult &result) {
@@ -3433,6 +3437,7 @@ static void ResolveLineageStats(vector<DuckLakeGlobalStatsInfo> &global_stats, c
 		auto changed = changed_tables.find(position);
 		entry.initialized = position + 1 == segments.size();
 		bool changes_read = changed != changed_tables.end();
+		entry.changes_read = changes_read;
 		// rows describe the snapshot their changes were read past while those changes do not name the table
 		bool known = changes_read && changed->second.count(entry.table_id) == 0;
 		entry.current = known && segments[position].branch_id == head.branch_id;
@@ -3498,16 +3503,23 @@ GROUP BY table_id;)",
 vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(DuckLakeSnapshot snapshot,
                                                                              const vector<TableIndex> &table_ids) {
 	auto &catalog = transaction.GetCatalog();
-	vector<DuckLakeGlobalStatsInfo> global_stats;
 	if (catalog.OnBranch()) {
-		auto result = Query(snapshot, GetLineageTableStatsQuery(snapshot, table_ids));
-		global_stats = ParseLineageTableStats(*result, catalog.AttachedChain(), snapshot);
-	} else {
-		auto result = Query(snapshot, GlobalTableStatsQuery(catalog.SupportsV1_1Metadata(), table_ids));
-		global_stats = ParseGlobalTableStats(*result);
+		return GetLineageTableStats(snapshot, table_ids, false);
 	}
+	auto result = Query(snapshot, GlobalTableStatsQuery(catalog.SupportsV1_1Metadata(), table_ids));
+	auto global_stats = ParseGlobalTableStats(*result);
 	FillMissingTableSizes(
 	    global_stats, [&](string query) { return Query(snapshot, query); }, DataFiles());
+	return global_stats;
+}
+
+vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetLineageTableStats(DuckLakeSnapshot head,
+                                                                              const vector<TableIndex> &table_ids,
+                                                                              bool whole_history) {
+	auto result = Query(head, GetLineageTableStatsQuery(head, table_ids, whole_history));
+	auto global_stats = ParseLineageTableStats(*result, transaction.GetCatalog().AttachedChain(), head);
+	FillMissingTableSizes(
+	    global_stats, [&](string query) { return Query(head, query); }, DataFiles());
 	return global_stats;
 }
 

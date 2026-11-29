@@ -308,6 +308,8 @@ struct DuckLakeGlobalStatsInfo {
 	bool missing_table_size = false;
 	//! The rows are of the branch that owns the read snapshot and describe that snapshot
 	bool current = true;
+	//! What the branch of the rows committed past the read snapshot or its cap was read
+	bool changes_read = true;
 	vector<DuckLakeGlobalColumnStatsInfo> column_stats;
 
 	bool MayHaveRows() const {
