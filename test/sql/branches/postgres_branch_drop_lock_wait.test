@@ -294,3 +294,38 @@ SELECT branch_id, branch_name FROM ducklake_branches('dl')
 
 statement ok
 DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS ducklake_unique_lock_wait_pkey CASCADE')
+
+# the name of this metadata schema holds a word of a key conflict and ends like the name of a primary key
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_name_files',
+    METADATA_SCHEMA 'ducklake_unique_lock_wait_pkey', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL postgres_execute('pg', 'LOCK TABLE ducklake_unique_lock_wait_pkey.ducklake_inlined_data_1_1 IN EXCLUSIVE MODE')
+
+# the error names the schema in the line of the delete it quotes, the drop is not sent again for it
+statement error con2
+CALL ducklake_drop_branch('dl', 'dev')
+----
+<REGEX>:.*DuckLake transaction.\sA branch drop does not wait for a lock on an inlined table.*
+
+statement ok con1
+ROLLBACK
+
+statement ok
+DETACH dl
