@@ -383,7 +383,8 @@
         "test/sql/branches/branch_statement_texts.test",
         "test/sql/branches/branch_tag_rows.test",
         "test/sql/branches/branchless_skips_guards.test",
-        "test/sql/branches/sqlite_branch_without_id.test"
+        "test/sql/branches/sqlite_branch_without_id.test",
+        "test/sql/rest/rest_branch_names.test"
       ]
     }
   ]
