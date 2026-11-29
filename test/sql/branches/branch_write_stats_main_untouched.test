@@ -37,7 +37,8 @@ SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite'
        count(*) FILTER (WHERE regexp_matches(statement, '(INTO|UPDATE|FROM) \S*ducklake_table_branch_(column_)?stats')
                        ) AS branch_writes,
        count(*) FILTER (WHERE statement LIKE '%ducklake_table_branch%') AS branch_tables,
-       count(*) FILTER (WHERE statement LIKE '%UPDATE %' AND statement NOT LIKE '%branch_id = 1%') AS other_updates,
+       count(*) FILTER (WHERE statement LIKE '%UPDATE %' AND NOT regexp_matches(statement,
+                            ' WHERE branch_id = 1 AND table_id ?= ?1( AND column_id=cid)?$')) AS other_updates,
        count(*) AS statements
 FROM (SELECT trim(unnest(string_split(regexp_replace(query, '\s+', ' ', 'g'), ';'))) AS statement
       FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = name

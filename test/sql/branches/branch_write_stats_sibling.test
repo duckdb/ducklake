@@ -1,0 +1,140 @@
+# name: test/sql/branches/branch_write_stats_sibling.test
+# description: the commits of a branch change no stats row a sibling branch holds of the same table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4), (5), (6)
+
+# dev and dev2 fork from main at 3
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3), (2, 'dev2', 0, 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
+
+# the statements of the batches dev2 logged that update or delete a stats row, on a catalog that logs them
+statement ok
+CREATE MACRO stats_writes() AS TABLE
+SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
+       count(*) AS writes,
+       count(*) FILTER (WHERE regexp_matches(statement,
+                            ' WHERE branch_id = 2 AND table_id ?= ?1( AND column_id=cid)?$')) AS of_dev2,
+       count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_table_branch_column_stats WHERE %') AS deletes,
+       count(*) FILTER (WHERE statement LIKE 'UPDATE %ducklake_table_branch_stats SET file_size_bytes = (%'
+                       ) AS size_refreshes
+FROM (SELECT trim(unnest(string_split(regexp_replace(query, '\s+', ' ', 'g'), ';'))) AS statement
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev2'
+          AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+WHERE regexp_matches(statement, '(UPDATE|DELETE FROM) \S*ducklake_table_branch_(column_)?stats\b')
+
+# both branches hold stats rows of t
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev2.t VALUES (20), (21)
+
+query IIII
+SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats ORDER BY branch_id
+----
+1	1	7	1099511627777
+2	1	8	2199023255554
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# an insert of dev2 updates its row and its column row
+statement ok
+INSERT INTO dev2.t VALUES (22), (23)
+
+# dev2 ends a file it wrote while its count is known, the count is subtracted and its column row is deleted
+statement ok
+INSERT INTO dev2.t VALUES (30)
+
+statement ok
+DELETE FROM dev2.t WHERE i = 30
+
+# dev2 ends an inherited file, its count is unknown from here on and its size is read back from the files of its view
+statement ok
+DELETE FROM dev2.t WHERE i <= 3
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_lake_state.test_template
+
+# no row of dev and no row of main changed
+query II
+SELECT count(DISTINCT branch_1), count(DISTINCT main) FROM lake_state
+----
+1	1
+
+query IIII
+SELECT branch_id, table_id, record_count, (SELECT count(*) FROM meta.ducklake_table_branch_column_stats c
+                                          WHERE c.branch_id = s.branch_id AND c.table_id = s.table_id)
+FROM meta.ducklake_table_branch_stats s ORDER BY branch_id
+----
+1	1	7	1
+2	1	NULL	0
+
+# every statement that updated or deleted a stats row ends in the filter on branch 2 and its table
+query IIII
+SELECT CASE WHEN counted THEN writes ELSE 8 END, CASE WHEN counted THEN of_dev2 ELSE 8 END,
+       CASE WHEN counted THEN deletes ELSE 1 END, CASE WHEN counted THEN size_refreshes ELSE 1 END
+FROM stats_writes()
+----
+8	8	1	1
+
+query II
+SELECT list(i ORDER BY i), count(*) FILTER (WHERE i > 30) FROM dev2.t
+----
+[4, 5, 6, 20, 21, 22, 23]	0
+
+# dev reads its rows and folds a filter by its own bounds
+query III
+SELECT list(i ORDER BY i), count(*) FILTER (WHERE i > 6), count(DISTINCT rowid) = count(*) FROM dev.t
+----
+[1, 2, 3, 4, 5, 6, 10]	1	true
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 10
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+# main reads its own rows and stats
+query II
+SELECT count(*), max(i) FROM dl.t
+----
+6	6
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+6
+
+include test/template/branch_write_invariants.test_template

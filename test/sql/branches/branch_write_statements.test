@@ -104,10 +104,11 @@ FROM dev_statements()
 ----
 0	0	0
 
-# no statement of a batch updates a row that is not of the branch
+# every UPDATE of a batch ends in the filter on branch 1 and its table, so it changes rows of the branch alone
 query I
-SELECT count(*) FROM (SELECT unnest(string_split(query, ';')) AS statement FROM dev_statements())
-WHERE statement LIKE '%UPDATE %' AND statement NOT LIKE '%branch_id = 1%'
+SELECT count(*) FROM (SELECT trim(unnest(string_split(query, ';'))) AS statement FROM dev_statements())
+WHERE statement LIKE '%UPDATE %'
+  AND NOT regexp_matches(statement, ' WHERE branch_id = 1 AND table_id ?= ?1( AND column_id=cid)?$')
 ----
 0
 
@@ -224,8 +225,9 @@ FROM dev_statements()
 query III
 SELECT count(*) FILTER (WHERE statement LIKE '%DELETE FROM %'),
        count(*) FILTER (WHERE statement LIKE '%DELETE FROM %' AND statement LIKE '% IN (1099511627777)%'),
-       count(*) FILTER (WHERE statement LIKE '%UPDATE %' AND statement NOT LIKE '%branch_id = 1%')
-FROM (SELECT unnest(string_split(query, ';')) AS statement FROM dev_statements())
+       count(*) FILTER (WHERE statement LIKE '%UPDATE %' AND NOT regexp_matches(statement,
+                        ' WHERE branch_id = 1 AND table_id ?= ?1( AND column_id=cid)?$'))
+FROM (SELECT trim(unnest(string_split(query, ';'))) AS statement FROM dev_statements())
 ----
 2	2	0
 
