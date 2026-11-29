@@ -1,5 +1,5 @@
-# name: test/sql/branches/branch_range_ids_read.test
-# description: a branch attach reads the schema, table, view and macro a branch created with catalog ids of its range
+# name: test/sql/branches/branch_own_ids_read.test
+# description: a branch attach reads the schema, table, view and macro a branch created with catalog ids of its own
 # group: [branches]
 
 require ducklake
@@ -20,73 +20,71 @@ CREATE TABLE lake.t(i INTEGER)
 statement ok
 INSERT INTO lake.t VALUES (1), (2), (3)
 
-# dev is branch 1 and forks main at 2, the ids it allocates lie in its range from 1 << 40 = 1099511627776 on
+# dev is branch 1 and forks main at 2, the catalog ids it gave out are 1000 to 1004
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
 
-# the first snapshot of dev stores its raised allocators, five catalog ids above the base and no file id yet
+# the first snapshot of dev stores the catalog counter after its five ids and the file counter of its fork
 statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) VALUES (3, NOW(), 2, 1099511627781, 1099511627776, 1)
+    branch_id) SELECT 3, NOW(), 2, 1005, next_file_id, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 2 AND branch_id = 0
 
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (3, 'created_schema:"s",created_table:"s"."b",' ||
-    'created_view:"s"."w",created_scalar_macro:"s"."plus",altered_table:1099511627778,altered_view:1099511627777',
+    'created_view:"s"."w",created_scalar_macro:"s"."plus",altered_table:1002,altered_view:1001',
     NULL, NULL, NULL, 1)
 
 # the snapshot creates the schema s with the view w over t, the table b and the macro plus, a schema version of dev
 statement ok
-INSERT INTO meta.ducklake_schema VALUES (1099511627776, '00000000-0000-0000-0000-000000000001', 3, 's', 's/', true,
-    NULL, 1)
+INSERT INTO meta.ducklake_schema VALUES (1000, '00000000-0000-0000-0000-000000000001', 3, 's', 's/', true, NULL, 1)
 
 statement ok
-INSERT INTO meta.ducklake_view VALUES (1099511627777, '00000000-0000-0000-0000-000000000002', 3, 1099511627776, 'w',
-    'duckdb', 'SELECT (i * 2) AS d FROM main.t', '', 1)
+INSERT INTO meta.ducklake_view VALUES (1001, '00000000-0000-0000-0000-000000000002', 3, 1000, 'w', 'duckdb',
+    'SELECT (i * 2) AS d FROM main.t', '', 1)
 
 statement ok
-INSERT INTO meta.ducklake_table VALUES (1099511627778, '00000000-0000-0000-0000-000000000003', 3, 1099511627776, 'b',
-    'b/', true, 1)
+INSERT INTO meta.ducklake_table VALUES (1002, '00000000-0000-0000-0000-000000000003', 3, 1000, 'b', 'b/', true, 1)
 
 statement ok
-INSERT INTO meta.ducklake_column VALUES (1, 3, 1099511627778, 1, 'k', 'int32', NULL, 'NULL', true, NULL, 'literal',
-    'duckdb', 1), (2, 3, 1099511627778, 2, 'v', 'varchar', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 1)
+INSERT INTO meta.ducklake_column VALUES (1, 3, 1002, 1, 'k', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 1),
+    (2, 3, 1002, 2, 'v', 'varchar', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 1)
 
 statement ok
-INSERT INTO meta.ducklake_schema_versions VALUES (3, 2, 1099511627778, 1)
+INSERT INTO meta.ducklake_schema_versions VALUES (3, 2, 1002, 1)
 
 # b is sorted by v
 statement ok
-INSERT INTO meta.ducklake_sort_info VALUES (1099511627779, 1099511627778, 3, 1)
+INSERT INTO meta.ducklake_sort_info VALUES (1003, 1002, 3, 1)
 
 statement ok
-INSERT INTO meta.ducklake_sort_expression VALUES (1099511627779, 1099511627778, 0, 'v', 'duckdb', 'DESC', 'NULLS_LAST')
+INSERT INTO meta.ducklake_sort_expression VALUES (1003, 1002, 0, 'v', 'duckdb', 'DESC', 'NULLS_LAST')
 
 # the macro with its implementation and its two parameters, the second with a default
 statement ok
-INSERT INTO meta.ducklake_macro VALUES (1099511627776, 1099511627780, 'plus', 3, 1)
+INSERT INTO meta.ducklake_macro VALUES (1000, 1004, 'plus', 3, 1)
 
 statement ok
-INSERT INTO meta.ducklake_macro_impl VALUES (1099511627780, 0, 'duckdb', '(x + y)', 'scalar')
+INSERT INTO meta.ducklake_macro_impl VALUES (1004, 0, 'duckdb', '(x + y)', 'scalar')
 
 statement ok
-INSERT INTO meta.ducklake_macro_parameters VALUES (1099511627780, 0, 0, 'x', 'unknown', 'NULL', 'unknown'),
-    (1099511627780, 0, 1, 'y', 'unknown', '2', 'int32')
+INSERT INTO meta.ducklake_macro_parameters VALUES (1004, 0, 0, 'x', 'unknown', 'NULL', 'unknown'),
+    (1004, 0, 1, 'y', 'unknown', '2', 'int32')
 
 # the comments of b, of its column v, of w and of its column d are tags that name the entry by its id
 statement ok
-INSERT INTO meta.ducklake_tag VALUES (1099511627778, 3, 'comment', 'born on dev', 1),
-    (1099511627777, 3, 'comment', 'view of dev', 1)
+INSERT INTO meta.ducklake_tag VALUES (1002, 3, 'comment', 'born on dev', 1), (1001, 3, 'comment', 'view of dev', 1)
 
 statement ok
-INSERT INTO meta.ducklake_column_tag VALUES (1099511627778, 2, 3, 'comment', 'payload', 1)
+INSERT INTO meta.ducklake_column_tag VALUES (1002, 2, 3, 'comment', 'payload', 1)
 
 statement ok
-INSERT INTO meta.ducklake_view_column_tag VALUES (1099511627777, 'd', 3, 'comment', 'twice i', 1)
+INSERT INTO meta.ducklake_view_column_tag VALUES (1001, 'd', 3, 'comment', 'twice i', 1)
 
 # an option of the schema and an option of the table name their entry by its id
 statement ok
-INSERT INTO meta.ducklake_metadata VALUES ('parquet_compression', 'zstd', 'schema', 1099511627776),
-    ('target_file_size', '1000', 'table', 1099511627778)
+INSERT INTO meta.ducklake_metadata VALUES ('parquet_compression', 'zstd', 'schema', 1000),
+    ('target_file_size', '1000', 'table', 1002)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
@@ -100,18 +98,18 @@ SELECT id FROM dev.current_snapshot()
 query II
 SELECT changes['tables_altered'], changes['views_altered'] FROM dev.snapshots() WHERE snapshot_id = 3
 ----
-[1099511627778]	[1099511627777]
+[1002]	[1001]
 
 # the table info prints the ids of the schema and of the table, the inherited table keeps the ids of main
 query IIIII
 SELECT table_name, schema_id, table_id, file_count, delete_file_count FROM ducklake_table_info('dev')
 ORDER BY table_name
 ----
-b	1099511627776	1099511627778	0	0
+b	1000	1002	0	0
 t	0	1	1	0
 
 query I
-SELECT table_uuid FROM ducklake_table_info('dev') WHERE table_id = 1099511627778
+SELECT table_uuid FROM ducklake_table_info('dev') WHERE table_id = 1002
 ----
 00000000-0000-0000-0000-000000000003
 
@@ -201,7 +199,7 @@ DETACH dev
 
 # no read of a branch attach shows the sort spec, without the row of its table the load of dev reports the spec
 statement ok
-DELETE FROM meta.ducklake_table WHERE table_id = 1099511627778
+DELETE FROM meta.ducklake_table WHERE table_id = 1002
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')

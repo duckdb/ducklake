@@ -20,10 +20,10 @@ CREATE TABLE dl.t (i INTEGER)
 statement ok
 INSERT INTO dl.t VALUES (1), (2), (3)
 
-# the rows of two branches for the table, their row counters start at 1 << 40 and 2 << 40
+# the rows of two branches for the table
 statement ok
 INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
-VALUES (1, 1, 4, 1099511627777, 500), (2, 1, 5, 2199023255554, 600)
+VALUES (1, 1, 4, 101, 500), (2, 1, 5, 202, 600)
 
 statement ok
 INSERT INTO meta.ducklake_table_branch_column_stats (branch_id, table_id, column_id, contains_null, contains_nan,
@@ -33,7 +33,7 @@ VALUES (1, 1, 1, false, NULL, '1', '30', NULL, true, true), (2, 1, 1, false, NUL
 # a second row of a branch for the table is refused
 statement error
 INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
-VALUES (1, 1, 9, 1099511627782, 900)
+VALUES (1, 1, 9, 106, 900)
 ----
 <REGEX>:.*(constraint|UNIQUE|duplicate).*
 
@@ -62,7 +62,7 @@ DELETE FROM meta.ducklake_table_branch_stats WHERE branch_id = 1 AND table_id = 
 
 statement ok
 INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
-VALUES (1, 1, 5, 1099511627778, 550)
+VALUES (1, 1, 5, 102, 550)
 
 statement ok
 COMMIT
@@ -71,8 +71,8 @@ query IIIII
 SELECT branch_id, table_id, record_count, next_row_id, file_size_bytes FROM meta.ducklake_table_branch_stats
 ORDER BY branch_id
 ----
-1	1	5	1099511627778	550
-2	1	5	2199023255554	600
+1	1	5	102	550
+2	1	5	202	600
 
 query IIIIIIII
 SELECT branch_id, table_id, column_id, contains_null::BOOLEAN, min_value, max_value, min_is_exact::BOOLEAN,

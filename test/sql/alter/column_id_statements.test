@@ -1,5 +1,5 @@
 # name: test/sql/alter/column_id_statements.test
-# description: main reads its next column id with one statement per schema version, which bounds no column id
+# description: main reads its next column id over every column id of the table, with one read per schema version
 # group: [alter]
 
 require ducklake

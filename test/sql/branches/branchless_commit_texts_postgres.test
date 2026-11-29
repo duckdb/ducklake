@@ -1,16 +1,25 @@
-# name: test/sql/branches/branchless_id_range_texts_sqlite.test
-# description: on a SQLite catalog without a branch the commits of main write branch 0 and probe no branch
+# name: test/sql/branches/branchless_commit_texts_postgres.test
+# description: on a Postgres catalog without a branch the commits of main write branch 0 and probe no branch
 # group: [branches]
 
 require ducklake
 
 require parquet
 
-require sqlite_scanner
+require postgres_scanner
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 0)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+2.0-dev1
 
 # the FLOAT values are exact in binary, so no bound is widened to a long fraction
 statement ok
@@ -22,16 +31,13 @@ INSERT INTO dl.f VALUES (0.5, 1), (1.5, 2), (2.5, 3)
 statement ok
 INSERT INTO dl.f VALUES (3.5, 4), (4.5, 5)
 
-# a statement that names the branch table, the probe for a branch besides main, a statement that holds a range id
+# a statement that names the branch table and the probe for a branch besides main
 statement ok
 CREATE MACRO names_branch_table(query) AS regexp_matches(query, '\.ducklake_branch([^_a-z]|$)')
 
 statement ok
 CREATE MACRO is_branch_probe(query) AS
     query LIKE '%SELECT EXISTS (SELECT 1 FROM %ducklake^_branch WHERE branch^_id <> 0);%' ESCAPE '^'
-
-statement ok
-CREATE MACRO holds_range_id(query) AS regexp_matches(query, '(^|[^0-9.])[0-9]{13,18}([^0-9]|$)')
 
 # an insert, a new table, a delete file on the first file and a delete of every row of the second file
 statement ok
@@ -73,11 +79,10 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'data_file_id 
 ----
 2	0	1	1
 
-query II
-SELECT count(*) FILTER (WHERE names_branch_table(query)), count(*) FILTER (WHERE holds_range_id(query))
-FROM duckdb_logs_parsed('DuckLakeMetadata')
+query I
+SELECT count(*) FILTER (WHERE names_branch_table(query)) FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-0	0
+0
 
 # a rewrite of the file with the delete file
 statement ok
@@ -108,13 +113,6 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'data_file_id 
 ----
 2	0	1	1
 
-# the candidate list holds the largest BIGINT, which is no range id
-query II
-SELECT count(*) FILTER (WHERE contains(query, '9223372036854775807')), count(*) FILTER (WHERE holds_range_id(query))
-FROM duckdb_logs_parsed('DuckLakeMetadata')
-----
-1	0
-
 # a retype to DOUBLE and an insert after it
 statement ok
 CALL truncate_duckdb_logs()
@@ -141,11 +139,10 @@ FROM (SELECT regexp_extract(query, 'UPDATE [^;]*ducklake_file_column_stats SET[^
 ----
 1	true	true	false
 
-query II
-SELECT count(*) FILTER (WHERE names_branch_table(query)), count(*) FILTER (WHERE holds_range_id(query))
-FROM duckdb_logs_parsed('DuckLakeMetadata')
+query I
+SELECT count(*) FILTER (WHERE names_branch_table(query)) FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-0	0
+0
 
 query II
 SELECT k, x FROM dl.f ORDER BY k

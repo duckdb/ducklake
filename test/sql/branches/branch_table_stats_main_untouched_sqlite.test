@@ -28,7 +28,7 @@ INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
 # rows of dev and of a branch id without a branch, with counts and sizes that are none of main and narrower bounds
 statement ok
 INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
-VALUES (1, 1, 42, 1099511627777, 4242), (7, 1, 77, 7696581394433, 7777)
+VALUES (1, 1, 42, 1001, 4242), (7, 1, 77, 7001, 7777)
 
 statement ok
 INSERT INTO meta.ducklake_table_branch_column_stats (branch_id, table_id, column_id, contains_null, contains_nan,
@@ -68,8 +68,8 @@ query IIIII
 SELECT branch_id, table_id, record_count, next_row_id, file_size_bytes FROM meta.ducklake_table_branch_stats
 ORDER BY branch_id
 ----
-1	1	42	1099511627777	4242
-7	1	77	7696581394433	7777
+1	1	42	1001	4242
+7	1	77	7001	7777
 
 query IIIIIIIIII
 SELECT branch_id, table_id, column_id, contains_null::BOOLEAN, contains_nan::BOOLEAN, min_value, max_value,
@@ -101,7 +101,7 @@ SELECT min(i), max(i), count(*) FROM dl.t
 ----
 1	5	5
 
-# the row ids of main stay below the range of the first branch, 1 << 40 = 1099511627776
+# the row ids of main continue the row counter of main
 query I
 SELECT max(rowid) FROM dl.t
 ----
