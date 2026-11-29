@@ -77,6 +77,9 @@ protected:
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
 
 private:
+	//! Makes the statements behind it in a transaction fail where they would wait for a lock
+	static constexpr const char *BOUND_LOCK_WAIT = "SET LOCAL lock_timeout = 1";
+
 	//! Where the server error starts in the error of the last Execute
 	optional_idx BatchServerErrorStart(const string &message) const;
 

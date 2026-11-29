@@ -703,6 +703,8 @@ public:
 	}
 	virtual unordered_set<string> ListInlinedDeletionTables();
 	static unordered_set<string> ReadTableNames(QueryResult &result);
+	//! The statement that reads the registered inlined data tables
+	static string InlinedDataTablesQuery();
 	//! The listing of the inlined deletion tables the transaction's snapshot shares
 	shared_ptr<const unordered_set<string>> InlinedDeletionTables();
 	//! Also drops the empty inlined data tables of the replaced tables
@@ -873,6 +875,8 @@ public:
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots);
 	//! Deletes the ends of a kind whose version row is gone
 	void DeleteOrphanRowEnds(const RowVisibilityKind &kind);
+	//! The statement that deletes them
+	static string DeleteOrphanRowEndsSql(const RowVisibilityKind &kind);
 	virtual vector<DuckLakeTableSizeInfo> GetTableSizes(DuckLakeSnapshot snapshot);
 	//! The tables with more than one live data file within the size bounds of the merge
 	unordered_set<idx_t> GetTablesWithMergeCandidates(const DuckLakeMergeAdjacentOptions &options);

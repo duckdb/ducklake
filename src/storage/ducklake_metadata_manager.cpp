@@ -6377,6 +6377,10 @@ unordered_set<string> DuckLakeMetadataManager::ListInlinedDeletionTables() {
 	return tables;
 }
 
+string DuckLakeMetadataManager::InlinedDataTablesQuery() {
+	return "SELECT table_id, table_name FROM {METADATA_CATALOG}.ducklake_inlined_data_tables;";
+}
+
 shared_ptr<const unordered_set<string>> DuckLakeMetadataManager::InlinedDeletionTables() {
 	// keyed by the transaction's newest snapshot, which an attach at an older snapshot reads too
 	return transaction.GetCatalog().GetInlinedDeletionTables(transaction.GetNewestVisibleSnapshotId(),
@@ -8991,15 +8995,19 @@ static string UnreachableRowFilter(const DuckLakeMetadataManager::RowVisibilityK
 	                          kind.begin_column, alias, kind.begin_column, main_filter);
 }
 
-void DuckLakeMetadataManager::DeleteOrphanRowEnds(const RowVisibilityKind &kind) {
-	auto ends = Execute(StringUtil::Format(R"(
+string DuckLakeMetadataManager::DeleteOrphanRowEndsSql(const RowVisibilityKind &kind) {
+	return StringUtil::Format(R"(
 DELETE FROM {METADATA_CATALOG}.ducklake_%s_visibility AS e
 WHERE NOT EXISTS (
     SELECT 1
     FROM {METADATA_CATALOG}.%s r
     WHERE %s AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot
 );)",
-	                                       kind.kind, RowTableName(kind.kind), KeyMatches(kind, "e", "r")));
+	                          kind.kind, RowTableName(kind.kind), KeyMatches(kind, "e", "r"));
+}
+
+void DuckLakeMetadataManager::DeleteOrphanRowEnds(const RowVisibilityKind &kind) {
+	auto ends = Execute(DeleteOrphanRowEndsSql(kind));
 	ends->ThrowIfError(StringUtil::Format("Failed to delete from ducklake_%s_visibility in DuckLake: ", kind.kind));
 }
 
@@ -9265,7 +9273,7 @@ WHERE scope = 'schema' AND NOT EXISTS(
 	// above. Runs after the drop block, so dropped tables are already unregistered and this needs
 	// no table_id filter.
 	{
-		auto inlined = Query("SELECT table_id, table_name FROM {METADATA_CATALOG}.ducklake_inlined_data_tables;");
+		auto inlined = Query(InlinedDataTablesQuery());
 		inlined->ThrowIfError("Failed to list inlined-data tables for cleanup in DuckLake: ");
 		auto col_names = InlinedColNames();
 		for (auto &row : *inlined) {
