@@ -121,8 +121,19 @@ SELECT list(i ORDER BY i) FROM at_dev.t
 ----
 The branch "dev" that DuckLake "at_dev" is attached at was dropped
 
+# a statement that reads every attached catalog fails until the attach is detached
+statement error
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
+----
+The branch "dev" that DuckLake "at_dev" is attached at was dropped
+
 statement ok
 DETACH at_dev
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
+----
+t
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
