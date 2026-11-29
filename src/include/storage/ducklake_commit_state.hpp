@@ -66,7 +66,7 @@ struct DuckLakeCommitState {
 	}
 
 	DuckLakeSnapshot &commit_snapshot;
-	//! Whether the DuckLake holds a branch besides main, once the attempt asked
+	//! What HasBranches answered and whether this attempt asked
 	bool has_branches = false;
 	bool probed_branches = false;
 	map<SchemaIndex, SchemaIndex> committed_schemas;

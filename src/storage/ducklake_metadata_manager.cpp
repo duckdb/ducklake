@@ -3280,7 +3280,7 @@ static vector<idx_t> LineageStatsPositions(const DuckLakeBranchChain &chain) {
 	return positions;
 }
 
-//! The stats rows of a segment that no segment nearer the attached branch has, from FROM on
+//! The stats rows of a segment that no nearer branch shadows, from FROM on
 static string LineageStatsArmSource(const DuckLakeStatsRows &rows, const string &table_filter,
                                     const vector<idx_t> &nearer_branches) {
 	auto column_stats = "{METADATA_CATALOG}." + rows.column_stats;
