@@ -1288,7 +1288,7 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
                                                        idx_t dropped_row_count, DuckLakeTableStats &new_stats) {
 	deleted_rows_remain = false;
 	if (context.commit_chain.OnBranch()) {
-		// LCOV_EXCL_START: a branch attach is read only until branches write
+		// LCOV_EXCL_START: a branch attach rewrites no data files yet
 		// the net row count is not exact under a chain, so the stats of a branch are not recomputed
 		return false;
 		// LCOV_EXCL_STOP
@@ -1596,21 +1596,60 @@ optional_ptr<DuckLakeTableStats> DuckLakeTransactionState::GetCommitTableStats(
 	return &seeded_table_stats.emplace(table_id, std::move(seed.stats)).first->second;
 }
 
-bool DuckLakeTransactionState::ApplyDroppedFileStats(
-    TableIndex table_id, DuckLakeNewGlobalStats &new_stats,
-    map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats) {
+bool DuckLakeTransactionState::DropsLastRows(TableIndex table_id, const DuckLakeCommitState &commit_state,
+                                             const DuckLakeCommitContext &context) const {
+	set<DataFileIndex> dropped_ids;
+	for (auto &entry : dropped_files) {
+		dropped_ids.insert(entry.second);
+	}
+	// the view the attempt continues ends at the snapshot before its own
+	auto snapshot = commit_state.commit_snapshot;
+	snapshot.snapshot_id--;
+	auto count_rows = [&](const string &query) {
+		auto result = context.query_metadata_with_snapshot(snapshot, query);
+		result->ThrowIfError("Failed to count the rows a commit leaves in a table from DuckLake: ");
+		idx_t count = 0;
+		for (auto &row : *result) {
+			count = row.GetValue<idx_t>(0);
+		}
+		return count;
+	};
+	if (count_rows(DuckLakeMetadataManager::GetRemainingDataFileCountSql(
+	        table_id, dropped_ids, context.supports_file_visibility_events, context.commit_chain)) > 0) {
+		return false;
+	}
+	for (auto &inlined_table_name : context.get_inlined_table_names(table_id)) {
+		if (count_rows(DuckLakeMetadataManager::GetNetInlinedRowCountSql(inlined_table_name, context.InlinedColNames(),
+		                                                                 context.supports_row_visibility,
+		                                                                 context.commit_chain)) > 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool DuckLakeTransactionState::ApplyDroppedFileStats(TableIndex table_id, DuckLakeNewGlobalStats &new_stats,
+                                                     map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats,
+                                                     const DuckLakeCommitState &commit_state,
+                                                     const DuckLakeCommitContext &context) {
 	auto entry = attempt_dropped_file_stats.find(table_id);
 	if (entry == attempt_dropped_file_stats.end()) {
 		return false;
 	}
 	auto &stats = new_stats.stats;
 	auto dropped_stats = entry->second;
-	if (!stats.record_count_unknown) {
+	// a file of an ancestor can hold rows the count of the branch never had, and a branch without rows has no count
+	bool uncounted_files = context.commit_chain.OnBranch() && (dropped_stats.inherited_files || !new_stats.initialized);
+	if (uncounted_files) {
+		// nothing is subtracted, the count is known again once no row of the view remains
+		stats.record_count = 0;
+		stats.record_count_unknown = !DropsLastRows(table_id, commit_state, context);
+	} else if (!stats.record_count_unknown) {
 		stats.record_count = SubtractDroppedFileStat(stats.record_count, dropped_stats.row_count);
 	}
 	bool live_rows_remain = stats.record_count_unknown || stats.record_count > 0;
 	if (live_rows_remain) {
-		if (dropped_stats.file_size_bytes > stats.table_size_bytes) {
+		if (uncounted_files || dropped_stats.file_size_bytes > stats.table_size_bytes) {
 			// a stale stored size is read back from the live data files
 			refreshed_table_sizes.insert(table_id);
 		} else {
@@ -1626,7 +1665,8 @@ bool DuckLakeTransactionState::ApplyDroppedFileStats(
 		}
 	}
 	attempt_dropped_file_stats.erase(entry);
-	return live_rows_remain;
+	// beside a count that is unknown the column stats stay as bounds of the rows that remain
+	return live_rows_remain && !uncounted_files;
 }
 
 void DuckLakeTransactionState::InitializeGlobalStats(TableIndex table_id, const DuckLakeTableStats &current_stats,
@@ -1668,14 +1708,18 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 		shared_ptr<DuckLakeTableStats> current_stats_pin;
 		auto current_stats =
 		    GetCommitTableStats(result, table_id, dl_stats.get(), commit_state, context, current_stats_pin);
-		if (!current_stats) {
+		// the lineage of a branch can hold a table without stats, its first row is inserted with an unknown count
+		if (!current_stats && !context.commit_chain.OnBranch()) {
 			throw InternalException("Missing DuckLake table stats for table with dropped data files");
 		}
 
 		DuckLakeNewGlobalStats new_globals;
-		InitializeGlobalStats(table_id, *current_stats, new_globals);
+		if (current_stats) {
+			InitializeGlobalStats(table_id, *current_stats, new_globals);
+		}
 		auto dropped_row_count = GetDroppedRowCount(table_id, attempt_dropped_file_stats);
-		bool delete_column_stats = ApplyDroppedFileStats(table_id, new_globals, attempt_dropped_file_stats);
+		bool delete_column_stats =
+		    ApplyDroppedFileStats(table_id, new_globals, attempt_dropped_file_stats, commit_state, context);
 		bool deletes_remaining_files = false;
 		for (auto &entry : local_changes.Changes()) {
 			if (entry.first == table_id) {
@@ -1683,7 +1727,7 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 			}
 		}
 		DuckLakeTableStats recomputed;
-		if (delete_column_stats && !current_stats->record_count_unknown && !deletes_remaining_files &&
+		if (delete_column_stats && current_stats && !current_stats->record_count_unknown && !deletes_remaining_files &&
 		    TryRecomputeGlobalStatsAfterDrop(table_id, dropped_row_count, context, recomputed)) {
 			// the remaining files are delete-free, so their stats describe the live rows exactly
 			result += RecomputedGlobalStatsSql(table_id, std::move(recomputed), commit_state, context);
@@ -1698,6 +1742,10 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 bool DuckLakeTransactionState::TryRecomputeGlobalStatsAfterDrop(TableIndex table_id, idx_t dropped_row_count,
                                                                 const DuckLakeCommitContext &context,
                                                                 DuckLakeTableStats &result) {
+	if (context.commit_chain.OnBranch()) {
+		// the net row count is not exact under a chain, so the stats of a branch are not recomputed
+		return false;
+	}
 	set<DataFileIndex> dropped_ids;
 	for (auto &entry : dropped_files) {
 		dropped_ids.insert(entry.second);
@@ -1903,6 +1951,10 @@ void DuckLakeTransactionState::RemoveColumnsWithValues(TableIndex table_id, set<
 void DuckLakeTransactionState::ResolveNullOnlyBounds(TableIndex table_id, const LocalTableDataChanges &table_changes,
                                                      DuckLakeTableStats &stats, idx_t snapshot_id,
                                                      const DuckLakeCommitContext &context) const {
+	if (context.commit_chain.OnBranch()) {
+		// the reads that find the live values of a column follow main, so a branch keeps unknown bounds unknown
+		return;
+	}
 	// committed stats do not tell all NULL values apart from invalidated bounds, the live data does
 	set<FieldIndex> null_only_columns;
 	for (auto &entry : stats.column_stats) {
@@ -1955,7 +2007,8 @@ NewDataInfo DuckLakeTransactionState::GetNewDataFiles(
 			InitializeGlobalStats(table_id, *current_stats, new_globals);
 		}
 		auto dropped_row_count = GetDroppedRowCount(table_id, attempt_dropped_file_stats);
-		bool clear_column_stats = ApplyDroppedFileStats(table_id, new_globals, attempt_dropped_file_stats);
+		bool clear_column_stats =
+		    ApplyDroppedFileStats(table_id, new_globals, attempt_dropped_file_stats, commit_state, context);
 		bool adds_fields = added_field_stats.find(table_id) != added_field_stats.end();
 		if (clear_column_stats && current_stats && !current_stats->record_count_unknown && !adds_fields &&
 		    !DeletesRemainingFiles(table_changes, dropped_files)) {
