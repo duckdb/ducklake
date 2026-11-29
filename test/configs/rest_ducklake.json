@@ -880,7 +880,8 @@
         "test/sql/branches/branch_ref_names_other_connection.test",
         "test/sql/branches/branch_stale_tag.test",
         "test/sql/branches/branch_stale_tag_same_transaction.test",
-        "test/sql/branches/branch_statement_texts.test"
+        "test/sql/branches/branch_statement_texts.test",
+        "test/sql/branches/branch_tag_without_snapshot_branch.test"
       ]
     }
   ]

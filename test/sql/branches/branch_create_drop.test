@@ -187,6 +187,32 @@ ROLLBACK
 statement ok
 DELETE FROM meta.ducklake_snapshot_tag WHERE tag_name = 'lapsed'
 
+# a creation lists the tags, a tag row written by hand that names no snapshot fails it and the catalog goes on
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
+    expires_at) VALUES ('torn', NULL, 0, 0, 2, NULL)
+
+statement error
+CALL ducklake_create_branch('dl', 'beside')
+----
+Corrupt DuckLake - snapshot tag "torn" has no snapshot id, begin snapshot or snapshot branch id
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_tag WHERE tag_name = 'torn'
+
+# so does a row without the snapshot that created it
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
+    expires_at) VALUES ('torn', 2, 0, 0, NULL, NULL)
+
+statement error
+CALL ducklake_create_branch('dl', 'beside')
+----
+Corrupt DuckLake - snapshot tag "torn" has no snapshot id, begin snapshot or snapshot branch id
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_tag WHERE tag_name = 'torn'
+
 # a branch this transaction creates holds its name too
 statement ok
 BEGIN

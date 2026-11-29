@@ -1393,6 +1393,9 @@ WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIM
 	auto tags = Query(StringUtil::Join(tagged, "\nUNION ALL\n") + ";");
 	tags->ThrowIfError("Failed to get the tagged snapshots of a branch from DuckLake: ");
 	for (auto &row : *tags) {
+		if (row.IsNull(0)) {
+			throw InvalidInputException("Corrupt DuckLake - a snapshot tag has no snapshot id");
+		}
 		result.insert(row.GetValue<idx_t>(0));
 	}
 	return result;
@@ -8979,6 +8982,11 @@ ORDER BY tag.begin_snapshot ASC, tag.tag_name ASC;)",
 	for (auto &row : *result) {
 		DuckLakeSnapshotTagInfo tag;
 		tag.name = row.GetValue<string>(0);
+		if (row.IsNull(1) || row.IsNull(3) || row.IsNull(5)) {
+			throw InvalidInputException("Corrupt DuckLake - snapshot tag \"%s\" has no snapshot id, begin snapshot or "
+			                            "snapshot branch id",
+			                            tag.name);
+		}
 		tag.snapshot_id = row.GetValue<idx_t>(1);
 		tag.snapshot_time = row.IsNull(2) ? Value(LogicalType::TIMESTAMP_TZ)
 		                                  : row.GetBaseValue(2).CastAs(*context, LogicalType::TIMESTAMP_TZ);

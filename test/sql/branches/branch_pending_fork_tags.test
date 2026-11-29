@@ -118,5 +118,38 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [1], dry_run
 statement ok
 ROLLBACK
 
+# a tag row written by hand that names no snapshot, main ended it above the snapshot a branch continues from
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
+    expires_at) VALUES ('torn', NULL, 0, 0, 4, NULL)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag_visibility (branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot)
+    VALUES (0, 'torn', 0, 4, 5)
+
+# the expiry beside a pending branch that reads the row fails on it
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'below', version => 4)
+
+statement error
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [1], dry_run => true)
+----
+Corrupt DuckLake - a snapshot tag has no snapshot id
+
+statement ok
+ROLLBACK
+
+# so does the expiry beside the committed branch, and the catalog goes on
+statement ok
+CALL ducklake_create_branch('dl', 'below', version => 4)
+
+statement error
+CALL ducklake_expire_snapshots('dl', versions => [1])
+----
+Corrupt DuckLake - a snapshot tag has no snapshot id
+
 statement ok
 DETACH dl

@@ -1,0 +1,49 @@
+# name: test/sql/branches/branch_tag_without_snapshot_branch.test
+# description: a tag row written by hand without the branch of its snapshot fails the tag listing of a creation
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# a creation lists the tags for the name it takes
+statement ok
+CALL ducklake_create_branch('dl', 'ahead')
+
+# the row names snapshot 2 and no branch
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
+    expires_at) VALUES ('torn', 2, NULL, 0, 2, NULL)
+
+statement error
+CALL ducklake_create_branch('dl', 'beside')
+----
+Corrupt DuckLake - snapshot tag "torn" has no snapshot id, begin snapshot or snapshot branch id
+
+# the catalog goes on, with the row deleted by hand the creation works
+statement ok
+DELETE FROM meta.ducklake_snapshot_tag WHERE tag_name = 'torn'
+
+statement ok
+CALL ducklake_create_branch('dl', 'beside')
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	ahead
+2	beside

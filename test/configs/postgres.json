@@ -122,6 +122,12 @@
       "paths": [
         "test/sql/branches/branch_keyed_tables.test"
       ]
+    },
+    {
+      "reason": "The Postgres scanner stores the default of a column for a NULL, so the test cannot write its tag row",
+      "paths": [
+        "test/sql/branches/branch_tag_without_snapshot_branch.test"
+      ]
     }
   ]
 }
