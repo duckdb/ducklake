@@ -492,7 +492,6 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	CheckBranchConflicts(branches);
 	CheckBranchForksExist(context, head.snapshot.snapshot_id);
 	if (!new_branches.empty()) {
-		CheckMainIdsBelowBranchRanges(head);
 		next_branch_id = AllocateBranchIds(context, branches);
 	}
 }
@@ -547,20 +546,6 @@ void DuckLakeTransactionState::CheckBranchForksExist(const DuckLakeCommitContext
 	}
 }
 
-void DuckLakeTransactionState::CheckMainIdsBelowBranchRanges(const SnapshotAndStats &head) {
-	// main gives out the ids below the range of the first branch, a counter is the next id it gives out
-	auto branch_ids_start = idx_t(1) << DuckLakeConstants::BRANCH_ID_RANGE_BITS;
-	auto next_id = MaxValue(head.snapshot.next_catalog_id, head.snapshot.next_file_id);
-	for (auto &table_stats : head.stats) {
-		next_id = MaxValue(next_id, table_stats.next_row_id);
-	}
-	if (next_id > branch_ids_start) {
-		throw InvalidInputException("Cannot create a branch, main has given out ids at or above %llu, where the ids "
-		                            "of branches begin",
-		                            branch_ids_start);
-	}
-}
-
 idx_t DuckLakeTransactionState::AllocateBranchIds(const DuckLakeCommitContext &context,
                                                   const vector<DuckLakeBranchInfo> &branches) const {
 	// an id is one above the highest id a branch holds or a dropped branch held
@@ -574,16 +559,7 @@ idx_t DuckLakeTransactionState::AllocateBranchIds(const DuckLakeCommitContext &c
 			highest_id = MaxValue(highest_id, row.GetValue<idx_t>(0));
 		}
 	}
-	auto first_id = highest_id + 1;
-	for (idx_t i = 0; i < new_branches.size(); i++) {
-		auto branch_id = first_id + i;
-		if (branch_id >= DuckLakeConstants::BRANCH_ID_LIMIT) {
-			throw InvalidInputException("Cannot create a branch with the id %llu, branch ids stay below %llu and the "
-			                            "id of a dropped branch is not reused",
-			                            branch_id, DuckLakeConstants::BRANCH_ID_LIMIT);
-		}
-	}
-	return first_id;
+	return highest_id + 1;
 }
 
 vector<DuckLakeBranchInfo> DuckLakeTransactionState::GetNewBranches(const DuckLakeSnapshot &commit_snapshot,

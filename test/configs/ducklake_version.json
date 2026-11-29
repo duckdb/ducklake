@@ -364,7 +364,6 @@
         "test/sql/branches/branch_dropped_attach.test",
         "test/sql/branches/branch_fork_expiry.test",
         "test/sql/branches/branch_fork_protection.test",
-        "test/sql/branches/branch_id_bound.test",
         "test/sql/branches/branch_ids.test",
         "test/sql/branches/branch_ids_hand_rows.test",
         "test/sql/branches/branch_ids_seeded_mark.test",

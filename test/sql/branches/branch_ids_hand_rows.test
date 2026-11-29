@@ -61,3 +61,48 @@ SELECT branch_id, branch_name FROM ducklake_branches('dl')
 ----
 0	main
 1	again
+
+# no id is left above a row at the largest id of the column, the creation fails in the catalog
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9223372036854775807, 'top', 0, 1)
+
+statement error
+CALL ducklake_create_branch('dl', 'over')
+----
+out of range
+
+# the row lists as it is stored, the failed creation left no branch and no snapshot
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	again
+9223372036854775807	top
+
+query I
+SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
+----
+4
+
+# a commit that only drops takes no id, the row is dropped and the catalog records its id
+statement ok
+CALL ducklake_drop_branch('dl', 'top')
+
+query I
+SELECT value FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
+----
+9223372036854775807
+
+# with that record deleted by hand the next id is above the highest id of the rows again
+statement ok
+DELETE FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
+
+statement ok
+CALL ducklake_create_branch('dl', 'after')
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	again
+2	after

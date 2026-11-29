@@ -247,9 +247,7 @@ public:
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const;
 	//! Fails when a new branch that cannot fork at the commit continues from a snapshot that was expired meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context, idx_t head_snapshot_id) const;
-	//! Fails when main has given out ids past the start of the id ranges of the branches
-	static void CheckMainIdsBelowBranchRanges(const SnapshotAndStats &head);
-	//! The id of the first branch this commit creates, fails at the limit of the branch ids
+	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
 	//! The last committed branch of the name that this transaction has not dropped
 	optional_ptr<const DuckLakeBranchInfo> FindLiveBranch(const string &name,
