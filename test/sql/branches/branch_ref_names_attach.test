@@ -273,9 +273,9 @@ SELECT (SELECT COUNT(*) FROM ducklake_list_files('dl', 't', snapshot_version => 
 ----
 1	3	6
 
-# the pinned attach resolves the name in each transaction, the row of low is deleted by hand here
+# the pinned attach resolves the name in each transaction, it reads nothing once low is dropped
 statement ok
-DELETE FROM meta.ducklake_branch WHERE branch_name = 'low'
+CALL ducklake_drop_branch('dl', 'low')
 
 statement error
 SELECT * FROM at_low.t

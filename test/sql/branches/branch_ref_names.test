@@ -149,6 +149,80 @@ SELECT * FROM dl.t AT (VERSION => 'early')
 ----
 No snapshot tag with the name "early" exists, nor does a branch
 
+# a branch the transaction creates and drops again reads nothing
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'brief')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'brief')
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'brief')
+----
+No snapshot tag with the name "brief" exists, nor does a branch
+
+statement ok
+ROLLBACK
+
+# a branch the transaction drops reads nothing, also when the transaction read it by name before
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'tip')
+----
+[2, 3, 4, 6]
+
+statement ok
+CALL ducklake_drop_branch('dl', 'tip')
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'tip')
+----
+No snapshot tag with the name "tip" exists, nor does a branch
+
+statement ok
+ROLLBACK
+
+# a branch dropped and created again in one transaction reads the snapshot the new one continues from
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 4)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[2, 3, 4]
+
+statement ok
+ROLLBACK
+
+# a tag takes the name of a branch the transaction drops, the name then reads the tag
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'tip')
+
+statement ok
+CALL ducklake_create_tag('dl', 'tip', version => 2)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'tip')
+----
+[2]
+
+statement ok
+ROLLBACK
+
 # a tag written by hand under the name of a branch answers ahead of the branch, it names snapshot 2
 statement ok
 INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
@@ -198,6 +272,39 @@ query I
 SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
 ----
 [2]
+
+# the tag keeps answering in a transaction that drops the branch
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[2]
+
+statement ok
+ROLLBACK
+
+# nothing has the name in a transaction that drops both
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_tag('dl', 'dev')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'dev')
+----
+No snapshot tag with the name "dev" exists, nor does a branch
+
+statement ok
+ROLLBACK
 
 statement ok
 CALL ducklake_drop_tag('dl', 'dev')
@@ -338,9 +445,9 @@ SELECT COUNT(*) FROM ducklake_tags('dl')
 ----
 0
 
-# a name reads nothing once the row of its branch is gone, the row is deleted by hand here
+# a name reads nothing once its branch is dropped
 statement ok
-DELETE FROM meta.ducklake_branch WHERE branch_name = 'rel'
+CALL ducklake_drop_branch('dl', 'rel')
 
 statement error
 SELECT * FROM dl.t AT (VERSION => 'rel')
@@ -361,7 +468,7 @@ SELECT list(i ORDER BY i) FROM dl.t
 [2, 3, 4, 6, 8]
 
 statement ok con2
-INSERT INTO dl.t VALUES (15)
+INSERT INTO dl.t VALUES (16)
 
 statement ok con1
 CALL ducklake_drop_tag('dl', 'main')
@@ -377,4 +484,4 @@ COMMIT
 query I
 SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'main')
 ----
-[2, 3, 4, 6, 8, 15]
+[2, 3, 4, 6, 8, 16]
