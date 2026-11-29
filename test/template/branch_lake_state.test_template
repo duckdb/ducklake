@@ -52,6 +52,9 @@ FROM (
 	UNION ALL SELECT branch_id, 'sort_info ' || t::VARCHAR FROM meta.ducklake_sort_info t
 	UNION ALL SELECT branch_id, 'sort_visibility ' || t::VARCHAR FROM meta.ducklake_sort_visibility t
 	UNION ALL SELECT branch_id, 'table ' || t::VARCHAR FROM meta.ducklake_table t
+	UNION ALL SELECT branch_id, 'table_branch_column_stats ' || t::VARCHAR
+		FROM meta.ducklake_table_branch_column_stats t
+	UNION ALL SELECT branch_id, 'table_branch_stats ' || t::VARCHAR FROM meta.ducklake_table_branch_stats t
 	UNION ALL SELECT 0, 'table_column_stats ' || t::VARCHAR FROM meta.ducklake_table_column_stats t
 	UNION ALL SELECT 0, 'table_stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
 	UNION ALL SELECT branch_id, 'table_visibility ' || t::VARCHAR FROM meta.ducklake_table_visibility t

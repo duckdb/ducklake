@@ -1,6 +1,6 @@
-# name: test/sql/branches/stubs/stub_row_id.test
-# description: the row ids of a branch continue after the data files the branch added, from the base of its ids
-# group: [stubs]
+# name: test/sql/branches/branch_write_row_ids.test
+# description: the row ids of a branch start at the base of its ids and continue from the stats row of the branch
+# group: [branches]
 
 require ducklake
 
@@ -46,16 +46,19 @@ INSERT INTO dev.t VALUES (12)
 statement ok
 CALL disable_logging()
 
-# one read per written table finds where the files of the branch end (a quack log is not counted)
-query I
-SELECT CASE WHEN (SELECT catalog_type FROM ducklake_settings('dev')) IN ('duckdb', 'sqlite', 'postgres')
-            THEN count(*) ELSE 1 END
+# the counter is the stats row of the branch, the second commit read it and no row id of a data file
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%row_id_start%'),
+       CASE WHEN (SELECT catalog_type FROM ducklake_settings('dev')) IN ('duckdb', 'sqlite', 'postgres')
+            THEN count(*) FILTER (WHERE query LIKE '%ducklake_table_branch_stats s%') ELSE 1 END
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
-    AND regexp_replace(query, '\s+', ' ', 'g') LIKE '%SELECT COALESCE(MAX(f.row_id_start + f.record_count), 0) FROM %'
-    AND regexp_replace(query, '\s+', ' ', 'g') LIKE '%ducklake_file_visibility v ON v.data_file_id = f.data_file_id %'
-    AND regexp_replace(query, '\s+', ' ', 'g') LIKE '%WHERE v.branch_id = 1 AND NOT v.is_delete AND f.table_id = 1;%'
 ----
-1
+0	1
+
+query IIII
+SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats
+----
+1	1	5	1099511627779
 
 # the files of one commit advance the counter, each table has its own
 statement ok
@@ -117,6 +120,13 @@ ORDER BY ALL
 1	1099511627782	1
 2	1099511627776	1
 
+# each table of the branch has its stats row, u had none on main and starts at the base as well
+query IIII
+SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats ORDER BY table_id
+----
+1	1	9	1099511627783
+1	2	1	1099511627777
+
 include test/template/branch_lake_state.test_template
 
 # main keeps its rows and its own counter
@@ -165,35 +175,35 @@ SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 ----
 1
 
-# the file of the last row of dev is moved to the last row id of the range of dev, one below the base of branch 2
+# the counter of t is moved to the last row id of the range of dev, one below the base of branch 2
 statement ok
 DETACH dev
 
 statement ok
-CREATE TEMP TABLE moved_file AS SELECT * FROM meta.ducklake_data_file WHERE row_id_start = 1099511627782
+CREATE TEMP TABLE moved_stats AS SELECT * FROM meta.ducklake_table_branch_stats WHERE table_id = 1
 
 statement ok
-DELETE FROM meta.ducklake_data_file WHERE row_id_start = 1099511627782
+DELETE FROM meta.ducklake_table_branch_stats WHERE table_id = 1
 
 statement ok
-INSERT INTO meta.ducklake_data_file SELECT * REPLACE (2199023255551 AS row_id_start) FROM moved_file
+INSERT INTO meta.ducklake_table_branch_stats SELECT * REPLACE (2199023255551 AS next_row_id) FROM moved_stats
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-query II
-SELECT i, rowid FROM dev.t WHERE i = 16
-----
-16	2199023255551
-
 include test/template/branch_lake_state.test_template
 
-# a row more needs a row id of the next branch, the commit fails for good and leaves no row and no file
+# two rows more need a row id of the next branch, the commit fails for good and leaves no row and no file
 statement error
-INSERT INTO dev.t VALUES (17)
+INSERT INTO dev.t VALUES (17), (18)
 ----
-<REGEX>:.*transaction\.\nCorrupt DuckLake - the ids of branch 1 lie outside the id range of the branch.*
+<REGEX>:.*transaction\.\nCannot commit on branch 1 - the next row id 2199023255553 of table 1 lies above the ids.*
+
+statement error
+INSERT INTO dev.t VALUES (17), (18)
+----
+<REGEX>:.*of table 1 lies above the ids 1099511627776 to 2199023255551 of the branch.*
 
 include test/template/branch_lake_state.test_template
 
@@ -201,6 +211,25 @@ query I
 SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 ----
 1
+
+# one row more takes the last row id, the counter it stores is the end of the range
+statement ok
+INSERT INTO dev.t VALUES (17)
+
+query II
+SELECT i, rowid FROM dev.t WHERE i = 17
+----
+17	2199023255551
+
+query I
+SELECT next_row_id FROM meta.ducklake_table_branch_stats WHERE table_id = 1
+----
+2199023255552
+
+statement error
+INSERT INTO dev.t VALUES (18)
+----
+<REGEX>:.*transaction\.\nCannot commit on branch 1 - the next row id 2199023255553 of table 1 lies above the ids.*
 
 # the other table of dev keeps its own counter
 statement ok
