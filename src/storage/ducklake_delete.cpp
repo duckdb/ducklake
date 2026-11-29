@@ -590,12 +590,6 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 		                         scanned_deletes, sorted_deletes, delete_file);
 		return;
 	}
-	if (copies_committed_deletes) {
-		// LCOV_EXCL_START
-		throw InvalidInputException(
-		    "Invalid delete data - a delete file of a branch cannot copy deletions without their snapshots");
-		// LCOV_EXCL_STOP
-	}
 	if (existing_delete_data) {
 		// transaction-local deletes without metadata
 		auto &existing_deletes = existing_delete_data->deleted_rows;
