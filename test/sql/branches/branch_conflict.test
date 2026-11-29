@@ -252,10 +252,11 @@ COMMIT
 ----
 Transaction conflict - attempting to create tag with name AB - but another transaction has created a branch
 
+# the error ends behind the name, the runner compares it with a line break at its end
 statement error con3
 COMMIT
 ----
-<REGEX>:.*create tag with name Ab - but another transaction has created a branch with this name.*
+<REGEX>:.*create tag with name Ab - but another transaction has created a branch with this name\n
 
 query II
 SELECT (SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name ILIKE 'ab'),
@@ -290,10 +291,11 @@ COMMIT
 ----
 Transaction conflict - attempting to create branch with name BA - but another transaction has created a tag
 
+# the error ends behind the name here too
 statement error con3
 COMMIT
 ----
-<REGEX>:.*create branch with name Ba - but another transaction has created a tag with this name.*
+<REGEX>:.*create branch with name Ba - but another transaction has created a tag with this name\n
 
 query II
 SELECT (SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name ILIKE 'ba'),
