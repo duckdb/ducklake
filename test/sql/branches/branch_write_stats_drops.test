@@ -101,6 +101,53 @@ FROM dev_bounds(1)
 ----
 [(1, 20)]
 
+# dev ends the other inherited file of t, the file dev wrote remains and the count stays unknown
+statement ok
+DELETE FROM dev.t WHERE i < 10
+
+query IT
+FROM dev_row(1, 't')
+----
+NULL	true
+
+query T
+FROM dev_bounds(1)
+----
+[(1, 20)]
+
+# dev ends its own file last, a commit that ends files beside an unknown count finds the view empty all the same
+statement ok
+DELETE FROM dev.t
+
+query IT
+FROM dev_row(1, 't')
+----
+0	true
+
+query T
+FROM dev_bounds(1)
+----
+[(NULL, NULL)]
+
+# the reload ends with the count and the bounds of the new rows
+statement ok
+INSERT INTO dev.t VALUES (7), (8)
+
+query IT
+FROM dev_row(1, 't')
+----
+2	true
+
+query T
+FROM dev_bounds(1)
+----
+[(7, 8)]
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 8
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
 # dev truncates u, no row of its view remains, so the count is known again and the bounds are reset
 statement ok
 TRUNCATE dev.u
@@ -260,17 +307,17 @@ SELECT count(*) FROM dev.e
 query IT
 SELECT table_id, record_count FROM meta.ducklake_table_branch_stats ORDER BY table_id
 ----
-1	NULL
+1	2
 2	3
 3	8
 4	0
 5	0
 
-query IIII
-SELECT (SELECT count(*) FROM dev.u), (SELECT count(*) FROM dev.w), (SELECT count(*) FROM dev.x),
-       (SELECT count(*) FROM dev.e)
+query IIIII
+SELECT (SELECT count(*) FROM dev.t), (SELECT count(*) FROM dev.u), (SELECT count(*) FROM dev.w),
+       (SELECT count(*) FROM dev.x), (SELECT count(*) FROM dev.e)
 ----
-3	8	0	0
+2	3	8	0	0
 
 # the commits of dev named every table whose stats rows they wrote
 query I

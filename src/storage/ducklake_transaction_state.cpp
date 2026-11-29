@@ -1636,9 +1636,12 @@ bool DuckLakeTransactionState::ApplyDroppedFileStats(TableIndex table_id, DuckLa
 	}
 	auto &stats = new_stats.stats;
 	auto dropped_stats = entry->second;
+	bool on_branch = context.commit_chain.OnBranch();
 	// a file of an ancestor can hold rows the count of the branch never had, and a branch without rows has no count
-	bool uncounted_files = context.commit_chain.OnBranch() && (dropped_stats.inherited_files || !new_stats.initialized);
-	if (uncounted_files) {
+	bool uncounted_files = on_branch && (dropped_stats.inherited_files || !new_stats.initialized);
+	// a branch that does not know its count has nothing to subtract a file of its own from either
+	bool unknown_count = uncounted_files || (on_branch && stats.record_count_unknown);
+	if (unknown_count) {
 		// nothing is subtracted, the count is known again once no row of the view remains
 		stats.record_count = 0;
 		stats.record_count_unknown = !DropsLastRows(table_id, commit_state, context);
@@ -1664,7 +1667,7 @@ bool DuckLakeTransactionState::ApplyDroppedFileStats(TableIndex table_id, DuckLa
 	}
 	attempt_dropped_file_stats.erase(entry);
 	// beside a count that is unknown the column stats stay as bounds of the rows that remain
-	return live_rows_remain && !uncounted_files;
+	return live_rows_remain && !unknown_count;
 }
 
 void DuckLakeTransactionState::InitializeGlobalStats(TableIndex table_id, const DuckLakeTableStats &current_stats,
