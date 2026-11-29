@@ -135,6 +135,8 @@ SELECT i, rowid FROM dl.t ORDER BY i
 2	1
 3	2
 
+include test/template/branch_lake_state.test_template
+
 # an update keeps the row ids of an inherited and an own row, its file takes the next start of the counter
 statement ok
 UPDATE dev.t SET i = i + 1000 WHERE i IN (1, 10)
@@ -154,6 +156,14 @@ query II
 SELECT row_id_start, record_count FROM meta.ducklake_data_file WHERE row_id_start > 1099511627782
 ----
 1099511627783	2
+
+include test/template/branch_lake_state.test_template
+
+# the update changed no row of main
+query I
+SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
 
 # the file of the last row of dev is moved to the last row id of the range of dev, one below the base of branch 2
 statement ok

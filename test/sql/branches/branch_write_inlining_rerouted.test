@@ -152,6 +152,8 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 10)
 
+include test/template/branch_lake_state.test_template
+
 # a one row delete of the branch on the data file adds a delete file and no deletion row
 statement ok
 DELETE FROM dev2.t WHERE i = 51
@@ -164,6 +166,12 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id <> 0
 0	1	0
 
 include test/template/branch_lake_state.test_template
+
+# no row of main changed
+query I
+SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
 
 # a delete that meets an inherited inlined row is refused with the way out, it leaves no row and no file
 statement error
@@ -224,6 +232,8 @@ SELECT list(i ORDER BY i) FILTER (WHERE i < 55) FROM dev2.t
 statement ok
 CALL ducklake_flush_inlined_data('dl')
 
+include test/template/branch_lake_state.test_template
+
 statement ok
 DELETE FROM dev2.t WHERE i IN (1, 52)
 
@@ -248,6 +258,14 @@ query I
 SELECT count(*) FROM dev2.t
 ----
 0
+
+include test/template/branch_lake_state.test_template
+
+# the deletes, the updates and the TRUNCATE of the branch changed no row of main
+query I
+SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
 
 query I
 SELECT list(i ORDER BY i) FILTER (WHERE i < 52) FROM dl.t
