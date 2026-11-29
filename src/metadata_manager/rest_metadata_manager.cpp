@@ -12,6 +12,7 @@
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "common/ducklake_types.hpp"
+#include "common/ducklake_util.hpp"
 #include "rest/ducklake_rest_catalog_changes.hpp"
 #include "rest/ducklake_rest_filters.hpp"
 #include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
@@ -201,6 +202,10 @@ unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot(BoundAtClause &at_
 	if (at_clause.Unit() == "timestamp") {
 		auto context = transaction.context.lock();
 		value = value.CastAs(*context, LogicalType::TIMESTAMP_TZ);
+	} else if (at_clause.Unit() == "version" && value.type().id() != LogicalTypeId::VARCHAR &&
+	           !DuckLakeUtil::TryParseSnapshotId(value)) {
+		// a value that is no string and no snapshot id is no version, the server would read it as a name
+		throw InvalidInputException("No snapshot found at version %s", value.ToString());
 	}
 	RESTGetSnapshotAtRequest request;
 	request.unit = StringUtil::Lower(at_clause.Unit().GetIdentifierName());

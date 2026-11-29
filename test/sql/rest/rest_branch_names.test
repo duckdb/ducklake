@@ -102,6 +102,32 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=versio
 ----
 400	No snapshot tag with the name "nope" exists, nor does a branch
 
+# digits above the range of a snapshot id are a name, the server reads the string as the attach of the DuckLake does
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('dl', '9223372036854775808', version => 3)
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => '9223372036854775808')
+----
+[2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => '9223372036854775808')
+----
+[2, 3]
+
+query II
+SELECT status, response->>'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=version&value=9223372036854775808', '')
+----
+200	3
+
+# the number itself is no snapshot, the client does not send it as the name of the branch
+statement error
+SELECT * FROM client.t AT (VERSION => 9223372036854775808)
+----
+No snapshot found at version 9223372036854775808
+
 # with a snapshot of its own, written by hand, dev is read by an attach at the branch alone, which the server refuses
 statement ok rest_db:rest_server_con
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
