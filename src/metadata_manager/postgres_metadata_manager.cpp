@@ -9,6 +9,7 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+#include "re2/re2.h"
 
 namespace duckdb {
 
@@ -524,6 +525,36 @@ unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string
 string PostgresMetadataManager::LockWaitSql(bool bounded) const {
 	// the default is the wait the session has without the bound
 	return bounded ? StringUtil::Format("%s;\n", BOUND_LOCK_WAIT) : "SET LOCAL lock_timeout TO DEFAULT;\n";
+}
+
+//! The line of a batch that holds a position, numbered as the error of a statement numbers the lines of its query
+static idx_t BatchLine(const string &batch, idx_t position) {
+	idx_t line = 1;
+	for (idx_t i = 0; i < position; i++) {
+		// a line feed right behind a carriage return ends the same line
+		if (batch[i] == '\r' || (batch[i] == '\n' && (i == 0 || batch[i - 1] != '\r'))) {
+			line++;
+		}
+	}
+	return line;
+}
+
+bool PostgresMetadataManager::IsBoundedLockWaitError(const string &message) const {
+	auto server_error_start = BatchServerErrorStart(message);
+	if (!server_error_start.IsValid()) {
+		return false;
+	}
+	auto batch_end = server_error_start.GetIndex();
+	// a statement that gave up waiting for the lock of a table is named by its line
+	idx_t line;
+	if (!duckdb_re2::RE2::PartialMatch(message.substr(batch_end), "lock timeout\nLINE (\\d+):", &line)) {
+		return false;
+	}
+	auto batch = message.substr(batch_end - executed_query_size, executed_query_size);
+	// the statements under the bound stand between the statement that sets it and the one that lifts it
+	auto bound_start = batch.find(LockWaitSql(true));
+	auto lift_start = batch.find(LockWaitSql(false), bound_start);
+	return lift_start != string::npos && line > BatchLine(batch, bound_start) && line < BatchLine(batch, lift_start);
 }
 
 void PostgresMetadataManager::ClearCache() {

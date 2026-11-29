@@ -123,3 +123,135 @@ SELECT i FROM dl.keep ORDER BY i
 
 statement ok
 DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_drop_lock_wait_session CASCADE')
+
+# the sessions of this attach give up any lock wait after 300 milliseconds, as a setting of their role would make them
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c lock_timeout=300''' AS dl (
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_session_files', METADATA_SCHEMA 'branch_drop_lock_wait_session',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# another session locks the snapshot table, the drop waits for it until the timeout of its session
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL postgres_execute('pg', 'LOCK TABLE branch_drop_lock_wait_session.ducklake_snapshot IN EXCLUSIVE MODE')
+
+# the catalog has no inlined table, so the drop bounds no lock wait and the error of the server stands without a hint
+statement error con2
+CALL ducklake_drop_branch('dl', 'dev')
+----
+<REGEX>:.*DuckLake transaction.\sFailed to flush changes into DuckLake.*due to lock timeout.*
+
+statement ok con1
+ROLLBACK
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'dev')
+
+# the first inlined row brings an inlined table, from then on a drop bounds the wait of its delete on that table
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok con1
+SET VARIABLE inlined_table = (SELECT table_name FROM postgres_query('pg',
+    'SELECT table_name FROM branch_drop_lock_wait_session.ducklake_inlined_data_tables'))
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the wait for the snapshot table stands ahead of the bound, it ran out under the timeout of the session
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL postgres_execute('pg', 'LOCK TABLE branch_drop_lock_wait_session.ducklake_snapshot IN EXCLUSIVE MODE')
+
+statement error con2
+CALL ducklake_drop_branch('dl', 'dev')
+----
+<REGEX>:.*DuckLake transaction.\sFailed to flush changes into DuckLake.*due to lock timeout.*
+
+statement ok con1
+ROLLBACK
+
+# so did the wait for a table the drop deletes from behind the bound
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL postgres_execute('pg', 'LOCK TABLE branch_drop_lock_wait_session.ducklake_file_visibility IN EXCLUSIVE MODE')
+
+statement error con2
+CALL ducklake_drop_branch('dl', 'dev')
+----
+<REGEX>:.*DuckLake transaction.\sFailed to flush changes into DuckLake.*due to lock timeout.*
+
+statement ok con1
+ROLLBACK
+
+# a delete under the bound that fails for another reason than a lock gets no hint either
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO branch_drop_lock_wait_session.ducklake_inlined_data_tables
+    VALUES (999, ''ducklake_inlined_data_999_1'', 1)')
+
+statement error con2
+CALL ducklake_drop_branch('dl', 'dev')
+----
+<REGEX>:.*DuckLake transaction.\sFailed to flush changes into DuckLake.*ducklake_inlined_data_999_1" does not exist.*
+
+statement ok
+CALL postgres_execute('pg',
+    'DELETE FROM branch_drop_lock_wait_session.ducklake_inlined_data_tables WHERE table_id = 999')
+
+# the lock of another session on the inlined table is the one the drop does not wait for
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL postgres_execute('pg',
+    'LOCK TABLE branch_drop_lock_wait_session.' || getvariable('inlined_table') || ' IN EXCLUSIVE MODE')
+
+statement ok con2
+BEGIN
+
+# the name of the tag holds a carriage return, which ends a line of the batch as the server counts them
+statement ok con2
+CALL ducklake_create_tag('dl', 'two' || chr(13) || 'lines')
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement error con2
+COMMIT
+----
+A branch drop does not wait for a lock on an inlined table. Another transaction holds one
+
+statement ok con1
+ROLLBACK
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'dev')
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+
+statement ok
+DETACH dl

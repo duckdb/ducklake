@@ -5325,6 +5325,10 @@ string DuckLakeMetadataManager::LockWaitSql(bool) const {
 	return string();
 }
 
+bool DuckLakeMetadataManager::IsBoundedLockWaitError(const string &) const {
+	return false;
+}
+
 unique_ptr<QueryResult> DuckLakeMetadataManager::ExecuteInTransaction(string &query) {
 	auto batch = "BEGIN TRANSACTION;\n" + query + "\nCOMMIT;";
 	auto result = Query(batch);
