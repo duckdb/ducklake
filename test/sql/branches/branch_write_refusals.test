@@ -191,6 +191,14 @@ A DuckLake attached at a branch does not support schema changes yet
 
 include test/template/branch_lake_state.test_template
 
+# an ALTER that finds nothing to change is refused as well
+statement error
+ALTER TABLE dev.t ADD COLUMN IF NOT EXISTS i INTEGER
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
 # options, the text ends in the way out
 statement error
 CALL dev.set_option('parquet_compression', 'zstd')
@@ -342,6 +350,15 @@ A DuckLake attached at a branch does not support deleting or updating rows yet
 
 include test/template/branch_lake_state.test_template
 
+# a CREATE or a DROP that finds nothing to change writes nothing and stays allowed
+statement ok
+CREATE TABLE IF NOT EXISTS dev.t (i INTEGER)
+
+statement ok
+DROP TABLE IF EXISTS dev.u
+
+include test/template/branch_lake_state.test_template
+
 # the dry runs write nothing and stay allowed
 statement ok
 CALL ducklake_expire_snapshots('dev', older_than => now(), dry_run => true)
@@ -358,7 +375,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-44	1
+46	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok
