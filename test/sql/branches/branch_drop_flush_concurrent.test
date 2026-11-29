@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_drop_flush_concurrent.test
-# description: a flush of main that commits behind the drop of a branch rehomes no end of the dropped branch
+# description: a flush of main and the drop of a branch that commit beside each other leave no row of the branch
 # group: [branches]
 
 require ducklake
@@ -119,6 +119,88 @@ query I
 SELECT count(*) FROM meta.ducklake_inlined_data_visibility
 ----
 0
+
+query II
+SELECT branch_name, branch_id FROM ducklake_branches('dl')
+----
+main	0
+keep	1
+
+# the other order, a branch ends an inlined row of a table that has no deletion table yet
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (10), (20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+SET VARIABLE late = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'late')
+
+statement ok
+SET VARIABLE late_fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'late')
+
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT getvariable('late_fork') + 1, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('late')
+FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('late_fork') AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES
+    (getvariable('late_fork') + 1, NULL, NULL, NULL, NULL, getvariable('late'))
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility
+SELECT 2, _ducklake_row_id, _ducklake_branch_id, _ducklake_begin_snapshot, getvariable('late'),
+    getvariable('late_fork') + 1
+FROM meta.ducklake_inlined_data_2_2 WHERE i = 20
+
+# the drop of late is open while the flush of main commits
+statement ok con2
+BEGIN
+
+query I con2
+SELECT COUNT(*) FROM dl.u
+----
+2
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'late')
+
+statement ok con1
+CALL ducklake_flush_inlined_data('dl')
+
+# late was live for the flush, which moved its end into the deletion table it created
+query I
+SELECT COUNT(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = getvariable('late')
+----
+1
+
+statement ok con2
+COMMIT
+
+# the flush is the tenth snapshot of main and the drop commits behind it
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 10 ORDER BY snapshot_id
+----
+10	{flushed_inlined=[2]}
+11	{branches_dropped=[late]}
+
+# the attempt of the drop that commits lists the inlined tables again, so the deletion row of late is gone too
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_2),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_visibility)
+----
+0	0
+
+query I
+SELECT i FROM dl.u ORDER BY i
+----
+10
+20
 
 query II
 SELECT branch_name, branch_id FROM ducklake_branches('dl')
