@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_statement_texts.test
-# description: the metadata statements of a branch creation, drop and read by name, and of main while no branch changes
+# description: the statements of a branch creation, drop, attach and read by name, and of main while no branch changes
 # group: [branches]
 
 require ducklake
@@ -523,6 +523,35 @@ SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	1	1
+
+# the id of the attached branch, which its head read names
+query I
+SELECT branch_id FROM ducklake_branches('br') WHERE branch_name = 'by_name'
+----
+3
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT COUNT(*) FROM br.t
+----
+3
+
+statement ok
+CALL disable_logging()
+
+# the head read of a branch attach asks for the row of its branch, no other statement of the read names the table
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%AND snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE %'
+        AND query LIKE '%) AND EXISTS (SELECT 1 FROM %ducklake_branch WHERE branch_id = 3);%'),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
 
 statement ok
 DETACH br
