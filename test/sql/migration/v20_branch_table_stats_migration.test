@@ -56,7 +56,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 
 ----
 catalog version is 2.0-dev1, but the catalog lacks the table stats of the branches
 
-# a read only attach cannot migrate, and a branch attach is read only
+# a read only attach cannot migrate, and a branch attach migrates no catalog
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     READ_ONLY, AUTOMATIC_MIGRATION TRUE)
@@ -66,7 +66,7 @@ read-only mode
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', AUTOMATIC_MIGRATION TRUE)
 ----
-read-only mode
+A BRANCH attach does not create or migrate a DuckLake - attach the catalog without BRANCH first
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage = 'memory')
