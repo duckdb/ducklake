@@ -562,10 +562,14 @@ bool PostgresMetadataManager::IsBoundedLockWaitError(const string &message) cons
 		return false;
 	}
 	auto batch = message.substr(batch_end - executed_query_size, executed_query_size);
+	// a name that the batch writes can hold the text of the two statements, inside its quotes
+	auto bound_start = DuckLakeUtil::FindSkippingQuotes(batch, LockWaitSql(true));
+	auto lift_start = bound_start.IsValid()
+	                      ? DuckLakeUtil::FindSkippingQuotes(batch, LockWaitSql(false), bound_start.GetIndex())
+	                      : optional_idx();
 	// the statements under the bound stand between the statement that sets it and the one that lifts it
-	auto bound_start = batch.find(LockWaitSql(true));
-	auto lift_start = batch.find(LockWaitSql(false), bound_start);
-	return lift_start != string::npos && line > BatchLine(batch, bound_start) && line < BatchLine(batch, lift_start);
+	return lift_start.IsValid() && line > BatchLine(batch, bound_start.GetIndex()) &&
+	       line < BatchLine(batch, lift_start.GetIndex());
 }
 
 void PostgresMetadataManager::ClearCache() {

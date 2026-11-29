@@ -440,6 +440,20 @@ string DuckLakeUtil::ReplacePlaceholders(const string &sql, const vector<pair<st
 	return result;
 }
 
+optional_idx DuckLakeUtil::FindSkippingQuotes(const string &sql, const string &text, idx_t start) {
+	idx_t pos = start;
+	while (pos < sql.size()) {
+		if (sql[pos] == '\'' || sql[pos] == '"') {
+			pos = QuotedTextEnd(sql, pos);
+		} else if (sql.compare(pos, text.size(), text) == 0) {
+			return pos;
+		} else {
+			pos++;
+		}
+	}
+	return optional_idx();
+}
+
 string DuckLakeUtil::ReplaceSkippingQuotes(const string &sql, const string &from, const string &to) {
 	if (from.empty()) {
 		// LCOV_EXCL_START
