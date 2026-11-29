@@ -212,7 +212,13 @@ SELECT pos, _ducklake_internal_snapshot_id FROM read_parquet(getvariable('delete
 3	10
 5	13
 
-# the next delete of dev keeps the file kid reads and ends it, the successor holds every position of the lineage of dev
+# kid reads the file of dev on file 0 at its fork, up to its cap
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM kid.t AT (VERSION => 12)
+----
+[2, 4, 5, 6, 7, 8, 9]
+
+# the next delete of dev replaces the file kid reads in place, the successor holds every position of the lineage of dev
 statement ok
 DELETE FROM dev.t WHERE i = 6
 
@@ -228,6 +234,7 @@ SELECT pos, _ducklake_internal_snapshot_id FROM read_parquet(getvariable('delete
 4	14
 6	15
 
+# dev holds one delete file on file 0, it begins where the first one began and no event ends it
 query IIII
 SELECT delete_count, partial_max,
        (SELECT snapshot_id FROM meta.ducklake_delete_file_visibility v
@@ -236,8 +243,13 @@ SELECT delete_count, partial_max,
         WHERE v.delete_file_id = d.delete_file_id AND v.is_delete)
 FROM meta.ducklake_delete_file d WHERE delete_file_id // 1099511627776 = 1 AND data_file_id = 0 ORDER BY ALL
 ----
-4	14	10	15
-5	15	15	NULL
+5	15	10	NULL
+
+# kid reads the positions of the successor dated up to its cap, the rows it read before
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM kid.t AT (VERSION => 12)
+----
+[2, 4, 5, 6, 7, 8, 9]
 
 # the first delete of dev on a file of its own writes a file without snapshots
 statement ok

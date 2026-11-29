@@ -243,6 +243,11 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
 
+query II
+SELECT (SELECT list(i ORDER BY i) FROM kid.t), (SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 8))
+----
+[2, 12, 13, 41]	[2, 11, 12, 13, 41]
+
 statement ok
 BEGIN
 
@@ -255,20 +260,18 @@ DELETE FROM dev.t WHERE i = 13
 statement ok
 COMMIT
 
-# the delete file kid reads stays and ends, its successor begins at the commit that ends the data file
+# the delete file of the first statement replaces the file kid reads in place, the commit ends the data file
 query IIIT
 SELECT delete_count, partial_max, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file
 JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE data_file_id = 1099511627777 ORDER BY ALL
 ----
-1	NULL	9	false
-1	NULL	10	true
-2	10	10	false
+2	10	9	false
 
 query II
 SELECT (SELECT snapshot_id FROM meta.ducklake_file_visibility WHERE data_file_id = 1099511627777 AND is_delete),
        (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
 ----
-10	0
+10	1
 
 query II
 SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 9))

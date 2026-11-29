@@ -1539,7 +1539,7 @@ void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string 
 	throw NotImplementedException(message);
 }
 
-optional_idx DuckLakeCatalog::VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const {
+void DuckLakeCatalog::VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const {
 	auto branch_id = AttachedBranchId();
 	bool unchanged = false;
 	for (auto &branch : branches) {
@@ -1554,7 +1554,6 @@ optional_idx DuckLakeCatalog::VerifyAttachedChain(const vector<DuckLakeBranchInf
 		    "Branch \"%s\" was dropped or changed since it was attached: detach and attach it again",
 		    options.branch_name);
 	}
-	return DuckLakeBranchChain::YoungestFork(branches, branch_id);
 }
 
 bool DuckLakeCatalog::UseHiveFilePattern(bool default_value, DuckLakeTableEntry &table) const {

@@ -69,8 +69,6 @@ struct DuckLakeCommitState {
 	//! Whether the DuckLake holds a branch besides main, once the attempt asked
 	bool has_branches = false;
 	bool probed_branches = false;
-	//! The highest snapshot a child forks the branch of the commit at, unset without a child
-	optional_idx youngest_child_fork;
 	map<SchemaIndex, SchemaIndex> committed_schemas;
 	map<TableIndex, TableIndex> committed_tables;
 	map<idx_t, idx_t> committed_partition_ids;

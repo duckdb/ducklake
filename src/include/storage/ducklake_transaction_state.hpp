@@ -207,9 +207,8 @@ struct DuckLakeCommitContext {
 	bool supports_row_visibility = false;
 	//! The lineage the commit continues, main for a server side commit
 	DuckLakeBranchChain commit_chain = DuckLakeBranchChain::Main();
-	//! Fails when the branch of the commit changed since it was attached, returns the highest fork of a child on it
-	std::function<optional_idx()> verify_commit_chain = []() {
-		return optional_idx();
+	//! Fails when the branch of the commit changed since it was attached
+	std::function<void()> verify_commit_chain = []() {
 	};
 	//! Column names of the inlined data tables under this catalog version.
 	DuckLakeInlinedColNames InlinedColNames() const {
@@ -339,10 +338,9 @@ public:
 	bool TryMergeInlinedStats(TableIndex table_id, const vector<DuckLakeColumnSchemaEntry> &columns,
 	                          const vector<Identifier> &inlined_table_names, DuckLakeSnapshot snapshot,
 	                          DuckLakeTableStats &target, const DuckLakeCommitContext &context);
-	//! The kept files are those a commit on a branch replaces while a child of the branch reads them
-	vector<DuckLakeDeleteFileInfo> GetNewDeleteFiles(const DuckLakeCommitState &commit_state,
-	                                                 vector<DuckLakeOverwrittenDeleteFile> &overwritten_delete_files,
-	                                                 vector<DuckLakeOverwrittenDeleteFile> &kept_delete_files) const;
+	vector<DuckLakeDeleteFileInfo>
+	GetNewDeleteFiles(const DuckLakeCommitState &commit_state,
+	                  vector<DuckLakeOverwrittenDeleteFile> &overwritten_delete_files) const;
 	vector<DuckLakeDeletedInlinedDataInfo> GetNewInlinedDeletes(DuckLakeCommitState &commit_state) const;
 	vector<DuckLakeInlinedFileDeletionInfo> GetNewInlinedFileDeletes(DuckLakeCommitState &commit_state);
 	NewNameMapInfo GetNewNameMaps(DuckLakeCommitState &commit_state);

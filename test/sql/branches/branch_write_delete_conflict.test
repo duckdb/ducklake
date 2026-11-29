@@ -203,10 +203,20 @@ FROM meta.ducklake_delete_file d WHERE data_file_id = 0
 ----
 2	8	5
 
-# kid forks from dev at 8, the next delete of dev on file 0 keeps the delete file kid reads and ends it
+# kid forks from dev at 8 and reads the delete file of dev on file 0
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 8)
 
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 10) FROM kid.t
+----
+[3, 4, 5, 6]
+
+# the next delete of dev replaces that file in place too, the second writer finds the id of the successor
 statement ok con1
 BEGIN
 
@@ -231,9 +241,13 @@ query IIT
 SELECT delete_count, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file
 JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE data_file_id = 0 ORDER BY ALL
 ----
-2	5	false
-2	9	true
-3	9	false
+3	5	false
+
+# kid reads the successor up to its fork
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 10) FROM kid.t
+----
+[3, 4, 5, 6]
 
 # a writer that ends file 2 conflicts with a writer that deletes from it
 statement ok con1

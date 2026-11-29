@@ -7737,19 +7737,6 @@ WHERE delete_file_id IN (%s);
 	return batch_query + InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions);
 }
 
-string DuckLakeMetadataManager::EndKeptDeleteFiles(const vector<DuckLakeOverwrittenDeleteFile> &kept_files,
-                                                   const DuckLakeBranchChain &chain) {
-	if (kept_files.empty()) {
-		return {};
-	}
-	vector<DataFileIndex> kept_file_ids;
-	for (auto &file : kept_files) {
-		kept_file_ids.push_back(file.delete_file_id);
-	}
-	return FileEndEvents(chain, "ducklake_delete_file_visibility", "delete_file_id", "delete_file_id",
-	                     GenerateIDList(kept_file_ids), "{SNAPSHOT_ID}");
-}
-
 string DuckLakeMetadataManager::WriteNewDeleteFiles(const vector<DuckLakeDeleteFileInfo> &new_files,
                                                     const vector<DuckLakePath> &resolved_paths,
                                                     bool write_row_group_count, bool file_events) {

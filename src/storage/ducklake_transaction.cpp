@@ -1962,7 +1962,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		context.verify_commit_chain = [&]() {
 			auto branches = metadata_manager->LoadBranches();
 			try {
-				return ducklake_catalog.VerifyAttachedChain(branches);
+				ducklake_catalog.VerifyAttachedChain(branches);
 			} catch (...) {
 				chain_check_failed = true;
 				throw;
