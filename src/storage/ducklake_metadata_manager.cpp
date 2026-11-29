@@ -1260,20 +1260,12 @@ string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchIn
 		auto ids = StringUtil::Join(dropped_ids, ", ", [](idx_t branch_id) { return to_string(branch_id); });
 		// every catalog that reaches 2.0 carries the prefixed names of 1.1
 		DuckLakeInlinedColNames col_names(true);
-		// a drop alone writes none of the inlined tables, so the deletes on them run under the bounded lock wait
-		bool has_inlined_tables = !inlined_tables.payloads.empty() || !inlined_tables.deletion_tables.empty();
-		if (has_inlined_tables) {
-			result += inlined_tables.bound_lock_wait;
-		}
 		for (auto &table : inlined_tables.payloads) {
 			result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s IN (%s);\n", table,
 			                             col_names.branch_id, ids);
 		}
 		for (auto &table : inlined_tables.deletion_tables) {
 			result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id IN (%s);\n", table, ids);
-		}
-		if (has_inlined_tables) {
-			result += inlined_tables.lift_lock_wait;
 		}
 		for (auto &table : BranchKeyedTables()) {
 			vector<string> filters;
@@ -5319,11 +5311,6 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ExecuteDropInTransaction(string
 	return ExecuteInTransaction(query);
 }
 
-string DuckLakeMetadataManager::LockWaitSql(bool) const {
-	// only a catalog whose statements wait for table locks bounds the wait
-	return string();
-}
-
 unique_ptr<QueryResult> DuckLakeMetadataManager::ExecuteInTransaction(string &query) {
 	auto batch = "BEGIN TRANSACTION;\n" + query + "\nCOMMIT;";
 	auto result = Query(batch);
@@ -6469,8 +6456,6 @@ DuckLakeInlinedTables DuckLakeMetadataManager::ListInlinedTables() {
 		}
 	}
 	std::sort(tables.deletion_tables.begin(), tables.deletion_tables.end());
-	tables.bound_lock_wait = LockWaitSql(true);
-	tables.lift_lock_wait = LockWaitSql(false);
 	return tables;
 }
 

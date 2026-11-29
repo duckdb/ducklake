@@ -1,5 +1,5 @@
 # name: test/sql/branches/postgres_branch_drop_read_committed.test
-# description: a drop under READ COMMITTED clears the inlined tables another connection created after it began
+# description: a drop under READ COMMITTED clears the inlined tables created after it began, a missing one fails it
 # group: [branches]
 
 require ducklake
@@ -110,6 +110,51 @@ query I
 SELECT COUNT(*) FROM dl.u
 ----
 100
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_drop_missing_table CASCADE')
+
+# the rows of this catalog go to files, so it has no inlined table
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_plain_files',
+    METADATA_SCHEMA 'branch_drop_missing_table', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# a drop over a registration without its table fails with the error of the server and is not sent again
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO branch_drop_missing_table.ducklake_inlined_data_tables
+    VALUES (999, ''ducklake_inlined_data_999_1'', 1)')
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+<REGEX>:.*DuckLake transaction.\sFailed to flush changes into DuckLake.*ducklake_inlined_data_999_1" does not exist.*
+
+statement ok
+CALL postgres_execute('pg',
+    'DELETE FROM branch_drop_missing_table.ducklake_inlined_data_tables WHERE table_id = 999')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
 
 statement ok
 DETACH dl

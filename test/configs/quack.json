@@ -87,7 +87,6 @@
         "test/sql/metadata/postgres_attach_cache_clear.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
-        "test/sql/branches/postgres_branch_drop_lock_wait.test",
         "test/sql/branches/postgres_branch_drop_read_committed.test",
         "test/sql/branches/postgres_branch_read_committed.test"
       ]

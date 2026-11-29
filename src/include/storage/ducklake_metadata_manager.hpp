@@ -470,8 +470,6 @@ public:
 	virtual unique_ptr<QueryResult> ExecuteInTransaction(string &query);
 	//! Runs statements that drop metadata tables atomically, failing where the drop would wait for their readers
 	virtual unique_ptr<QueryResult> ExecuteDropInTransaction(string &query);
-	//! The statement that bounds the lock waits of the statements behind it in a transaction, or lifts the bound
-	virtual string LockWaitSql(bool bounded) const;
 
 	virtual unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &query);
 	virtual unique_ptr<QueryResult> Query(string &query);

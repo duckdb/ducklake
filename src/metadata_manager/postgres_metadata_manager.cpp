@@ -528,14 +528,8 @@ unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapsh
 unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string &query) {
 	// DROP TABLE waits for every open transaction that read the table and the readers queued behind it fail, so it
 	// gives up instead and leaves the table to a later cleanup
-	auto batch =
-	    StringUtil::Format("CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, '%s');\n", BOUND_LOCK_WAIT) + query;
+	auto batch = "CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, 'SET LOCAL lock_timeout = 1');\n" + query;
 	return ExecuteInTransaction(batch);
-}
-
-string PostgresMetadataManager::LockWaitSql(bool bounded) const {
-	// the default is the wait the session has without the bound
-	return bounded ? StringUtil::Format("%s;\n", BOUND_LOCK_WAIT) : "SET LOCAL lock_timeout TO DEFAULT;\n";
 }
 
 void PostgresMetadataManager::ClearCache() {

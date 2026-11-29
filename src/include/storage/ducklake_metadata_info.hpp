@@ -357,13 +357,10 @@ struct DuckLakeBranchInfo {
 	bool fork_named = false;
 };
 
-//! The inlined tables a branch drop clears, with what bounds the lock waits of their deletes
+//! The inlined tables a branch drop clears
 struct DuckLakeInlinedTables {
 	vector<Identifier> payloads;
 	vector<Identifier> deletion_tables;
-	//! Rendered ahead of and behind the deletes on these tables, empty where a delete waits for no table lock
-	string bound_lock_wait;
-	string lift_lock_wait;
 };
 
 struct DuckLakeSnapshotTagInfo {
