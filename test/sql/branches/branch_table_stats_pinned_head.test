@@ -192,6 +192,29 @@ u	3
 statement ok
 DETACH bare
 
+# a third snapshot of dev has no changes row, pinned below it dev cannot tell what it names and reads neither row
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 9, NOW(), schema_version, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 8 AND branch_id = 1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS second (METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 8)
+
+query I
+SELECT id FROM second.current_snapshot()
+----
+8
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'second' ORDER BY table_name
+----
+t	0
+u	0
+
+statement ok
+DETACH second
+
 statement ok
 CALL disable_logging()
 
