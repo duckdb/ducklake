@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_conflict.test
-# description: concurrent transactions that create and drop branches
+# description: concurrent transactions that create and drop branches, and tags and branches of one name
 # group: [branches]
 
 require ducklake
@@ -224,6 +224,82 @@ SELECT branch_id, branch_name FROM ducklake_branches('dl')
 1	a
 2	b
 60	child
+
+# a branch and two tags of one name in three spellings, the commits of the tags behind the branch fail
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con3
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'ab')
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'AB')
+
+statement ok con3
+CALL ducklake_create_tag('dl', 'Ab')
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create tag with name AB - but another transaction has created a branch
+
+statement error con3
+COMMIT
+----
+<REGEX>:.*create tag with name Ab - but another transaction has created a branch with this name.*
+
+query II
+SELECT (SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name ILIKE 'ab'),
+    (SELECT COUNT(*) FROM ducklake_tags('dl') WHERE tag_name ILIKE 'ab')
+----
+1	0
+
+# a tag and two branches of one name in three spellings, the commits of the branches behind the tag fail
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con3
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('dl', 'ba')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'BA')
+
+statement ok con3
+CALL ducklake_create_branch('dl', 'Ba')
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create branch with name BA - but another transaction has created a tag
+
+statement error con3
+COMMIT
+----
+<REGEX>:.*create branch with name Ba - but another transaction has created a tag with this name.*
+
+query II
+SELECT (SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name ILIKE 'ba'),
+    (SELECT COUNT(*) FROM ducklake_tags('dl') WHERE tag_name ILIKE 'ba')
+----
+0	1
 
 statement ok
 SET immediate_transaction_mode=false

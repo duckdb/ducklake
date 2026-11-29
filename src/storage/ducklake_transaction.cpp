@@ -2088,6 +2088,14 @@ DuckLakeTransaction::FindCommittedSnapshotTag(const string &name, vector<DuckLak
 	return nullptr;
 }
 
+bool DuckLakeTransaction::BranchNameTaken(const string &name) {
+	if (DuckLakeBranchChain::FindBranch(state->new_branches, name)) {
+		return true;
+	}
+	auto branches = GetMetadataManager().LoadBranches();
+	return state->FindLiveBranch(name, branches);
+}
+
 bool DuckLakeTransaction::SnapshotTagExpired(const DuckLakeSnapshotTagInfo &tag) const {
 	return !tag.expires_at.IsNull() && tag.expires_at.GetValue<timestamp_tz_t>() <= start_time;
 }
@@ -2103,6 +2111,13 @@ void DuckLakeTransaction::CreateSnapshotTag(const string &name, idx_t snapshot_i
 	// the name of a tag that an expiry of this transaction drops stays taken until the commit, as on Quack
 	if (!FindSnapshotTag(name).empty() || state->expired_snapshot_tags.count(name)) {
 		throw InvalidInputException("A snapshot tag with the name \"%s\" already exists", name);
+	}
+	// a version reads main and the branches by name, so a new tag takes none of their names
+	if (StringUtil::CIEquals(name, "main")) {
+		throw InvalidInputException("A snapshot tag cannot be named \"main\"");
+	}
+	if (BranchNameTaken(name)) {
+		throw InvalidInputException("Cannot create snapshot tag \"%s\", a branch has this name", name);
 	}
 	CheckSnapshotTagExpiry(name, expires_at);
 	CheckNotExpiredInTransaction(snapshot_id, "tag");
@@ -2206,8 +2221,7 @@ void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_s
 	if (StringUtil::CIEquals(name, "main")) {
 		throw InvalidInputException("A branch cannot be named \"main\"");
 	}
-	auto branches = GetMetadataManager().LoadBranches();
-	if (DuckLakeBranchChain::FindBranch(state->new_branches, name) || state->FindLiveBranch(name, branches)) {
+	if (BranchNameTaken(name)) {
 		throw InvalidInputException("A branch with the name \"%s\" already exists", name);
 	}
 	// a live snapshot tag holds its name, also one that an expiry of this transaction drops at its commit

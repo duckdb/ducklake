@@ -264,6 +264,43 @@ SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'main')
 ----
 [2, 3, 4, 6, 8]
 
+# no new tag takes the name main
+statement error
+CALL ducklake_create_tag('dl', 'main')
+----
+A snapshot tag cannot be named "main"
+
+statement error
+CALL ducklake_create_tag('dl', 'MAIN', version => 2)
+----
+A snapshot tag cannot be named "main"
+
+# nor the name of a branch, in any case
+statement error
+CALL ducklake_create_tag('dl', 'tip')
+----
+Cannot create snapshot tag "tip", a branch has this name
+
+statement error
+CALL ducklake_create_tag('dl', 'TIP', version => 2)
+----
+Cannot create snapshot tag "TIP", a branch has this name
+
+# nor the name of a branch this transaction creates
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'soon')
+
+statement error
+CALL ducklake_create_tag('dl', 'Soon')
+----
+Cannot create snapshot tag "Soon", a branch has this name
+
+statement ok
+ROLLBACK
+
 # a branch does not take the name of a live tag
 statement ok
 CALL ducklake_create_tag('dl', 'rel', version => 2)

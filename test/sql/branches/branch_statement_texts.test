@@ -358,6 +358,27 @@ statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 statement ok
+CALL ducklake_create_tag('dl', 'second', version => 4)
+
+statement ok
+CALL disable_logging()
+
+# the creation of a tag lists the branches once, no other statement of it names the branch table
+query II
+SELECT count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
 BEGIN
 
 query I
