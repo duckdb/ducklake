@@ -128,6 +128,36 @@ SELECT * FROM client.t AT (VERSION => 9223372036854775808)
 ----
 No snapshot found at version 9223372036854775808
 
+# a version that is no string is the snapshot id the attach of the DuckLake casts it to, the client sends no name
+statement error rest_db:rest_server_con
+SELECT * FROM dl.t AT (VERSION => 'dev'::BLOB)
+----
+Unimplemented type for cast (BLOB -> UBIGINT)
+
+statement error
+SELECT * FROM client.t AT (VERSION => 'dev'::BLOB)
+----
+Unimplemented type for cast (BLOB -> UBIGINT)
+
+# the boolean true is snapshot 1, where the table is empty, the string reads the branch of that name
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('dl', 'true', version => 4)
+
+query I rest_db:rest_server_con
+SELECT COUNT(*) FROM dl.t AT (VERSION => true)
+----
+0
+
+query I
+SELECT COUNT(*) FROM client.t AT (VERSION => true)
+----
+0
+
+query I
+SELECT COUNT(*) FROM client.t AT (VERSION => 'true')
+----
+3
+
 # with a snapshot of its own, written by hand, dev is read by an attach at the branch alone, which the server refuses
 statement ok rest_db:rest_server_con
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
