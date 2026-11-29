@@ -87,6 +87,11 @@ SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM d
 ----
 [2, 5, 6, 14, 15, 16, 113]	[2, 4, 5, 6, 13, 14, 15, 16]	[2, 3, 4, 5, 6, 12, 13, 14, 15, 16]
 
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 3)
+----
+[1, 2, 3, 4, 5, 6, 11, 12, 13, 14, 15, 16]
+
 # the feed of dev across its fork holds the deletions of main up to the fork and its own
 query IIII
 FROM dev.table_changes('t', 4, 7) ORDER BY ALL
@@ -98,6 +103,18 @@ FROM dev.table_changes('t', 4, 7) ORDER BY ALL
 6	3	delete	4
 7	8	update_postimage	113
 7	8	update_preimage	13
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 4, 7)),
+       (SELECT list(i ORDER BY i) FROM ducklake_table_insertions('dev', 'main', 't', 3, 7))
+----
+[1, 3, 4, 11, 12, 13]	[11, 12, 13, 14, 15, 16, 113]
+
+query II
+SELECT (SELECT (count(*), count(delete_file)) FROM ducklake_list_files('dev', 't')),
+       (SELECT (file_count, delete_file_count) FROM ducklake_table_info('dev'))
+----
+(3, 2)	(3, 2)
 
 include test/template/branch_lake_state.test_template
 

@@ -270,21 +270,84 @@ SELECT count(DISTINCT main) FROM lake_state
 ----
 1
 
-# the rows of the four inherited files that main, dev and kid do not read
+# the rows of the four inherited files that are missing in a list
+statement ok
+CREATE MACRO missing(present) AS list_filter(range(0, 310), lambda x: x % 100 < 10 AND NOT list_contains(present, x))
+
 query I
-SELECT list(range ORDER BY range) FROM range(0, 310) WHERE range % 100 < 10 AND range NOT IN (SELECT i FROM dl.t)
+SELECT missing(list(i)) FROM dl.t
 ----
 [0, 1, 2, 100, 200, 201, 300]
 
 query I
-SELECT list(range ORDER BY range) FROM range(0, 310) WHERE range % 100 < 10 AND range NOT IN (SELECT i FROM dev.t)
+SELECT missing(list(i)) FROM dev.t
 ----
 [0, 1, 3, 4, 6, 100, 101, 200, 202, 300, 301]
 
 query I
-SELECT list(range ORDER BY range) FROM range(0, 310) WHERE range % 100 < 10 AND range NOT IN (SELECT i FROM kid.t)
+SELECT missing(list(i)) FROM kid.t
 ----
 [0, 1, 3, 5, 100, 101, 200, 202, 300]
+
+# dev below its fork, at its fork and at the snapshot kid forks from
+query III
+SELECT (SELECT missing(list(i)) FROM dev.t AT (VERSION => 8)), (SELECT missing(list(i)) FROM dev.t AT (VERSION => 9)),
+       (SELECT missing(list(i)) FROM dev.t AT (VERSION => 12))
+----
+[0, 1, 100]	[0, 1, 100, 200, 300]	[0, 1, 3, 100, 101, 200, 202, 300]
+
+# the feeds across the forks report every deletion at the snapshot its delete file holds
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM dev.table_changes('t', 6, 17) WHERE change_type = 'delete'
+GROUP BY ALL ORDER BY ALL
+----
+6	[0]
+7	[1]
+8	[100]
+9	[200, 300]
+10	[3]
+11	[101]
+12	[202]
+13	[301]
+14	[4]
+15	[6]
+17	[400, 401]
+
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM kid.table_changes('t', 6, 13) WHERE change_type = 'delete'
+GROUP BY ALL ORDER BY ALL
+----
+6	[0]
+7	[1]
+8	[100]
+9	[200, 300]
+10	[3]
+11	[101]
+12	[202]
+13	[5]
+
+query IIII
+SELECT (SELECT count(*) FROM ducklake_table_deletions('dev', 'main', 't', 6, 17)),
+       (SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 6, 17)),
+       (SELECT count(*) FROM ducklake_table_deletions('kid', 'main', 't', 6, 13)),
+       (SELECT count(*) FROM ducklake_table_insertions('kid', 'main', 't', 6, 13))
+----
+13	10	9	0
+
+# each attach reads one delete file on each data file its lineage deleted from
+query III
+SELECT (SELECT (count(*), count(delete_file)) FROM ducklake_list_files('dev', 't')),
+       (SELECT (count(*), count(delete_file)) FROM ducklake_list_files('kid', 't')),
+       (SELECT (count(*), count(delete_file)) FROM ducklake_list_files('dl', 't'))
+----
+(5, 5)	(4, 4)	(4, 3)
+
+query III
+SELECT (SELECT (file_count, delete_file_count) FROM ducklake_table_info('dev')),
+       (SELECT (file_count, delete_file_count) FROM ducklake_table_info('kid')),
+       (SELECT (file_count, delete_file_count) FROM ducklake_table_info('dl'))
+----
+(5, 5)	(4, 4)	(4, 3)
 
 query II
 SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), (SELECT count(DISTINCT rowid) = count(*) FROM kid.t)
