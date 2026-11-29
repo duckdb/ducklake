@@ -27,6 +27,21 @@ statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
+# the rows of main in the metadata catalog, read before and after the branch writes
+statement ok rest_db:rest_server_con
+CREATE TEMP MACRO main_rows() AS (SELECT md5(string_agg(r, chr(10) ORDER BY r)) FROM (
+    SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t WHERE branch_id = 0
+    UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t WHERE branch_id = 0
+    UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t WHERE branch_id = 0
+    UNION ALL SELECT 'data file ' || t::VARCHAR FROM meta.ducklake_data_file t WHERE data_file_id < 1099511627776
+    UNION ALL SELECT 'file stats ' || t::VARCHAR FROM meta.ducklake_file_column_stats t
+        WHERE data_file_id < 1099511627776
+    UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
+    UNION ALL SELECT 'column stats ' || t::VARCHAR FROM meta.ducklake_table_column_stats t))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE main_rows = main_rows()
+
 # the attach of the server is writable and the branch holds a snapshot of its own
 statement ok rest_db:rest_server_con
 INSERT INTO dev.t VALUES (10)
@@ -38,10 +53,10 @@ SELECT (SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev'),
 ----
 false	3	2
 
-query I rest_db:rest_server_con
-SELECT count(DISTINCT rowid) = count(*) FROM dev.t
+query II rest_db:rest_server_con
+SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), main_rows() = getvariable('main_rows')
 ----
-true
+true	true
 
 # a catalog attached at a branch is not served
 statement error rest_db:rest_server_con
