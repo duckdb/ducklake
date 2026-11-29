@@ -3293,9 +3293,7 @@ static string LineageStatsArmSource(const DuckLakeStatsRows &rows, const string 
 	}
 	vector<string> conditions;
 	if (!table_filter.empty()) {
-		// LCOV_EXCL_START: only a commit passes tables, and no commit runs on a branch yet
 		conditions.push_back("s." + table_filter);
-		// LCOV_EXCL_STOP
 	}
 	if (!nearer_branches.empty()) {
 		auto branches = StringUtil::Join(nearer_branches, nearer_branches.size(), ", ",
@@ -3319,40 +3317,64 @@ static string LineageChangesSql(idx_t branch_id, idx_t bound) {
 	    branch_id, bound, bound, branch_id, bound, bound + DuckLakeMetadataManager::MAX_READ_SNAPSHOT_CHANGES);
 }
 
-string DuckLakeMetadataManager::LineageTableStatsQuery(const DuckLakeBranchChain &chain, DuckLakeSnapshot head,
-                                                       const vector<TableIndex> &table_ids) {
-	static const string STATS_COLUMNS = GlobalStatsColumns("s.", "c.", true);
+//! A segment of a lineage read, the source of its stats rows and what its branch committed past its bound
+struct LineageStatsArm {
+	idx_t position;
+	string stats_source;
+	//! Empty for a segment without a bound
+	string changes;
+};
+
+//! The segments a lineage read takes its stats rows from, without a head every ancestor is bound by its cap
+static vector<LineageStatsArm> LineageStatsArms(const DuckLakeBranchChain &chain,
+                                                optional_ptr<const DuckLakeSnapshot> head,
+                                                const vector<TableIndex> &table_ids) {
 	string table_filter;
 	if (!table_ids.empty()) {
-		// LCOV_EXCL_START: only a commit passes tables, and no commit runs on a branch yet
 		table_filter = StringUtil::Format("table_id IN (%s)", GenerateIDList(table_ids));
-		// LCOV_EXCL_STOP
 	}
 	auto &segments = chain.Segments();
 	auto positions = LineageStatsPositions(chain);
-	vector<string> arms;
-	// the stats arms come first, they give the columns their types
+	vector<LineageStatsArm> arms;
 	for (idx_t i = 0; i < positions.size(); i++) {
+		auto &segment = segments[positions[i]];
 		vector<idx_t> nearer_branches;
 		for (idx_t nearer = i + 1; nearer < positions.size(); nearer++) {
 			nearer_branches.push_back(segments[positions[nearer]].branch_id);
 		}
-		auto select = i == 0 ? StringUtil::Format("SELECT %llu AS segment, NULL AS changes, ", positions[i])
-		                     : StringUtil::Format("SELECT %llu, NULL, ", positions[i]);
-		DuckLakeStatsRows rows(segments[positions[i]].branch_id);
-		arms.push_back(select + STATS_COLUMNS + LineageStatsArmSource(rows, table_filter, nearer_branches));
-	}
-	for (auto position : positions) {
-		auto &segment = segments[position];
+		LineageStatsArm arm;
+		arm.position = positions[i];
+		arm.stats_source = LineageStatsArmSource(DuckLakeStatsRows(segment.branch_id), table_filter, nearer_branches);
 		// the changes of the owner of the head are read past the head, those of another ancestor past its cap
-		auto bound = segment.branch_id == head.branch_id ? optional_idx(head.snapshot_id) : segment.last_snapshot;
-		if (!bound.IsValid()) {
+		bool owns_head = head && segment.branch_id == head->branch_id;
+		auto bound = owns_head ? optional_idx(head->snapshot_id) : segment.last_snapshot;
+		if (bound.IsValid()) {
+			arm.changes = LineageChangesSql(segment.branch_id, bound.GetIndex());
+		}
+		arms.push_back(std::move(arm));
+	}
+	return arms;
+}
+
+string DuckLakeMetadataManager::LineageTableStatsQuery(const DuckLakeBranchChain &chain, DuckLakeSnapshot head,
+                                                       const vector<TableIndex> &table_ids) {
+	static const string STATS_COLUMNS = GlobalStatsColumns("s.", "c.", true);
+	auto lineage = LineageStatsArms(chain, &head, table_ids);
+	vector<string> arms;
+	// the stats arms come first, they give the columns their types
+	for (auto &arm : lineage) {
+		auto select = arms.empty() ? StringUtil::Format("SELECT %llu AS segment, NULL AS changes, ", arm.position)
+		                           : StringUtil::Format("SELECT %llu, NULL, ", arm.position);
+		arms.push_back(select + STATS_COLUMNS + arm.stats_source);
+	}
+	for (auto &arm : lineage) {
+		if (arm.changes.empty()) {
 			// the attached branch has no cap, its rows describe no snapshot of an ancestor
 			continue;
 		}
 		arms.push_back(StringUtil::Format(
-		    "SELECT %llu, %s, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL", position,
-		    LineageChangesSql(segment.branch_id, bound.GetIndex())));
+		    "SELECT %llu, %s, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL", arm.position,
+		    arm.changes));
 	}
 	return "\n" + StringUtil::Join(arms, "\nUNION ALL\n") + "\nORDER BY table_id ASC NULLS FIRST\n;\n";
 }
@@ -3371,6 +3393,34 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::ParseGlobalTableStats(Q
 	}
 	return global_stats;
 }
+
+//! The rows of a lineage read that name their segment in the first column
+struct LineageStatsRows {
+	//! The segment of each entry
+	vector<idx_t> positions;
+	//! The tables each segment changed past the head or its cap, no entry when its changes were not read
+	map<idx_t, set<TableIndex>> changed_tables;
+
+	void ReadChanges(const QueryResultRow &row, idx_t changes_column) {
+		SnapshotChangeInformation changes;
+		if (row.IsNull(changes_column) ||
+		    !SnapshotChangeInformation::TryParseChangesMade(row.GetValue<string>(changes_column), changes)) {
+			return;
+		}
+		// an older release names the table of a compaction as compacted, which counts as a change here
+		auto &changed = changed_tables[row.GetValue<idx_t>(0)];
+		changed = changes.TablesWithChangedStats();
+		changed.insert(changes.tables_compacted.begin(), changes.tables_compacted.end());
+	}
+
+	void ReadStats(const QueryResultRow &row, idx_t stats_column, bool has_exactness,
+	               vector<DuckLakeGlobalStatsInfo> &global_stats) {
+		TransformGlobalStatsRow(row, global_stats, stats_column, has_exactness);
+		if (positions.size() < global_stats.size()) {
+			positions.push_back(row.GetValue<idx_t>(0));
+		}
+	}
+};
 
 //! Sets whose rows the entries of a chain are and whether they describe the head
 static void ResolveLineageStats(vector<DuckLakeGlobalStatsInfo> &global_stats, const vector<idx_t> &positions,
@@ -3401,28 +3451,16 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::ParseLineageTableStats(
                                                                                 const DuckLakeBranchChain &chain,
                                                                                 DuckLakeSnapshot head) {
 	result.ThrowIfError("Failed to get global stats information from DuckLake: ");
-	// the tables each segment changed past the head or its cap, no entry when its changes were not read
-	map<idx_t, set<TableIndex>> changed_tables;
+	LineageStatsRows lineage;
 	vector<DuckLakeGlobalStatsInfo> global_stats;
-	vector<idx_t> positions;
 	for (auto &row : result) {
-		auto position = row.GetValue<idx_t>(0);
 		if (row.IsNull(2)) {
-			SnapshotChangeInformation changes;
-			if (!row.IsNull(1) && SnapshotChangeInformation::TryParseChangesMade(row.GetValue<string>(1), changes)) {
-				// an older release names the table of a compaction as compacted, which counts as a change here
-				auto &changed = changed_tables[position];
-				changed = changes.TablesWithChangedStats();
-				changed.insert(changes.tables_compacted.begin(), changes.tables_compacted.end());
-			}
+			lineage.ReadChanges(row, 1);
 			continue;
 		}
-		TransformGlobalStatsRow(row, global_stats, 2, true);
-		if (positions.size() < global_stats.size()) {
-			positions.push_back(position);
-		}
+		lineage.ReadStats(row, 2, true, global_stats);
 	}
-	ResolveLineageStats(global_stats, positions, changed_tables, chain, head);
+	ResolveLineageStats(global_stats, lineage.positions, lineage.changed_tables, chain, head);
 	return global_stats;
 }
 
@@ -7830,7 +7868,7 @@ string DuckLakeMetadataManager::WriteSnapshotChangesSql(const SnapshotChangeInfo
 }
 
 string DuckLakeMetadataManager::SnapshotAndStatsAndChangesQuery(bool include_exactness, bool branch_aware,
-                                                                const string &head_predicate, idx_t commit_branch_id) {
+                                                                const DuckLakeBranchChain &chain) {
 	// both UNION arms must stay column-aligned - extend them together
 	string snapshot_arm_padding;
 	string stats_arm_columns;
@@ -7846,11 +7884,53 @@ string DuckLakeMetadataManager::SnapshotAndStatsAndChangesQuery(bool include_exa
         SELECT MAX(snapshot_id)
         FROM {METADATA_CATALOG}.ducklake_snapshot))";
 	if (branch_aware) {
-		changes_filter = StringUtil::Format("c.snapshot_id > {SNAPSHOT_ID} AND c.branch_id = %llu", commit_branch_id);
+		auto head_predicate = chain.Predicate("");
+		changes_filter = StringUtil::Format("c.snapshot_id > {SNAPSHOT_ID} AND c.branch_id = %llu", chain.BranchId());
 		snapshot_arm_tail = StringUtil::Format(R"(
     FROM {METADATA_CATALOG}.ducklake_snapshot
     WHERE (%s) AND %s)",
 		                                       head_predicate, HeadSnapshotFilter(head_predicate));
+	}
+	string stats_arms = R"(
+UNION ALL
+SELECT
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    table_id,
+    column_id,
+    record_count,
+    next_row_id,
+    file_size_bytes,
+    contains_null,
+    contains_nan,
+    min_value,
+    max_value,
+    extra_stats)" + stats_arm_columns +
+	                    R"(
+FROM {METADATA_CATALOG}.ducklake_table_stats
+LEFT JOIN {METADATA_CATALOG}.ducklake_table_column_stats
+    USING (table_id))";
+	if (chain.OnBranch()) {
+		// a commit on a branch reads the stats rows of its lineage and what each ancestor committed past its cap
+		D_ASSERT(include_exactness);
+		auto stats_columns = GlobalStatsColumns("s.", "c.", true);
+		auto lineage = LineageStatsArms(chain, nullptr, {});
+		stats_arms.clear();
+		for (auto &arm : lineage) {
+			stats_arms += StringUtil::Format("\nUNION ALL\nSELECT %llu, NULL, NULL, NULL, NULL, %s%s", arm.position,
+			                                 stats_columns, arm.stats_source);
+		}
+		for (auto &arm : lineage) {
+			if (arm.changes.empty()) {
+				continue;
+			}
+			stats_arms += StringUtil::Format("\nUNION ALL\nSELECT %llu, NULL, NULL, NULL, %s, NULL, NULL, NULL, "
+			                                 "NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL",
+			                                 arm.position, arm.changes);
+		}
 	}
 	return R"(
 SELECT
@@ -7874,65 +7954,61 @@ SELECT
     NULL AS min_value,
     NULL AS max_value,
     NULL AS extra_stats)" +
-	       snapshot_arm_padding + snapshot_arm_tail + R"(
-UNION ALL
-SELECT
-    NULL,
-    NULL,
-    NULL,
-    NULL,
-    NULL,
-    table_id,
-    column_id,
-    record_count,
-    next_row_id,
-    file_size_bytes,
-    contains_null,
-    contains_nan,
-    min_value,
-    max_value,
-    extra_stats)" +
-	       stats_arm_columns + R"(
-FROM {METADATA_CATALOG}.ducklake_table_stats
-LEFT JOIN {METADATA_CATALOG}.ducklake_table_column_stats
-    USING (table_id)
+	       snapshot_arm_padding + snapshot_arm_tail + stats_arms + R"(
 ORDER BY table_id ASC NULLS FIRST;
 	)";
 }
 
 SnapshotChangeInfo DuckLakeMetadataManager::ParseSnapshotAndStatsAndChanges(QueryResult &result,
-                                                                            SnapshotAndStats &current_snapshot) {
+                                                                            SnapshotAndStats &current_snapshot,
+                                                                            const DuckLakeBranchChain &chain) {
+	static constexpr idx_t SCHEMA_VERSION_COLUMN = 1;
+	static constexpr idx_t CHANGES_COLUMN = 4;
+	static constexpr idx_t STATS_COLUMN = 5;
 	SnapshotChangeInfo change_info;
 	bool has_exactness = ResultHasColumn(result, "min_is_exact");
-	bool first_row = true;
+	auto &head = current_snapshot.snapshot;
+	LineageStatsRows lineage;
 	for (auto &row : result) {
-		if (first_row) {
-			current_snapshot.snapshot.snapshot_id = row.GetValue<idx_t>(0);
-			current_snapshot.snapshot.schema_version = row.GetValue<idx_t>(1);
-			current_snapshot.snapshot.next_catalog_id = row.GetValue<idx_t>(2);
-			current_snapshot.snapshot.next_file_id = row.GetValue<idx_t>(3);
-			change_info.changes_made = row.GetValue<string>(4);
+		if (!row.IsNull(STATS_COLUMN)) {
+			if (chain.OnBranch()) {
+				lineage.ReadStats(row, STATS_COLUMN, has_exactness, current_snapshot.stats);
+			} else {
+				TransformGlobalStatsRow(row, current_snapshot.stats, STATS_COLUMN, has_exactness);
+			}
+		} else if (!row.IsNull(SCHEMA_VERSION_COLUMN)) {
+			head.snapshot_id = row.GetValue<idx_t>(0);
+			head.schema_version = row.GetValue<idx_t>(SCHEMA_VERSION_COLUMN);
+			head.next_catalog_id = row.GetValue<idx_t>(2);
+			head.next_file_id = row.GetValue<idx_t>(3);
+			change_info.changes_made = row.GetValue<string>(CHANGES_COLUMN);
 		} else {
-			TransformGlobalStatsRow(row, current_snapshot.stats, 5, has_exactness);
+			lineage.ReadChanges(row, CHANGES_COLUMN);
 		}
-		first_row = false;
+	}
+	if (chain.OnBranch()) {
+		auto read_head = head;
+		read_head.branch_id = chain.OwnerOf(head.snapshot_id);
+		if (read_head.branch_id == chain.BranchId()) {
+			// the read finds the newest snapshot of the committing branch, which its rows describe
+			lineage.changed_tables[chain.Segments().size() - 1];
+		}
+		ResolveLineageStats(current_snapshot.stats, lineage.positions, lineage.changed_tables, chain, read_head);
 	}
 	return change_info;
 }
 
 string DuckLakeMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot, bool include_exactness) const {
 	auto &catalog = transaction.GetCatalog();
-	return SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(),
-	                                       catalog.AttachedChain().Predicate(""), catalog.AttachedBranchId());
+	return SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(), catalog.AttachedChain());
 }
 
-SnapshotChangeInfo
-DuckLakeMetadataManager::GetSnapshotAndStatsAndChanges(SnapshotAndStats &current_snapshot,
-                                                       const std::function<unique_ptr<QueryResult>(string)> &executor,
-                                                       const string &query, bool file_events) {
+SnapshotChangeInfo DuckLakeMetadataManager::GetSnapshotAndStatsAndChanges(
+    SnapshotAndStats &current_snapshot, const std::function<unique_ptr<QueryResult>(string)> &executor,
+    const string &query, bool file_events, const DuckLakeBranchChain &chain) {
 	auto result = executor(query);
-	auto change_info = ParseSnapshotAndStatsAndChanges(*result, current_snapshot);
-	FillMissingTableSizes(current_snapshot.stats, executor, DataFileSource(file_events, "{METADATA_CATALOG}"));
+	auto change_info = ParseSnapshotAndStatsAndChanges(*result, current_snapshot, chain);
+	FillMissingTableSizes(current_snapshot.stats, executor, DataFileSource(file_events, chain, "{METADATA_CATALOG}"));
 	return change_info;
 }
 

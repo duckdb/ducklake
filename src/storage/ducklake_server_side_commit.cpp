@@ -695,7 +695,7 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 	ctx.supports_file_visibility_events = supports_file_visibility_events;
 	ctx.supports_row_visibility = supports_row_visibility;
 	ctx.snapshot_and_stats_query = DuckLakeMetadataManager::SnapshotAndStatsAndChangesQuery(
-	    supports_v1_1_metadata, supports_v2_0_metadata, "branch_id = 0", 0);
+	    supports_v1_1_metadata, supports_v2_0_metadata, ctx.commit_chain);
 	ctx.conflict_query_executor = [this](string q) -> unique_ptr<QueryResult> {
 		auto sql = SubstitutePlaceholders(std::move(q), transaction_snapshot);
 		return fresh_conn.Query(sql);
