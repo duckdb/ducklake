@@ -1,0 +1,81 @@
+# name: test/sql/branches/branch_ref_names_other_connection.test
+# description: a branch another connection creates is no version of a transaction that began before it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# every insert adds the id of its snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+# older continues from a snapshot the transaction sees, the transaction does not list it
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 3]
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'older', version => 2)
+
+statement error con1
+SELECT * FROM dl.t AT (VERSION => 'older')
+----
+No snapshot tag with the name "older" exists, nor does a branch
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'older')
+----
+[2]
+
+# newer continues from its own creation, which the transaction does not see, and is not listed either
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 3]
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'newer')
+
+statement error con1
+SELECT * FROM dl.t AT (VERSION => 'newer')
+----
+No snapshot tag with the name "newer" exists, nor does a branch
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'newer')
+----
+[2, 3]
+
+query II
+SELECT branch_name, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0 ORDER BY branch_id
+----
+older	2
+newer	5

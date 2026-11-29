@@ -346,29 +346,3 @@ statement error
 SELECT * FROM dl.t AT (VERSION => 'rel')
 ----
 No snapshot tag with the name "rel" exists, nor does a branch
-
-# a branch another connection creates is no version of a transaction that began before it
-statement ok con1
-BEGIN
-
-query I con1
-SELECT list(i ORDER BY i) FROM dl.t
-----
-[2, 3, 4, 6, 8]
-
-statement ok con2
-CALL ducklake_create_branch('dl', 'after')
-
-# the branch is not listed, or it continues from a snapshot the transaction does not see
-statement error con1
-SELECT * FROM dl.t AT (VERSION => 'after')
-----
-<REGEX>:.*(No snapshot tag with the name "after" exists, nor does a branch|No snapshot found at version after).*
-
-statement ok con1
-ROLLBACK
-
-query I
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'after')
-----
-[2, 3, 4, 6, 8]

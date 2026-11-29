@@ -292,6 +292,12 @@
       "paths": [
         "test/sql/branches/branch_ref_names_expired_tag.test"
       ]
+    },
+    {
+      "reason": "Quack shows concurrent commits, a transaction lists a branch another connection creates meanwhile",
+      "paths": [
+        "test/sql/branches/branch_ref_names_other_connection.test"
+      ]
     }
   ]
 }
