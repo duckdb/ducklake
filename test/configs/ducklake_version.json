@@ -355,11 +355,13 @@
         "test/sql/branches/branch_write_stats_first_write.test",
         "test/sql/branches/branch_write_stats_long_history.test",
         "test/sql/branches/branch_write_stats_main_untouched.test",
+        "test/sql/branches/branch_write_stats_retry.test",
         "test/sql/branches/branch_write_stats_scan.test",
         "test/sql/branches/branch_write_time_travel.test",
         "test/sql/branches/branch_write_transaction.test",
         "test/sql/branches/branch_write_update.test",
         "test/sql/branches/sqlite_wal_branch_write_delete_conflict.test",
+        "test/sql/branches/sqlite_wal_branch_write_stats_retry.test",
         "test/sql/compaction/merge_adjacent_beside_branches.test",
         "test/sql/quack/quack_branch_commit_client_loop.test",
         "test/sql/rest/rest_main_beside_branch_files.test"

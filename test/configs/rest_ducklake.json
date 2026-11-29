@@ -914,6 +914,7 @@
         "test/sql/branches/branch_write_stats_first_write.test",
         "test/sql/branches/branch_write_stats_long_history.test",
         "test/sql/branches/branch_write_stats_main_untouched.test",
+        "test/sql/branches/branch_write_stats_retry.test",
         "test/sql/branches/branch_write_stats_scan.test",
         "test/sql/branches/branch_write_time_travel.test",
         "test/sql/branches/branch_write_transaction.test",
