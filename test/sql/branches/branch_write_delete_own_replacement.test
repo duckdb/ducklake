@@ -42,8 +42,7 @@ CREATE MACRO dev_delete_events() AS TABLE
 SELECT delete_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility
 WHERE branch_id = 1 ORDER BY ALL
 
-# whether the logged commit of dev holds the given numbers of statements that delete rows and that end the delete file
-# a child reads (a quack log is not counted)
+# whether the logged commit of dev holds the given numbers of DELETE statements and of ends of its kept delete file
 statement ok
 CREATE MACRO commit_log(delete_count, end_count) AS TABLE
 SELECT CASE WHEN counted THEN deletes = delete_count AND ends = end_count AND statements > 0 ELSE true END AS expected
