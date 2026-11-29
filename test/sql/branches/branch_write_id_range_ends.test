@@ -1,0 +1,242 @@
+# name: test/sql/branches/branch_write_id_range_ends.test
+# description: delete files, updates, file ends and several tables at the end of the file ids and row ids of a branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (10), (20)
+
+# edge is branch 3, its one snapshot stores a file counter three ids below the end of its range
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (3, 'edge', 0, 4)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 5, NOW(), schema_version, 3298534883328, 4398046511101, 3 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 4 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (5, NULL, NULL, NULL, NULL, 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS edge (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'edge', DATA_INLINING_ROW_LIMIT 0)
+
+# a data file and a delete file take two of the three ids
+statement ok
+INSERT INTO edge.t VALUES (100)
+
+statement ok
+DELETE FROM edge.t WHERE i = 1
+
+query II
+SELECT (SELECT list(data_file_id) FROM meta.ducklake_file_visibility WHERE branch_id = 3),
+       (SELECT list(delete_file_id) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 3)
+----
+[4398046511101]	[4398046511102]
+
+query II
+SELECT snapshot_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 3 ORDER BY snapshot_id
+----
+5	4398046511101
+6	4398046511102
+7	4398046511103
+
+include test/template/branch_lake_state.test_template
+
+# an update needs a data file and a delete file, the second id lies in the range of branch 4
+statement error
+UPDATE edge.t SET i = 7 WHERE i = 2
+----
+<REGEX>:.*branch 3 - the commit needs the file id 4398046511104, above the ids 3298534883328 to 4398046511103 of.*
+
+include test/template/branch_lake_state.test_template
+
+# the refused commit left no row and no file
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# a delete file takes the last id, the counter it stores is the end of the range
+statement ok
+DELETE FROM edge.t WHERE i = 3
+
+query II
+SELECT snapshot_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 3 AND snapshot_id = 8
+----
+8	4398046511104
+
+include test/template/branch_lake_state.test_template
+
+# no id is left for a data file
+statement error
+INSERT INTO edge.u VALUES (5)
+----
+<REGEX>:.*branch 3 - the commit needs the file id 4398046511104, above the ids 3298534883328 to 4398046511103 of.*
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# a commit that ends files takes no id, it commits with the counter at the end of the range
+statement ok
+DELETE FROM edge.t WHERE i = 100
+
+statement ok
+TRUNCATE edge.u
+
+statement ok
+DELETE FROM edge.t WHERE i = 2
+
+query IIII
+SELECT snapshot_id, next_catalog_id, next_file_id, branch_id FROM meta.ducklake_snapshot WHERE branch_id = 3
+    AND snapshot_id > 8 ORDER BY snapshot_id
+----
+9	3298534883328	4398046511104	3
+10	3298534883328	4398046511104	3
+11	3298534883328	4398046511104	3
+
+query II
+SELECT (SELECT count(*) FROM edge.t), (SELECT count(*) FROM edge.u)
+----
+0	0
+
+# the stats rows of edge, t counted the rows of its own file and of main, u is empty
+query IIII
+SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats ORDER BY ALL
+----
+3	1	0	3298534883329
+3	2	0	3298534883328
+
+# main reads its rows
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1, 2, 3]	[10, 20]
+
+# tail is branch 5, it writes both tables, then both row id counters are moved one id below the end of its range
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (5, 'tail', 0, 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tail (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'tail', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO tail.t VALUES (100)
+
+statement ok
+INSERT INTO tail.u VALUES (100)
+
+statement ok
+DETACH tail
+
+statement ok
+CREATE TEMP TABLE moved_stats AS SELECT * FROM meta.ducklake_table_branch_stats WHERE branch_id = 5
+
+statement ok
+DELETE FROM meta.ducklake_table_branch_stats WHERE branch_id = 5
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats SELECT * REPLACE (6597069766655 AS next_row_id) FROM moved_stats
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tail (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'tail', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_lake_state.test_template
+
+# one transaction writes one row to t, which fits, and two rows to u, which do not, nothing of it is written
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO tail.t VALUES (101)
+
+statement ok
+INSERT INTO tail.u VALUES (101), (102)
+
+statement error
+COMMIT
+----
+<REGEX>:.*branch 5 - the next row id 6597069766657 of table 2 lies above the ids 5497558138880 to 6597069766655.*
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# the last row id of each table
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO tail.t VALUES (101)
+
+statement ok
+INSERT INTO tail.u VALUES (101)
+
+statement ok
+COMMIT
+
+query II
+SELECT (SELECT rowid FROM tail.t WHERE i = 101), (SELECT rowid FROM tail.u WHERE i = 101)
+----
+6597069766655	6597069766655
+
+query II
+SELECT table_id, next_row_id FROM meta.ducklake_table_branch_stats WHERE branch_id = 5 ORDER BY table_id
+----
+1	6597069766656
+2	6597069766656
+
+# a delete file and a file end need no row id and commit with the counter at the end of the range
+statement ok
+DELETE FROM tail.t WHERE i = 2
+
+statement ok
+DELETE FROM tail.u WHERE i = 101
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM tail.t), (SELECT list(i ORDER BY i) FROM tail.u)
+----
+[1, 3, 100, 101]	[10, 20, 100]
+
+query II
+SELECT table_id, next_row_id FROM meta.ducklake_table_branch_stats WHERE branch_id = 5 ORDER BY table_id
+----
+1	6597069766656
+2	6597069766656
+
+query II
+SELECT (SELECT count(DISTINCT rowid) = count(*) FROM tail.t), (SELECT count(DISTINCT rowid) = count(*) FROM tail.u)
+----
+true	true
+
+include test/template/branch_write_invariants.test_template

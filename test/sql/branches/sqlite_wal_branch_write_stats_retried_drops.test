@@ -1,0 +1,230 @@
+# name: test/sql/branches/sqlite_wal_branch_write_stats_retried_drops.test
+# description: on a SQLite catalog in WAL mode retried commits of a branch store the stats of the view they leave
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET immediate_transaction_mode=true
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# t, u, w and x are the tables 1 to 4 with the files (1, 2, 3) and (11, 12, 13), the head of main is 12
+foreach tbl t u w x
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (11), (12), (13)
+
+endloop
+
+# dev forks from main at 12
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 12)
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# round 1, two transactions each end one of the two inherited files of t, the retried one leaves no row
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dev.t WHERE i < 10
+
+statement ok con2
+DELETE FROM dev.t WHERE i > 10
+
+# the first commit left a file, its count is unknown and its bounds stay
+query II
+SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 1),
+       (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 1)
+----
+(NULL, 0)	(1, 13)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM dev.t
+----
+0
+
+# the retried commit read the view its head leaves, the table is empty and the row says so
+query II
+SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 1),
+       (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 1)
+----
+(0, 0)	(NULL, NULL)
+
+statement ok
+INSERT INTO dev.t VALUES (5), (6)
+
+query II
+SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 1),
+       (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 1)
+----
+(2, 2)	(5, 6)
+
+# round 2, two transactions each end one of the two files dev wrote into u, both counts are subtracted
+statement ok
+INSERT INTO dev.u VALUES (20)
+
+statement ok
+INSERT INTO dev.u VALUES (30), (31)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dev.u WHERE i = 20
+
+statement ok con2
+DELETE FROM dev.u WHERE i >= 30
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dev.u
+----
+[1, 2, 3, 11, 12, 13]
+
+query II
+SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 2),
+       (SELECT count(*) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 2)
+----
+(6, 3)	0
+
+# round 3, the first write of dev to w is retried after main named w past the fork
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.w VALUES (70)
+
+statement ok
+INSERT INTO dl.w VALUES (999)
+
+statement ok con2
+INSERT INTO dev.x VALUES (80)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.w), (SELECT list(i ORDER BY i) FROM dev.x)
+----
+[1, 2, 3, 11, 12, 13, 70]	[1, 2, 3, 11, 12, 13, 80]
+
+# x took the rows of main, which did not name it, the retry found the rows of main for w to describe a later state
+query IIII
+SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 4),
+       (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 4),
+       (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 3),
+       (SELECT count(*) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 3)
+----
+(7, 1)	(1, 80)	(NULL, 1)	0
+
+# round 4, a delete that ends an inherited file of x is retried behind a delete file on the other one
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dev.x WHERE i < 10
+
+statement ok con2
+DELETE FROM dev.x WHERE i = 11
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dev.x
+----
+[12, 13, 80]
+
+query II
+SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 4),
+       (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 4)
+----
+(NULL, 1)	(1, 80)
+
+# round 5, two inserts into t, the retried one continues the row ids and the count
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (7)
+
+statement ok con2
+INSERT INTO dev.t VALUES (8), (9)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list((i, rowid % 1099511627776) ORDER BY i) FROM dev.t
+----
+[(5, 0), (6, 1), (7, 4), (8, 2), (9, 3)]
+
+query II
+SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 1),
+       (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 1)
+----
+(5, 5)	(5, 9)
+
+# round 6, an insert behind a delete of the same table is a conflict of the branch as it is on main, nothing is stored
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (100)
+
+statement ok con2
+DELETE FROM dev.t WHERE i = 5
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to insert into table with index "1" - but another transaction has deleted from it.*
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[6, 7, 8, 9]
+
+query II
+SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 1),
+       (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 1)
+----
+(5, 5)	(5, 9)
+
+# main reads its own rows through all of it
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM dl.u), (SELECT max(i) FROM dl.w),
+       (SELECT count(*) FROM dl.x WHERE i > 13)
+----
+[1, 2, 3, 11, 12, 13]	6	999	0
+
+include test/template/branch_write_invariants.test_template
