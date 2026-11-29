@@ -141,8 +141,8 @@ struct DuckLakeTableStats {
 	bool record_count_unknown = false;
 	idx_t table_size_bytes = 0;
 	idx_t next_row_id = 0;
-	//! The rows describe the table at the read snapshot, their branch named it in no commit past it or past its cap
-	bool known = true;
+	//! The rows are of the branch that owns the read snapshot and describe that snapshot
+	bool current = true;
 	//! The rows are of the attached branch, else a commit of the branch inserts its own row of the table
 	bool initialized = true;
 	map<FieldIndex, DuckLakeColumnStats> column_stats;

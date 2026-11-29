@@ -519,8 +519,8 @@ shared_ptr<DuckLakeTableStats> DuckLakeTableEntry::GetTableStats(DuckLakeTransac
 		return nullptr;
 	}
 	auto stats = catalog.Cast<DuckLakeCatalog>().GetTableStats(transaction, GetTableId());
-	// rows that may describe a later state only give a commit their next row id
-	return stats && stats->known ? stats : nullptr;
+	// rows that are not current only seed a commit
+	return stats && stats->current ? stats : nullptr;
 }
 
 idx_t DuckLakeTableEntry::GetNetDataFileRowCount(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot) {

@@ -3427,13 +3427,6 @@ static void ResolveLineageStats(vector<DuckLakeGlobalStatsInfo> &global_stats, c
                                 const map<idx_t, set<TableIndex>> &changed_tables, const DuckLakeBranchChain &chain,
                                 DuckLakeSnapshot head) {
 	auto &segments = chain.Segments();
-	// the rows of a segment past the owner of the head describe a later snapshot
-	idx_t head_segments = 0;
-	for (idx_t position = 0; position < segments.size(); position++) {
-		if (segments[position].branch_id == head.branch_id) {
-			head_segments = position + 1;
-		}
-	}
 	for (idx_t i = 0; i < global_stats.size(); i++) {
 		auto &entry = global_stats[i];
 		auto position = positions[i];
@@ -3441,8 +3434,9 @@ static void ResolveLineageStats(vector<DuckLakeGlobalStatsInfo> &global_stats, c
 		entry.initialized = position + 1 == segments.size();
 		bool changes_read = changed != changed_tables.end();
 		// rows describe the snapshot their changes were read past while those changes do not name the table
-		entry.known = position < head_segments && changes_read && changed->second.count(entry.table_id) == 0;
-		if (!entry.known) {
+		bool known = changes_read && changed->second.count(entry.table_id) == 0;
+		entry.current = known && segments[position].branch_id == head.branch_id;
+		if (!known) {
 			// a row that may describe a later state keeps its next row id alone
 			entry.record_count = 0;
 			entry.record_count_unknown = true;

@@ -306,8 +306,8 @@ struct DuckLakeGlobalStatsInfo {
 	bool record_count_unknown = false;
 	//! The stats row has no file_size_bytes
 	bool missing_table_size = false;
-	//! The rows describe the table at the read snapshot, their branch named it in no commit past it or past its cap
-	bool known = true;
+	//! The rows are of the branch that owns the read snapshot and describe that snapshot
+	bool current = true;
 	vector<DuckLakeGlobalColumnStatsInfo> column_stats;
 
 	bool MayHaveRows() const {

@@ -53,10 +53,6 @@ INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relat
 statement ok
 INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1000, 2, false)
 
-# dev holds a stats row of t without a count, so no branch reads the row of main for the rows dev wrote
-statement ok
-INSERT INTO meta.ducklake_table_branch_stats VALUES (1, 1, NULL, 1099511627776, NULL)
-
 # feature forks dev at 6 and early forks dev at 4, each with a snapshot of its own
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (2, 'feature', 1, 6), (3, 'early', 1, 4)

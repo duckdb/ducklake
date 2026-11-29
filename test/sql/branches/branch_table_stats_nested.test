@@ -77,12 +77,12 @@ SELECT id FROM feature.current_snapshot()
 ----
 5
 
-# the head of feature is a snapshot of dev, the row of dev describes t and the row of main u, which main left alone
+# the head of feature is a snapshot of dev, so the row of dev describes t and no row describes u, which only main has
 query II
 SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'feature' ORDER BY table_name
 ----
 t	4
-u	2
+u	0
 
 query I
 SELECT stats(i) FROM feature.t LIMIT 1
@@ -92,7 +92,7 @@ SELECT stats(i) FROM feature.t LIMIT 1
 query I
 SELECT stats(j) FROM feature.u LIMIT 1
 ----
-<REGEX>:.*has_null\D*false.*max\D*20\D.*min\D*10\D.*
+{'has_no_null': true, 'has_null': true}
 
 query II
 EXPLAIN SELECT i FROM feature.t WHERE i > 30
@@ -179,7 +179,7 @@ query II
 SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'feature' ORDER BY table_name
 ----
 t	0
-u	2
+u	0
 
 query I
 SELECT stats(i) FROM feature.t LIMIT 1
