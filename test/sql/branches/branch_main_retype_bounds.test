@@ -89,7 +89,7 @@ FROM file_halves()
 ----
 1	1	2
 
-# each retype reads which FLOAT versions are live in the lineage of its commit, for main its own rows and ends
+# each retype reads which FLOAT versions are live on main, its own rows and ends
 statement ok
 CREATE MACRO live_reads() AS TABLE
 SELECT regexp_replace(query, '\s+', ' ', 'g') AS live_read FROM duckdb_logs_parsed('DuckLakeMetadata')
