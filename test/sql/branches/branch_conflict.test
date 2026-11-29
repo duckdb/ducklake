@@ -225,29 +225,5 @@ SELECT branch_id, branch_name FROM ducklake_branches('dl')
 2	b
 60	child
 
-# the conflict stands right behind the head of the error, a name is not taken for a lock wait that ran out
-statement ok
-CALL ducklake_create_branch('dl', 'lock timeout')
-
-statement ok con1
-BEGIN
-
-statement ok con2
-BEGIN
-
-statement ok con1
-CALL ducklake_drop_branch('dl', 'lock timeout')
-
-statement ok con2
-CALL ducklake_drop_branch('dl', 'lock timeout')
-
-statement ok con1
-COMMIT
-
-statement error con2
-COMMIT
-----
-<REGEX>:.*DuckLake transaction.\sTransaction conflict - attempting to drop branch with name lock timeout.*
-
 statement ok
 SET immediate_transaction_mode=false

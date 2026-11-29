@@ -538,40 +538,6 @@ string PostgresMetadataManager::LockWaitSql(bool bounded) const {
 	return bounded ? StringUtil::Format("%s;\n", BOUND_LOCK_WAIT) : "SET LOCAL lock_timeout TO DEFAULT;\n";
 }
 
-//! The line of a batch that holds a position, numbered as the error of a statement numbers the lines of its query
-static idx_t BatchLine(const string &batch, idx_t position) {
-	idx_t line = 1;
-	for (idx_t i = 0; i < position; i++) {
-		// a line feed right behind a carriage return ends the same line
-		if (batch[i] == '\r' || (batch[i] == '\n' && (i == 0 || batch[i - 1] != '\r'))) {
-			line++;
-		}
-	}
-	return line;
-}
-
-bool PostgresMetadataManager::IsBoundedLockWaitError(const string &message) const {
-	auto server_error_start = BatchServerErrorStart(message);
-	if (!server_error_start.IsValid()) {
-		return false;
-	}
-	auto batch_end = server_error_start.GetIndex();
-	// a statement that gave up waiting for the lock of a table is named by its line
-	idx_t line;
-	if (!duckdb_re2::RE2::PartialMatch(message.substr(batch_end), "lock timeout\nLINE (\\d+):", &line)) {
-		return false;
-	}
-	auto batch = message.substr(batch_end - executed_query_size, executed_query_size);
-	// a name that the batch writes can hold the text of the two statements, inside its quotes
-	auto bound_start = DuckLakeUtil::FindSkippingQuotes(batch, LockWaitSql(true));
-	auto lift_start = bound_start.IsValid()
-	                      ? DuckLakeUtil::FindSkippingQuotes(batch, LockWaitSql(false), bound_start.GetIndex())
-	                      : optional_idx();
-	// the statements under the bound stand between the statement that sets it and the one that lifts it
-	return lift_start.IsValid() && line > BatchLine(batch, bound_start.GetIndex()) &&
-	       line < BatchLine(batch, lift_start.GetIndex());
-}
-
 void PostgresMetadataManager::ClearCache() {
 	// clear the cache of the metadata catalog alone, a global clear breaks queries running in other Postgres catalogs
 	auto &catalog = transaction.GetCatalog();

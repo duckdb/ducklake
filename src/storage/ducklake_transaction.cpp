@@ -1766,11 +1766,6 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 			              "statements of this transaction wrote to the metadata, such as expired snapshots. Run the "
 			              "transaction again.\n");
 		}
-		// only the batch of a branch drop bounds a lock wait
-		if (metadata_manager->IsBoundedLockWaitError(message)) {
-			return string("A branch drop does not wait for a lock on an inlined table. Another transaction holds one, "
-			              "run the drop again once it ended.\n");
-		}
 		return metadata_manager->CommitErrorHint(message);
 	};
 	context.flush_cache_if_pending = [&]() {

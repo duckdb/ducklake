@@ -386,23 +386,6 @@ void DuckLakeUtil::ValidateCanEnableInlining(const ColumnList &columns, const Du
 	}
 }
 
-//! The position behind the literal or quoted identifier that starts at a position
-static idx_t QuotedTextEnd(const string &sql, idx_t start) {
-	auto quote = sql[start];
-	idx_t end = start + 1;
-	while (end < sql.size()) {
-		if (sql[end] == quote) {
-			if (end + 1 < sql.size() && sql[end + 1] == quote) {
-				end += 2;
-				continue;
-			}
-			break;
-		}
-		end++;
-	}
-	return MinValue<idx_t>(end + 1, sql.size());
-}
-
 string DuckLakeUtil::ReplacePlaceholders(const string &sql, const vector<pair<string, string>> &replacements) {
 	string result;
 	result.reserve(sql.size());
@@ -433,25 +416,22 @@ string DuckLakeUtil::ReplacePlaceholders(const string &sql, const vector<pair<st
 			continue;
 		}
 		// copy the quoted text up to its closing quote, a doubled quote does not close it
-		auto end = QuotedTextEnd(sql, pos);
+		idx_t end = pos + 1;
+		while (end < sql.size()) {
+			if (sql[end] == c) {
+				if (end + 1 < sql.size() && sql[end + 1] == c) {
+					end += 2;
+					continue;
+				}
+				break;
+			}
+			end++;
+		}
+		end = MinValue<idx_t>(end + 1, sql.size());
 		result.append(sql, pos, end - pos);
 		pos = end;
 	}
 	return result;
-}
-
-optional_idx DuckLakeUtil::FindSkippingQuotes(const string &sql, const string &text, idx_t start) {
-	idx_t pos = start;
-	while (pos < sql.size()) {
-		if (sql[pos] == '\'' || sql[pos] == '"') {
-			pos = QuotedTextEnd(sql, pos);
-		} else if (sql.compare(pos, text.size(), text) == 0) {
-			return pos;
-		} else {
-			pos++;
-		}
-	}
-	return optional_idx();
 }
 
 string DuckLakeUtil::ReplaceSkippingQuotes(const string &sql, const string &from, const string &to) {

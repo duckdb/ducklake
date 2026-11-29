@@ -303,8 +303,6 @@ public:
 	}
 	//! Advice added to the error of a commit that failed for good
 	virtual string CommitErrorHint(const string &message) const;
-	//! Whether a commit failed in a statement that gave up waiting for a lock under the bound of LockWaitSql
-	virtual bool IsBoundedLockWaitError(const string &message) const;
 	//! SQL that the commit of a transaction that changed options runs, so two commits cannot both insert an option
 	virtual string ConfigOptionLockSql() const {
 		return string();

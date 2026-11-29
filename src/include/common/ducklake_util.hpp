@@ -84,8 +84,6 @@ public:
 	static string ReplaceSkippingQuotes(const string &sql, const string &from, const string &to);
 	//! Replace placeholders outside of literals and quoted identifiers in one pass, without tokenizing generated SQL
 	static string ReplacePlaceholders(const string &sql, const vector<pair<string, string>> &replacements);
-	//! Where a text first stands outside of the literals and quoted identifiers of generated SQL, from a position on
-	static optional_idx FindSkippingQuotes(const string &sql, const string &text, idx_t start = 0);
 
 	//! Returns true if the given column name conflicts with inlined data system columns
 	static bool IsInlinedSystemColumn(const Identifier &name, bool prefixed_inlined_columns);

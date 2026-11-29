@@ -53,16 +53,17 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [3, 4]) ORDE
 3
 4
 
-# the drop still reads the registration of that table, its delete does not wait for the lock
+# the drop still reads the registration of that table, its delete gives up the wait for the lock and is not sent again
 statement error con2
 CALL ducklake_drop_branch('dl', 'dev')
 ----
-A branch drop does not wait for a lock on an inlined table. Another transaction holds one
+<REGEX>:.*DuckLake transaction.\sFailed to flush changes.*": ERROR:  canceling statement due to lock timeout.*
 
+# the server names the delete on the inlined table of g as the statement that gave up
 statement error con2
 CALL ducklake_drop_branch('dl', 'dev')
 ----
-Another transaction holds one, run the drop again once it ended.
+<REGEX>:.*due to lock timeout\sLINE \d+: DELETE FROM "branch_drop_lock_wait"."ducklake_inlined_data_2.*
 
 # the failed drop holds nothing, main commits while the expiry is still open
 statement ok con2
@@ -148,13 +149,12 @@ statement ok
 DETACH dl
 
 statement ok
-CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_drop_lock_wait_session CASCADE')
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_drop_lock_wait_files CASCADE')
 
-# the sessions of this attach give up any lock wait after 300 milliseconds, as a setting of their role would make them
+# the rows of this catalog go to files, so it has no inlined table
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c lock_timeout=300''' AS dl (
-    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_session_files', METADATA_SCHEMA 'branch_drop_lock_wait_session',
-    DATA_INLINING_ROW_LIMIT 0)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_plain_files',
+    METADATA_SCHEMA 'branch_drop_lock_wait_files', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 CREATE TABLE dl.t(i INTEGER)
@@ -165,29 +165,13 @@ INSERT INTO dl.t VALUES (1)
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
-# another session locks the snapshot table, the drop waits for it until the timeout of its session
-statement ok con1
-BEGIN
-
-statement ok con1
-CALL postgres_execute('pg', 'LOCK TABLE branch_drop_lock_wait_session.ducklake_snapshot IN EXCLUSIVE MODE')
-
-# the catalog has no inlined table, so the drop bounds no lock wait and the error of the server stands without a hint
-statement error con2
-CALL ducklake_drop_branch('dl', 'dev')
-----
-<REGEX>:.*DuckLake transaction.\sFailed to flush changes into DuckLake.*due to lock timeout.*
-
-statement ok con1
-ROLLBACK
-
 statement ok
 CALL truncate_duckdb_logs()
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-statement ok con2
+statement ok
 CALL ducklake_drop_branch('dl', 'dev')
 
 statement ok
@@ -199,183 +183,6 @@ SELECT count(*), count(*) FILTER (WHERE query LIKE '%lock_timeout%')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
 1	0
-
-# the first inlined row brings an inlined table, from then on a drop bounds the wait of its delete on that table
-statement ok
-CALL dl.set_option('data_inlining_row_limit', 10)
-
-statement ok
-INSERT INTO dl.t VALUES (2)
-
-statement ok con1
-SET VARIABLE inlined_table = (SELECT table_name FROM postgres_query('pg',
-    'SELECT table_name FROM branch_drop_lock_wait_session.ducklake_inlined_data_tables'))
-
-statement ok
-CALL ducklake_create_branch('dl', 'dev')
-
-# the wait for the snapshot table stands ahead of the bound, it ran out under the timeout of the session
-statement ok con1
-BEGIN
-
-statement ok con1
-CALL postgres_execute('pg', 'LOCK TABLE branch_drop_lock_wait_session.ducklake_snapshot IN EXCLUSIVE MODE')
-
-statement error con2
-CALL ducklake_drop_branch('dl', 'dev')
-----
-<REGEX>:.*DuckLake transaction.\sFailed to flush changes into DuckLake.*due to lock timeout.*
-
-statement ok con1
-ROLLBACK
-
-# so did the wait for a table the drop deletes from behind the bound
-statement ok con1
-BEGIN
-
-statement ok con1
-CALL postgres_execute('pg', 'LOCK TABLE branch_drop_lock_wait_session.ducklake_file_visibility IN EXCLUSIVE MODE')
-
-statement error con2
-CALL ducklake_drop_branch('dl', 'dev')
-----
-<REGEX>:.*DuckLake transaction.\sFailed to flush changes into DuckLake.*due to lock timeout.*
-
-statement ok con1
-ROLLBACK
-
-# a delete under the bound that fails for another reason than a lock gets no hint either
-statement ok
-CALL postgres_execute('pg', 'INSERT INTO branch_drop_lock_wait_session.ducklake_inlined_data_tables
-    VALUES (999, ''ducklake_inlined_data_999_1'', 1)')
-
-statement error con2
-CALL ducklake_drop_branch('dl', 'dev')
-----
-<REGEX>:.*DuckLake transaction.\sFailed to flush changes into DuckLake.*ducklake_inlined_data_999_1" does not exist.*
-
-statement ok
-CALL postgres_execute('pg',
-    'DELETE FROM branch_drop_lock_wait_session.ducklake_inlined_data_tables WHERE table_id = 999')
-
-# the lock of another session on the inlined table is the one the drop does not wait for
-statement ok con1
-BEGIN
-
-statement ok con1
-CALL postgres_execute('pg',
-    'LOCK TABLE branch_drop_lock_wait_session.' || getvariable('inlined_table') || ' IN EXCLUSIVE MODE')
-
-statement ok con2
-BEGIN
-
-# the name of the tag holds a carriage return alone and one ahead of a line feed, each ends one line of the batch
-statement ok con2
-CALL ducklake_create_tag('dl', 'two' || chr(13) || 'lines' || chr(13) || chr(10) || 'more')
-
-statement ok con2
-CALL ducklake_drop_branch('dl', 'dev')
-
-statement error con2
-COMMIT
-----
-A branch drop does not wait for a lock on an inlined table. Another transaction holds one
-
-statement ok con1
-ROLLBACK
-
-# two tag names that hold the statement that sets the bound and the one that lifts it, each between line feeds
-statement ok con2
-SET VARIABLE bound_tag = 'bound' || chr(10) || 'SET LOCAL lock_timeout = 1;' || chr(10) || 'tag'
-
-statement ok con2
-SET VARIABLE lift_tag = 'lift' || chr(10) || 'SET LOCAL lock_timeout TO DEFAULT;' || chr(10) || 'tag'
-
-statement ok con2
-CALL ducklake_create_tag('dl', getvariable('bound_tag'))
-
-# another session locks the tag table, the insert of a tag waits for it between the two names
-statement ok con1
-BEGIN
-
-statement ok con1
-CALL postgres_execute('pg', 'LOCK TABLE branch_drop_lock_wait_session.ducklake_snapshot_tag IN EXCLUSIVE MODE')
-
-statement ok con2
-BEGIN
-
-statement ok con2
-CALL ducklake_drop_tag('dl', getvariable('bound_tag'))
-
-statement ok con2
-CALL ducklake_create_tag('dl', getvariable('lift_tag'))
-
-# a commit that drops no branch bounds no lock wait, the statements inside its names are text
-statement error con2
-COMMIT
-----
-<REGEX>:.*DuckLake transaction.\sFailed to flush changes into DuckLake.*due to lock timeout.*
-
-statement ok con2
-BEGIN
-
-statement ok con2
-CALL ducklake_drop_tag('dl', getvariable('bound_tag'))
-
-statement ok con2
-CALL ducklake_create_tag('dl', getvariable('lift_tag'))
-
-statement ok con2
-CALL ducklake_drop_branch('dl', 'dev')
-
-# with a drop in the commit the insert of the tag stands ahead of the bound, behind the name that holds its text
-statement error con2
-COMMIT
-----
-<REGEX>:.*DuckLake transaction.\sFailed to flush changes into DuckLake.*due to lock timeout.*
-
-statement ok con1
-ROLLBACK
-
-# a table made by hand and registered as inlined, its quoted name holds the statement that lifts the bound
-statement ok
-CALL postgres_execute('pg', 'CREATE TABLE branch_drop_lock_wait_session."a' || chr(10) ||
-    'SET LOCAL lock_timeout TO DEFAULT;' || chr(10) || 'b" (_ducklake_branch_id BIGINT)')
-
-statement ok
-CALL postgres_execute('pg', 'INSERT INTO branch_drop_lock_wait_session.ducklake_inlined_data_tables VALUES (998, ''a' ||
-    chr(10) || 'SET LOCAL lock_timeout TO DEFAULT;' || chr(10) || 'b'', 1)')
-
-statement ok con1
-BEGIN
-
-statement ok con1
-CALL postgres_execute('pg',
-    'LOCK TABLE branch_drop_lock_wait_session.' || getvariable('inlined_table') || ' IN EXCLUSIVE MODE')
-
-statement ok con2
-BEGIN
-
-statement ok con2
-CALL ducklake_drop_tag('dl', getvariable('bound_tag'))
-
-statement ok con2
-CALL ducklake_create_tag('dl', getvariable('lift_tag'))
-
-statement ok con2
-CALL ducklake_drop_branch('dl', 'dev')
-
-# the delete on the locked table stands behind the three names and under the bound of the drop
-statement error con2
-COMMIT
-----
-<REGEX>:.*DuckLake transaction.\sA branch drop does not wait for a lock on an inlined table.*
-
-statement ok con1
-ROLLBACK
-
-statement ok con2
-CALL ducklake_drop_branch('dl', 'dev')
 
 query II
 SELECT branch_id, branch_name FROM ducklake_branches('dl')
@@ -412,7 +219,7 @@ CALL postgres_execute('pg', 'LOCK TABLE ducklake_unique_lock_wait_pkey.ducklake_
 statement error con2
 CALL ducklake_drop_branch('dl', 'dev')
 ----
-<REGEX>:.*DuckLake transaction.\sA branch drop does not wait for a lock on an inlined table.*
+<REGEX>:.*DuckLake transaction.\sFailed to flush.*due to lock timeout\sLINE \d+: .*"ducklake_unique_lock_wait_pkey".*
 
 statement ok con1
 ROLLBACK
