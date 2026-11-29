@@ -303,5 +303,54 @@ SELECT (SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name ILIKE 'ba
 ----
 0	1
 
+# a tag is refused the name of a branch another transaction created since, also when that branch is dropped again
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('dl', 'cd')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'CD')
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'cd')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*create tag with name cd - but another transaction has created a branch with this name\n
+
+# so is a branch the name of a tag another transaction created since and dropped again
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'dc')
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'DC')
+
+statement ok con2
+CALL ducklake_drop_tag('dl', 'dc')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*create branch with name dc - but another transaction has created a tag with this name\n
+
+# neither name is held, the same creations go through in a new transaction
+query II
+SELECT (SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name ILIKE 'cd' OR branch_name ILIKE 'dc'),
+    (SELECT COUNT(*) FROM ducklake_tags('dl') WHERE tag_name ILIKE 'cd' OR tag_name ILIKE 'dc')
+----
+0	0
+
+statement ok
+CALL ducklake_create_tag('dl', 'cd')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dc')
+
 statement ok
 SET immediate_transaction_mode=false
