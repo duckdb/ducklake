@@ -31,18 +31,22 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the logged statements of a catalog that name branch 0 outside a capped segment, another branch or the branch table
+# the logged statements of a catalog that name branch 0 outside a capped segment, another branch or a branch table
+# the read of the stats rows of a lineage, which names what main committed past the fork, is counted on its own
 statement ok
 CREATE MACRO commit_reads(name) AS TABLE
 SELECT CASE WHEN counted THEN main_reads ELSE 0 END AS main_reads,
        CASE WHEN counted THEN branch_reads ELSE 0 END AS branch_reads,
+       CASE WHEN counted THEN stats_reads ELSE NULL END AS stats_reads,
        CASE WHEN counted THEN statements > 0 ELSE true END AS logged
 FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
-             count(*) FILTER (WHERE regexp_replace(query,
+             count(*) FILTER (WHERE query NOT LIKE '%ducklake_table_branch_stats s%' AND regexp_replace(query,
                  '\(([a-z_]+\.)?"?_?[a-z_]*branch_id"? = 0 AND ([a-z_]+\.)?"?[a-z_]*snapshot[a-z_]*"? <= 3\)',
                  'CAPPED', 'g') LIKE '%branch_id = 0%') AS main_reads,
              count(*) FILTER (WHERE regexp_matches(query, 'branch_id = [1-9]')
-                              OR regexp_matches(query, 'ducklake_branch\b')) AS branch_reads,
+                              OR regexp_matches(query, 'ducklake_branch\b')
+                              OR query LIKE '%ducklake_table_branch%') AS branch_reads,
+             count(*) FILTER (WHERE query LIKE '%ducklake_table_branch_stats s%') AS stats_reads,
              count(*) AS statements
       FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = name)
 
@@ -59,7 +63,7 @@ SELECT count(DISTINCT branch_1) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 
 ----
 1
 
-# dev inserts, no row of main changes and the commit reads no row of main past the fork
+# dev inserts, no row of main changes and the commit reads past the fork what tells it the stats of its lineage
 statement ok
 BEGIN
 
@@ -77,11 +81,26 @@ CALL disable_logging()
 
 include test/template/branch_lake_state.test_template
 
-query III
-SELECT (SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)), main_reads, logged
+query IIII
+SELECT (SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)), main_reads,
+       coalesce(stats_reads, 1), logged
 FROM commit_reads('dev')
 ----
-1	0	true
+1	0	1	true
+
+# main named t past the fork, so dev stores its own stats row of t without a count and without column rows
+query IITII
+SELECT branch_id, table_id, record_count, next_row_id,
+       file_size_bytes = (SELECT sum(file_size_bytes) FROM meta.ducklake_data_file
+                          WHERE data_file_id IN (0, 1099511627776))
+FROM meta.ducklake_table_branch_stats
+----
+1	1	NULL	1099511627777	1
+
+query I
+SELECT count(*) FROM meta.ducklake_table_branch_column_stats
+----
+0
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -131,11 +150,12 @@ CALL disable_logging()
 
 include test/template/branch_lake_state.test_template
 
-query III
-SELECT (SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)), main_reads, logged
+query IIII
+SELECT (SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)), main_reads,
+       coalesce(stats_reads, 0), logged
 FROM commit_reads('dev')
 ----
-1	0	true
+1	0	0	true
 
 # rows
 query II

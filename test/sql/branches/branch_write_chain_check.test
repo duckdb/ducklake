@@ -183,7 +183,7 @@ include test/template/branch_lake_state.test_template
 statement error
 INSERT INTO low.t VALUES (50)
 ----
-<REGEX>:.*transaction\.\nCorrupt DuckLake - the ids of branch 5 lie outside the id range of the branch.*
+<REGEX>:.*transaction\.\nCannot commit on branch 5 - the commit continues snapshot 4 of branch 6 with the next file id.*
 
 include test/template/branch_lake_state.test_template
 

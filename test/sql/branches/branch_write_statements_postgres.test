@@ -75,10 +75,30 @@ SELECT data_file_id, row_id_start, record_count FROM meta.ducklake_data_file WHE
 ----
 1099511627776	1099511627776	1
 
-# no statement names branch 0 outside a capped segment, deletes a row or creates a table
+# the server reads the stats rows of the lineage and what main committed past the fork in one statement
+query I
+SELECT count(*) FROM dev_statements()
+WHERE query LIKE '%postgres_query(%ducklake_table_stats s %ducklake_table_branch_stats s %'
+  AND query LIKE '%ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 2 AND snapshot_id <= 1002)%'
+----
+1
+
+# the batch inserts the rows of main as rows of branch 1 and updates them
+query I
+SELECT count(*) FROM dev_statements()
+WHERE query LIKE 'CALL postgres_execute(%'
+  AND query LIKE '%INSERT INTO %ducklake_table_branch_stats VALUES (1, 1, 3, 1099511627776, %);INSERT INTO %'
+  AND query LIKE '%ducklake_table_branch_column_stats VALUES (1, 1, 1, false, NULL, %1%, %3%, NULL, true, true);%'
+  AND query LIKE '%;UPDATE %ducklake_table_branch_stats SET record_count=4, file_size_bytes=%, next_row_id=%'
+  AND query LIKE '%next_row_id=1099511627777 WHERE branch_id = 1 AND table_id=1;WITH new_values(%) UPDATE %'
+  AND query LIKE '%) UPDATE %ducklake_table_branch_column_stats SET contains_null=new_contains_null, %'
+----
+1
+
+# no other statement names branch 0 outside a capped segment, none deletes a row or creates a table
 query III
-SELECT count(*) FILTER (WHERE query LIKE '%branch_id = 0%'), count(*) FILTER (WHERE query LIKE '%DELETE FROM %'),
-       count(*) FILTER (WHERE query LIKE '%CREATE TABLE%')
+SELECT count(*) FILTER (WHERE query LIKE '%branch_id = 0%' AND query NOT LIKE '%ducklake_table_branch_stats s %'),
+       count(*) FILTER (WHERE query LIKE '%DELETE FROM %'), count(*) FILTER (WHERE query LIKE '%CREATE TABLE%')
 FROM dev_statements()
 ----
 0	0	0
