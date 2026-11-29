@@ -1133,7 +1133,10 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 	auto &cache = GetObjectCacheInstance();
 	auto key = StatsCacheKey(snapshot.next_file_id, table_id);
 	auto cached = cache.Get<DuckLakeTableStatsCacheEntry>(key);
-	if (cached && cached->schema_version == snapshot.schema_version && cached->snapshot_branch == snapshot.branch_id) {
+	// a commit of a branch that drops files changes its stats rows and keeps the file counter of the key
+	auto branch_snapshot = OnBranch() ? optional_idx(snapshot.snapshot_id) : optional_idx();
+	if (cached && cached->schema_version == snapshot.schema_version && cached->snapshot_branch == snapshot.branch_id &&
+	    cached->branch_snapshot == branch_snapshot) {
 		if (!cached->has_stats) {
 			// cached negative result
 			return nullptr;
@@ -1176,10 +1179,11 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 		auto stats_entry = lake_stats->table_stats.find(current_id);
 		if (stats_entry == lake_stats->table_stats.end()) {
 			// cache negative result to avoid repeated metadata queries on empty tables
-			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version, snapshot.branch_id);
+			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version, snapshot.branch_id,
+			                                                      branch_snapshot);
 		} else {
 			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version, snapshot.branch_id,
-			                                                      std::move(*stats_entry->second));
+			                                                      branch_snapshot, std::move(*stats_entry->second));
 		}
 		if (current_id == table_id) {
 			requested_entry = entry;

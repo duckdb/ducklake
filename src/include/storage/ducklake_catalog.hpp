@@ -53,18 +53,23 @@ class LogicalGet;
 struct DuckLakeTableStatsCacheEntry : public ObjectCacheEntry {
 	static constexpr idx_t ESTIMATED_BYTES_PER_COLUMN_STATS = 256;
 
-	DuckLakeTableStatsCacheEntry(idx_t schema_version, idx_t snapshot_branch, DuckLakeTableStats stats_p)
-	    : schema_version(schema_version), snapshot_branch(snapshot_branch), stats(std::move(stats_p)), has_stats(true) {
+	DuckLakeTableStatsCacheEntry(idx_t schema_version, idx_t snapshot_branch, optional_idx branch_snapshot,
+	                             DuckLakeTableStats stats_p)
+	    : schema_version(schema_version), snapshot_branch(snapshot_branch), branch_snapshot(branch_snapshot),
+	      stats(std::move(stats_p)), has_stats(true) {
 	}
 	//! Negative entry: table has no stats at this snapshot.
-	DuckLakeTableStatsCacheEntry(idx_t schema_version, idx_t snapshot_branch)
-	    : schema_version(schema_version), snapshot_branch(snapshot_branch), has_stats(false) {
+	DuckLakeTableStatsCacheEntry(idx_t schema_version, idx_t snapshot_branch, optional_idx branch_snapshot)
+	    : schema_version(schema_version), snapshot_branch(snapshot_branch), branch_snapshot(branch_snapshot),
+	      has_stats(false) {
 	}
 
 	//! Schema version that stamped the stats types
 	idx_t schema_version;
 	//! The branch that owns the snapshot the stats were loaded at
 	idx_t snapshot_branch;
+	//! The snapshot a branch attach loaded the stats at, a commit of a branch can keep the file counter
+	optional_idx branch_snapshot;
 	DuckLakeTableStats stats;
 	bool has_stats;
 
