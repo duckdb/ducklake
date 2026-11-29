@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_transaction.test
-# description: a transaction on a branch attach commits its inserts as one snapshot of the branch or leaves nothing
+# description: a transaction on a branch attach commits its writes as one snapshot of the branch or leaves nothing
 # group: [branches]
 
 require ducklake
@@ -129,6 +129,70 @@ SELECT i, j FROM dev.u ORDER BY i
 100	x
 101	new
 
+# an insert and deletes of an inherited row, of the one row of a file of dev and of a row the transaction inserted
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (40), (41)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (1, 10, 40)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 11, 12, 13, 30, 31, 32, 41]
+
+statement ok
+COMMIT
+
+# the snapshot adds the file, ends the emptied file and holds a delete file on the inherited and on the new file
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND snapshot_id = 7 AND NOT is_delete),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND snapshot_id = 7 AND is_delete),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1 AND snapshot_id = 7),
+       (SELECT count(*) FROM meta.ducklake_delete_file WHERE delete_file_id < 1099511627776)
+----
+1	1	2	0
+
+# the row inserted and deleted in the transaction is in no feed
+query IIII
+FROM dev.table_changes('t', 7, 7) ORDER BY ALL
+----
+7	0	delete	1
+7	1099511627776	delete	10
+7	1099511627784	insert	41
+
+# a rollback of deletes leaves no row of the branch and no delete file
+include test/template/branch_lake_state.test_template
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t WHERE i < 20),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) > (SELECT max(files) FROM lake_state)
+----
+[12, 13]	true
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(DISTINCT (meta, files)), (SELECT list(i ORDER BY i) FROM dev.t WHERE i < 20)
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1	[2, 11, 12, 13]
+
 # every row of the branch has its own row id, main holds what it held
 query III
 SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), (SELECT count(DISTINCT rowid) = count(*) FROM dev.u),
@@ -142,3 +206,5 @@ query IIT
 SELECT (SELECT count(DISTINCT main) FROM lake_state), (SELECT count(*) FROM dl.u), (SELECT list(i ORDER BY i) FROM dl.t)
 ----
 1	0	[1, 2]
+
+include test/template/branch_write_invariants.test_template

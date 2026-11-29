@@ -88,16 +88,48 @@ FROM logged('dl')
 ----
 true	2
 
-# main answers its counts and bounds from its own rows, the branch from its files
-query III
-SELECT count(*), min(i), max(i) FROM dl.t
+statement ok
+CALL truncate_duckdb_logs()
+
+# dev deletes every row of the inherited file and updates a row, the stats rows stay as main wrote them
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+DELETE FROM dev.t WHERE i < 10
+
+statement ok
+UPDATE dev.t SET j = 'z' WHERE i = 10
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_lake_state.test_template
+
+query IIT
+SELECT count(DISTINCT table_stats), count(DISTINCT main),
+       (SELECT is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND data_file_id = 0)
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 ----
-3	1	3
+1	1	true
+
+query III
+SELECT CASE WHEN counted THEN on_stats ELSE 0 END, CASE WHEN counted THEN updates ELSE 0 END,
+       CASE WHEN counted THEN statements > 0 ELSE true END
+FROM logged('dev')
+----
+0	0	true
+
+# main answers its counts and bounds from its own rows, the branch from its files
+query IIII
+SELECT count(*), min(i), max(i), count(*) FILTER (WHERE i < 10) FROM dl.t
+----
+3	1	3	3
 
 query IIII
 SELECT count(*), min(i), max(i), count(DISTINCT rowid) FROM dev.t
 ----
-104	1	199	104
+102	10	199	102
 
 query I
 SELECT count(*) FROM dev.t WHERE i >= 100
@@ -108,3 +140,5 @@ query II
 SELECT record_count, next_row_id FROM meta.ducklake_table_stats
 ----
 3	3
+
+include test/template/branch_write_invariants.test_template

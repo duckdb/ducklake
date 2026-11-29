@@ -135,6 +135,26 @@ SELECT i, rowid FROM dl.t ORDER BY i
 2	1
 3	2
 
+# an update keeps the row ids of an inherited and an own row, its file takes the next start of the counter
+statement ok
+UPDATE dev.t SET i = i + 1000 WHERE i IN (1, 10)
+
+query II
+SELECT i, rowid FROM dev.t WHERE i > 1000 ORDER BY i
+----
+1001	0
+1010	1099511627776
+
+query III
+SELECT max(rowid), count(*), count(DISTINCT rowid) FROM dev.t
+----
+1099511627782	9	9
+
+query II
+SELECT row_id_start, record_count FROM meta.ducklake_data_file WHERE row_id_start > 1099511627782
+----
+1099511627783	2
+
 # the file of the last row of dev is moved to the last row id of the range of dev, one below the base of branch 2
 statement ok
 DETACH dev
@@ -181,3 +201,5 @@ SELECT i, rowid FROM dev.u ORDER BY i
 ----
 100	1099511627776
 101	1099511627777
+
+include test/template/branch_write_invariants.test_template

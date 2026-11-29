@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_remove_data_files.test
-# description: removing a data file on main ends it with a delete event that a branch forked earlier does not see
+# description: removing a data file ends it by a delete event of the attached branch, which no other lineage sees
 # group: [branches]
 
 require ducklake
@@ -65,7 +65,7 @@ DETACH dl
 # the branch forked before the removal still reads the file through the inherited add event
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_remove_data_files_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query I
 SELECT id FROM dl.current_snapshot()
@@ -76,6 +76,68 @@ query III
 SELECT min(i), max(i), count(*) FROM dl.t
 ----
 0	19	19
+
+# the branch removes the file main kept, it ends by a delete event of the branch at its first snapshot
+statement ok
+SET VARIABLE removed = (SELECT filename FROM dl.t WHERE i = 6)
+
+statement ok
+CALL ducklake_remove_data_files('dl', 't', getvariable('removed'))
+
+query III
+SELECT min(i), max(i), count(*) FROM dl.t
+----
+10	19	9
+
+# then the file main removed past the fork, the delete event of main does not keep the branch from ending it
+statement ok
+SET VARIABLE removed = (SELECT filename FROM dl.t WHERE i = 16)
+
+statement ok
+CALL ducklake_remove_data_files('dl', 't', getvariable('removed'))
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t AT (VERSION => 5)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 4)), (SELECT count(*) FROM ducklake_list_files('dl', 't'))
+----
+0	9	19	0
+
+query III
+SELECT branch_id, data_file_id, snapshot_id FROM meta.ducklake_file_visibility WHERE is_delete ORDER BY ALL
+----
+0	1	5
+1	0	5
+1	1	6
+
+# the delete file of main on the second file got no event and the statistics of main are what main wrote
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1 OR is_delete),
+       (SELECT record_count FROM meta.ducklake_table_stats)
+----
+0	10
+
+query IIII
+FROM dl.table_changes('t', 5, 6) WHERE i IN (0, 9, 10, 15, 19) ORDER BY ALL
+----
+5	0	delete	0
+5	9	delete	9
+6	10	delete	10
+6	19	delete	19
+
+statement ok
+DETACH dl
+
+# main reads the file it kept
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_remove_data_files_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT min(i), max(i), count(*) FROM dl.t
+----
+0	9	10
+
+include test/template/branch_write_invariants.test_template
 
 statement ok
 DETACH dl

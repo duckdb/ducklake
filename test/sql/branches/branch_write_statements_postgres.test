@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_statements_postgres.test
-# description: the batch of a commit on a branch of a Postgres catalog names the branch in its file event
+# description: the batches of the commits on a branch of a Postgres catalog name the branch in every file event
 # group: [branches]
 
 require ducklake
@@ -102,3 +102,119 @@ query II
 SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(DISTINCT rowid) = count(*) FROM dev.t)
 ----
 [1, 2, 3, 20]	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the commit of a delete on the inherited file
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# one call holds the snapshot, the delete file with its add event of branch 1 and the changes
+query I
+SELECT count(*) FROM dev_statements()
+WHERE query LIKE 'CALL postgres_execute(%'
+  AND query LIKE '%next_file_id, branch_id) VALUES (4, clock_timestamp(), 1, 1099511627776, 1099511627778, 1);%'
+  AND query LIKE '%INSERT INTO %ducklake_delete_file VALUES (1099511627777, 1, 0, %, NULL, NULL, 1);%'
+  AND query LIKE '%INSERT INTO %ducklake_delete_file_visibility VALUES (1, 1, 1099511627777, 4, FALSE);%'
+  AND query LIKE '%commit_extra_info, branch_id) VALUES (4, ''''deleted_from_table:1'''', NULL, NULL, NULL, 1)%'
+----
+1
+
+# the commit of a second delete on the file, which replaces the delete file of the branch in place
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the row and the event of the replaced file go, the dated new file begins at the snapshot the replaced file began at
+query I
+SELECT count(*) FROM dev_statements()
+WHERE query LIKE 'CALL postgres_execute(%'
+  AND query LIKE '%DELETE FROM %ducklake_delete_file WHERE delete_file_id IN (1099511627777);%'
+  AND query LIKE '%DELETE FROM %ducklake_delete_file_visibility WHERE delete_file_id IN (1099511627777);%'
+  AND query LIKE '%INSERT INTO %ducklake_files_scheduled_for_deletion VALUES (1099511627777, %'
+  AND query LIKE '%INSERT INTO %ducklake_delete_file VALUES (1099511627778, 1, 0, %, NULL, 5, 1);%'
+  AND query LIKE '%INSERT INTO %ducklake_delete_file_visibility VALUES (1, 1, 1099511627778, 4, FALSE);%'
+----
+1
+
+# the commit of a delete of every row, which ends the inherited file and the file of the branch
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the end events are selected from the add events in the view of the chain and written as rows of branch 1
+query I
+SELECT count(*) FROM dev_statements()
+WHERE query LIKE 'CALL postgres_execute(%'
+  AND query LIKE '%INSERT INTO %ducklake_file_visibility SELECT DISTINCT 1, v.table_id, v.data_file_id, 6, TRUE FROM %'
+  AND query LIKE '%ducklake_file_visibility v WHERE (CAPPED OR v.branch_id = 1) AND v.is_delete = FALSE AND %'
+  AND query LIKE '%AND v.data_file_id IN (0, 1099511627776) AND NOT EXISTS ( SELECT 1 FROM %'
+  AND query LIKE '%ducklake_file_visibility d WHERE (CAPPED OR d.branch_id = 1) AND d.is_delete = TRUE AND %'
+  AND query LIKE '%AND d.data_file_id = v.data_file_id);%'
+----
+1
+
+# no statement of the three commits names branch 0 outside a capped segment or creates a table
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%branch_id = 0%'), count(*) FILTER (WHERE query LIKE '%CREATE TABLE%')
+FROM dev_statements()
+----
+0	0
+
+# the two statements that delete rows name the delete file the branch replaced, no statement updates a row
+query III
+SELECT count(*) FILTER (WHERE statement LIKE '%DELETE FROM %'),
+       count(*) FILTER (WHERE statement LIKE '%DELETE FROM %' AND statement LIKE '% IN (1099511627777)%'),
+       count(*) FILTER (WHERE statement LIKE '%UPDATE %' AND statement NOT LIKE '%branch_id = 1%')
+FROM (SELECT unnest(string_split(query, ';')) AS statement FROM dev_statements())
+----
+2	2	0
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+query II
+SELECT (SELECT count(*) FROM dev.t), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+0	[1, 2, 3]
+
+include test/template/branch_write_invariants.test_template
