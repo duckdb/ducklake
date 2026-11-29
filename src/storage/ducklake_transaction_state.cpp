@@ -1614,10 +1614,7 @@ bool DuckLakeTransactionState::DropsLastRows(TableIndex table_id, const DuckLake
 		}
 		return count;
 	};
-	if (count_rows(DuckLakeMetadataManager::GetRemainingDataFileCountSql(
-	        table_id, dropped_ids, context.supports_file_visibility_events, context.commit_chain)) > 0) {
-		return false;
-	}
+	// a flush of an ancestor moves inlined rows of the view into a data file of the view, so the files are read last
 	for (auto &inlined_table_name : context.get_inlined_table_names(table_id)) {
 		if (count_rows(DuckLakeMetadataManager::GetNetInlinedRowCountSql(inlined_table_name, context.InlinedColNames(),
 		                                                                 context.supports_row_visibility,
@@ -1625,7 +1622,8 @@ bool DuckLakeTransactionState::DropsLastRows(TableIndex table_id, const DuckLake
 			return false;
 		}
 	}
-	return true;
+	return count_rows(DuckLakeMetadataManager::GetRemainingDataFileCountSql(
+	           table_id, dropped_ids, context.supports_file_visibility_events, context.commit_chain)) == 0;
 }
 
 bool DuckLakeTransactionState::ApplyDroppedFileStats(TableIndex table_id, DuckLakeNewGlobalStats &new_stats,
