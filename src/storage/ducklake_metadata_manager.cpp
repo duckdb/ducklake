@@ -1763,10 +1763,12 @@ DuckLakeMetadataManager::V2_0InlinedCompanion DuckLakeMetadataManager::ProbeV2_0
 //! The table id a deletion table carries in its name
 static optional_idx InlinedDeletionTableId(const string &name) {
 	auto digits = name.substr(string(INLINED_DELETION_TABLE_PREFIX).size());
-	if (digits.empty() || digits.find_first_not_of("0123456789") != string::npos) {
+	idx_t table_id;
+	if (digits.empty() || digits.find_first_not_of("0123456789") != string::npos ||
+	    !TryCast::Operation<string_t, idx_t>(string_t(digits), table_id)) {
 		return optional_idx();
 	}
-	return optional_idx(StringUtil::ToUnsigned(digits));
+	return table_id;
 }
 
 string DuckLakeMetadataManager::V2_0InlinedRowsMessage(const string &holder, idx_t table_id) {

@@ -112,6 +112,13 @@ CREATE TABLE meta.ducklake_inlined_delete_notes(branch_id BIGINT)
 statement ok
 INSERT INTO meta.ducklake_inlined_delete_notes VALUES (getvariable('reborn'))
 
+# nor is a table of the prefix whose digits are more than the id of a table can hold
+statement ok
+CREATE TABLE meta.ducklake_inlined_delete_99999999999999999999(branch_id BIGINT)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_99999999999999999999 VALUES (getvariable('reborn'))
+
 # main tags the first snapshot of reborn, after moving the tag from its second snapshot
 statement ok
 INSERT INTO meta.ducklake_snapshot_tag
@@ -176,12 +183,14 @@ SELECT (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = ge
 ----
 0	0
 
-# the deletion of main stays, and so does the row of the table that is no deletion table
-query II
+# the deletion of main stays, and so do the rows of the two tables that are no deletion tables
+query III
 SELECT (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_999),
-    (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_notes WHERE branch_id = getvariable('reborn'))
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_notes WHERE branch_id = getvariable('reborn')),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_99999999999999999999
+        WHERE branch_id = getvariable('reborn'))
 ----
-1	1
+1	1	1
 
 # a row without a branch column stays behind the table of the branch it belonged to
 query I
