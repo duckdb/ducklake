@@ -1,0 +1,192 @@
+# name: test/sql/branches/branch_write_after_main_ddl.test
+# description: a branch keeps writing the tables of its fork after main altered one and dropped the other
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b'), (3, 'c')
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2), (3)
+
+# dev forks from main at 4
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# main adds a column, inserts, drops a column, deletes from the inherited file and drops the other table
+statement ok
+ALTER TABLE dl.t ADD COLUMN k INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (4, 'd', 40)
+
+statement ok
+ALTER TABLE dl.t DROP COLUMN j
+
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+statement ok
+DROP TABLE dl.u
+
+include test/template/branch_lake_state.test_template
+
+# dev inserts into, deletes from and updates the table as it was at the fork
+statement ok
+INSERT INTO dev.t VALUES (10, 'x')
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+UPDATE dev.t SET j = 'B' WHERE i = 2
+
+# and the table main dropped
+statement ok
+INSERT INTO dev.u VALUES (10)
+
+statement ok
+DELETE FROM dev.u WHERE i = 1
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+query ITI
+SELECT i, j, rowid FROM dev.t ORDER BY i
+----
+2	B	1
+3	c	2
+10	x	1099511627776
+
+query II
+SELECT i, rowid FROM dev.u ORDER BY i
+----
+2	1
+3	2
+10	1099511627776
+
+query II
+SELECT i, k FROM dl.t ORDER BY i
+----
+1	NULL
+2	NULL
+4	40
+
+statement error
+SELECT * FROM dl.u
+----
+<REGEX>:.*Table with name u does not exist.*
+
+# the snapshots of dev keep the schema version of the fork, those of main moved on
+query II
+SELECT (SELECT list(DISTINCT schema_version) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT max(schema_version) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+----
+[2]	5
+
+# the feeds of dev report the changes of its tables
+query IIITT
+FROM dev.table_changes('t', 5, 7) ORDER BY ALL
+----
+5	1099511627776	insert	10	x
+6	0	delete	1	a
+7	1	update_postimage	2	B
+7	1	update_preimage	2	b
+
+query IIII
+FROM dev.table_changes('u', 4, 9) ORDER BY ALL
+----
+4	0	insert	1
+4	1	insert	2
+4	2	insert	3
+8	1099511627776	insert	10
+9	0	delete	1
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 2)),
+       (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 2, 7)),
+       (SELECT list(i ORDER BY i) FROM ducklake_table_insertions('dev', 'main', 't', 2, 7)),
+       (SELECT count(delete_file) FROM ducklake_list_files('dev', 't'))
+----
+[1, 2, 3]	[1, 2]	[1, 2, 2, 3, 10]	1
+
+query TII
+SELECT table_name, file_count, delete_file_count FROM ducklake_table_info('dev') ORDER BY ALL
+----
+t	3	1
+u	2	1
+
+# main expires its snapshots and cleans up, the files of the table it dropped stay for dev
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.u), (SELECT list(i ORDER BY i) FROM dev.u AT (VERSION => 4)),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4))
+----
+[2, 3, 10]	[1, 2, 3]	[1, 2, 3]
+
+# a new attach of dev loads the tables of its lineage and writes them again
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(column_name) FROM (DESCRIBE dev.t)
+----
+[i, j]
+
+query I
+SELECT list(column_name) FROM (DESCRIBE dl.t)
+----
+[i, k]
+
+statement ok
+TRUNCATE dev.u
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(*) FROM dev.u),
+       (SELECT list(i ORDER BY i) FROM dev.u AT (VERSION => 9))
+----
+[2, 10]	0	[2, 3, 10]
+
+query II
+SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+true	[1, 2, 4]
+
+include test/template/branch_write_invariants.test_template

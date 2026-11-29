@@ -1,0 +1,257 @@
+# name: test/sql/branches/branch_write_ahead.test
+# description: a branch behind main, ahead of main and at the snapshot ids of main deletes and reads in its numbering
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1, 7)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(11, 17)
+
+# three branches fork from main at 3
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'behind', 0, 3), (2, 'ahead', 0, 3), (3, 'equal', 0, 3)
+
+foreach branch behind ahead equal
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# main and equal reach 23, ahead reaches 50, behind stays at the fork
+loop k 0 20
+
+statement ok
+INSERT INTO dl.t VALUES (100 + {k})
+
+statement ok
+INSERT INTO equal.t VALUES (300 + {k})
+
+endloop
+
+loop k 0 47
+
+statement ok
+INSERT INTO ahead.t VALUES (200 + {k})
+
+endloop
+
+query IIII
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT id FROM behind.current_snapshot()),
+       (SELECT id FROM ahead.current_snapshot()), (SELECT id FROM equal.current_snapshot())
+----
+23	3	50	23
+
+include test/template/branch_lake_state.test_template
+
+# every lineage deletes from the two inherited files, main and equal at the same snapshot ids
+statement ok
+DELETE FROM behind.t WHERE i = 1
+
+statement ok
+DELETE FROM behind.t WHERE i = 12
+
+statement ok
+DELETE FROM ahead.t WHERE i = 3
+
+statement ok
+DELETE FROM ahead.t WHERE i = 13
+
+statement ok
+DELETE FROM equal.t WHERE i = 4
+
+statement ok
+DELETE FROM equal.t WHERE i = 14
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok
+DELETE FROM dl.t WHERE i = 11
+
+# the rows of the inherited files each lineage reads
+statement ok
+CREATE MACRO inherited_rows() AS TABLE
+SELECT (SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM dl.t) AS main,
+       (SELECT list(i ORDER BY i) FROM behind.t) AS behind,
+       (SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM ahead.t) AS ahead,
+       (SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM equal.t) AS equal
+
+query II
+SELECT main, behind FROM inherited_rows()
+----
+[1, 3, 4, 5, 6, 12, 13, 14, 15, 16]	[2, 3, 4, 5, 6, 11, 13, 14, 15, 16]
+
+query II
+SELECT ahead, equal FROM inherited_rows()
+----
+[1, 2, 4, 5, 6, 11, 12, 14, 15, 16]	[1, 2, 3, 5, 6, 11, 12, 13, 15, 16]
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM behind.t), (SELECT count(*) FROM ahead.t),
+       (SELECT count(*) FROM equal.t)
+----
+30	10	57	30
+
+# each delete is an event of its branch at the snapshot of its lineage
+query IIII
+SELECT branch_id, data_file_id, delete_count, snapshot_id FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) ORDER BY ALL
+----
+0	0	1	24
+0	1	1	25
+1	0	1	4
+1	1	1	5
+2	0	1	51
+2	1	1	52
+3	0	1	24
+3	1	1	25
+
+# a version reads the lineage of the attach, a snapshot id another lineage holds is no version of it
+query II
+SELECT (SELECT list(i ORDER BY i) FROM behind.t AT (VERSION => 4)), (SELECT count(*) FROM ahead.t AT (VERSION => 30))
+----
+[2, 3, 4, 5, 6, 11, 12, 13, 14, 15, 16]	39
+
+query II
+SELECT (SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM equal.t AT (VERSION => 24)),
+       (SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM dl.t AT (VERSION => 24))
+----
+[1, 2, 3, 5, 6, 11, 12, 13, 14, 15, 16]	[1, 3, 4, 5, 6, 11, 12, 13, 14, 15, 16]
+
+statement error
+SELECT * FROM behind.t AT (VERSION => 6)
+----
+No snapshot found at version 6
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 30)
+----
+No snapshot found at version 30
+
+# the feeds of each lineage
+query IIII
+FROM behind.table_changes('t', 3, 5) ORDER BY ALL
+----
+3	6	insert	11
+3	7	insert	12
+3	8	insert	13
+3	9	insert	14
+3	10	insert	15
+3	11	insert	16
+4	0	delete	1
+5	7	delete	12
+
+query IIII
+FROM ahead.table_changes('t', 50, 52) ORDER BY ALL
+----
+50	2199023255598	insert	246
+51	2	delete	3
+52	8	delete	13
+
+query IIII
+FROM equal.table_changes('t', 24, 25) ORDER BY ALL
+----
+24	3	delete	4
+25	9	delete	14
+
+query IIII
+FROM dl.table_changes('t', 24, 25) ORDER BY ALL
+----
+24	1	delete	2
+25	6	delete	11
+
+query IIII
+SELECT (SELECT count(*) FROM behind.t AT (VERSION => 2)),
+       (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('ahead', 'main', 't', 3, 52)),
+       (SELECT count(*) FROM ducklake_table_insertions('ahead', 'main', 't', 3, 52)),
+       (SELECT count(delete_file) FROM ducklake_list_files('ahead', 't'))
+----
+6	[3, 13]	53	2
+
+query III
+SELECT (SELECT delete_file_count FROM ducklake_table_info('behind')),
+       (SELECT delete_file_count FROM ducklake_table_info('equal')),
+       (SELECT delete_file_count FROM ducklake_table_info('dl'))
+----
+2	2	2
+
+include test/template/branch_write_invariants.test_template
+
+# main expires its snapshots and cleans up, no lineage loses a row
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT main, behind FROM inherited_rows()
+----
+[1, 3, 4, 5, 6, 12, 13, 14, 15, 16]	[2, 3, 4, 5, 6, 11, 13, 14, 15, 16]
+
+query II
+SELECT ahead, equal FROM inherited_rows()
+----
+[1, 2, 4, 5, 6, 11, 12, 14, 15, 16]	[1, 2, 3, 5, 6, 11, 12, 13, 15, 16]
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM behind.t AT (VERSION => 4)), (SELECT count(*) FROM ahead.t AT (VERSION => 30)),
+       (SELECT count(*) FROM equal.t AT (VERSION => 24))
+----
+[2, 3, 4, 5, 6, 11, 12, 13, 14, 15, 16]	39	31
+
+# every lineage deletes again
+statement ok
+DELETE FROM behind.t WHERE i = 2
+
+statement ok
+DELETE FROM ahead.t WHERE i = 1
+
+statement ok
+DELETE FROM equal.t WHERE i = 1
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+query II
+SELECT main, behind FROM inherited_rows()
+----
+[3, 4, 5, 6, 12, 13, 14, 15, 16]	[3, 4, 5, 6, 11, 13, 14, 15, 16]
+
+query II
+SELECT ahead, equal FROM inherited_rows()
+----
+[2, 4, 5, 6, 11, 12, 14, 15, 16]	[2, 3, 5, 6, 11, 12, 13, 15, 16]
+
+query IIII
+SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dl.t), (SELECT count(DISTINCT rowid) = count(*) FROM behind.t),
+       (SELECT count(DISTINCT rowid) = count(*) FROM ahead.t), (SELECT count(DISTINCT rowid) = count(*) FROM equal.t)
+----
+true	true	true	true
+
+include test/template/branch_write_invariants.test_template

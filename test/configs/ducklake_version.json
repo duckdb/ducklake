@@ -274,6 +274,8 @@
         "test/sql/rest/rest_flush_rehomes_branch_end.test",
         "test/sql/rest/rest_serve_branch_refused.test",
         "test/sql/rest/rest_snapshots_main_lineage.test",
+        "test/sql/branches/branch_write_after_main_ddl.test",
+        "test/sql/branches/branch_write_ahead.test",
         "test/sql/branches/branch_write_attach.test",
         "test/sql/branches/branch_write_chain_check.test",
         "test/sql/branches/branch_write_defining.test",
@@ -285,6 +287,9 @@
         "test/sql/branches/branch_write_delete_own_replacement.test",
         "test/sql/branches/branch_write_first_commit.test",
         "test/sql/branches/branch_write_inlining_rerouted.test",
+        "test/sql/branches/branch_write_main_maintenance.test",
+        "test/sql/branches/branch_write_nested.test",
+        "test/sql/branches/branch_write_partitioned.test",
         "test/sql/branches/branch_write_refusals.test",
         "test/sql/branches/branch_write_statements.test",
         "test/sql/branches/branch_write_statements_postgres.test",
@@ -296,7 +301,8 @@
         "test/sql/branches/stubs/stub_row_id.test",
         "test/sql/branches/stubs/stub_stats_none.test",
         "test/sql/compaction/merge_adjacent_beside_branches.test",
-        "test/sql/quack/quack_branch_commit_client_loop.test"
+        "test/sql/quack/quack_branch_commit_client_loop.test",
+        "test/sql/rest/rest_main_beside_branch_files.test"
       ]
     },
     {
