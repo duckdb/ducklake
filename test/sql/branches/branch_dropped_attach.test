@@ -1,0 +1,235 @@
+# name: test/sql/branches/branch_dropped_attach.test
+# description: an attach at a branch fails at the head read of its next transaction once the branch is dropped
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'old', version => 2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+# the attaches name no mode, a read only attach of a DuckDB file catalog does not stand beside its writable attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'old')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT id FROM at_dev.current_snapshot())
+----
+[1, 2]	4
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_old.t), (SELECT id FROM at_old.current_snapshot())
+----
+[1]	2
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 3)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'dev')),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'main'))
+----
+[1, 2]	[1, 2]	[1, 2]
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+# the next transaction on the attach of the dropped branch reads no head
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+The branch "dev" that DuckLake "at_dev" is attached at was dropped
+
+statement error
+SELECT id FROM at_dev.current_snapshot()
+----
+The branch "dev" that DuckLake "at_dev" is attached at was dropped
+
+# a snapshot id the branch read is no way around it, nor is the name of the branch or the name main
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 3)
+----
+The branch "dev" that DuckLake "at_dev" is attached at was dropped
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'dev')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was dropped
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'main')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was dropped
+
+statement ok
+BEGIN
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+The branch "dev" that DuckLake "at_dev" is attached at was dropped
+
+statement ok
+ROLLBACK
+
+# the attach of another branch reads on
+query I
+SELECT list(i ORDER BY i) FROM at_old.t
+----
+[1]
+
+# the listing reads no head, it shows the branches that are left
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('at_dev')
+----
+[main, old]
+
+# a new branch of the name is another branch, the attach stays at the dropped one
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+The branch "dev" that DuckLake "at_dev" is attached at was dropped
+
+statement ok
+DETACH at_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3]
+
+# main expires the snapshot a dropped branch continued from, its attach answers the same and reads no older head
+statement ok
+CALL ducklake_drop_branch('dl', 'old')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement error
+SELECT list(i ORDER BY i) FROM at_old.t
+----
+The branch "old" that DuckLake "at_old" is attached at was dropped
+
+statement error
+SELECT id FROM at_old.current_snapshot()
+----
+The branch "old" that DuckLake "at_old" is attached at was dropped
+
+statement ok
+DETACH at_old
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+# a transaction that begins on every attach at once reads the head of the dropped branch at its BEGIN
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+SET immediate_transaction_mode=true
+
+statement error
+BEGIN
+----
+The branch "dev" that DuckLake "at_dev" is attached at was dropped
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH at_dev
+
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+statement ok
+COMMIT
+
+statement ok
+SET immediate_transaction_mode=false
+
+# a transaction that read its head before the drop keeps reading, the next one on the attach fails
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM at_late.t
+----
+[1, 2, 3]
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'late')
+
+query I con1
+SELECT list(i ORDER BY i) FROM at_late.t
+----
+[1, 2, 3]
+
+statement ok con1
+COMMIT
+
+statement error con1
+SELECT list(i ORDER BY i) FROM at_late.t
+----
+The branch "late" that DuckLake "at_late" is attached at was dropped
+
+statement ok
+DETACH at_late
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
