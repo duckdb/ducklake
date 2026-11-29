@@ -6069,7 +6069,7 @@ static string RewriteColumnStatsBoundsSql(const map<TableIndex, set<FieldIndex>>
 	}
 	// the bounds of a file are one row for every lineage that reads it
 	if (commit_snapshot.branch_id != 0) {
-		// LCOV_EXCL_START: a branch attach refuses every schema change yet
+		// LCOV_EXCL_START: a branch attach refuses every schema change
 		throw NotImplementedException("Changing a column from FLOAT to DOUBLE or to a finer timestamp unit is not "
 		                              "supported on a branch yet");
 		// LCOV_EXCL_STOP
