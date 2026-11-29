@@ -20,21 +20,20 @@ CREATE TABLE dl.t(a INTEGER)
 statement ok
 INSERT INTO dl.t VALUES (1)
 
-# dev forks main at 2 and adds y at its snapshot 3 under the first id of its block
+# dev forks main at 2 and adds y at its snapshot 3 under the next column id of the table
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
 
 statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) SELECT 3, NOW(), 2, 1099511627776, 1099511627776, 1 FROM meta.ducklake_snapshot
+    branch_id) SELECT 3, NOW(), 2, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
     WHERE snapshot_id = 2 AND branch_id = 0
 
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (3, 'altered_table:1', NULL, NULL, NULL, 1)
 
 statement ok
-INSERT INTO meta.ducklake_column VALUES (33556480, 3, 1, 33556480, 'y', 'varchar', NULL, NULL, true, NULL, 'literal',
-    'duckdb', 1)
+INSERT INTO meta.ducklake_column VALUES (2, 3, 1, 2, 'y', 'varchar', NULL, NULL, true, NULL, 'literal', 'duckdb', 1)
 
 statement ok
 INSERT INTO meta.ducklake_schema_versions VALUES (3, 2, 1, 1)
@@ -68,7 +67,7 @@ query IIII
 SELECT table_id, column_id, column_name, branch_id FROM meta.ducklake_column ORDER BY table_id, column_id
 ----
 1	1	a	0
-1	33556480	y	1
+1	2	y	1
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')

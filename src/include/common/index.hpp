@@ -22,8 +22,6 @@ struct DuckLakeConstants {
 	static constexpr const idx_t BRANCH_ID_RANGE_BITS = 40;
 	//! Branch ids stay below this, so no id a branch gives out is a transaction local id
 	static constexpr const idx_t BRANCH_ID_LIMIT = TRANSACTION_LOCAL_ROW_ID_START >> BRANCH_ID_RANGE_BITS;
-	//! One past the largest column id, Iceberg reserves the field ids above 2147483447
-	static constexpr const idx_t COLUMN_ID_END = 2147483448ULL;
 
 	static bool IsTransactionLocalRowId(int64_t rid) {
 		return rid >= 0 && static_cast<idx_t>(rid) >= TRANSACTION_LOCAL_ROW_ID_START;

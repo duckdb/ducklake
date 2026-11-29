@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_column_id_lineages.test
-# description: three lineages read one table whose columns have ids of three blocks, before and after main compacts
+# description: three lineages read one table that each of them added columns to, before and after main compacts
 # group: [branches]
 
 require ducklake
@@ -34,10 +34,10 @@ ALTER TABLE dl.t ADD COLUMN x INTEGER DEFAULT 7
 statement ok
 INSERT INTO dl.t VALUES (3, {'p': 30}, 30)
 
-# dev adds a nested field under the inherited struct and a column with a default at its 4, with ids from 33556480
+# dev adds a nested field under the inherited struct and a column with a default at its 4, with the ids from 5 on
 statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) SELECT 4, NOW(), 2, 1099511627776, 1099511627777, 1 FROM meta.ducklake_snapshot
+    branch_id) SELECT 4, NOW(), 2, next_catalog_id, 1001, 1 FROM meta.ducklake_snapshot
     WHERE snapshot_id = 3 AND branch_id = 0
 
 statement ok
@@ -45,9 +45,9 @@ INSERT INTO meta.ducklake_snapshot_changes VALUES (4, 'altered_table:1,inserted_
 
 statement ok
 INSERT INTO meta.ducklake_column VALUES
-    (33556480, 4, 1, 33556480, 'q', 'struct', NULL, NULL, true, 2, 'literal', 'duckdb', 1),
-    (33556481, 4, 1, 33556481, 'r', 'int32', NULL, NULL, true, 33556480, 'literal', 'duckdb', 1),
-    (33556482, 4, 1, 33556482, 'y', 'varchar', 'foo', 'foo', true, NULL, 'literal', 'duckdb', 1)
+    (5, 4, 1, 5, 'q', 'struct', NULL, NULL, true, 2, 'literal', 'duckdb', 1),
+    (6, 4, 1, 6, 'r', 'int32', NULL, NULL, true, 5, 'literal', 'duckdb', 1),
+    (7, 4, 1, 7, 'y', 'varchar', 'foo', 'foo', true, NULL, 'literal', 'duckdb', 1)
 
 statement ok
 INSERT INTO meta.ducklake_schema_versions VALUES (4, 2, 1, 1)
@@ -55,33 +55,32 @@ INSERT INTO meta.ducklake_schema_versions VALUES (4, 2, 1, 1)
 statement ok
 COPY (SELECT 10::INTEGER AS i, {'p': 100::INTEGER, 'q': {'r': 1000::INTEGER}} AS s, 'bar'::VARCHAR AS y)
 TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_4.parquet' (FORMAT PARQUET,
-    FIELD_IDS {i: 1, s: {__duckdb_field_id: 2, p: 3, q: {__duckdb_field_id: 33556480, r: 33556481}}, y: 33556482})
+    FIELD_IDS {i: 1, s: {__duckdb_field_id: 2, p: 3, q: {__duckdb_field_id: 5, r: 6}}, y: 7})
 
 statement ok
 INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
-    file_size_bytes, row_id_start) SELECT 1099511627776, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_4.parquet', false,
-    'parquet', 1, file_size_bytes, 1099511627776
+    file_size_bytes, row_id_start) SELECT 1000, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_4.parquet', false, 'parquet', 1,
+    file_size_bytes, 100
     FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_4.parquet')
 
 statement ok
-INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1099511627776, 4, false)
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1000, 4, false)
 
 statement ok
 INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
-    VALUES (1, 1, NULL, 1099511627777, NULL)
+    VALUES (1, 1, NULL, 101, NULL)
 
-# feature adds a column with a default at its 5, the ids of branch 2 start at 33558528
+# feature adds a column with a default at its 5 under the next column id of the table
 statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) SELECT 5, NOW(), 3, 2199023255552, 2199023255552, 2 FROM meta.ducklake_snapshot
-    WHERE snapshot_id = 3 AND branch_id = 0
+    branch_id) SELECT 5, NOW(), 3, next_catalog_id, next_file_id, 2 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 4 AND branch_id = 1
 
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (5, 'altered_table:1', NULL, NULL, NULL, 2)
 
 statement ok
-INSERT INTO meta.ducklake_column VALUES (33558528, 5, 1, 33558528, 'z', 'int32', '5', '5', true, NULL, 'literal',
-    'duckdb', 2)
+INSERT INTO meta.ducklake_column VALUES (8, 5, 1, 8, 'z', 'int32', '5', '5', true, NULL, 'literal', 'duckdb', 2)
 
 statement ok
 INSERT INTO meta.ducklake_schema_versions VALUES (5, 3, 1, 2)
@@ -173,20 +172,20 @@ SELECT * FROM dev.t AT (VERSION => 3) ORDER BY i
 1	{'p': 10}
 2	{'p': 20}
 
-# the row of dev has a row id of the range of dev
+# the row of dev has the row id its file starts at
 query IIIIII
 SELECT * FROM dev.table_changes('t', 2, 4) ORDER BY ALL
 ----
 2	0	insert	1	{'p': 10, 'q': NULL}	foo
 3	1	insert	2	{'p': 20, 'q': NULL}	foo
-4	1099511627776	insert	10	{'p': 100, 'q': {'r': 1000}}	bar
+4	100	insert	10	{'p': 100, 'q': {'r': 1000}}	bar
 
 query IIIIIII
 SELECT * FROM feature.table_changes('t', 2, 5) ORDER BY ALL
 ----
 2	0	insert	1	{'p': 10, 'q': NULL}	foo	5
 3	1	insert	2	{'p': 20, 'q': NULL}	foo	5
-4	1099511627776	insert	10	{'p': 100, 'q': {'r': 1000}}	bar	5
+4	100	insert	10	{'p': 100, 'q': {'r': 1000}}	bar	5
 
 statement ok
 DETACH dev

@@ -32,41 +32,40 @@ CALL ducklake_merge_adjacent_files('dl')
 ----
 main	t	2	1
 
-# dev forks main at 3, before x, and adds y at its snapshot 4 under the first id of its block, with a file
+# dev forks main at 3, before x, and adds y at its snapshot 4 under the next column id of the table, with a file
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
 
 statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) SELECT 4, NOW(), 2, 1099511627776, 1099511627777, 1 FROM meta.ducklake_snapshot
+    branch_id) SELECT 4, NOW(), 2, next_catalog_id, 1001, 1 FROM meta.ducklake_snapshot
     WHERE snapshot_id = 3 AND branch_id = 0
 
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (4, 'altered_table:1,inserted_into_table:1', NULL, NULL, NULL, 1)
 
 statement ok
-INSERT INTO meta.ducklake_column VALUES (33556480, 4, 1, 33556480, 'y', 'varchar', 'foo', 'foo', true, NULL, 'literal',
-    'duckdb', 1)
+INSERT INTO meta.ducklake_column VALUES (3, 4, 1, 3, 'y', 'varchar', 'foo', 'foo', true, NULL, 'literal', 'duckdb', 1)
 
 statement ok
 INSERT INTO meta.ducklake_schema_versions VALUES (4, 2, 1, 1)
 
 statement ok
 COPY (SELECT 10::INTEGER AS i, 'bar'::VARCHAR AS y) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_4.parquet'
-(FORMAT PARQUET, FIELD_IDS {i: 1, y: 33556480})
+(FORMAT PARQUET, FIELD_IDS {i: 1, y: 3})
 
 statement ok
 INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
-    file_size_bytes, row_id_start) SELECT 1099511627776, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_4.parquet', false,
-    'parquet', 1, file_size_bytes, 1099511627776
+    file_size_bytes, row_id_start) SELECT 1000, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_4.parquet', false, 'parquet', 1,
+    file_size_bytes, 100
     FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_4.parquet')
 
 statement ok
-INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1099511627776, 4, false)
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1000, 4, false)
 
 statement ok
 INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
-    VALUES (1, 1, NULL, 1099511627777, NULL)
+    VALUES (1, 1, NULL, 101, NULL)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')

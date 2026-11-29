@@ -1,5 +1,5 @@
 # name: test/sql/alter/column_id_statements.test
-# description: main reads its next column id with one statement per schema version, which names no block of column ids
+# description: main reads its next column id with one statement per schema version, which bounds no column id
 # group: [alter]
 
 require ducklake
@@ -27,7 +27,11 @@ COPY (SELECT 10::INTEGER AS i, {'a': 20::INTEGER, 'b': 30::INTEGER, 'c': 40::INT
 TO '{TEST_DIR}/{BASE_TEST_NAME}_ids.parquet'
 (FORMAT PARQUET, FIELD_IDS {i: 1, s: {__duckdb_field_id: 2, a: 3, b: 5, c: 6}, j: 4})
 
-include test/template/next_column_id_read.test_template
+statement ok
+CREATE TEMP MACRO next_column_id_read() AS
+    'MAX\(column_id\) AS column_id FROM \S+ducklake_column WHERE table_id=\d+' ||
+    '\s+UNION ALL\s+SELECT MAX\(column_id\) AS column_id FROM \S+ducklake_file_column_stats WHERE table_id=\d+' ||
+    '\s+\) AS column_ids'
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -58,10 +62,10 @@ CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_ids.parquet
 statement ok
 CALL disable_logging()
 
-# every read of the next column id is the statement without a block of column ids
+# every read of the next column id is the statement over every column id of the table
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%MAX(column_id)%' AND NOT regexp_matches(query, next_column_id_read(''))
+WHERE query LIKE '%MAX(column_id)%' AND NOT regexp_matches(query, next_column_id_read())
 ----
 0
 
