@@ -269,9 +269,9 @@ CALL postgres_execute('pg',
 statement ok con2
 BEGIN
 
-# the name of the tag holds a carriage return, which ends a line of the batch as the server counts them
+# the name of the tag holds a carriage return alone and one ahead of a line feed, each ends one line of the batch
 statement ok con2
-CALL ducklake_create_tag('dl', 'two' || chr(13) || 'lines')
+CALL ducklake_create_tag('dl', 'two' || chr(13) || 'lines' || chr(13) || chr(10) || 'more')
 
 statement ok con2
 CALL ducklake_drop_branch('dl', 'dev')
