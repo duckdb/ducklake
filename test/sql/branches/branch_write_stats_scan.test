@@ -150,6 +150,25 @@ t	5
 u	3
 w	0
 
+# an attach of kid pinned at the fork of dev reads a snapshot of main, which the rows of dev do not describe
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pin (METADATA_CATALOG 'meta', BRANCH 'kid', SNAPSHOT_VERSION 6)
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'pin' ORDER BY table_name
+----
+t	0
+u	3
+w	0
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM pin.t), (SELECT count(*) FROM pin.t WHERE i > 3)
+----
+[1, 2, 3]	0
+
+statement ok
+DETACH pin
+
 # the first commit of kid writes u, t keeps the rows of dev and u gets rows of kid
 statement ok
 INSERT INTO kid.u VALUES (20)

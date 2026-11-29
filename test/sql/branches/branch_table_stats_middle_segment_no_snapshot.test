@@ -1,0 +1,77 @@
+# name: test/sql/branches/branch_table_stats_middle_segment_no_snapshot.test
+# description: the stats rows of a middle segment that holds no snapshot in the view fold no filter of a scan
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (7), (8)
+
+statement ok
+INSERT INTO dl.t VALUES (20), (21)
+
+# fresh forks main at its head 3 and holds stats rows of t with the bounds 7 to 8 and no snapshot of its own
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'fresh', 0, 3)
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
+SELECT 1, 1, 2, 1099511627776, file_size_bytes FROM meta.ducklake_data_file WHERE row_id_start = 0
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_column_stats (branch_id, table_id, column_id, contains_null, contains_nan,
+    min_value, max_value, extra_stats, min_is_exact, max_is_exact)
+VALUES (1, 1, 1, false, NULL, '7', '8', NULL, true, true)
+
+# kid forks fresh at 4, a snapshot fresh does not hold, so its head is the head of main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (METADATA_CATALOG 'meta', BRANCH 'kid')
+
+query I
+SELECT id FROM kid.current_snapshot()
+----
+3
+
+query I
+SELECT i FROM kid.t ORDER BY i
+----
+7
+8
+20
+21
+
+# the rows of fresh describe no snapshot kid reads, their bounds would fold the filter away
+query I
+SELECT i FROM kid.t WHERE i > 10 ORDER BY i
+----
+20
+21
+
+query II
+EXPLAIN SELECT i FROM kid.t WHERE i > 10
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+query I
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'kid' AND table_name = 't'
+----
+0
+
+statement ok
+DETACH kid
