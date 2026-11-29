@@ -1889,9 +1889,9 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		}
 		return names;
 	};
-	context.get_net_data_file_row_count = [&](TableIndex table_id, DuckLakeSnapshot snapshot) -> idx_t {
+	context.get_net_data_file_row_count = [&](TableIndex table_id) -> idx_t {
 		auto table = get_table_entry(table_id);
-		return table ? table->GetNetDataFileRowCount(*this, snapshot) : 0;
+		return table ? table->GetNetDataFileRowCount(*this) : 0;
 	};
 	context.build_stats_map = [&](vector<DuckLakeGlobalStatsInfo> &stats) {
 		// flushed data commits across a concurrent alter, so its stats take the latest schema

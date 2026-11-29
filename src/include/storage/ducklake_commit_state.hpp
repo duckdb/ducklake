@@ -59,16 +59,11 @@ struct CompactionInformation {
 	vector<DuckLakeFileInfo> new_files;
 };
 
-struct DuckLakeCommitContext;
-
 struct DuckLakeCommitState {
 	explicit DuckLakeCommitState(DuckLakeSnapshot &snapshot) : commit_snapshot(snapshot) {
 	}
 
 	DuckLakeSnapshot &commit_snapshot;
-	//! What HasBranches answered and whether this attempt asked
-	bool has_branches = false;
-	bool probed_branches = false;
 	map<SchemaIndex, SchemaIndex> committed_schemas;
 	map<TableIndex, TableIndex> committed_tables;
 	map<idx_t, idx_t> committed_partition_ids;
@@ -102,14 +97,6 @@ struct DuckLakeCommitState {
 	//! Widen the FLOAT bounds of a widened column, or clear them when they cannot be widened
 	void PrepareFloatBounds(TableIndex table_id, map<FieldIndex, DuckLakeColumnStats> &column_stats,
 	                        bool can_widen = true) const;
-	//! Whether the DuckLake holds a branch besides main, asked once per attempt
-	bool HasBranches(const DuckLakeCommitContext &context);
-	//! Whether a counter passed the first id of the next branch, for main only while another branch exists
-	bool AboveCommitIds(const DuckLakeCommitContext &context, idx_t next_id);
-	//! Fails when a counter of the commit snapshot left the ids of its branch, at the head or by an allocation
-	void VerifyCommitIds(const DuckLakeCommitContext &context, bool at_head);
-	//! Raises the next row id of a table to the ids of the committing branch, fails when it lies above them
-	void RaiseAndVerifyNextRowId(TableIndex table_id, DuckLakeTableStats &stats, const DuckLakeCommitContext &context);
 
 	void RemapIdentifier(SchemaIndex &schema_id) const {
 		auto entry = committed_schemas.find(schema_id);

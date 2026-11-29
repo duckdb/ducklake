@@ -153,8 +153,8 @@ struct DuckLakeCommitContext {
 	std::function<vector<Identifier>(TableIndex)> get_inlined_table_names = [](TableIndex) {
 		return vector<Identifier> {};
 	};
-	//! Net (delete-adjusted) row count of a table's regular data files at the snapshot
-	std::function<idx_t(TableIndex, DuckLakeSnapshot)> get_net_data_file_row_count = [](TableIndex, DuckLakeSnapshot) {
+	//! Net (delete-adjusted) row count of a table's regular data files.
+	std::function<idx_t(TableIndex)> get_net_data_file_row_count = [](TableIndex) {
 		return 0;
 	};
 	//! Builds a DuckLakeStats map from a vector of per-snapshot global stats (retry path).
@@ -206,10 +206,6 @@ struct DuckLakeCommitContext {
 	DuckLakeInlinedColNames InlinedColNames() const {
 		return DuckLakeInlinedColNames(supports_v1_1_metadata, supports_row_visibility);
 	}
-	//! The ids the committing branch gives out
-	DuckLakeIdRange CommitIds() const {
-		return DuckLakeIdRange(commit_chain.BranchId());
-	}
 	//! The stats rows the commit writes, those of the committing branch
 	DuckLakeStatsRows StatsRows() const {
 		return DuckLakeStatsRows(commit_chain.BranchId());
@@ -246,10 +242,9 @@ public:
 	//! The ids of the snapshots the tags point at, as a SQL list
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
-	                        DuckLakeSnapshot transaction_snapshot, const DuckLakeCommitContext &context) const;
+	                        const DuckLakeCommitContext &context) const;
 
-	static SnapshotDeletedFromFiles GetFilesDeletedOrDroppedAfterSnapshot(const DuckLakeCommitContext &context,
-	                                                                      DuckLakeSnapshot transaction_snapshot);
+	static SnapshotDeletedFromFiles GetFilesDeletedOrDroppedAfterSnapshot(const DuckLakeCommitContext &context);
 
 	string WriteSnapshotChanges(DuckLakeCommitState &commit_state, TransactionChangeInformation &changes,
 	                            const DuckLakeCommitContext &context) const;
@@ -283,7 +278,7 @@ public:
 	                           map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats);
 	//! Sets `recomputed_stats` when the column stats of a table were recomputed instead of cleared
 	string UpdateStatsForDroppedFiles(optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
-	                                  DuckLakeCommitState &commit_state, const DuckLakeCommitContext &context,
+	                                  const DuckLakeCommitContext &context,
 	                                  map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats,
 	                                  bool &recomputed_stats);
 	//! The committed statistics of a table with those of the fields this commit adds
@@ -301,8 +296,7 @@ public:
 	bool RecomputeGlobalStatsAfterRewrite(string &batch_query, TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                      const CompactionInformation &rewrite_changes,
 	                                      const set<DataFileIndex> &removed_source_ids,
-	                                      DuckLakeCommitState &commit_state, const DuckLakeCommitContext &context,
-	                                      bool &deleted_rows_remain);
+	                                      const DuckLakeCommitContext &context, bool &deleted_rows_remain);
 	//! The recompute of RecomputeGlobalStatsAfterRewrite into `new_stats`, without writing it. `dropped_row_count`
 	//! live rows of files dropped by this commit are still part of the net row count of the table.
 	bool TryRecomputeGlobalStats(TableIndex table_id, DuckLakeSnapshot snapshot,

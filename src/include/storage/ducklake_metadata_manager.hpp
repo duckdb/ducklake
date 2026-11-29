@@ -952,8 +952,6 @@ public:
 	vector<DuckLakeBranchInfo> LoadBranches();
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
-	//! The same through an executor, which fails on a catalog before 2.0
-	static bool HasBranches(const std::function<unique_ptr<QueryResult>(string)> &executor);
 	//! The resolved chain of every branch other than main
 	vector<DuckLakeBranchChain> LoadBranchChains();
 	//! The snapshots of a branch that the chains of the other branches continue from, the root caps for main

@@ -76,8 +76,7 @@
       "paths": [
         "test/sql/attach/ducklake_main_database.test",
         "test/sql/attach/ducklake_main_database_reopen.test",
-        "test/sql/functions/ducklake_commit_unknown_publication.test",
-        "test/sql/functions/ducklake_commit_header_range.test"
+        "test/sql/functions/ducklake_commit_unknown_publication.test"
       ]
     },
     {
@@ -96,7 +95,6 @@
         "test/sql/catalog/snapshot_branch_key_statements_sqlite.test",
         "test/sql/branches/branchless_id_range_texts_sqlite.test",
         "test/sql/retry/retry_conflict_read_branch_events_sqlite.test",
-        "test/sql/branches/branch_main_retry_beside_range_ids_sqlite.test",
         "test/sql/branches/branch_table_stats_cache_open_reader_sqlite.test"
       ]
     },
