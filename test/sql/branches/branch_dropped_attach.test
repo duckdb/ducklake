@@ -171,7 +171,7 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2, 3]
 
-# a transaction that begins on every attach at once reads the head of the dropped branch at its BEGIN
+# under immediate_transaction_mode the BEGIN that follows the drop reads the head of the dropped branch and fails
 statement ok
 CALL ducklake_drop_branch('dl', 'dev')
 
