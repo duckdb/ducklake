@@ -118,11 +118,10 @@ static bool IsDataOnlyCommit(const TransactionChangeInformation &c) {
 //! Whether the commit has to take the client-side path
 static bool RequiresClientSideCommit(DuckLakeTransaction &transaction) {
 	// the server-side commit cannot create inlined-data tables, delete flushed inlined data, rewrite delete files or
-	// expire snapshots, and it commits on main
+	// expire snapshots
 	return transaction.GetRequiresNewInlinedTable() || !transaction.GetFlushedInlinedTables().empty() ||
 	       !transaction.GetFlushedInlinedFileDeletions().empty() ||
-	       transaction.GetLocalChanges().HasDatedNewDeletes() || transaction.ExpiresSnapshotsOnCommit() ||
-	       transaction.GetCatalog().OnBranch();
+	       transaction.GetLocalChanges().HasDatedNewDeletes() || transaction.ExpiresSnapshotsOnCommit();
 }
 
 //! Whether the commit writes inlined file deletions, which create the deletion table of a table on first use

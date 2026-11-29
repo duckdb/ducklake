@@ -1216,12 +1216,6 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
                                                        const DuckLakeCommitContext &context, bool &deleted_rows_remain,
                                                        idx_t dropped_row_count, DuckLakeTableStats &new_stats) {
 	deleted_rows_remain = false;
-	if (context.commit_chain.OnBranch()) {
-		// LCOV_EXCL_START: a branch attach is read only until branches write
-		// the net row count is not exact under a chain, so the stats of a branch are not recomputed
-		return false;
-		// LCOV_EXCL_STOP
-	}
 	if (tables_changed_by_others.find(table_id) != tables_changed_by_others.end()) {
 		return false; // the stats below are read at the transaction snapshot, which misses the other commits
 	}
@@ -1255,8 +1249,7 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 	// 1. Merge the per-file stats of the post-rewrite parquet files = (pre-commit visible files - removed) + new files.
 	auto result = context.query_metadata_with_snapshot(
 	    snapshot, DuckLakeMetadataManager::ReadFileColumnStatsForTableSql(table_id, context.supports_v1_1_metadata,
-	                                                                      context.supports_file_visibility_events,
-	                                                                      context.commit_chain));
+	                                                                      context.supports_file_visibility_events));
 	result->ThrowIfError("Failed to read per-file column stats for rewrite from DuckLake: ");
 	bool has_exactness = DuckLakeMetadataManager::ResultHasColumn(*result, "min_is_exact");
 	idx_t last_file_id = 0;
@@ -2453,9 +2446,9 @@ static FloatWidenedBounds GetFloatBoundsToRewrite(DuckLakeCommitState &commit_st
 	}
 	unique_ptr<QueryResult> query_result;
 	if (context.supports_row_visibility) {
-		// the live version rows are those no end of the commit chain closes at the commit snapshot
-		auto live = DuckLakeMetadataManager::RowVisibility(context.commit_chain, "c",
-		                                                   DuckLakeMetadataManager::RowKind("column"), "{SNAPSHOT_ID}");
+		// the live version rows are those no end of main closes at the commit snapshot
+		auto live =
+		    DuckLakeMetadataManager::RowVisibility("c", DuckLakeMetadataManager::RowKind("column"), "{SNAPSHOT_ID}");
 		auto query = StringUtil::Format(R"(
 SELECT c.table_id, c.column_id, c.column_type, %s
 FROM {METADATA_CATALOG}.ducklake_column c WHERE (c.table_id, c.column_id) IN (%s))",
@@ -2637,7 +2630,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			                                                                 context.supports_row_visibility);
 		}
 		batch_queries += DuckLakeMetadataManager::WriteFloatWidenedStats(float_bounds.widened, float_bounds.cleared,
-		                                                                 commit_snapshot);
+		                                                                 commit_snapshot.next_file_id);
 		batch_queries +=
 		    DuckLakeMetadataManager::WriteDroppedColumns(result.dropped_columns, context.supports_row_visibility);
 		// Truly dropped columns - i.e. not re-added under the same field id in this commit, as
@@ -2790,8 +2783,8 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		refreshed_table_sizes.insert(compacted_tables.begin(), compacted_tables.end());
 	}
 	// runs after this commit writes its files and table stats, so it clears those too
-	batch_queries +=
-	    DuckLakeMetadataManager::WriteRefinedTimestampStats(commit_state.refined_timestamp_columns, commit_snapshot);
+	batch_queries += DuckLakeMetadataManager::WriteRefinedTimestampStats(commit_state.refined_timestamp_columns,
+	                                                                     commit_snapshot.next_file_id);
 
 	// delete the flushed inlined rows and inlined file deletions after the deletes of the transaction
 	batch_queries += DuckLakeMetadataManager::GenerateDeleteFlushedInlinedData(
@@ -2879,13 +2872,10 @@ static set<DataFileIndex> GetFilesWithInlinedDeletesAfterSnapshot(TableIndex tab
 		return result;
 	}
 	// only later deletions on the committing branch conflict
-	string branch_filter;
-	if (context.supports_row_visibility) {
-		branch_filter = StringUtil::Format("branch_id = %llu AND ", context.commit_chain.BranchId());
-	}
 	auto query = StringUtil::Format("SELECT DISTINCT file_id FROM {METADATA_CATALOG}.%s WHERE %sbegin_snapshot > "
 	                                "{SNAPSHOT_ID};",
-	                                DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id), branch_filter);
+	                                DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id),
+	                                context.supports_row_visibility ? "branch_id = {BRANCH_ID} AND " : "");
 	auto query_result = context.conflict_query_executor(query);
 	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get files with "
 	                           "inlined deletions for conflict resolution:");
@@ -3073,13 +3063,6 @@ WHERE idt.schema_version < (
 SnapshotAndStats DuckLakeTransactionState::CheckForConflicts(DuckLakeSnapshot transaction_snapshot,
                                                              const TransactionChangeInformation &changes,
                                                              const DuckLakeCommitContext &context) {
-	if (context.commit_chain.OnBranch()) {
-		// LCOV_EXCL_START: a branch attach is read only until branches write
-		// the stats arm of the read below holds the rows of main
-		throw NotImplementedException("Checking a commit against the commits before it is not supported on a "
-		                              "branch yet");
-		// LCOV_EXCL_STOP
-	}
 	SnapshotAndStats snapshot_and_stats;
 	// get all changes made to the system after the current snapshot was started
 	auto changes_made = DuckLakeMetadataManager::GetSnapshotAndStatsAndChanges(

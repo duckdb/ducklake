@@ -18,8 +18,6 @@
 
 namespace duckdb {
 
-static constexpr idx_t COMMIT_HEADER_COLUMN_COUNT = 8;
-
 template <class CONTAINER>
 static string JoinIds(const CONTAINER &ids) {
 	return StringUtil::Join(ids, ",", [](const idx_t &id) { return to_string(id); });
@@ -147,12 +145,6 @@ DuckLakeServerSideCommitResult DuckLakeServerSideCommit::Run() {
 
 void DuckLakeServerSideCommit::ReadCommitHeader() {
 	auto result = ScanStagedTable(DuckLakeStagedTableType::COMMIT_HEADER);
-	if (result->ColumnCount() != COMMIT_HEADER_COLUMN_COUNT) {
-		// a header of another build can name a lineage this server does not read
-		throw InvalidInputException("Server-side ducklake_commit: the staged commit header has %llu columns, this "
-		                            "server reads %llu",
-		                            result->ColumnCount(), COMMIT_HEADER_COLUMN_COUNT);
-	}
 	auto header = result->begin();
 	if (header == result->end()) {
 		throw IOException("Server-side ducklake_commit: no staged commit header");
