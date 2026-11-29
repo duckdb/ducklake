@@ -165,6 +165,20 @@ INSERT INTO dl.t VALUES (1)
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
+# a drop over a registration without its table fails with the error of the server and is not sent again
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO branch_drop_lock_wait_files.ducklake_inlined_data_tables
+    VALUES (999, ''ducklake_inlined_data_999_1'', 1)')
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+<REGEX>:.*DuckLake transaction.\sFailed to flush changes into DuckLake.*ducklake_inlined_data_999_1" does not exist.*
+
+statement ok
+CALL postgres_execute('pg',
+    'DELETE FROM branch_drop_lock_wait_files.ducklake_inlined_data_tables WHERE table_id = 999')
+
 statement ok
 CALL truncate_duckdb_logs()
 
