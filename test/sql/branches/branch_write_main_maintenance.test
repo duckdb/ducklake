@@ -126,6 +126,17 @@ FROM main_reads()
 ----
 76	18983	120	7
 
+# a filter and the bounds of main, both read through the table statistics of main
+query II
+SELECT count(*), max(i) FROM dl.t WHERE i BETWEEN 114 AND 120
+----
+7	120
+
+query II
+SELECT max(i), min(i) FROM dl.t
+----
+902	2
+
 # the flush moves the inlined rows and deletions of main into files dev reads up to its fork
 statement ok
 CALL ducklake_flush_inlined_data('dl')
@@ -195,6 +206,16 @@ FROM main_reads()
 ----
 76	18983	120	7
 
+query II
+SELECT count(*), max(i) FROM dl.t WHERE i BETWEEN 114 AND 120
+----
+7	120
+
+query II
+SELECT max(i), min(i) FROM dl.t
+----
+902	2
+
 # dev lists the files of its lineage and keeps writing
 query II
 SELECT count(*), count(delete_file) FROM ducklake_list_files('dev', 't')
@@ -216,5 +237,15 @@ query IIII
 FROM main_reads()
 ----
 76	18983	120	7
+
+query II
+SELECT count(*), max(i) FROM dl.t WHERE i BETWEEN 114 AND 120
+----
+7	120
+
+query II
+SELECT max(i), min(i) FROM dl.t
+----
+902	2
 
 include test/template/branch_write_invariants.test_template
