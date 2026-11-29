@@ -827,6 +827,7 @@
         "test/sql/branches/branch_write_attach.test",
         "test/sql/branches/branch_write_chain_check.test",
         "test/sql/branches/branch_write_defining.test",
+        "test/sql/branches/branch_write_delete_conflict.test",
         "test/sql/branches/branch_write_delete_file_puffin.test",
         "test/sql/branches/branch_write_delete_fold.test",
         "test/sql/branches/branch_write_delete_inherited.test",
