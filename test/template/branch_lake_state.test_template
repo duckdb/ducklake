@@ -1,4 +1,4 @@
-# Appends a row to lake_state, checksums of the fixed tables of the metadata catalog meta and the number of data files
+# Appends a row to lake_state, checksums of the fixed tables of meta and the number of files under the data path
 
 statement ok
 CREATE TEMP TABLE IF NOT EXISTS lake_state (meta VARCHAR, main VARCHAR, branch_1 VARCHAR, table_stats VARCHAR,
