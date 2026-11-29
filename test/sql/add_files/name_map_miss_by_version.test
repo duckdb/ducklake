@@ -18,8 +18,8 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake^_column^
 foreach version 1.0 1.1
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_${version}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_${version}',
-    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '${version}')
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '{version}')
 
 statement ok
 CREATE TABLE dl.t(a INTEGER, b VARCHAR)
@@ -49,8 +49,8 @@ statement ok
 DETACH dl
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_${version}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_${version}',
-    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '${version}')
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '{version}')
 
 statement ok
 CALL truncate_duckdb_logs()
