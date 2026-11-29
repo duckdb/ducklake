@@ -1257,23 +1257,25 @@ string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchIn
 		for (auto &branch : dropped) {
 			dropped_ids.insert(branch.branch_id);
 		}
-		auto ids = StringUtil::Join(dropped_ids, ", ", [](idx_t branch_id) { return to_string(branch_id); });
 		// every catalog that reaches 2.0 carries the prefixed names of 1.1
 		DuckLakeInlinedColNames col_names(true);
-		for (auto &table : inlined_tables.payloads) {
-			result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s IN (%s);\n", table,
-			                             col_names.branch_id, ids);
-		}
-		for (auto &table : inlined_tables.deletion_tables) {
-			result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id IN (%s);\n", table, ids);
-		}
-		for (auto &table : BranchKeyedTables()) {
-			vector<string> filters;
-			for (auto &column : table.branch_columns) {
-				filters.push_back(StringUtil::Format("%s IN (%s)", column, ids));
+		for (auto &branch_id : dropped_ids) {
+			for (auto &table : inlined_tables.payloads) {
+				result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s = %llu;\n", table,
+				                             col_names.branch_id, branch_id);
 			}
-			result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s;\n", table.table,
-			                             StringUtil::Join(filters, " OR "));
+			for (auto &table : inlined_tables.deletion_tables) {
+				result +=
+				    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu;\n", table, branch_id);
+			}
+			for (auto &table : BranchKeyedTables()) {
+				vector<string> filters;
+				for (auto &column : table.branch_columns) {
+					filters.push_back(StringUtil::Format("%s = %llu", column, branch_id));
+				}
+				result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s;\n", table.table,
+				                             StringUtil::Join(filters, " OR "));
+			}
 		}
 		// the ends of the tags of other branches that named a snapshot of a dropped branch
 		result += DeleteOrphanRowEndsSql(RowKind("snapshot_tag")) + "\n";

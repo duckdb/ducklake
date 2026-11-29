@@ -66,12 +66,14 @@ SELECT branch_id, branch_name FROM ducklake_branches('dl')
 ----
 0	main
 
-# the deletes by the 42 branch columns name both ids, the lower one first whatever the order of the drops
-query II
-SELECT len(regexp_extract_all(query, ' IN \(1, 50\)')) >= 42, len(regexp_extract_all(query, ' IN \(50, 1\)'))
+# the deletes by the 42 branch columns stand once for each id, the lower one first whatever the order of the drops
+query III
+SELECT len(regexp_extract_all(query, 'branch_id"? = 1\b')) >= 42,
+    len(regexp_extract_all(query, 'branch_id"? = 50\b')) >= 42,
+    strpos(query, 'ducklake_branch WHERE branch_id = 1;') < strpos(query, ' = 50')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-true	0
+true	true	true
 
 # the commit records the highest of the ids it dropped
 query I

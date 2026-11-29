@@ -34,7 +34,7 @@ CALL disable_logging()
 statement ok
 CREATE TEMP TABLE deleted_by AS
 SELECT regexp_extract(statement, 'DELETE FROM \S+\.(ducklake_\w+) WHERE', 1) AS table_name,
-    unnest(regexp_extract_all(statement, '(\w+) IN \(', 1)) AS column_name
+    unnest(regexp_extract_all(statement, '(\w+) = \d+', 1)) AS column_name
 FROM (SELECT unnest(string_split(query, ';')) AS statement FROM duckdb_logs_parsed('DuckLakeMetadata')
     WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b'))
 

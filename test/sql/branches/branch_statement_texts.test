@@ -198,8 +198,8 @@ ORDER BY ordinality
 
 # every delete compares with the id of the dropped branch, behind them the highest dropped id is raised or written
 query IIIII
-SELECT len(regexp_extract_all(query, ' IN \(1\)')),
-    query LIKE '%ducklake_branch WHERE branch_id IN (1);%ducklake_snapshot_tag_visibility AS e%UPDATE %',
+SELECT len(regexp_extract_all(query, 'branch_id"? = 1\b')),
+    query LIKE '%ducklake_branch WHERE branch_id = 1;%ducklake_snapshot_tag_visibility AS e%UPDATE %',
     query LIKE '%UPDATE %ducklake_metadata SET value = CAST(GREATEST(CAST(value AS BIGINT), 1) AS VARCHAR) WHERE %'
         AND query LIKE '% AS VARCHAR) WHERE key = %max_dropped_branch_id% AND scope IS NULL;%INSERT INTO %',
     query LIKE '% AND scope IS NULL;%INSERT INTO %ducklake_metadata SELECT %max_dropped_branch_id%, %1%, NULL, NULL %'
