@@ -864,8 +864,14 @@ public:
 	virtual vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(bool with_snapshot_time = true);
 	//! The live snapshot tag with the name, if any
 	unique_ptr<DuckLakeSnapshotTagInfo> GetTaggedSnapshot(const string &name);
-	//! The snapshot id of a VERSION value, a snapshot id or the name of a snapshot tag the attached chain reads
-	idx_t ResolveSnapshotVersion(const Value &version);
+	//! The snapshot id of a VERSION value, a snapshot id or the name of a live snapshot tag or a branch
+	idx_t ResolveSnapshotVersion(const Value &version, idx_t newest_snapshot_id);
+	//! The snapshot a live snapshot tag of the name reads, unset when no live tag has the name
+	optional_idx ResolveSnapshotTagName(const string &name);
+	//! The snapshot a branch of the name reads, unset when no branch has the name
+	optional_idx ResolveBranchName(const string &name, idx_t newest_snapshot_id);
+	//! Fails for a name that neither a live snapshot tag nor a branch has
+	[[noreturn]] void ThrowUnknownSnapshotName(const string &name);
 	static string WriteSnapshotTagChanges(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &created,
 	                                      const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &dropped);
 	//! Ends the row of a committed tag at the snapshot of the commit

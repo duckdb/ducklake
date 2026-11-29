@@ -752,7 +752,8 @@
         "test/sql/branches/postgres_branch_drop_read_committed.test",
         "test/sql/data_inlining/data_inlining_variant_sql_rollback.test",
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
-        "test/sql/quack/branch_stale_tag_deferred_expiry.test"
+        "test/sql/quack/branch_stale_tag_deferred_expiry.test",
+        "test/sql/branches/postgres_branch_read_committed.test"
       ]
     },
     {
@@ -823,7 +824,8 @@
         "test/sql/branches/branch_tag_above_fork.test",
         "test/sql/branches/branch_tag_rows.test",
         "test/sql/branches/branch_version_gate.test",
-        "test/sql/branches/branch_version_space.test"
+        "test/sql/branches/branch_version_space.test",
+        "test/sql/branches/branch_ref_names_hand_rows.test"
       ]
     },
     {
@@ -871,6 +873,9 @@
         "test/sql/branches/branch_parallel.test",
         "test/sql/branches/branch_pending_fork_tags.test",
         "test/sql/branches/branch_read_only.test",
+        "test/sql/branches/branch_ref_names.test",
+        "test/sql/branches/branch_ref_names_attach.test",
+        "test/sql/branches/branch_ref_names_expired_tag.test",
         "test/sql/branches/branch_stale_tag.test",
         "test/sql/branches/branch_stale_tag_same_transaction.test",
         "test/sql/branches/branch_statement_texts.test"

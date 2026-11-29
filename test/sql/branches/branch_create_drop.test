@@ -90,6 +90,19 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
+# the name of the branch in time travel reads what main held where the branch continues from it
+query I
+SELECT i FROM dl.t AT (VERSION => 'dev')
+----
+2
+
+# the name main reads the head of main
+query I
+SELECT i FROM dl.t AT (VERSION => 'main') ORDER BY i
+----
+2
+3
+
 # a name is taken in any case
 statement error
 CALL ducklake_create_branch('dl', 'dev')

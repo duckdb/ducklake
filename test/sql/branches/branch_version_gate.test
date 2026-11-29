@@ -45,6 +45,12 @@ SELECT COUNT(*) FROM ducklake_branches('dl')
 ----
 0
 
+# a catalog before 2.0 has no branch to read by name, not main either
+statement error
+SELECT * FROM dl.t AT (VERSION => 'main')
+----
+No snapshot found at version main
+
 statement ok
 DETACH dl
 

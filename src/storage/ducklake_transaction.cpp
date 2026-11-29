@@ -2617,6 +2617,38 @@ idx_t DuckLakeTransaction::GetNewestVisibleSnapshotId() {
 	return GetLatestSnapshot().snapshot_id;
 }
 
+optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name) {
+	auto local_tag = state->new_snapshot_tags.find(name);
+	if (local_tag != state->new_snapshot_tags.end()) {
+		return local_tag->second.snapshot_id;
+	}
+	// a REST server resolves the branches of the lineage it serves
+	bool resolves_branches = ducklake_catalog.SupportsBranching() && !metadata_manager->IsRemote();
+	if (resolves_branches) {
+		auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, name);
+		if (pending) {
+			return pending->parent_branch_snapshot;
+		}
+	}
+	bool tag_gone = state->dropped_snapshot_tags.find(name) != state->dropped_snapshot_tags.end() ||
+	                state->expired_snapshot_tags.find(name) != state->expired_snapshot_tags.end();
+	bool branch_gone = resolves_branches && DuckLakeBranchChain::FindBranch(state->dropped_branches, name);
+	if (!tag_gone && !branch_gone) {
+		return optional_idx();
+	}
+	// what this transaction dropped under the name gives way to the other kind
+	optional_idx other;
+	if (!tag_gone) {
+		other = metadata_manager->ResolveSnapshotTagName(name);
+	} else if (!branch_gone && resolves_branches) {
+		other = metadata_manager->ResolveBranchName(name, GetNewestVisibleSnapshotId());
+	}
+	if (!other.IsValid()) {
+		metadata_manager->ThrowUnknownSnapshotName(name);
+	}
+	return other;
+}
+
 DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at_clause, SnapshotBound bound) {
 	if (!at_clause) {
 		// no AT-clause - get the latest snapshot
@@ -2626,17 +2658,13 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(version);
 	if (at_clause->Unit() == "version" && version.type().id() == LogicalTypeId::VARCHAR &&
 	    !DuckLakeUtil::TryParseSnapshotId(version)) {
-		// the tags of this transaction are not in the metadata yet
+		// the tags and branches this transaction changed are not in the metadata yet
 		auto &name = StringValue::Get(version);
 		lock_guard<mutex> tag_guard(snapshot_tag_lock);
-		auto local_tag = state->new_snapshot_tags.find(name);
-		if (local_tag != state->new_snapshot_tags.end()) {
-			BoundAtClause local_clause("version", Value::BIGINT(NumericCast<int64_t>(local_tag->second.snapshot_id)));
+		auto changed_snapshot = ResolveChangedSnapshotName(name);
+		if (changed_snapshot.IsValid()) {
+			BoundAtClause local_clause("version", Value::BIGINT(NumericCast<int64_t>(changed_snapshot.GetIndex())));
 			return GetSnapshot(&local_clause, bound);
-		}
-		if (state->dropped_snapshot_tags.find(name) != state->dropped_snapshot_tags.end() ||
-		    state->expired_snapshot_tags.find(name) != state->expired_snapshot_tags.end()) {
-			throw InvalidInputException("No snapshot tag with the name \"%s\" exists", name);
 		}
 	}
 	// snapshots committed after the transaction started are not visible to it

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_statement_texts.test
-# description: the metadata statements of a branch creation and of a drop, and of main while no branch changes
+# description: the metadata statements of a branch creation, drop and read by name, and of main while no branch changes
 # group: [branches]
 
 require ducklake
@@ -305,3 +305,203 @@ SELECT count(*) > 0,
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 true	0
+
+# a tag and a branch of their own for the reads by name, both at snapshot 4
+statement ok
+CALL ducklake_create_tag('dl', 'rel', version => 4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'by_name', version => 4)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+query I
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'rel')
+----
+3
+
+query I
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'rel')
+----
+3
+
+query I
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'REL')
+----
+3
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# a transaction lists the tags once for each spelling of a tag name it reads and names no branch table
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+query I
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'by_name')
+----
+3
+
+query I
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'by_name')
+----
+3
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the first read of a branch name lists the tags and the branches and reads the head of the branch, the second none
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
+    count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE regexp_matches(query,
+        'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = '))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'main')
+----
+5
+
+statement ok
+CALL disable_logging()
+
+# the name main lists the tags and names no branch table
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'nope')
+----
+No snapshot tag with the name "nope" exists, nor does a branch
+
+statement ok
+CALL disable_logging()
+
+# a name that nothing has lists the tags and the branches and reads no head of a branch
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
+    count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE regexp_matches(query,
+        'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = '))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1	0
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'by_name', READ_ONLY)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+query I
+SELECT COUNT(*) FROM br.t AT (VERSION => 'main')
+----
+3
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# on the attach of a branch the name main lists no branch, the one head read is the one of the transaction
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
+    count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE regexp_matches(query,
+        'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = '))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+query I
+SELECT COUNT(*) FROM br.t AT (VERSION => 'by_name')
+----
+3
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the name of the attached branch lists the branches and reads no head besides the one of the transaction
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
+    count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE regexp_matches(query,
+        'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = '))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1	1
+
+statement ok
+DETACH br

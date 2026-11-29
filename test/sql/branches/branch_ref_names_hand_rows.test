@@ -1,0 +1,202 @@
+# name: test/sql/branches/branch_ref_names_hand_rows.test
+# description: the names of branch rows written by hand, with a snapshot of their own, nested, rootless or corrupt
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# every insert adds the id of its snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+# own continues from snapshot 3 of main and holds snapshot 4 of its own
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'own', 0, 3)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 1)
+
+# nested continues from own at snapshot 2, which is a snapshot of main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'nested', 1, 2)
+
+# island has no parent and no snapshot
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (3, 'island', NULL, NULL)
+
+# the parent of orphan does not exist, unforked names no snapshot of its parent, the loops are each other's parent
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, 'orphan', 9, 2), (5, 'unforked', 0, NULL), (6, 'loop_a', 7, 2),
+    (7, 'loop_b', 6, 2)
+
+# main does not read the head of a branch that holds a snapshot of its own
+statement error
+SELECT * FROM dl.t AT (VERSION => 'own')
+----
+Reading branch "own" requires attaching it with the BRANCH option
+
+# the head of nested is snapshot 2 of main
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'nested')
+----
+[2]
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'island')
+----
+Branch "island" holds no snapshot
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'orphan')
+----
+Corrupt DuckLake - branch 9 in the chain of branch 4 does not exist
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'unforked')
+----
+Corrupt DuckLake - branch 5 has a parent but no parent snapshot
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'loop_a')
+----
+Corrupt DuckLake - the parents of branch 6 form a cycle
+
+# the row of main under another name is main, and the name main still reads it
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (0, 'trunk', NULL, NULL)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'trunk')
+----
+[2, 3, 4, 5]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'main')
+----
+[2, 3, 4, 5]
+
+statement ok
+DETACH dl
+
+# own reads its head by its name, main up to the snapshot it continues from and nested, whose head it reads
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'own', READ_ONLY)
+
+query I
+SELECT id FROM own.current_snapshot()
+----
+4
+
+query I
+SELECT list(i ORDER BY i) FROM own.t AT (VERSION => 'own')
+----
+[2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM own.t AT (VERSION => 'main')
+----
+[2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM own.t AT (VERSION => 'trunk')
+----
+[2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM own.t AT (VERSION => 'nested')
+----
+[2]
+
+statement error
+SELECT * FROM own.t AT (VERSION => 'island')
+----
+Branch "island" holds no snapshot
+
+statement ok
+DETACH own
+
+# nested reads main up to snapshot 2, below the snapshot own continues from, and not the head of own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS nested (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'nested', READ_ONLY)
+
+query I
+SELECT id FROM nested.current_snapshot()
+----
+2
+
+query I
+SELECT list(i ORDER BY i) FROM nested.t AT (VERSION => 'main')
+----
+[2]
+
+query I
+SELECT list(i ORDER BY i) FROM nested.t AT (VERSION => 'nested')
+----
+[2]
+
+statement error
+SELECT * FROM nested.t AT (VERSION => 'own')
+----
+Reading branch "own" requires attaching it with the BRANCH option
+
+statement ok
+DETACH nested
+
+# island with a snapshot of its own reads nothing of main, so the name main is no version of its attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 0, NOW(), schema_version, next_catalog_id, next_file_id, 3 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 0 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (0, NULL, NULL, NULL, NULL, 3)
+
+# and main does not read the snapshot of island
+statement error
+SELECT * FROM dl.t AT (VERSION => 'island')
+----
+Reading branch "island" requires attaching it with the BRANCH option
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS island (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'island', SNAPSHOT_VERSION 'main', READ_ONLY)
+----
+Reading branch "main" requires attaching it with the BRANCH option

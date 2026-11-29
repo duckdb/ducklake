@@ -38,7 +38,7 @@ public:
 	static string GetTableName(const Value &input);
 	static void VerifySnapshotIdentifier(const Value &input);
 	static BoundAtClause AtClauseFromValue(const Value &input);
-	//! A string is the name of a snapshot tag, any other value a snapshot id
+	//! A string is the name of a snapshot tag or a branch, any other value a snapshot id
 	static BoundAtClause VersionAtClauseFromValue(const Value &input);
 	//! Refuses a read only catalog and registers the modification of the statement
 	static void RegisterCatalogWrite(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,

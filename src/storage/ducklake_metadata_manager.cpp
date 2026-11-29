@@ -7898,8 +7898,8 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot(BoundAtClause 
 SELECT %s
 FROM {METADATA_CATALOG}.ducklake_snapshot
 WHERE snapshot_id = %llu%s%s;)",
-		                                  snapshot_columns, ResolveSnapshotVersion(val), visible_condition,
-		                                  lineage_condition));
+		                                  snapshot_columns, ResolveSnapshotVersion(val, newest_snapshot_id),
+		                                  visible_condition, lineage_condition));
 	} else if (unit == "timestamp") {
 		auto timestamp = val.CastAs(*transaction.GetConnection().context, LogicalType::TIMESTAMP_TZ);
 		auto current_time = timestamp_tz_t(Timestamp::GetCurrentTimestamp());
@@ -8996,7 +8996,7 @@ unique_ptr<DuckLakeSnapshotTagInfo> DuckLakeMetadataManager::GetTaggedSnapshot(c
 	return nullptr;
 }
 
-idx_t DuckLakeMetadataManager::ResolveSnapshotVersion(const Value &version) {
+idx_t DuckLakeMetadataManager::ResolveSnapshotVersion(const Value &version, idx_t newest_snapshot_id) {
 	if (version.type().id() != LogicalTypeId::VARCHAR) {
 		return version.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
 	}
@@ -9006,24 +9006,84 @@ idx_t DuckLakeMetadataManager::ResolveSnapshotVersion(const Value &version) {
 		return snapshot_id->DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
 	}
 	auto &name = StringValue::Get(version);
-	auto tagged = GetTaggedSnapshot(name);
-	if (tagged) {
-		// a tag resolves when the attached branch reads the snapshot it names
-		auto &chain = transaction.GetCatalog().AttachedChain();
-		if (!chain.Contains(tagged->snapshot_branch_id, tagged->snapshot_id)) {
-			if (tagged->snapshot_branch_id == 0) {
-				throw InvalidInputException("Snapshot tag \"%s\" names snapshot %llu of main, which is newer than "
-				                            "the snapshot the attached branch continues from",
-				                            name, tagged->snapshot_id);
-			}
-			throw InvalidInputException("Snapshot tag \"%s\" names snapshot %llu of branch %llu, which the attached "
-			                            "branch does not read",
-			                            name, tagged->snapshot_id, tagged->snapshot_branch_id);
-		}
-		return tagged->snapshot_id;
+	// a live tag answers ahead of a branch of its name
+	auto resolved = ResolveSnapshotTagName(name);
+	if (!resolved.IsValid()) {
+		resolved = ResolveBranchName(name, newest_snapshot_id);
 	}
+	if (!resolved.IsValid()) {
+		ThrowUnknownSnapshotName(name);
+	}
+	return resolved.GetIndex();
+}
+
+optional_idx DuckLakeMetadataManager::ResolveSnapshotTagName(const string &name) {
+	auto tagged = GetTaggedSnapshot(name);
+	if (!tagged) {
+		return optional_idx();
+	}
+	// a tag resolves when the attached branch reads the snapshot it names
+	auto &chain = transaction.GetCatalog().AttachedChain();
+	if (!chain.Contains(tagged->snapshot_branch_id, tagged->snapshot_id)) {
+		if (tagged->snapshot_branch_id == 0) {
+			throw InvalidInputException("Snapshot tag \"%s\" names snapshot %llu of main, which is newer than "
+			                            "the snapshot the attached branch continues from",
+			                            name, tagged->snapshot_id);
+		}
+		throw InvalidInputException("Snapshot tag \"%s\" names snapshot %llu of branch %llu, which the attached "
+		                            "branch does not read",
+		                            name, tagged->snapshot_id, tagged->snapshot_branch_id);
+	}
+	return tagged->snapshot_id;
+}
+
+optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_t newest_snapshot_id) {
+	auto &catalog = transaction.GetCatalog();
+	// a branch row without a name reads as an empty name, which names no branch
+	if (!catalog.SupportsBranching() || name.empty()) {
+		return optional_idx();
+	}
+	vector<DuckLakeBranchInfo> branches;
+	idx_t branch_id = 0;
+	if (!StringUtil::CIEquals(name, "main")) {
+		branches = LoadBranches();
+		auto branch = DuckLakeBranchChain::FindBranch(branches, name);
+		if (!branch) {
+			return optional_idx();
+		}
+		branch_id = branch->branch_id;
+	}
+	auto &attached_chain = catalog.AttachedChain();
+	if (branch_id == attached_chain.BranchId()) {
+		// the attached branch reads its head, which a request of a REST client can leave out
+		return newest_snapshot_id == DConstants::INVALID_INDEX ? GetSnapshot()->snapshot_id : newest_snapshot_id;
+	}
+	if (branch_id == 0) {
+		// a branch attach reads main up to the snapshot its chain continues from
+		for (auto &segment : attached_chain.Segments()) {
+			if (segment.branch_id == 0) {
+				return segment.last_snapshot;
+			}
+		}
+	} else {
+		// another branch answers its head when the attached chain reads that snapshot
+		auto chain = DuckLakeBranchChain::Resolve(branches, branch_id);
+		auto result = Query(HeadSnapshotQuery(chain.Predicate("")));
+		result->ThrowIfError("Failed to query the head snapshot of a branch for DuckLake: ");
+		auto head = ParseSnapshot(*result);
+		if (!head) {
+			throw InvalidInputException("Branch \"%s\" holds no snapshot", name);
+		}
+		if (attached_chain.Contains(head->branch_id, head->snapshot_id)) {
+			return head->snapshot_id;
+		}
+	}
+	throw NotImplementedException("Reading branch \"%s\" requires attaching it with the BRANCH option", name);
+}
+
+void DuckLakeMetadataManager::ThrowUnknownSnapshotName(const string &name) {
 	if (transaction.GetCatalog().SupportsSnapshotTags()) {
-		throw InvalidInputException("No snapshot tag with the name \"%s\" exists", name);
+		throw InvalidInputException("No snapshot tag with the name \"%s\" exists, nor does a branch", name);
 	}
 	throw InvalidInputException("No snapshot found at version %s", name);
 }

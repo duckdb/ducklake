@@ -1,0 +1,105 @@
+# name: test/sql/branches/postgres_branch_read_committed.test
+# description: the names of main and of a branch on Postgres under READ COMMITTED stay within what the transaction sees
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branches_rc CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/branches_rc', METADATA_SCHEMA 'branches_rc', META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# a snapshot committed by another connection mid transaction stays invisible to the name main
+statement ok con1
+BEGIN
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'main')
+----
+1
+
+statement ok con2
+INSERT INTO dl.t VALUES (2)
+
+# another spelling of the name is resolved again, the transaction holds the first one
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'MAIN')
+----
+1
+
+# a branch created mid transaction continues from the head of main the transaction sees
+statement ok con1
+CALL ducklake_create_branch('dl', 'mid')
+
+statement ok con1
+COMMIT
+
+query I
+SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'mid'
+----
+2
+
+query I
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'mid')
+----
+1
+
+# a branch another connection creates mid transaction is listed, its name reads a snapshot the transaction sees
+statement ok con1
+BEGIN
+
+query I con1
+SELECT COUNT(*) FROM dl.t
+----
+2
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'older', version => 2)
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'newer')
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'older')
+----
+1
+
+# newer continues from its own creation, a snapshot the transaction does not see
+statement error con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'newer')
+----
+No snapshot found at version newer
+
+statement ok con1
+ROLLBACK
+
+query II
+SELECT branch_name, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0 ORDER BY branch_id
+----
+mid	2
+older	2
+newer	6
+
+statement ok
+DETACH dl

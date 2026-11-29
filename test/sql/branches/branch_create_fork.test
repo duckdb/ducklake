@@ -264,6 +264,12 @@ SELECT changes['branches_created'][1] FROM ducklake_snapshots('dl') WHERE snapsh
 ----
 o'k "q",c:{SNAPSHOT_ID}
 
+# the name reads the snapshot the branch continues from, its creation, which holds the rows of snapshot 14
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'o''k "q",c:{SNAPSHOT_ID}')
+----
+[1, 2, 3, 4]
+
 # beside the drop of another branch the new branch continues from the snapshot the transaction reads
 statement ok
 BEGIN
