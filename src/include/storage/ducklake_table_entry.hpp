@@ -151,8 +151,6 @@ public:
 
 public:
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, column_t column_id) override;
-	//! The statistics for a scan of the snapshot the transaction reads
-	unique_ptr<BaseStatistics> GetScanStatistics(ClientContext &context, column_t column_id);
 
 	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) override;
 	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data,

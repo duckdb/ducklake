@@ -3092,7 +3092,13 @@ SnapshotAndStats DuckLakeTransactionState::CheckForConflicts(DuckLakeSnapshot tr
 	CheckForConflicts(changes, other_changes, transaction_snapshot, context);
 	CheckTaggedSnapshotsExist(context);
 
-	tables_changed_by_others = other_changes.TablesWithChangedStats();
+	tables_changed_by_others.clear();
+	for (auto tables : {&other_changes.altered_tables, &other_changes.inserted_tables,
+	                    &other_changes.tables_deleted_from, &other_changes.tables_inserted_inlined,
+	                    &other_changes.tables_deleted_inlined, &other_changes.tables_flushed_inlined,
+	                    &other_changes.tables_merge_adjacent, &other_changes.tables_rewrite_delete}) {
+		tables_changed_by_others.insert(tables->begin(), tables->end());
+	}
 
 	return snapshot_and_stats;
 }

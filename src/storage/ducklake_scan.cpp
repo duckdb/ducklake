@@ -117,7 +117,7 @@ unique_ptr<BaseStatistics> DuckLakeStatistics(ClientContext &context, const Func
 		return nullptr;
 	}
 	auto &table = file_list.GetTable();
-	return table.GetScanStatistics(context, column_index);
+	return table.GetStatistics(context, column_index);
 }
 
 unique_ptr<BaseStatistics> DuckLakeStatisticsExtended(ClientContext &context, TableFunctionGetStatisticsInput &input) {
@@ -197,10 +197,6 @@ vector<PartitionStatistics> DuckLakeGetPartitionStats(ClientContext &context, Ge
 	auto &file_list = bind_data.file_list->Cast<DuckLakeMultiFileList>();
 	auto &table = file_list.GetTable();
 	auto transaction = func_info.GetTransaction();
-	// the net row count is not exact under a chain
-	if (transaction->GetCatalog().OnBranch()) {
-		return result;
-	}
 
 	auto table_id = table.GetTableId();
 
@@ -301,10 +297,8 @@ bool DuckLakeFunctionInfo::CanUseGlobalStats() {
 		return false;
 	}
 	auto active_transaction = GetTransaction();
-	auto head = active_transaction->GetSnapshot();
-	// a snapshot id alone names a snapshot of every branch
-	return snapshot.snapshot_id == head.snapshot_id && snapshot.branch_id == head.branch_id &&
-	       !active_transaction->GetCatalog().CatalogSnapshot();
+	return snapshot.snapshot_id == active_transaction->GetSnapshot().snapshot_id &&
+	       !active_transaction->GetCatalog().CatalogSnapshot() && !active_transaction->GetCatalog().OnBranch();
 }
 
 void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,

@@ -514,9 +514,6 @@ public:
 	static string LatestSnapshotQuery();
 	//! With table ids only those tables' stats are read
 	static string GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids = {});
-	//! Per table the stats rows of the nearest segment of a chain and what a branch committed past the head or its cap
-	static string LineageTableStatsQuery(const DuckLakeBranchChain &chain, DuckLakeSnapshot head,
-	                                     const vector<TableIndex> &table_ids = {});
 	//! The filter that selects the head of the snapshots the predicate matches
 	static string HeadSnapshotFilter(const string &head_predicate);
 	//! The head of the snapshots the predicate selects with the catalog version and its branch
@@ -525,9 +522,6 @@ public:
 	static unique_ptr<DuckLakeSnapshot> ParseSnapshot(QueryResult &result,
 	                                                  optional_ptr<string> catalog_version = nullptr);
 	static vector<DuckLakeGlobalStatsInfo> ParseGlobalTableStats(QueryResult &result);
-	//! The entries of a lineage read, the head is the snapshot the rows were read at
-	static vector<DuckLakeGlobalStatsInfo> ParseLineageTableStats(QueryResult &result, const DuckLakeBranchChain &chain,
-	                                                              DuckLakeSnapshot head);
 	//! Take the table sizes that stats rows lack from the live data files of the source
 	static void FillMissingTableSizes(vector<DuckLakeGlobalStatsInfo> &stats,
 	                                  const std::function<unique_ptr<QueryResult>(string)> &executor,
@@ -815,8 +809,6 @@ public:
 	                                              const string &head_predicate, idx_t commit_branch_id);
 	//! The query of the conflict check, which must read the latest snapshot and the table stats consistently
 	virtual string GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness) const;
-	//! The lineage read of the attached chain, a catalog that shows concurrent commits reads it in one statement
-	virtual string GetLineageTableStatsQuery(DuckLakeSnapshot head, const vector<TableIndex> &table_ids) const;
 	static SnapshotChangeInfo ParseSnapshotAndStatsAndChanges(QueryResult &result, SnapshotAndStats &current_snapshot);
 	virtual unique_ptr<DuckLakeSnapshot> GetSnapshot();
 	//! Whether the metadata statements run on DuckDB itself, rather than through the scanner of another database
@@ -824,8 +816,6 @@ public:
 	//! Throws when the newest expired snapshot a time travel by timestamp could see is its resolved snapshot or newer
 	void CheckSnapshotAfterExpiredGap(const DuckLakeSnapshot &snapshot, const Value &timestamp,
 	                                  idx_t newest_snapshot_id, const set<idx_t> &expired_in_transaction);
-	//! The changes of more snapshots than this are not read
-	static constexpr idx_t MAX_READ_SNAPSHOT_CHANGES = 1000;
 	//! The tables whose values the snapshots after `after_snapshot` up to `last_snapshot` may have removed
 	//! Returns false if their changes cannot all be read
 	bool GetTablesWithRemovedValues(idx_t after_snapshot, idx_t last_snapshot, set<TableIndex> &result);

@@ -1132,10 +1132,8 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
                                                               optional_ptr<const vector<TableIndex>> load_tables) {
 	auto &cache = GetObjectCacheInstance();
 	auto key = StatsCacheKey(snapshot.next_file_id, table_id);
-	auto head = StatsCacheHead(snapshot);
 	auto cached = cache.Get<DuckLakeTableStatsCacheEntry>(key);
-	if (cached && cached->schema_version == snapshot.schema_version && cached->snapshot_branch == snapshot.branch_id &&
-	    cached->head_snapshot == head) {
+	if (cached && cached->schema_version == snapshot.schema_version) {
 		if (!cached->has_stats) {
 			// cached negative result
 			return nullptr;
@@ -1178,10 +1176,10 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 		auto stats_entry = lake_stats->table_stats.find(current_id);
 		if (stats_entry == lake_stats->table_stats.end()) {
 			// cache negative result to avoid repeated metadata queries on empty tables
-			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version, snapshot.branch_id, head);
+			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version);
 		} else {
-			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version, snapshot.branch_id, head,
-			                                                      std::move(*stats_entry->second));
+			entry =
+			    make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version, std::move(*stats_entry->second));
 		}
 		if (current_id == table_id) {
 			requested_entry = entry;
@@ -1707,11 +1705,6 @@ void DuckLakeCatalog::ForgetColumnsWithValues(const set<TableIndex> &table_ids) 
 string DuckLakeCatalog::StatsCacheKey(idx_t next_file_id, TableIndex table_id) const {
 	// the instance id alone keeps the keys apart, and the stats do not depend on the name of the DuckLake
 	return StringUtil::Format("ducklake:%s:stats:%llu:table:%llu", instance_id, next_file_id, table_id.index);
-}
-
-optional_idx DuckLakeCatalog::StatsCacheHead(DuckLakeSnapshot snapshot) const {
-	// the lineage read of a branch answers for one head, main versions its stats by the file counter of the key
-	return OnBranch() ? optional_idx(snapshot.snapshot_id) : optional_idx();
 }
 
 string DuckLakeCatalog::RecordCountCacheKey(idx_t snapshot_id) const {

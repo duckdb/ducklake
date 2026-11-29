@@ -53,23 +53,15 @@ class LogicalGet;
 struct DuckLakeTableStatsCacheEntry : public ObjectCacheEntry {
 	static constexpr idx_t ESTIMATED_BYTES_PER_COLUMN_STATS = 256;
 
-	DuckLakeTableStatsCacheEntry(idx_t schema_version, idx_t snapshot_branch, optional_idx head_snapshot,
-	                             DuckLakeTableStats stats_p)
-	    : schema_version(schema_version), snapshot_branch(snapshot_branch), head_snapshot(head_snapshot),
-	      stats(std::move(stats_p)), has_stats(true) {
+	DuckLakeTableStatsCacheEntry(idx_t schema_version, DuckLakeTableStats stats_p)
+	    : schema_version(schema_version), stats(std::move(stats_p)), has_stats(true) {
 	}
 	//! Negative entry: table has no stats at this snapshot.
-	DuckLakeTableStatsCacheEntry(idx_t schema_version, idx_t snapshot_branch, optional_idx head_snapshot)
-	    : schema_version(schema_version), snapshot_branch(snapshot_branch), head_snapshot(head_snapshot),
-	      has_stats(false) {
+	explicit DuckLakeTableStatsCacheEntry(idx_t schema_version) : schema_version(schema_version), has_stats(false) {
 	}
 
 	//! Schema version that stamped the stats types
 	idx_t schema_version;
-	//! The branch that owns the snapshot the stats were loaded at
-	idx_t snapshot_branch;
-	//! The snapshot the stats were loaded at on a branch attach, unset on an attach of main
-	optional_idx head_snapshot;
 	DuckLakeTableStats stats;
 	bool has_stats;
 
@@ -548,8 +540,6 @@ private:
 	//! Adds the name maps whose id is not loaded yet, requires name_maps_lock
 	void AddMissingNameMaps(vector<DuckLakeColumnMappingInfo> column_mappings);
 	string StatsCacheKey(idx_t next_file_id, TableIndex table_id) const;
-	//! The snapshot that stamps a cached stats entry, unset on an attach of main
-	optional_idx StatsCacheHead(DuckLakeSnapshot snapshot) const;
 	string RecordCountCacheKey(idx_t snapshot_id) const;
 	string NetRowCountCacheKey(TableIndex table_id) const;
 	string SchemaCacheKey(idx_t schema_version) const;

@@ -53,9 +53,8 @@ SELECT table_id, table_name FROM meta.ducklake_table ORDER BY table_id
 # rows of dev and of a branch id without a branch for t, f and d, of that id alone for k, counts and sizes none of main
 statement ok
 INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
-VALUES (1, 1, 42, 1099511627777, 4242), (1, 2, 42, 1099511627777, 4242), (1, 4, 42, 1099511627777, 4242),
-    (7, 1, 77, 7696581394433, 7777), (7, 2, 77, 7696581394433, 7777), (7, 3, 77, 7696581394433, 7777),
-    (7, 4, 77, 7696581394433, 7777)
+VALUES (1, 1, 42, 1001, 4242), (1, 2, 42, 1001, 4242), (1, 4, 42, 1001, 4242), (7, 1, 77, 7001, 7777),
+    (7, 2, 77, 7001, 7777), (7, 3, 77, 7001, 7777), (7, 4, 77, 7001, 7777)
 
 # their bounds are narrower than those of main, those of f are no FLOAT values
 statement ok
@@ -81,7 +80,7 @@ CREATE MACRO branch_column_rows() AS (
 query I
 SELECT branch_table_rows()
 ----
-[(1, 1, 42, 1099511627777, 4242), (1, 2, 42, 1099511627777, 4242), (1, 4, 42, 1099511627777, 4242), (7, 1, 77, 7696581394433, 7777), (7, 2, 77, 7696581394433, 7777), (7, 3, 77, 7696581394433, 7777), (7, 4, 77, 7696581394433, 7777)]
+[(1, 1, 42, 1001, 4242), (1, 2, 42, 1001, 4242), (1, 4, 42, 1001, 4242), (7, 1, 77, 7001, 7777), (7, 2, 77, 7001, 7777), (7, 3, 77, 7001, 7777), (7, 4, 77, 7001, 7777)]
 
 query I
 SELECT branch_column_rows()
@@ -282,9 +281,9 @@ SELECT table_id, table_name FROM meta.ducklake_inlined_data_tables
 ----
 5	ducklake_inlined_data_5_7
 
-# its payload holds a row born on dev, in the row id range of dev
+# its payload holds a row born on dev
 statement ok
-INSERT INTO meta.ducklake_inlined_data_5_7 VALUES (1099511627776, 7, 30, 1)
+INSERT INTO meta.ducklake_inlined_data_5_7 VALUES (1000, 7, 30, 1)
 
 # a rewrite that leaves the deleted inlined row counts the stored rows of main alone
 statement ok
@@ -368,40 +367,6 @@ SELECT i FROM dev.k ORDER BY i
 7
 8
 
-# main dropped k and expired snapshots, neither names k as changed, so dev reads the row of main for it
-query I
-SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dev' AND table_name = 'k'
-----
-2
-
-query I
-SELECT stats(i) FROM dev.k LIMIT 1
-----
-<REGEX>:.*has_null\D*false.*max\D*8\D.*min\D*7\D.*
-
-# the first snapshot of dev stores its raised allocators, 1 << 40 = 1099511627776
-statement ok
-INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) SELECT 7, NOW(), schema_version, 1099511627776, 1099511627776, 1 FROM meta.ducklake_snapshot
-    WHERE snapshot_id = 6 AND branch_id = 0
-
-statement ok
-INSERT INTO meta.ducklake_snapshot_changes
-VALUES (7, 'inserted_into_table:1,inserted_into_table:2', NULL, NULL, NULL, 1)
-
-query I
-SELECT id FROM dev.current_snapshot()
-----
-7
-
-# at its own head dev reads the rows of its own for t and f
-query II
-SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' AND table_name IN ('t', 'f')
-ORDER BY table_name
-----
-f	42
-t	42
-
 statement ok
 DETACH dev
 
@@ -462,11 +427,11 @@ SELECT min(i), max(i), count(*) FROM dl.t
 ----
 10	40	5
 
-# the row ids of main stay below the range of the first branch, 1 << 40 = 1099511627776
+# the row ids of main continue the row counter of main
 query I
-SELECT max(rowid) < 1099511627776 FROM dl.t
+SELECT max(rowid) FROM dl.t
 ----
-true
+11
 
 statement ok
 CALL disable_logging()
