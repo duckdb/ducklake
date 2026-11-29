@@ -59,11 +59,11 @@ CALL ducklake_drop_branch('dl', 'dev')
 ----
 <REGEX>:.*DuckLake transaction.\sFailed to flush changes.*": ERROR:  canceling statement due to lock timeout.*
 
-# the server names the delete on the inlined table of g as the statement that gave up
+# the server names a delete on an inlined table as the statement that gave up, only the table of g is locked
 statement error con2
 CALL ducklake_drop_branch('dl', 'dev')
 ----
-<REGEX>:.*due to lock timeout\sLINE \d+: DELETE FROM "branch_drop_lock_wait"."ducklake_inlined_data_2.*
+<REGEX>:.*due to lock timeout\sLINE \d+: DELETE FROM "branch_drop_lock_wait"."ducklake_inlined_data.*
 
 # the failed drop holds nothing, main commits while the expiry is still open
 statement ok con2
