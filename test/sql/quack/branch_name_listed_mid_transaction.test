@@ -1,0 +1,67 @@
+# name: test/sql/quack/branch_name_listed_mid_transaction.test
+# description: on Quack a transaction lists a branch another connection creates, its name reads a snapshot it sees
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# every insert adds the id of its snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 3]
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'older', version => 2)
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'newer')
+
+# older continues from a snapshot the transaction sees
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'older')
+----
+[2]
+
+# newer continues from its own creation, a snapshot the transaction does not see
+statement error con1
+SELECT * FROM dl.t AT (VERSION => 'newer')
+----
+No snapshot found at version newer
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'newer')
+----
+[2, 3]
+
+query II
+SELECT branch_name, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0 ORDER BY branch_id
+----
+older	2
+newer	5
