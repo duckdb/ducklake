@@ -3234,11 +3234,7 @@ static void TransformGlobalStatsRow(const QueryResultRow &row, vector<DuckLakeGl
 		new_entry.initialized = true;
 		new_entry.record_count_unknown = row.IsNull(2 + from_column);
 		new_entry.record_count = new_entry.record_count_unknown ? 0 : row.GetValue<uint64_t>(2 + from_column);
-		// a table without its row id counter cannot give out row ids
-		if (!TryReadValue(row, 3 + from_column, new_entry.next_row_id)) {
-			throw InvalidInputException("Corrupt DuckLake - the stats of table %llu have no next row id",
-			                            table_id.index);
-		}
+		new_entry.next_row_id = row.GetValue<uint64_t>(3 + from_column);
 		new_entry.missing_table_size = row.IsNull(4 + from_column);
 		new_entry.table_size_bytes = new_entry.missing_table_size ? 0 : row.GetValue<uint64_t>(4 + from_column);
 		global_stats.push_back(std::move(new_entry));
