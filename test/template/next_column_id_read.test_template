@@ -1,7 +1,0 @@
-# Defines next_column_id_read, the text of the read of the next column id of a table with the filter on its block
-
-statement ok
-CREATE TEMP MACRO next_column_id_read(block_filter) AS
-    'MAX\(column_id\) AS column_id FROM \S+ducklake_column WHERE table_id=\d+' || block_filter ||
-    '\s+UNION ALL\s+SELECT MAX\(column_id\) AS column_id FROM \S+ducklake_file_column_stats WHERE table_id=\d+' ||
-    block_filter || '\s+\) AS column_ids'

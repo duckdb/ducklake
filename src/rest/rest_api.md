@@ -1549,7 +1549,7 @@ A table of the catalog.
 | `path` | `path` (default `""`) | The data path of the table. |
 | `columns` | list of [`ColumnInfo`](#columninfo) (default `[]`) | The columns of the table. |
 | `tags` | list of [`Tag`](#tag) (default `[]`) | The tags of the table. |
-| `next_column_id` | `uint64` (optional) | The next free column (field) id of the table on the served branch, which is larger than every id that branch gave the table, including dropped columns. Other branches number the columns they add in other id blocks. Clients that add columns use it for the ids of the new columns. |
+| `next_column_id` | `uint64` (optional) | The next free column (field) id of the table, which is larger than the id of every column the table ever had, including dropped columns. Clients that add columns use it for the ids of the new columns. |
 
 ### `TableSetting`
 
