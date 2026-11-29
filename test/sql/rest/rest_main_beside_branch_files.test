@@ -30,6 +30,27 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{
 statement ok rest_db:rest_server_con
 INSERT INTO dl.t VALUES (10)
 
+# the rows of main in the metadata catalog, read before and after the branch writes
+statement ok rest_db:rest_server_con
+CREATE TEMP MACRO main_rows() AS (SELECT md5(string_agg(r, chr(10) ORDER BY r)) FROM (
+    SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t WHERE branch_id = 0
+    UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t WHERE branch_id = 0
+    UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t WHERE branch_id = 0
+    UNION ALL SELECT 'delete file event ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t
+        WHERE branch_id = 0
+    UNION ALL SELECT 'data file ' || t::VARCHAR FROM meta.ducklake_data_file t WHERE data_file_id < 1099511627776
+    UNION ALL SELECT 'delete file ' || t::VARCHAR FROM meta.ducklake_delete_file t
+        WHERE delete_file_id < 1099511627776
+    UNION ALL SELECT 'file stats ' || t::VARCHAR FROM meta.ducklake_file_column_stats t
+        WHERE data_file_id < 1099511627776
+    UNION ALL SELECT 'scheduled ' || t::VARCHAR FROM meta.ducklake_files_scheduled_for_deletion t
+        WHERE data_file_id < 1099511627776
+    UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
+    UNION ALL SELECT 'column stats ' || t::VARCHAR FROM meta.ducklake_table_column_stats t))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE main_rows = main_rows()
+
 # dev adds two files, deletes from the inherited file and reaches the snapshot 7 that main does not hold
 statement ok rest_db:rest_server_con
 INSERT INTO dev.t VALUES (20)
@@ -43,11 +64,11 @@ INSERT INTO dev.t VALUES (21)
 statement ok rest_db:rest_server_con
 UPDATE dev.t SET i = 30 WHERE i = 3
 
-query II rest_db:rest_server_con
+query III rest_db:rest_server_con
 SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
-       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0), main_rows() = getvariable('main_rows')
 ----
-7	4
+7	4	true
 
 # the rows of the branch in the metadata catalog, read before and after the client writes
 statement ok rest_db:rest_server_con
@@ -149,7 +170,10 @@ FROM dev.table_changes('t', 4, 7) ORDER BY ALL
 7	2	update_postimage	30
 7	2	update_preimage	3
 
-# and keeps writing beside the served catalog
+# and keeps writing beside the served catalog, the rows the client committed for main stay as they are
+statement ok rest_db:rest_server_con
+SET VARIABLE main_rows = main_rows()
+
 statement ok rest_db:rest_server_con
 DELETE FROM dev.t WHERE i = 20
 
@@ -158,10 +182,32 @@ SELECT list(i ORDER BY i) FROM dev.t
 ----
 [21, 30]
 
+query I rest_db:rest_server_con
+SELECT main_rows() = getvariable('main_rows')
+----
+true
+
 query I
 SELECT list(i ORDER BY i) FROM client.t
 ----
 [2, 10, 11]
+
+# no row of the branch is dated at or below its fork and no event of a branch names a file of another id range
+query IIII rest_db:rest_server_con
+SELECT (SELECT count(*) FROM (SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot
+                              UNION ALL SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes
+                              UNION ALL SELECT branch_id, snapshot_id FROM meta.ducklake_file_visibility
+                              UNION ALL SELECT branch_id, snapshot_id FROM meta.ducklake_delete_file_visibility) r
+        JOIN meta.ducklake_branch b USING (branch_id) WHERE r.snapshot_id <= b.parent_branch_snapshot),
+       (SELECT count(*) FROM meta.ducklake_delete_file d
+        JOIN meta.ducklake_branch b ON b.branch_id = d.delete_file_id // 1099511627776
+        WHERE d.partial_max <= b.parent_branch_snapshot),
+       (SELECT count(*) FROM meta.ducklake_file_visibility
+        WHERE NOT is_delete AND branch_id <> data_file_id // 1099511627776),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility
+        WHERE branch_id <> delete_file_id // 1099511627776)
+----
+0	0	0	0
 
 statement ok
 DETACH client
