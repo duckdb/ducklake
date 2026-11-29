@@ -203,6 +203,36 @@ COMMIT
 statement ok
 SET immediate_transaction_mode=false
 
+# the one part USE asks the default database for a schema of the name first, the two part form leaves the attach
+statement ok
+CALL ducklake_create_branch('dl', 'home')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_home (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'home')
+
+statement ok con3
+USE at_home
+
+statement ok
+CALL ducklake_drop_branch('dl', 'home')
+
+statement error con3
+USE dl
+----
+The branch "home" that DuckLake "at_home" is attached at was dropped
+
+statement error con3
+DETACH at_home
+----
+Cannot detach database "at_home" because it is the default database
+
+statement ok con3
+USE dl.main
+
+statement ok con3
+DETACH at_home
+
 # a transaction that read its head before the drop keeps reading, the next one on the attach fails
 statement ok
 CALL ducklake_create_branch('dl', 'late')
