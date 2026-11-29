@@ -106,7 +106,7 @@ FROM commit_reads('dev')
 ----
 1	0	1	true
 
-# main named t past the fork, its row may describe the insert of main, so dev stores a row without a count
+# dev stores the next row id of t in a row of its own, without a count and without a column row
 query IIII
 SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats
 ----
@@ -145,16 +145,16 @@ FROM commit_reads('dev')
 ----
 1	0	1	true
 
-# main left u alone since the fork, so dev stores the row of the fork with its own row
+# main left u alone since the fork, dev stores the same kind of row and copies no count or bound of main
 query IIII
 SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats WHERE table_id = 2
 ----
-1	2	4	1099511627777
+1	2	NULL	1099511627777
 
-query IIITT
-SELECT branch_id, table_id, column_id, min_value, max_value FROM meta.ducklake_table_branch_column_stats
+query I
+SELECT count(*) FROM meta.ducklake_table_branch_column_stats
 ----
-1	2	1	1	20
+0
 
 statement ok
 CALL truncate_duckdb_logs()

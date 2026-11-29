@@ -42,15 +42,13 @@ SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite'
        count(*) AS writes,
        count(*) FILTER (WHERE regexp_matches(statement,
                             ' WHERE branch_id = 2 AND table_id ?= ?1( AND column_id=cid)?$')) AS of_dev2,
-       count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_table_branch_column_stats WHERE %') AS deletes,
-       count(*) FILTER (WHERE statement LIKE 'UPDATE %ducklake_table_branch_stats SET file_size_bytes = (%'
-                       ) AS size_refreshes
+       count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_table_branch_column_stats WHERE %') AS deletes
 FROM (SELECT trim(unnest(string_split(regexp_replace(query, '\s+', ' ', 'g'), ';'))) AS statement
       FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev2'
           AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
 WHERE regexp_matches(statement, '(UPDATE|DELETE FROM) \S*ducklake_table_branch_(column_)?stats\b')
 
-# both branches hold stats rows of t
+# both branches hold a stats row of t, each with its own next row id
 statement ok
 INSERT INTO dev.t VALUES (10)
 
@@ -60,26 +58,25 @@ INSERT INTO dev2.t VALUES (20), (21)
 query IIII
 SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats ORDER BY branch_id
 ----
-1	1	7	1099511627777
-2	1	8	2199023255554
+1	1	NULL	1099511627777
+2	1	NULL	2199023255554
 
 include test/template/branch_lake_state.test_template
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# an insert of dev2 updates its row and its column row
+# two inserts of dev2 update its row
 statement ok
 INSERT INTO dev2.t VALUES (22), (23)
 
-# dev2 ends a file it wrote while its count is known, the count is subtracted and its column row is deleted
 statement ok
 INSERT INTO dev2.t VALUES (30)
 
+# dev2 ends a file it wrote and an inherited file, neither commit writes a stats row
 statement ok
 DELETE FROM dev2.t WHERE i = 30
 
-# dev2 ends an inherited file, its count is unknown from here on and its size is read back from the files of its view
 statement ok
 DELETE FROM dev2.t WHERE i <= 3
 
@@ -95,36 +92,39 @@ SELECT count(DISTINCT branch_1), count(DISTINCT main) FROM lake_state
 1	1
 
 query IIII
-SELECT branch_id, table_id, record_count, (SELECT count(*) FROM meta.ducklake_table_branch_column_stats c
-                                          WHERE c.branch_id = s.branch_id AND c.table_id = s.table_id)
-FROM meta.ducklake_table_branch_stats s ORDER BY branch_id
+SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats ORDER BY branch_id
 ----
-1	1	7	1
-2	1	NULL	0
+1	1	NULL	1099511627777
+2	1	NULL	2199023255557
+
+query I
+SELECT count(*) FROM meta.ducklake_table_branch_column_stats
+----
+0
 
 # every statement that updated or deleted a stats row ends in the filter on branch 2 and its table
-query IIII
-SELECT CASE WHEN counted THEN writes ELSE 8 END, CASE WHEN counted THEN of_dev2 ELSE 8 END,
-       CASE WHEN counted THEN deletes ELSE 1 END, CASE WHEN counted THEN size_refreshes ELSE 1 END
+query III
+SELECT CASE WHEN counted THEN writes ELSE 4 END, CASE WHEN counted THEN of_dev2 ELSE 4 END,
+       CASE WHEN counted THEN deletes ELSE 2 END
 FROM stats_writes()
 ----
-8	8	1	1
+4	4	2
 
 query II
 SELECT list(i ORDER BY i), count(*) FILTER (WHERE i > 30) FROM dev2.t
 ----
 [4, 5, 6, 20, 21, 22, 23]	0
 
-# dev reads its rows and folds a filter by its own bounds
+# dev reads its rows, a filter past the rows of main finds its own
 query III
 SELECT list(i ORDER BY i), count(*) FILTER (WHERE i > 6), count(DISTINCT rowid) = count(*) FROM dev.t
 ----
 [1, 2, 3, 4, 5, 6, 10]	1	true
 
 query II
-EXPLAIN SELECT i FROM dev.t WHERE i > 10
+SELECT (SELECT i FROM dev.t WHERE i > 6), (SELECT count(*) FROM dev.t WHERE i > 10)
 ----
-physical_plan	<REGEX>:.*Empty Result.*
+10	0
 
 # main reads its own rows and stats
 query II

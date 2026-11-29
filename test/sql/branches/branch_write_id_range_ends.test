@@ -125,12 +125,11 @@ SELECT (SELECT count(*) FROM edge.t), (SELECT count(*) FROM edge.u)
 ----
 0	0
 
-# the stats rows of edge, a commit that ends a file edge did not write leaves no count
+# edge holds the next row id of t, which it numbered a row of, the commits that ended files wrote no stats row
 query IIII
 SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats ORDER BY ALL
 ----
 3	1	NULL	3298534883329
-3	2	NULL	3298534883328
 
 # main reads its rows
 query II

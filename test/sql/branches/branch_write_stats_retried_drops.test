@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_stats_retried_drops.test
-# description: retried commits of a branch that end files or write a table first store the stats of the view they leave
+# description: retried commits of a branch that end files or number the first rows of a table store row ids alone
 # group: [branches]
 
 require ducklake
@@ -42,7 +42,13 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# round 1, two transactions each end one of the two inherited files of t, the retried one leaves no row of the view
+# the stats row of dev of a table, its count and the offset of its next row id from the base of dev
+statement ok
+CREATE MACRO dev_row(tbl) AS TABLE
+SELECT record_count, next_row_id % 1099511627776 AS next_row FROM meta.ducklake_table_branch_stats
+WHERE table_id = tbl
+
+# round 1, two transactions each end one of the two inherited files of t, neither commit writes a stats row
 statement ok con1
 BEGIN
 
@@ -52,13 +58,6 @@ DELETE FROM dev.t WHERE i < 10
 statement ok con2
 DELETE FROM dev.t WHERE i > 10
 
-# the first commit left a file, its count is unknown and its bounds stay
-query II
-SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 1),
-       (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 1)
-----
-(NULL, 0)	(1, 13)
-
 statement ok con1
 COMMIT
 
@@ -67,23 +66,21 @@ SELECT count(*) FROM dev.t
 ----
 0
 
-# the retried commit subtracts nothing either and asks for no row of the view, the count stays unknown
-query II
-SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 1),
-       (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 1)
+query I
+SELECT count(*) FROM dev_row(1)
 ----
-(NULL, 0)	(1, 13)
+0
 
+# the first rows of t take the base of dev
 statement ok
 INSERT INTO dev.t VALUES (5), (6)
 
 query II
-SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 1),
-       (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 1)
+FROM dev_row(1)
 ----
-(NULL, 2)	(1, 13)
+NULL	2
 
-# round 2, two transactions each end one of the two files dev wrote into u, both counts are subtracted
+# round 2, two transactions each end one of the two files dev wrote into u, the row of u stays as the inserts left it
 statement ok
 INSERT INTO dev.u VALUES (20)
 
@@ -108,12 +105,11 @@ SELECT list(i ORDER BY i) FROM dev.u
 [1, 2, 3, 11, 12, 13]
 
 query II
-SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 2),
-       (SELECT count(*) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 2)
+FROM dev_row(2)
 ----
-(6, 3)	0
+NULL	3
 
-# round 3, the first write of dev to w is retried after main named w past the fork
+# round 3, the first rows of dev in w are committed by a retry, after main named w past the fork
 statement ok con1
 BEGIN
 
@@ -130,18 +126,21 @@ statement ok con1
 COMMIT
 
 query II
-SELECT (SELECT list(i ORDER BY i) FROM dev.w), (SELECT list(i ORDER BY i) FROM dev.x)
+SELECT (SELECT list((i, rowid % 1099511627776) ORDER BY i) FROM dev.w WHERE i > 13),
+       (SELECT list((i, rowid % 1099511627776) ORDER BY i) FROM dev.x WHERE i > 13)
 ----
-[1, 2, 3, 11, 12, 13, 70]	[1, 2, 3, 11, 12, 13, 80]
+[(70, 0)]	[(80, 0)]
 
-# x took the rows of main, which did not name it, the retry found the rows of main for w to describe a later state
-query IIII
-SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 4),
-       (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 4),
-       (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 3),
-       (SELECT count(*) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 3)
+# the retry inserted the row of w once, as the first commit did for x
+query II
+FROM dev_row(3)
 ----
-(7, 1)	(1, 80)	(NULL, 1)	0
+NULL	1
+
+query II
+FROM dev_row(4)
+----
+NULL	1
 
 # round 4, a delete that ends an inherited file of x is retried behind a delete file on the other one
 statement ok con1
@@ -162,10 +161,9 @@ SELECT list(i ORDER BY i) FROM dev.x
 [12, 13, 80]
 
 query II
-SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 4),
-       (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 4)
+FROM dev_row(4)
 ----
-(NULL, 1)	(1, 80)
+NULL	1
 
 # round 5, two inserts into t, the retried one continues the row ids
 statement ok con1
@@ -186,10 +184,9 @@ SELECT list((i, rowid % 1099511627776) ORDER BY i) FROM dev.t
 [(5, 0), (6, 1), (7, 4), (8, 2), (9, 3)]
 
 query II
-SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 1),
-       (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 1)
+FROM dev_row(1)
 ----
-(NULL, 5)	(1, 13)
+NULL	5
 
 # round 6, an insert behind a delete of the same table is a conflict of the branch as it is on main, nothing is stored
 statement ok con1
@@ -212,10 +209,31 @@ SELECT list(i ORDER BY i) FROM dev.t
 [6, 7, 8, 9]
 
 query II
-SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats WHERE table_id = 1),
-       (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 1)
+FROM dev_row(1)
 ----
-(NULL, 5)	(1, 13)
+NULL	5
+
+# no commit of dev stored a column row
+query I
+SELECT count(*) FROM meta.ducklake_table_branch_column_stats
+----
+0
+
+# every row of dev has its own row id, a filter past the rows of main finds the rows of dev
+foreach tbl t u w x
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM dev.{tbl}
+----
+true
+
+endloop
+
+query III
+SELECT (SELECT count(*) FROM dev.t WHERE i < 10), (SELECT count(*) FROM dev.w WHERE i > 13),
+       (SELECT count(*) FROM dev.x WHERE i > 13)
+----
+4	1	1
 
 # main reads its own rows through all of it
 query IIII

@@ -2864,11 +2864,6 @@ void DuckLakeTransaction::DropFile(TableIndex table_id, DataFileIndex data_file_
 	auto &stats = state->dropped_file_stats[table_id];
 	stats.row_count += row_count;
 	stats.file_size_bytes += file_size_bytes;
-	if (ducklake_catalog.OnBranch()) {
-		// a branch gives the files it writes ids of its range
-		DuckLakeIdRange ids(ducklake_catalog.AttachedBranchId());
-		stats.inherited_files |= data_file_id.index < ids.base || data_file_id.index >= ids.end;
-	}
 }
 
 void DuckLakeTransaction::MarkDeleteAttempted(TableIndex table_id) {

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_stats_main_untouched.test
-# description: the commits of a branch write the stats rows of the branch and leave the stats rows of main as they are
+# description: the commits of a branch write the stats row of the branch and leave the stats rows of main as they are
 # group: [branches]
 
 require ducklake
@@ -73,18 +73,16 @@ FROM logged('dev')
 ----
 0	true	0	true
 
-# dev holds one row of t and one per column, with the rows of the fork and its own
+# dev holds one row of t with its next row id, without a count and without a column row
 query IIII
 SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats
 ----
-1	1	104	1099511627878
+1	1	NULL	1099511627878
 
-query IIITTT
-SELECT branch_id, table_id, column_id, contains_null::BOOLEAN, min_value, max_value
-FROM meta.ducklake_table_branch_column_stats ORDER BY column_id
+query I
+SELECT count(*) FROM meta.ducklake_table_branch_column_stats
 ----
-1	1	1	true	1	199
-1	1	2	true	a	y
+0
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -145,13 +143,13 @@ FROM logged('dev')
 ----
 0	0	true
 
-# the inherited file is not one dev wrote, so its rows are not subtracted and the count of dev is unknown
+# the commit that ended the inherited file wrote no stats row, the update numbered one row more
 query IIII
 SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats
 ----
 1	1	NULL	1099511627879
 
-# every commit of dev names the table whose stats rows it wrote
+# every commit of dev names the table it changed
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
 ----

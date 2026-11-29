@@ -60,7 +60,7 @@ SELECT i, rowid FROM last.t ORDER BY i
 query IIII
 SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats
 ----
-909493	1	2	999998128880877569
+909493	1	NULL	999998128880877569
 
 include test/template/branch_lake_state.test_template
 

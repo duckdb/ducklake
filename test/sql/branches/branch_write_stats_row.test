@@ -1,0 +1,362 @@
+# name: test/sql/branches/branch_write_stats_row.test
+# description: a commit of a branch that numbers rows of a table stores its next row id and no count, size or bounds
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# t, u and w are the tables 1 to 3 with the files (1, 2, 3) and (11, 12, 13), e is table 4 and has no row
+foreach tbl t u w
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (11), (12), (13)
+
+endloop
+
+statement ok
+CREATE TABLE dl.e (i INTEGER)
+
+# dev forks from main at 10
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# main inserts into u past the fork
+statement ok
+INSERT INTO dl.u VALUES (4)
+
+# the statements of the commit batch dev logged last that name a stats table of the branches, in their order
+statement ok
+CREATE MACRO stats_statements() AS TABLE
+SELECT row_number() OVER () AS position,
+       regexp_replace(statement, '\S*(ducklake_table_branch)', '\1', 'g') AS statement
+FROM (SELECT trim(unnest(string_split(regexp_replace(query, '\s+', ' ', 'g'), ';'))) AS statement
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+          AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+WHERE statement LIKE '%ducklake_table_branch%'
+
+statement ok
+CREATE MACRO stats_statement(p) AS (SELECT statement FROM stats_statements() WHERE position = p)
+
+statement ok
+CREATE MACRO counted() AS (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres')
+
+# the stats rows of dev, each with the offset of its next row id from the base of dev
+statement ok
+CREATE MACRO dev_rows() AS TABLE
+SELECT table_id, record_count, next_row_id % 1099511627776 AS next_row, file_size_bytes
+FROM meta.ducklake_table_branch_stats WHERE branch_id = 1 ORDER BY table_id
+
+include test/template/branch_lake_state.test_template
+
+# the first commit of dev that numbers rows of t inserts the row of dev
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT CASE WHEN counted() THEN count(*) ELSE 2 END FROM stats_statements()
+----
+2
+
+query I
+SELECT NOT counted() OR stats_statement(1) =
+    'INSERT INTO ducklake_table_branch_stats VALUES (1, 1, NULL, 1099511627777, 0)'
+----
+true
+
+query I
+SELECT NOT counted() OR stats_statement(2) =
+    'DELETE FROM ducklake_table_branch_column_stats WHERE branch_id = 1 AND table_id=1'
+----
+true
+
+query IIII
+FROM dev_rows()
+----
+1	NULL	1	0
+
+query I
+SELECT count(*) FROM meta.ducklake_table_branch_column_stats
+----
+0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a later commit that numbers rows of t updates the next row id of that row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (21), (22)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT CASE WHEN counted() THEN count(*) ELSE 2 END FROM stats_statements()
+----
+2
+
+query I
+SELECT NOT counted() OR stats_statement(1) = 'UPDATE ducklake_table_branch_stats SET record_count=NULL, ' ||
+    'file_size_bytes=0, next_row_id=1099511627779 WHERE branch_id = 1 AND table_id=1'
+----
+true
+
+query I
+SELECT NOT counted() OR stats_statement(2) =
+    'DELETE FROM ducklake_table_branch_column_stats WHERE branch_id = 1 AND table_id=1'
+----
+true
+
+query IIII
+FROM dev_rows()
+----
+1	NULL	3	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# commits that end an inherited file, end a file of dev and write a delete file name no stats table
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+DELETE FROM dev.t WHERE i BETWEEN 11 AND 13
+
+statement ok
+DELETE FROM dev.t WHERE i = 20
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+TRUNCATE dev.u
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT CASE WHEN counted() THEN count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+            ELSE 4 END,
+       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %'
+                        AND query LIKE '%ducklake_table_branch%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+4	0
+
+# dev holds the row of t alone, u has none since no commit of dev numbered a row of it
+query IIII
+FROM dev_rows()
+----
+1	NULL	3	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the first rows of u, which main named past the fork, and of e, which has no stats row on main, start at the base
+statement ok
+INSERT INTO dev.u VALUES (30)
+
+statement ok
+INSERT INTO dev.e VALUES (40), (41)
+
+query IIII
+FROM dev_rows()
+----
+1	NULL	3	0
+2	NULL	1	0
+4	NULL	2	0
+
+query IIII
+SELECT (SELECT list((i, rowid % 1099511627776) ORDER BY i) FROM dev.t WHERE rowid >= 1099511627776),
+       (SELECT list((i, rowid % 1099511627776) ORDER BY i) FROM dev.u),
+       (SELECT list((i, rowid % 1099511627776) ORDER BY i) FROM dev.e), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[(21, 1), (22, 2)]	[(30, 0)]	[(40, 0), (41, 1)]	[2, 3, 21, 22]
+
+# dev caches the stats of t at its head, then a count, a size and a column row are written into its row by hand
+query I
+SELECT count(*) FROM dev.t WHERE i > 100
+----
+0
+
+statement ok
+UPDATE meta.ducklake_table_branch_stats SET record_count = 4, file_size_bytes = 100 WHERE table_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_column_stats VALUES (1, 1, 1, false, NULL, '2', '22', NULL, true, true)
+
+# a second attach reads the row at this head and folds a filter past the hand written bounds
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+EXPLAIN SELECT i FROM dev2.t WHERE i > 100
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+# a commit that numbers rows resets the row whatever the attach holds of it, a filter past the bounds finds its rows
+statement ok
+INSERT INTO dev.t VALUES (500)
+
+query IIII
+SELECT * FROM dev_rows() WHERE table_id = 1
+----
+1	NULL	4	0
+
+query I
+SELECT count(*) FROM meta.ducklake_table_branch_column_stats
+----
+0
+
+query I
+SELECT i FROM dev.t WHERE i > 100
+----
+500
+
+query I
+SELECT i FROM dev2.t WHERE i > 100
+----
+500
+
+query II
+EXPLAIN SELECT i FROM dev2.t WHERE i > 100
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+# the same hand written values in front of a commit of the attach that read them
+statement ok
+UPDATE meta.ducklake_table_branch_stats SET record_count = 5, file_size_bytes = 100 WHERE table_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_table_branch_column_stats VALUES (1, 1, 1, false, NULL, '2', '500', NULL, true, true)
+
+statement ok
+DETACH dev2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+EXPLAIN SELECT i FROM dev2.t WHERE i > 500
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+statement ok
+INSERT INTO dev2.t VALUES (900)
+
+query IIII
+SELECT * FROM dev_rows() WHERE table_id = 1
+----
+1	NULL	5	0
+
+query I
+SELECT count(*) FROM meta.ducklake_table_branch_column_stats
+----
+0
+
+query I
+SELECT list(i ORDER BY i) FROM dev2.t WHERE i > 100
+----
+[500, 900]
+
+# dev2 reads w at the head of dev, then dev ends a whole file of w, which takes no file id and writes no stats row
+query I
+SELECT count(*) FROM dev2.w WHERE i > 100
+----
+0
+
+statement ok
+DELETE FROM dev.w WHERE i > 10
+
+query II
+SELECT count(DISTINCT next_file_id), count(*) FROM (SELECT next_file_id FROM meta.ducklake_snapshot
+                                                    WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 2)
+----
+1	2
+
+# the first rows of w through dev2 insert the row of dev once, the next ones through dev update it
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement ok
+INSERT INTO dev2.w VALUES (20)
+
+statement ok
+INSERT INTO dev.w VALUES (21)
+
+query IIII
+SELECT * FROM dev_rows() WHERE table_id = 3
+----
+3	NULL	2	0
+
+query I
+SELECT list(i ORDER BY i) FROM dev.w
+----
+[1, 2, 3, 20, 21]
+
+# every row of every table of dev has its own row id
+foreach tbl t u w e
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM dev.{tbl}
+----
+true
+
+endloop
+
+include test/template/branch_lake_state.test_template
+
+# no commit of dev changed a row of main, main reads its own rows
+query II
+SELECT count(DISTINCT main), count(DISTINCT table_stats) FROM lake_state
+----
+1	1
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM dl.u), (SELECT count(*) FROM dl.w),
+       (SELECT count(*) FROM dl.e)
+----
+[1, 2, 3, 11, 12, 13]	7	6	0
+
+include test/template/branch_write_invariants.test_template

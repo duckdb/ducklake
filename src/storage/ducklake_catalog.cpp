@@ -1133,7 +1133,7 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 	auto &cache = GetObjectCacheInstance();
 	auto key = StatsCacheKey(snapshot.next_file_id, table_id);
 	auto cached = cache.Get<DuckLakeTableStatsCacheEntry>(key);
-	// a commit of a branch that drops files changes its stats rows and keeps the file counter of the key
+	// two heads of a branch can share the file counter of the key, an entry is that of the head it was loaded at
 	auto branch_snapshot = OnBranch() ? optional_idx(snapshot.snapshot_id) : optional_idx();
 	if (cached && cached->schema_version == snapshot.schema_version && cached->snapshot_branch == snapshot.branch_id &&
 	    cached->branch_snapshot == branch_snapshot) {

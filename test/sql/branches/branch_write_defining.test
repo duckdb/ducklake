@@ -62,7 +62,7 @@ SELECT count(DISTINCT branch_1) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 
 ----
 1
 
-# dev inserts, no row of main changes and the commit reads past the fork what tells it the stats of its lineage
+# dev inserts, no row of main changes and the commit reads past the fork what tells it the row ids of its lineage
 statement ok
 BEGIN
 
@@ -87,14 +87,11 @@ FROM commit_reads('dev')
 ----
 1	0	1	true
 
-# main named t past the fork, so dev stores its own stats row of t without a count and without column rows
+# dev stores its own stats row of t, the next row id without a count, a size or a column row
 query IITII
-SELECT branch_id, table_id, record_count, next_row_id,
-       file_size_bytes = (SELECT sum(file_size_bytes) FROM meta.ducklake_data_file
-                          WHERE data_file_id IN (0, 1099511627776))
-FROM meta.ducklake_table_branch_stats
+SELECT branch_id, table_id, record_count, next_row_id, file_size_bytes FROM meta.ducklake_table_branch_stats
 ----
-1	1	NULL	1099511627777	1
+1	1	NULL	1099511627777	0
 
 query I
 SELECT count(*) FROM meta.ducklake_table_branch_column_stats

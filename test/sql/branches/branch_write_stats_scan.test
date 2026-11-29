@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_stats_scan.test
-# description: a scan of a written branch uses the stats rows of the branch and those of an ancestor that still hold
+# description: a scan of a branch takes no statistics of a table the branch wrote and returns the rows of its files
 # group: [branches]
 
 require ducklake
@@ -37,18 +37,23 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement ok
 INSERT INTO dev.t VALUES (10)
 
-# dev reads its own rows for t and keeps the rows of main for the two tables it did not write
+# dev holds no count and no bounds of t and keeps the rows of main for the two tables it did not write
 query II
 SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
 ----
-t	4
+t	0
 u	3
 w	3
 
 query II
 EXPLAIN SELECT i FROM dev.t WHERE i > 10
 ----
-physical_plan	<REGEX>:.*Empty Result.*
+physical_plan	<!REGEX>:.*Empty Result.*
+
+query I
+SELECT stats(i) FROM dev.t LIMIT 1
+----
+<!REGEX>:.*max\D*\d.*
 
 query II
 EXPLAIN SELECT i FROM dev.u WHERE i > 3
@@ -60,7 +65,7 @@ SELECT stats(i) FROM dev.u LIMIT 1
 ----
 <REGEX>:.*has_null\D*false.*max\D*3\D.*min\D*1\D.*
 
-# the answers a scan gives without the stats are the same
+# the answers of a scan with and without the statistics of main are those of the files
 query IIII
 SELECT count(*), min(i), max(i), count(*) FILTER (WHERE i > 3) FROM dev.t
 ----
@@ -110,7 +115,7 @@ INSERT INTO dev.t VALUES (11)
 query II
 SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
 ----
-t	5
+t	0
 u	3
 w	0
 
@@ -135,7 +140,7 @@ SELECT (SELECT count(*) FROM dl.t WHERE i >= 10), (SELECT max(i) FROM dl.w), (SE
 ----
 0	100	3
 
-# kid forks from dev at its head, it reads the rows of dev for t and the rows of main for u
+# kid forks from dev at its head, it reads the row of dev for t, which holds no count, and the rows of main for u
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 9)
 
@@ -146,7 +151,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TES
 query II
 SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'kid' ORDER BY table_name
 ----
-t	5
+t	0
 u	3
 w	0
 
@@ -169,21 +174,26 @@ SELECT (SELECT list(i ORDER BY i) FROM pin.t), (SELECT count(*) FROM pin.t WHERE
 statement ok
 DETACH pin
 
-# the first commit of kid writes u, t keeps the rows of dev and u gets rows of kid
+# the first commit of kid writes u, which gets a row of kid without a count
 statement ok
 INSERT INTO kid.u VALUES (20)
 
 query II
 SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'kid' ORDER BY table_name
 ----
-t	5
-u	4
+t	0
+u	0
 w	0
 
 query II
 EXPLAIN SELECT i FROM kid.t WHERE i > 11
 ----
-physical_plan	<REGEX>:.*Empty Result.*
+physical_plan	<!REGEX>:.*Empty Result.*
+
+query II
+EXPLAIN SELECT i FROM kid.u WHERE i > 20
+----
+physical_plan	<!REGEX>:.*Empty Result.*
 
 query IIII
 SELECT (SELECT list(i ORDER BY i) FROM kid.t), (SELECT list(i ORDER BY i) FROM kid.u),
@@ -191,7 +201,7 @@ SELECT (SELECT list(i ORDER BY i) FROM kid.t), (SELECT list(i ORDER BY i) FROM k
 ----
 [1, 2, 3, 10, 11]	[1, 3, 20]	1	2
 
-# a later commit of dev names t, so its rows describe the fork of kid no more
+# a later commit of dev names t, kid reads the rows of its fork
 statement ok
 INSERT INTO dev.t VALUES (12)
 
@@ -202,7 +212,7 @@ query II
 SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'kid' ORDER BY table_name
 ----
 t	0
-u	4
+u	0
 w	0
 
 query II
@@ -217,12 +227,18 @@ SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)),
 ----
 [1, 2, 3]	1	11
 
-# the stats rows of each branch are its own, one per table
-query III
-SELECT branch_id, table_id, record_count FROM meta.ducklake_table_branch_stats ORDER BY ALL
+# the stats rows of each branch are its own, one per table it numbered rows of, none holds a count
+query IIII
+SELECT branch_id, table_id, record_count, next_row_id % 1099511627776 FROM meta.ducklake_table_branch_stats
+ORDER BY ALL
 ----
-1	1	6
-2	2	4
-2	3	NULL
+1	1	NULL	3
+2	2	NULL	1
+2	3	NULL	1
+
+query I
+SELECT count(*) FROM meta.ducklake_table_branch_column_stats
+----
+0
 
 include test/template/branch_write_invariants.test_template

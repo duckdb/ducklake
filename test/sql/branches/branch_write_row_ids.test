@@ -58,7 +58,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
 query IIII
 SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats
 ----
-1	1	5	1099511627779
+1	1	NULL	1099511627779
 
 # the files of one commit advance the counter, each table has its own
 statement ok
@@ -124,8 +124,8 @@ ORDER BY ALL
 query IIII
 SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats ORDER BY table_id
 ----
-1	1	9	1099511627783
-1	2	1	1099511627777
+1	1	NULL	1099511627783
+1	2	NULL	1099511627777
 
 include test/template/branch_lake_state.test_template
 

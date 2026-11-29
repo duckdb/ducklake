@@ -68,8 +68,6 @@ struct FlushedInlinedTableInfo {
 struct DroppedDataFileStats {
 	idx_t row_count = 0;
 	idx_t file_size_bytes = 0;
-	//! Whether a branch drops a file it did not write, whose rows its record count may not hold
-	bool inherited_files = false;
 };
 
 struct LocalTableDataChanges {

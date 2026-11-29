@@ -43,7 +43,7 @@ SELECT id FROM dev.current_snapshot()
 ----
 4
 
-# dev truncates and reloads t, its stats rows hold no count and bounds up to 9999 from here on
+# dev truncates and reloads t, its stats row holds the next row id of t and nothing of its rows
 statement ok con2
 DELETE FROM dev.t
 
@@ -52,11 +52,11 @@ INSERT INTO dev.t VALUES (9999)
 
 query II
 SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats),
-       (SELECT (min_value, max_value) FROM meta.ducklake_table_branch_column_stats)
+       (SELECT count(*) FROM meta.ducklake_table_branch_column_stats)
 ----
-(NULL, 2)	(1, 9999)
+(NULL, 2)	0
 
-# the reader still reads the seven rows of its snapshot, no filter is folded by the rows of the later head
+# the reader still reads the seven rows of its snapshot, no filter is folded by the later head
 query III con1
 SELECT count(*), min(i), max(i) FROM dev.t
 ----
@@ -90,18 +90,13 @@ SELECT count(*) FROM dev.t a JOIN dev.t b ON a.i = b.i
 statement ok con1
 COMMIT
 
-# a new transaction reads the new head and folds by its rows
-query I con1
-SELECT list(i ORDER BY i) FROM dev.t
-----
-[9999]
-
+# a new transaction reads the new head
 query II con1
-EXPLAIN SELECT i FROM dev.t WHERE i < 0
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(*) FROM dev.t WHERE i < 100)
 ----
-physical_plan	<REGEX>:.*Empty Result.*
+[9999]	0
 
-# a reader that has the stats of its head cached keeps them across the next truncate and reload
+# a reader that read its head keeps its rows across the next truncate and reload
 statement ok con1
 BEGIN
 
