@@ -1,0 +1,158 @@
+# name: test/sql/branches/branch_write_stats_long_history.test
+# description: a first stats write of a branch reads every change of an ancestor that is far past the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 and u table 2
+foreach tbl t u
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (1), (2), (3)
+
+endloop
+
+# dev forks from main at 4
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+
+# main commits 1001 snapshots past the fork, the last one names u and none of them names t
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT r.range, NOW(), schema_version, next_catalog_id, next_file_id, 0
+    FROM meta.ducklake_snapshot, range(5, 1006) r WHERE snapshot_id = 4 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes
+SELECT range, CASE WHEN range = 1005 THEN 'deleted_from_table:2' ELSE 'altered_view:7' END, NULL, NULL, NULL, 0
+FROM range(5, 1006)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# an attach reads the changes of 1000 snapshots and gives up, it takes no stats of main for either table
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+t	0
+u	0
+
+# the lineage reads dev logged, with and without the bound on the changes they read
+statement ok
+CREATE MACRO lineage_reads() AS TABLE
+SELECT CASE WHEN counted THEN bounded END AS bounded, CASE WHEN counted THEN whole END AS whole
+FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
+             count(*) FILTER (WHERE q LIKE '%WHERE branch_id = 0 AND snapshot_id > 4 AND snapshot_id <= 1004)%')
+                 AS bounded,
+             count(*) FILTER (WHERE q LIKE '%ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4)%')
+                 AS whole
+      FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS q FROM duckdb_logs_parsed('DuckLakeMetadata')
+            WHERE catalog = 'dev' AND query LIKE '%ducklake_table_branch_stats s%'))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the commit reads the whole history of main once, it finds that no commit named t and stores the rows of main
+query II
+SELECT coalesce(bounded, 0), coalesce(whole, 1) FROM lineage_reads()
+----
+0	1
+
+query IIII
+SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats
+----
+1	1	4	1099511627777
+
+query IIITT
+SELECT branch_id, table_id, column_id, min_value, max_value FROM meta.ducklake_table_branch_column_stats
+----
+1	1	1	1	10
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.u VALUES (10)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the read at the new head of dev gives up as well, the whole history names u and dev stores a row without a count
+query II
+SELECT coalesce(bounded, 1), coalesce(whole, 1) FROM lineage_reads()
+----
+1	1
+
+query IIII
+SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats WHERE table_id = 2
+----
+1	2	NULL	1099511627777
+
+query I
+SELECT count(*) FROM meta.ducklake_table_branch_column_stats WHERE table_id = 2
+----
+0
+
+# dev reads its own rows from here on, with a count and bounds for t and without them for u
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+t	4
+u	0
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 10
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.u
+----
+[1, 2, 3, 10]
+
+query II
+SELECT (SELECT count(*) FROM dev.t WHERE i > 3), (SELECT count(*) FROM dev.u WHERE i > 3)
+----
+1	1
+
+include test/template/branch_write_invariants.test_template
