@@ -67,6 +67,7 @@
         "test/sql/compaction/cleanup_old_files_global_option.test",
         "test/sql/compaction/compaction_alter_table.test",
         "test/sql/compaction/compaction_cleanup_global.test",
+        "test/sql/compaction/compaction_expired_source_file.test",
         "test/sql/compaction/compaction_hive_structure.test",
         "test/sql/compaction/compaction_size_limit.test",
         "test/sql/compaction/merge_adjacent_cross_schema.test",
