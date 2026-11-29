@@ -37,9 +37,10 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev')
 
+# the attach spells the name in another case than the row, the text of a dropped branch repeats the attach
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'old')
+    METADATA_CATALOG 'meta', BRANCH 'OLD')
 
 query II
 SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT id FROM at_dev.current_snapshot())
@@ -144,12 +145,12 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
 statement error
 SELECT list(i ORDER BY i) FROM at_old.t
 ----
-The branch "old" that DuckLake "at_old" is attached at was dropped
+The branch "OLD" that DuckLake "at_old" is attached at was dropped
 
 statement error
 SELECT id FROM at_old.current_snapshot()
 ----
-The branch "old" that DuckLake "at_old" is attached at was dropped
+The branch "OLD" that DuckLake "at_old" is attached at was dropped
 
 statement ok
 DETACH at_old
