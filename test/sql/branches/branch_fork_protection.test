@@ -151,6 +151,37 @@ held	0	4
 merged	0	9
 flushed	0	15
 
+# an expiry of snapshot 1 is open while another connection commits and writes a tag row that names no snapshot
+statement ok con1
+BEGIN
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [1])
+----
+1
+
+statement ok con2
+INSERT INTO dl.t VALUES (4)
+
+statement ok con2
+INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
+    expires_at) VALUES ('unique', NULL, 0, 0, 19, NULL)
+
+# the commit lists the tags again and fails on the row at once, the retry word in its name does not send it again
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction.\sCorrupt DuckLake - a snapshot tag has no snapshot id, begin snapshot or snapshot branch id.*
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_tag WHERE tag_name = 'unique'
+
+# the expiry wrote nothing
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+
 statement ok
 DETACH dl
 

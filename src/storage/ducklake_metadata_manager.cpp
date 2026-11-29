@@ -8983,9 +8983,8 @@ ORDER BY tag.begin_snapshot ASC, tag.tag_name ASC;)",
 		DuckLakeSnapshotTagInfo tag;
 		tag.name = row.GetValue<string>(0);
 		if (row.IsNull(1) || row.IsNull(3) || row.IsNull(5)) {
-			throw InvalidInputException("Corrupt DuckLake - snapshot tag \"%s\" has no snapshot id, begin snapshot or "
-			                            "snapshot branch id",
-			                            tag.name);
+			throw InvalidInputException(
+			    "Corrupt DuckLake - a snapshot tag has no snapshot id, begin snapshot or snapshot branch id");
 		}
 		tag.snapshot_id = row.GetValue<idx_t>(1);
 		tag.snapshot_time = row.IsNull(2) ? Value(LogicalType::TIMESTAMP_TZ)

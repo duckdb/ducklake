@@ -32,7 +32,7 @@ INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_i
 statement error
 CALL ducklake_create_branch('dl', 'beside')
 ----
-Corrupt DuckLake - snapshot tag "torn" has no snapshot id, begin snapshot or snapshot branch id
+Corrupt DuckLake - a snapshot tag has no snapshot id, begin snapshot or snapshot branch id
 
 # the catalog goes on, with the row deleted by hand the creation works
 statement ok
