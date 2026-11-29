@@ -9,7 +9,6 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
-#include "re2/re2.h"
 
 namespace duckdb {
 
@@ -372,19 +371,9 @@ optional_idx PostgresMetadataManager::BatchServerErrorStart(const string &messag
 	return batch_end;
 }
 
-//! Removes the line of the failed query that the client library quotes in a server error, with the marker under it
-static void RemoveQueryExcerpt(string &server_error) {
-	duckdb_re2::RE2::GlobalReplace(&server_error, "\nLINE \\d+: [^\n]*\n *\\^", "");
-}
-
 string PostgresMetadataManager::CommitErrorWithoutQuery(const string &message) const {
 	auto server_error_start = BatchServerErrorStart(message);
-	if (!server_error_start.IsValid()) {
-		return message;
-	}
-	auto server_error = message.substr(server_error_start.GetIndex());
-	RemoveQueryExcerpt(server_error);
-	return server_error;
+	return server_error_start.IsValid() ? message.substr(server_error_start.GetIndex()) : message;
 }
 
 bool PostgresMetadataManager::IsRetryableCommitError(const string &message) const {
@@ -393,7 +382,6 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 	auto server_error_start =
 	    batch_server_error_start.IsValid() ? batch_server_error_start.GetIndex() : message.rfind("\": ");
 	auto server_error = server_error_start == string::npos ? message : message.substr(server_error_start);
-	RemoveQueryExcerpt(server_error);
 	// constraint names are not translated, so a conflict on a metadata primary key is found in any language
 	for (auto end = server_error.find("_pkey"); end != string::npos; end = server_error.find("_pkey", end + 1)) {
 		auto start = end;
