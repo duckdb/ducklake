@@ -75,15 +75,20 @@ SELECT data_file_id, row_id_start, record_count FROM meta.ducklake_data_file WHE
 ----
 1099511627776	1099511627776	1
 
-# no statement names branch 0 outside a capped segment, updates a row that is not of the branch, deletes a row or
-# creates a table
-query IIII
-SELECT count(*) FILTER (WHERE query LIKE '%branch_id = 0%'),
-       count(*) FILTER (WHERE query LIKE '%UPDATE %' AND query NOT LIKE '%branch_id = 1%'),
-       count(*) FILTER (WHERE query LIKE '%DELETE FROM %'), count(*) FILTER (WHERE query LIKE '%CREATE TABLE%')
+# no statement names branch 0 outside a capped segment, deletes a row or creates a table
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%branch_id = 0%'), count(*) FILTER (WHERE query LIKE '%DELETE FROM %'),
+       count(*) FILTER (WHERE query LIKE '%CREATE TABLE%')
 FROM dev_statements()
 ----
-0	0	0	0
+0	0	0
+
+# no statement of a batch updates a row that is not of the branch
+query I
+SELECT count(*) FROM (SELECT unnest(string_split(query, ';')) AS statement FROM dev_statements())
+WHERE statement LIKE '%UPDATE %' AND statement NOT LIKE '%branch_id = 1%'
+----
+0
 
 include test/template/branch_lake_state.test_template
 
