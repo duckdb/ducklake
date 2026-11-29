@@ -141,7 +141,7 @@ DETACH dev
 # READ_ONLY keeps a branch attach read only
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'dev', READ_ONLY)
+    BRANCH 'dev', READ_ONLY, DATA_INLINING_ROW_LIMIT 0)
 
 query I
 SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev'
@@ -159,7 +159,7 @@ DETACH dev
 # and so does a snapshot the attach is pinned at
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'dev', SNAPSHOT_VERSION 3)
+    BRANCH 'dev', SNAPSHOT_VERSION 3, DATA_INLINING_ROW_LIMIT 0)
 
 query I
 SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev'

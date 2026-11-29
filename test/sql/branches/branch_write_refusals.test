@@ -422,7 +422,7 @@ DETACH dl
 # a read only branch attach answers as any read only attach
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'dev', READ_ONLY)
+    BRANCH 'dev', READ_ONLY, DATA_INLINING_ROW_LIMIT 0)
 
 statement error
 DELETE FROM dev.t WHERE i = 1
