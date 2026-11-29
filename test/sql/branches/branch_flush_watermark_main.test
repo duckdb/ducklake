@@ -78,6 +78,12 @@ SELECT i FROM dev.t ORDER BY i
 3
 30
 
+# a filter past the bounds of main still finds the row of dev, the stats row of dev keeps those bounds off its scan
+query I
+SELECT i FROM dev.t WHERE i > 3
+----
+30
+
 statement ok
 CALL disable_logging()
 
