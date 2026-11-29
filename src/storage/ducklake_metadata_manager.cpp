@@ -4137,7 +4137,7 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		              GetDeleteFileSelectList("del") + stats_select_list;
 		if (catalog.OnBranch()) {
 			// the segments of the add events give the caps of an inherited data file and of its delete file
-			select_list += ", data.begin_segment, del.begin_segment";
+			select_list += ", data.begin_segment, del.begin_segment, del.delete_file_id, del.begin_snapshot";
 		}
 	}
 
@@ -4217,15 +4217,24 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 		}
 	}
 
+	auto &catalog = transaction.GetCatalog();
+	auto &chain = catalog.AttachedChain();
+	map<idx_t, set<idx_t>> inlined_deletions;
+	map<idx_t, unordered_map<idx_t, idx_t>> inherited_deletions;
+	if (catalog.OnBranch()) {
+		// read before the files, a flush of an ancestor in between then leaves its deletions in both reads
+		inlined_deletions = ReadInlinedFileDeletions(table_id, snapshot, include_local_changes, &inherited_deletions);
+	}
+
 	auto query = GenerateFileListQuery(table, snapshot, filter_info, file_order, runtime_filter_stats_columns);
 	auto result = Query(snapshot, query);
 	result->ThrowIfError("Failed to get data file list from DuckLake: ");
 
-	// Query inlined file deletions for this table
-	auto inlined_deletions = ReadInlinedFileDeletions(table_id, snapshot, include_local_changes);
+	if (!catalog.OnBranch()) {
+		// Query inlined file deletions for this table
+		inlined_deletions = ReadInlinedFileDeletions(table_id, snapshot, include_local_changes);
+	}
 
-	auto &catalog = transaction.GetCatalog();
-	auto &chain = catalog.AttachedChain();
 	vector<DuckLakeFileListEntry> files;
 	for (auto &row : *result) {
 		DuckLakeFileListEntry file_entry;
@@ -4255,7 +4264,11 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 			if (delete_segment.IsValid()) {
 				// an inherited delete file applies the deletes dated up to the cap of its writer's segment
 				file_entry.delete_snapshot_filter_max = chain.SegmentCap(delete_segment.GetIndex());
+				file_entry.delete_file_branch_id = chain.Segments()[delete_segment.GetIndex()].branch_id;
+				file_entry.delete_file_id = DataFileIndex(row.GetValue<idx_t>(col_idx));
+				file_entry.delete_file_begin_snapshot = row.GetValue<idx_t>(col_idx + 1);
 			}
+			col_idx += 2;
 		}
 		if (partial_max.IsValid()) {
 			// the rows of an inherited partial file dated past the cap of its writer's segment stay invisible
@@ -4267,6 +4280,10 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 		auto del_entry = inlined_deletions.find(file_entry.file_id.index);
 		if (del_entry != inlined_deletions.end()) {
 			file_entry.inlined_file_deletions = std::move(del_entry->second);
+		}
+		auto inherited_entry = inherited_deletions.find(file_entry.file_id.index);
+		if (inherited_entry != inherited_deletions.end()) {
+			file_entry.inherited_inlined_deletions = std::move(inherited_entry->second);
 		}
 
 		files.push_back(std::move(file_entry));
@@ -6291,21 +6308,28 @@ ORDER BY data.data_file_id, value.partition_key_index)",
 	}
 }
 
-map<idx_t, set<idx_t>> DuckLakeMetadataManager::ReadInlinedFileDeletions(TableIndex table_id, DuckLakeSnapshot snapshot,
-                                                                         bool include_local_changes) {
+map<idx_t, set<idx_t>> DuckLakeMetadataManager::ReadInlinedFileDeletions(
+    TableIndex table_id, DuckLakeSnapshot snapshot, bool include_local_changes,
+    optional_ptr<map<idx_t, unordered_map<idx_t, idx_t>>> inherited_deletions) {
 	map<idx_t, set<idx_t>> result;
 	auto inlined_table_name = GetInlinedDeletionTableName(table_id, snapshot, include_local_changes);
 	if (inlined_table_name.empty()) {
 		return result;
 	}
-	auto query = StringUtil::Format("SELECT file_id, row_id FROM {METADATA_CATALOG}.%s WHERE %s", inlined_table_name,
+	// the deletions of other branches are returned with the snapshot that deleted each row
+	auto query = StringUtil::Format("SELECT file_id, row_id%s FROM {METADATA_CATALOG}.%s WHERE %s",
+	                                inherited_deletions ? ", begin_snapshot, branch_id" : "", inlined_table_name,
 	                                InlinedDeletionView("", "{SNAPSHOT_ID}"));
 	auto query_result = Query(snapshot, query);
 	query_result->ThrowIfError("Failed to read inlined file deletions from DuckLake: ");
+	auto attached_branch_id = transaction.GetCatalog().AttachedBranchId();
 	for (auto &row : *query_result) {
 		auto file_id = row.GetValue<idx_t>(0);
 		auto row_id = row.GetValue<idx_t>(1);
 		result[file_id].insert(row_id);
+		if (inherited_deletions && row.GetValue<idx_t>(3) != attached_branch_id) {
+			(*inherited_deletions)[file_id].emplace(row_id, row.GetValue<idx_t>(2));
+		}
 	}
 	return result;
 }

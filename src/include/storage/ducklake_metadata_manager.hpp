@@ -1228,8 +1228,10 @@ public:
 	                                                         const set<idx_t> &data_file_ids);
 	//! Sets the partitioning and the partition values of the files of a table at a snapshot
 	void ReadFilePartitions(TableIndex table_id, DuckLakeSnapshot snapshot, vector<DuckLakeFileListEntry> &files);
-	map<idx_t, set<idx_t>> ReadInlinedFileDeletions(TableIndex table_id, DuckLakeSnapshot snapshot,
-	                                                bool include_local_changes = true);
+	//! The inlined file deletions of a table by data file, on request the snapshots of those of other branches
+	map<idx_t, set<idx_t>>
+	ReadInlinedFileDeletions(TableIndex table_id, DuckLakeSnapshot snapshot, bool include_local_changes = true,
+	                         optional_ptr<map<idx_t, unordered_map<idx_t, idx_t>>> inherited_deletions = nullptr);
 	//! Clear inlined table caches (needed after rollback so retry re-creates the tables)
 	void ClearInlinedTableCaches();
 

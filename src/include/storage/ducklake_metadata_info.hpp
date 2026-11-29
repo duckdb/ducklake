@@ -476,6 +476,10 @@ struct DuckLakeFileListEntry {
 	vector<idx_t> snapshot_filter_excluded;
 	//! Upper bound for the dated deletes of an inherited delete file on a branch
 	optional_idx delete_snapshot_filter_max;
+	//! The delete file a branch chose for the data file, the snapshot of its add event and the branch that wrote it
+	DataFileIndex delete_file_id;
+	optional_idx delete_file_begin_snapshot;
+	idx_t delete_file_branch_id = 0;
 	MappingIndex mapping_id;
 	DuckLakeDataType data_type = DuckLakeDataType::DATA_FILE;
 	//! The partitioning the file was written with and the values of its partition keys, only set by
@@ -486,6 +490,8 @@ struct DuckLakeFileListEntry {
 	DataFileIndex file_id;
 	//! Inlined file deletions (row positions that have been deleted and stored in the metadata database)
 	set<idx_t> inlined_file_deletions;
+	//! The snapshots of the inlined file deletions that other branches of the chain wrote, by row position
+	unordered_map<idx_t, idx_t> inherited_inlined_deletions;
 	//! Column min/max values for runtime filter pushdown
 	unordered_map<idx_t, DuckLakeFileColumnStats> column_min_max;
 	//! The rows of committed inlined data, when they are read before the file list
