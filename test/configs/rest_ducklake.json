@@ -811,7 +811,6 @@
         "test/sql/branches/branch_main_bounds_beside_branch_column.test",
         "test/sql/branches/branch_merge_first_branch_deletion.test",
         "test/sql/branches/branch_merge_keeps_deleted_files.test",
-        "test/sql/branches/branch_name_map_lower_range.test",
         "test/sql/branches/branch_nested_chain.test",
         "test/sql/branches/branch_nested_delete_replacement.test",
         "test/sql/branches/branch_nested_feed_segments.test",

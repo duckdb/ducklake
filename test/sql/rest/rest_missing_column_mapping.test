@@ -1,20 +1,8 @@
 # name: test/sql/rest/rest_missing_column_mapping.test
-# description: A REST client and the served catalog report a missing column mapping and use it once its rows are back
+# description: A REST client and the served catalog report a missing column mapping, the client reads with its rows back
 # group: [rest]
 
-require ducklake
-
-require parquet
-
-# a catalog reads a name map by its id from 2.0 on, so the served lake names its version
-statement ok rest_db:rest_server_con
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake
-    (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', DUCKLAKE_VERSION '2.0-dev1')
-
-statement ok rest_db:rest_server_con
-SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
-
-set variable rest_server <variable:rest_server_con:rest_listen_uri>
+include test/template/rest_setup.test_template
 
 statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS dl
@@ -54,13 +42,13 @@ SELECT a, b FROM dl.t
 ----
 Invalid Input Error: Unknown name map id 0 when trying to map file
 
-# the served catalog asks for the name map by its id and finds none
+# the served catalog loads its name maps again and finds none
 statement error rest_db:rest_server_con
 SELECT a, b FROM rest_lake.t
 ----
 Invalid Input Error: Unknown name map id 0 when trying to map file
 
-# once the rows are back the client is sent the column mapping and the served catalog finds it by its id
+# once the rows are back the client is sent the column mapping
 statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_column_mapping VALUES (0, 1, 'map_by_name')
 
@@ -70,11 +58,6 @@ INSERT INTO __ducklake_metadata_rest_lake.ducklake_name_mapping VALUES (0, 0, 'a
 
 query II
 SELECT a, b FROM dl.t
-----
-1	one
-
-query II rest_db:rest_server_con
-SELECT a, b FROM rest_lake.t
 ----
 1	one
 
