@@ -1,0 +1,140 @@
+# name: test/sql/branches/branch_write_flush_race_postgres.test
+# description: a statement of a branch under READ COMMITTED misses no inlined row that a flush of main moves meanwhile
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_flush_race CASCADE')
+
+statement ok
+DETACH pg
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    METADATA_SCHEMA 'branch_flush_race', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+# one thread without read ahead scans the data file of a table before its inlined rows
+statement ok
+SET threads = 1
+
+statement ok
+SET read_ahead_depth = 0
+
+# each table of main holds a data file and two inlined rows
+foreach tbl updated deleted scanned
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.{tbl} SELECT range, 'a' FROM range(100)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (-1, 'a'), (-2, 'a')
+
+endloop
+
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM meta.branch_flush_race.ducklake_data_file),
+       (SELECT count(*) FROM meta.branch_flush_race.ducklake_inlined_data_3_3)
+----
+9	3	2
+
+# dev forks from main behind the inlined inserts
+statement ok
+INSERT INTO meta.branch_flush_race.ducklake_branch VALUES (1, 'dev', 0, 9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    METADATA_SCHEMA 'branch_flush_race', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# without a flush beside it a statement that matches an inlined row is refused
+statement error
+UPDATE dev.updated SET s = 'u' WHERE abs(i) < 3
+----
+deleting or updating inlined rows
+
+# a scan of dev reads the inlined rows with the file counters before it lists the files
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+SELECT count(*) FROM dev.scanned
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT max(timestamp) FILTER (WHERE query LIKE '%MAX(next_file_id)%ducklake_inlined_data_%')
+       < min(timestamp) FILTER (WHERE query LIKE '%del.begin_segment%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+true
+
+# three statements of dev stall on the first row of their data file, main flushes the inlined rows meanwhile
+concurrentloop threadid 0 4
+
+onlyif threadid=0
+statement maybe
+UPDATE dev.updated SET s = 'u' WHERE (CASE WHEN i = 0 THEN sleep_ms(4000) IS NULL ELSE true END) AND abs(i) < 3
+----
+deleting or updating inlined rows
+
+onlyif threadid=1
+statement maybe
+DELETE FROM dev.deleted WHERE (CASE WHEN i = 0 THEN sleep_ms(4000) IS NULL ELSE true END) AND abs(i) < 3
+----
+deleting or updating inlined rows
+
+onlyif threadid=2
+statement ok
+CREATE TABLE scanned_rows AS
+SELECT i FROM dev.scanned WHERE (CASE WHEN i = 0 THEN sleep_ms(4000) IS NULL ELSE true END) AND abs(i) < 3
+
+onlyif threadid=3
+statement ok
+SELECT sleep_ms(1500)
+
+onlyif threadid=3
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+endloop
+
+# the update was refused or changed the five rows it matches
+query II
+SELECT count(*), count(DISTINCT s) FROM dev.updated WHERE abs(i) < 3
+----
+5	1
+
+# the delete was refused or removed the five rows it matches
+query I
+SELECT count(*) IN (0, 5) FROM dev.deleted WHERE abs(i) < 3
+----
+true
+
+# the read met each of its five rows, a row the flush moves inside the read of the inlined rows can come twice
+query I
+SELECT list(DISTINCT i ORDER BY i) FROM scanned_rows
+----
+[-2, -1, 0, 1, 2]
+
+# main flushed and reads what it read
+query II
+SELECT count(*), (SELECT count(*) FROM meta.branch_flush_race.ducklake_inlined_data_3_3) FROM dl.scanned
+----
+102	0

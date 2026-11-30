@@ -4,6 +4,7 @@
 #include "storage/ducklake_multi_file_reader.hpp"
 #include "storage/ducklake_inlined_data_reader.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
+#include "storage/ducklake_catalog.hpp"
 
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/local_file_system.hpp"
@@ -695,8 +696,11 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 	static constexpr idx_t MAX_ATTEMPTS = 10;
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto scan_projection = has_projection ? optional_ptr<const vector<DuckLakeProjectedColumn>>(projection) : nullptr;
+	// a commit of main conflicts with a flush between its reads, a commit of a branch does not
+	bool reads_latest_commits = metadata_manager.CommitsEachStatement() ||
+	                            (transaction.GetCatalog().OnBranch() && metadata_manager.ShowsConcurrentCommits());
 	// a remote metadata manager reads the files and the inlined rows of the same snapshot
-	if (!metadata_manager.CommitsEachStatement() || metadata_manager.IsRemote() || inlined_data_tables.empty()) {
+	if (!reads_latest_commits || metadata_manager.IsRemote() || inlined_data_tables.empty()) {
 		return metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
 		                                         read_info.include_local_changes, scan_projection);
 	}

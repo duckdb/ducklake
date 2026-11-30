@@ -342,6 +342,7 @@
         "test/sql/branches/branch_write_delete_partial_files.test",
         "test/sql/branches/branch_write_encrypted.test",
         "test/sql/branches/branch_write_first_commit.test",
+        "test/sql/branches/branch_write_flush_race_postgres.test",
         "test/sql/branches/branch_write_id_range_ends.test",
         "test/sql/branches/branch_write_id_ranges.test",
         "test/sql/branches/branch_write_inlining_rerouted.test",
