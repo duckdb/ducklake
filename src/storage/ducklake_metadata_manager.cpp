@@ -655,23 +655,14 @@ string DuckLakeMetadataManager::GetDeleteFileVisibilityTableStatement(bool if_no
 }
 
 static string FileSourceOverEvents(const string &prefix, const string &file_table, const string &visibility_table,
-                                   const string &file_id_column, const string &table_filter,
-                                   const string &file_filter = string()) {
+                                   const string &file_id_column, const string &table_filter) {
 	// the aggregate gives the planners one row per file to join
 	return StringUtil::Format("(SELECT f.*, v.begin_snapshot, v.end_snapshot FROM %s.%s f JOIN "
 	                          "(SELECT %s, MIN(CASE WHEN is_delete THEN NULL ELSE snapshot_id END) AS begin_snapshot, "
 	                          "MAX(CASE WHEN is_delete THEN snapshot_id ELSE NULL END) AS end_snapshot "
-	                          "FROM %s.%s WHERE branch_id = 0%s GROUP BY %s) v ON v.%s = f.%s%s)",
+	                          "FROM %s.%s WHERE branch_id = 0%s GROUP BY %s) v ON v.%s = f.%s)",
 	                          prefix, file_table, file_id_column, prefix, visibility_table, table_filter,
-	                          file_id_column, file_id_column, file_id_column, file_filter);
-}
-
-static string FileSourceOverEvents(const string &prefix, const string &file_table, const string &visibility_table,
-                                   const string &file_id_column, const set<TableIndex> &table_ids) {
-	auto ids = GenerateIDList(table_ids);
-	auto events = ids.empty() ? string() : " AND table_id IN (" + ids + ")";
-	auto files = ids.empty() ? string() : " WHERE f.table_id IN (" + ids + ")";
-	return FileSourceOverEvents(prefix, file_table, visibility_table, file_id_column, events, files);
+	                          file_id_column, file_id_column, file_id_column);
 }
 
 string DuckLakeMetadataManager::DataFileSource(bool file_events, const string &prefix, optional_idx table_id) {
@@ -696,7 +687,8 @@ string DuckLakeMetadataManager::DataFileSource(bool file_events, const string &p
 	if (!file_events) {
 		return prefix + ".ducklake_data_file";
 	}
-	return FileSourceOverEvents(prefix, "ducklake_data_file", "ducklake_file_visibility", "data_file_id", table_ids);
+	auto filter = table_ids.empty() ? string() : " AND table_id IN (" + GenerateIDList(table_ids) + ")";
+	return FileSourceOverEvents(prefix, "ducklake_data_file", "ducklake_file_visibility", "data_file_id", filter);
 }
 
 string DuckLakeMetadataManager::DeleteFileSource(bool file_events, const string &prefix,
@@ -704,8 +696,9 @@ string DuckLakeMetadataManager::DeleteFileSource(bool file_events, const string 
 	if (!file_events) {
 		return prefix + ".ducklake_delete_file";
 	}
+	auto filter = table_ids.empty() ? string() : " AND table_id IN (" + GenerateIDList(table_ids) + ")";
 	return FileSourceOverEvents(prefix, "ducklake_delete_file", "ducklake_delete_file_visibility", "delete_file_id",
-	                            table_ids);
+	                            filter);
 }
 
 bool DuckLakeMetadataManager::WritesFileVisibilityEvents() const {
@@ -7766,8 +7759,7 @@ string DuckLakeMetadataManager::RefreshTableFileTotalsSql(const set<TableIndex> 
 	}
 	auto data_files = DataFileSource(file_events, "{METADATA_CATALOG}", table_ids);
 	auto delete_files = DeleteFileSource(file_events, "{METADATA_CATALOG}", table_ids);
-	auto totals = StringUtil::Format(R"(WITH file_totals AS (
-SELECT stats.table_id,
+	auto totals = StringUtil::Format(R"(SELECT stats.table_id,
     CASE WHEN COUNT(data.record_count) = COUNT(data.data_file_id)
          THEN COALESCE(SUM(data.record_count), 0) ELSE NULL END AS record_count,
     COALESCE(SUM(data.file_size_bytes), 0) AS file_size_bytes
@@ -7776,13 +7768,14 @@ LEFT JOIN %s data
     ON data.table_id = stats.table_id AND data.end_snapshot IS NULL
 WHERE stats.table_id IN (%s)
 GROUP BY stats.table_id
-))",
+)",
 	                                 data_files, GenerateIDList(table_ids));
 	auto exactness = include_exactness ? ", min_is_exact=NULL, max_is_exact=NULL" : "";
+	auto totals_table = supports_data_modifying_cte ? "file_totals" : "temp.__ducklake_file_totals";
 	auto invalidate_bounds = StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_table_column_stats AS column_stats
 SET min_value=NULL, max_value=NULL%s
-FROM file_totals totals
+FROM %s totals
 JOIN {METADATA_CATALOG}.ducklake_table_stats stats ON stats.table_id = totals.table_id
 WHERE column_stats.table_id = totals.table_id
   AND (stats.record_count IS NULL OR stats.record_count <> totals.record_count)
@@ -7791,17 +7784,20 @@ WHERE column_stats.table_id = totals.table_id
        JOIN %s data ON data.data_file_id = del.data_file_id
        WHERE data.table_id = totals.table_id AND data.end_snapshot IS NULL AND del.end_snapshot IS NULL) = 0
 )",
-	                                            exactness, delete_files, data_files);
-	auto refresh_totals = R"(
+	                                            exactness, totals_table, delete_files, data_files);
+	auto refresh_totals = StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_table_stats AS stats
 SET record_count = totals.record_count, file_size_bytes = totals.file_size_bytes
-FROM file_totals totals WHERE stats.table_id = totals.table_id;
-)";
+FROM %s totals WHERE stats.table_id = totals.table_id;
+)",
+	                                         totals_table);
 	if (supports_data_modifying_cte) {
-		return totals + ", invalidated_bounds AS (" + invalidate_bounds + " RETURNING column_stats.table_id) " +
-		       refresh_totals;
+		return "WITH file_totals AS (" + totals + "), invalidated_bounds AS (" + invalidate_bounds +
+		       " RETURNING column_stats.table_id) " + refresh_totals;
 	}
-	return totals + invalidate_bounds + ";\n" + totals + refresh_totals;
+	// Reuse totals across both updates on backends without data-modifying CTEs.
+	return "CREATE TEMP TABLE __ducklake_file_totals AS " + totals + ";\n" + invalidate_bounds + ";\n" +
+	       refresh_totals + "DROP TABLE temp.__ducklake_file_totals;\n";
 }
 
 string DuckLakeMetadataManager::RefreshTableSizesSql(const set<TableIndex> &table_ids, bool file_events) {
