@@ -42,6 +42,16 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'OLD')
 
+# an attach at the branch pinned at a snapshot reads that snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_pin (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 2)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_pin.t), (SELECT id FROM at_pin.current_snapshot())
+----
+[1]	2
+
 query II
 SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT id FROM at_dev.current_snapshot())
 ----
@@ -99,6 +109,15 @@ The branch "dev" that DuckLake "at_dev" is attached at was dropped
 
 statement ok
 ROLLBACK
+
+# the attach pinned at a snapshot is refused as well
+statement error
+SELECT list(i ORDER BY i) FROM at_pin.t
+----
+The branch "dev" that DuckLake "at_pin" is attached at was dropped
+
+statement ok
+DETACH at_pin
 
 # the attach of another branch reads on
 query I
