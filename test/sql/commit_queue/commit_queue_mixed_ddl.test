@@ -1,0 +1,63 @@
+# name: test/sql/commit_queue/commit_queue_mixed_ddl.test
+# description: appends and DDL of other tables commit through the queue without retries
+# group: [commit_queue]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/commit_queue_mixed_ddl', DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+CREATE TABLE dl.t (thread INT, i INT)
+
+statement ok
+SET GLOBAL ducklake_max_retry_count = 0
+
+foreach setting ducklake_commit_queue ducklake_group_commit
+
+statement ok
+SET GLOBAL {setting} = true
+
+concurrentloop thread 0 8
+
+loop i 0 30
+
+# even threads append, odd threads create and drop tables of their own
+statement ok
+CREATE TABLE IF NOT EXISTS dl.ddl_{setting}_{thread} (x INT)
+
+statement ok
+INSERT INTO dl.t VALUES ({thread}, {i})
+
+statement ok
+DROP TABLE dl.ddl_{setting}_{thread}
+
+endloop
+
+endloop
+
+statement ok
+SET GLOBAL {setting} = false
+
+endloop
+
+query III
+SELECT COUNT(*), COUNT(DISTINCT (thread, i)), COUNT(DISTINCT rowid) FROM dl.t
+----
+480	240	480
+
+query I
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dl' AND table_name = 't'
+----
+480
+
+query I
+SELECT COUNT(*) FROM (SHOW TABLES FROM dl)
+----
+1

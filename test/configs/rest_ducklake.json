@@ -17,6 +17,19 @@
   ],
   "skip_tests": [
     {
+      "reason": "The commit queue of the REST server reads the settings of the isolated database it runs in, which the test cannot set",
+      "paths": [
+        "test/sql/commit_queue/commit_queue_mixed_ddl.test",
+        "test/sql/commit_queue/commit_queue_no_retries.test",
+        "test/sql/commit_queue/group_commit_conflicts.test",
+        "test/sql/commit_queue/group_commit_conflicts_files.test",
+        "test/sql/commit_queue/group_commit_files.test",
+        "test/sql/commit_queue/group_commit_hold.test",
+        "test/sql/commit_queue/group_commit_inlined.test",
+        "test/sql/commit_queue/group_commit_two_catalogs.test"
+      ]
+    },
+    {
       "reason": "Reads inlined timestamps of a column retyped to TIMESTAMPTZ in the time zone of the session, the REST server reads them in UTC",
       "paths": [
         "test/sql/stats/timestamptz_retype_committed_stats.test"

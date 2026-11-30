@@ -1,0 +1,52 @@
+# name: test/sql/commit_queue/commit_queue_no_retries.test
+# description: with the commit queue, concurrent commits of one process never collide, so they succeed without retries
+# group: [commit_queue]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/commit_queue_no_retries', DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+CREATE TABLE dl.t (thread INT, i INT)
+
+statement ok
+SET GLOBAL ducklake_max_retry_count = 0
+
+statement ok
+SET GLOBAL ducklake_commit_queue = true
+
+concurrentloop thread 0 8
+
+loop i 0 50
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES ({thread}, {i})
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+# every commit wrote its own snapshot: the first snapshot, CREATE TABLE and 400 inserts
+query IIII
+SELECT COUNT(*), COUNT(DISTINCT (thread, i)), COUNT(DISTINCT rowid), (SELECT COUNT(*) FROM ducklake_snapshots('dl'))
+FROM dl.t
+----
+400	400	400	402
+
+query I
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dl' AND table_name = 't'
+----
+400
