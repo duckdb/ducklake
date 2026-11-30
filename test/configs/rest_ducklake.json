@@ -257,6 +257,9 @@
     {
       "reason": "Reads the metadata catalog of the DuckLake or configures it with attach options, but the REST server (in a database of its own) attaches the catalog and creates the DuckLake",
       "paths": [
+        "test/sql/cleanup/scheduled_file_size.test",
+        "test/sql/cleanup/scheduled_file_size_flush.test",
+        "test/sql/cleanup/scheduled_file_size_dev1.test",
         "test/sql/remove_files/remove_data_files_stats.test",
         "test/sql/data_inlining/inlined_companion_layout.test",
         "test/sql/data_inlining/inlined_shared_visibility_layout.test",

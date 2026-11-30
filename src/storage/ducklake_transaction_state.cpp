@@ -971,6 +971,7 @@ CompactionInformation DuckLakeTransactionState::GetCompactionChanges(DuckLakeCom
 				DuckLakeCompactedFileInfo file_info;
 				file_info.path = compacted_file.file.data.path;
 				file_info.source_id = compacted_file.file.id;
+				file_info.file_size_bytes = compacted_file.file.data.file_size_bytes;
 				file_info.table_index = table_id;
 				file_info.rewrite_snapshot = commit_snapshot.snapshot_id;
 				if (has_new_files) {

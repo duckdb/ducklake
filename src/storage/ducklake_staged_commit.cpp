@@ -88,7 +88,7 @@ string DuckLakeStagedTable::Columns(DuckLakeStagedTableType type) {
 		       "begin_snapshot BIGINT, max_snapshot BIGINT, source VARCHAR, "
 		       "overwrites_existing_delete BOOLEAN, "
 		       "overwrite_delete_file_id BIGINT, overwrite_delete_file_path VARCHAR, "
-		       "attached_local_file_id BIGINT, row_group_count BIGINT";
+		       "attached_local_file_id BIGINT, row_group_count BIGINT, overwrite_delete_file_size_bytes BIGINT";
 	case DuckLakeStagedTableType::INLINED_DATA:
 		return "table_id BIGINT, has_preserved_row_ids BOOLEAN";
 	case DuckLakeStagedTableType::INLINED_ROW:
@@ -115,7 +115,7 @@ string DuckLakeStagedTable::Columns(DuckLakeStagedTableType type) {
 		       "source_row_count BIGINT, source_begin_snapshot BIGINT, "
 		       "source_max_partial_file_snapshot BIGINT, source_inlined_delete_count BIGINT, "
 		       "last_delete_file_id BIGINT, last_delete_path VARCHAR, "
-		       "last_delete_row_count BIGINT, last_delete_end_snapshot BIGINT";
+		       "last_delete_row_count BIGINT, last_delete_end_snapshot BIGINT, source_file_size_bytes BIGINT";
 	case DuckLakeStagedTableType::NAME_MAP:
 		return "map_id UBIGINT, table_id BIGINT";
 	case DuckLakeStagedTableType::NAME_MAP_ENTRY:
@@ -206,6 +206,7 @@ void DuckLakeStagedCommit::EmitDeleteFileRow(string &sql, const DuckLakeDeleteFi
 	bool overwrites_existing_delete = false;
 	string overwrite_id = "NULL";
 	string overwrite_path = "NULL";
+	string overwrite_size = "NULL";
 	if (data_file_path) {
 		data_file_path_literal = SQLString::ToString(*data_file_path);
 		data_file_id = std::to_string(file.data_file_id.index);
@@ -221,16 +222,18 @@ void DuckLakeStagedCommit::EmitDeleteFileRow(string &sql, const DuckLakeDeleteFi
 			overwrite_path = SQLString::ToString(overwritten.path);
 			// LCOV_EXCL_STOP
 		}
+		overwrite_size = DuckLakeUtil::OptionalIdxOrNull(overwritten.file_size_bytes);
 	}
 	sql += StringUtil::Format(
-	    "INSERT INTO %s VALUES (%llu, %s, %s, %s, %s, %llu, %llu, %llu, %s, %s, %s, %s, %s, %s, %s, %s, %s);",
+	    "INSERT INTO %s VALUES (%llu, %s, %s, %s, %s, %llu, %llu, %llu, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s);",
 	    DuckLakeStagedTable::BaseName(DuckLakeStagedTableType::DELETE_FILE), table_id.index, data_file_path_literal,
 	    data_file_id, SQLString(file.file_name), SQLString(DeleteFileFormatToString(file.format)), file.delete_count,
 	    file.file_size_bytes, file.footer_size, DuckLakeUtil::EncryptionKeyLiteral(file.encryption_key),
 	    DuckLakeUtil::OptionalIdxOrNull(file.begin_snapshot), DuckLakeUtil::OptionalIdxOrNull(file.max_snapshot),
 	    SQLString(DuckLakeStagedTable::DeleteFileSourceToString(file.source)),
 	    DuckLakeUtil::BoolLiteral(overwrites_existing_delete), overwrite_id, overwrite_path,
-	    DuckLakeUtil::OptionalIdxOrNull(attached_local_file_id), DuckLakeUtil::OptionalIdxOrNull(file.row_group_count));
+	    DuckLakeUtil::OptionalIdxOrNull(attached_local_file_id), DuckLakeUtil::OptionalIdxOrNull(file.row_group_count),
+	    overwrite_size);
 }
 
 string DuckLakeStagedCommit::EmitColumnStatsValues(const DuckLakeColumnStats &s) {
@@ -420,13 +423,13 @@ string DuckLakeStagedCommit::EmitCompactions(const LocalTableChanges &local_chan
 					last_end_snap = DuckLakeUtil::OptionalIdxOrNull(last.end_snapshot);
 				}
 				sql += StringUtil::Format(
-				    "INSERT INTO %s VALUES (%llu, %llu, %llu, %s, %llu, %llu, %s, %llu, %s, %s, %s, %s);",
+				    "INSERT INTO %s VALUES (%llu, %llu, %llu, %s, %llu, %llu, %s, %llu, %s, %s, %s, %s, %llu);",
 				    DuckLakeStagedTable::BaseName(DuckLakeStagedTableType::COMPACTION_SOURCE), compaction_id,
 				    source_order, source.file.id.index, SQLString::ToString(source.file.data.path),
 				    source.file.row_count, source.file.begin_snapshot,
 				    DuckLakeUtil::OptionalIdxOrNull(source.max_partial_file_snapshot),
 				    static_cast<idx_t>(source.inlined_file_deletions.size()), last_id, last_path, last_row_count,
-				    last_end_snap);
+				    last_end_snap, source.file.data.file_size_bytes);
 				source_order++;
 			}
 			compaction_id++;

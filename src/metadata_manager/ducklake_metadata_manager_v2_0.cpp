@@ -112,6 +112,12 @@ string DuckLakeMetadataManagerV2_0<Base>::GetSnapshotChangesTableStatement() {
 }
 
 template <typename Base>
+string DuckLakeMetadataManagerV2_0<Base>::GetFilesScheduledForDeletionTableStatement() {
+	return "CREATE TABLE {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion(data_file_id BIGINT, path VARCHAR, "
+	       "path_is_relative BOOLEAN, schedule_start TIMESTAMPTZ, file_size_bytes BIGINT);";
+}
+
+template <typename Base>
 string DuckLakeMetadataManagerV2_0<Base>::GetVersionString() {
 	constexpr auto VERSION = DuckLakeVersion::V2_0_DEV1;
 	return DuckLakeVersionToString(VERSION);

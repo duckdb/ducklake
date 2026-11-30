@@ -330,6 +330,7 @@ struct FileDeleteInfo {
 	bool has_existing_delete_file = false;
 	DataFileIndex existing_delete_file_id;
 	string existing_delete_path;
+	idx_t existing_delete_size_bytes = 0;
 	idx_t existing_delete_begin_snapshot = 0;
 	string existing_delete_encryption_key;
 	DeleteFileFormat existing_delete_format = DeleteFileFormat::PARQUET;
@@ -356,6 +357,7 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 				file_info.has_existing_delete_file = true;
 				file_info.existing_delete_file_id = deletion.delete_file_id;
 				file_info.existing_delete_path = deletion.delete_file.path;
+				file_info.existing_delete_size_bytes = deletion.delete_file.file_size_bytes;
 				file_info.existing_delete_begin_snapshot = deletion.delete_file_begin_snapshot;
 				file_info.existing_delete_encryption_key = deletion.delete_file.encryption_key;
 				file_info.existing_delete_format = deletion.delete_file.format;
@@ -440,6 +442,7 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 			delete_file.overwrites_existing_delete = true;
 			delete_file.overwritten_delete_file.delete_file_id = file_info.existing_delete_file_id;
 			delete_file.overwritten_delete_file.path = file_info.existing_delete_path;
+			delete_file.overwritten_delete_file.file_size_bytes = file_info.existing_delete_size_bytes;
 		}
 
 		delete_files.push_back(std::move(delete_file));

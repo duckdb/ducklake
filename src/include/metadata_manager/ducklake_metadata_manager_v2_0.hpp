@@ -34,6 +34,7 @@ public:
 	string GetDeleteFileTableStatement() override;
 	string GetSnapshotTableStatement() override;
 	string GetSnapshotChangesTableStatement() override;
+	string GetFilesScheduledForDeletionTableStatement() override;
 	string GetVersionString() override;
 };
 
