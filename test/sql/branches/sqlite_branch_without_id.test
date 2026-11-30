@@ -75,5 +75,35 @@ SELECT * FROM ducklake_branches('dl')
 0	main	NULL	NULL
 1	dev	0	2
 
+# the attach names no mode, a read only attach does not stand beside the writable attach of its catalog
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS at_dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[42, 43]
+
+# every transaction on an attach at a branch reads the branch rows behind its head
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (NULL, 'noid', 0, 1)
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+Corrupt DuckLake - a branch has no id
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id IS NULL
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[42, 43]
+
+statement ok
+DETACH at_dev
+
 statement ok
 DETACH dl
