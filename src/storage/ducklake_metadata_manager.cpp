@@ -930,17 +930,25 @@ static string ColumnProbeSql(const vector<std::pair<string, string>> &columns) {
 	return "SELECT 1 FROM " + StringUtil::Join(sources, ", ");
 }
 
+static bool MetadataProbeSucceeded(const QueryResult &result) {
+	if (result.HasError() && result.GetErrorObject().Type() == ExceptionType::INTERRUPT) {
+		// Cancellation says nothing about the catalog layout and must not trigger a migration or fallback.
+		result.ThrowIfError();
+	}
+	return !result.HasError();
+}
+
 bool DuckLakeMetadataManager::HasV1_1Layout() {
 	// the first batch takes the tables away by name, the next rebuilds the snapshot table with its branch key
 	vector<std::pair<string, string>> tables {{"ducklake_snapshot", "snapshot_id"},
 	                                          {"ducklake_snapshot_changes", "snapshot_id"},
 	                                          {"ducklake_data_file", "data_file_id"},
 	                                          {"ducklake_delete_file", "delete_file_id"}};
-	if (Query(ColumnProbeSql(tables))->HasError()) {
+	if (!MetadataProbeSucceeded(*Query(ColumnProbeSql(tables)))) {
 		return false;
 	}
 	vector<std::pair<string, string>> rebuilt {{"ducklake_snapshot", "branch_id"}};
-	return Query(ColumnProbeSql(rebuilt))->HasError();
+	return !MetadataProbeSucceeded(*Query(ColumnProbeSql(rebuilt)));
 }
 
 bool DuckLakeMetadataManager::HasV1_1Additions() {
@@ -948,7 +956,7 @@ bool DuckLakeMetadataManager::HasV1_1Additions() {
 	for (auto &added : V1_1_ADDED_COLUMNS) {
 		columns.emplace_back(added.table, added.column);
 	}
-	return !Query(ColumnProbeSql(columns))->HasError();
+	return MetadataProbeSucceeded(*Query(ColumnProbeSql(columns)));
 }
 
 void DuckLakeMetadataManager::MigrateInlinedSchemaVersions() {
@@ -1746,7 +1754,7 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 		complete_layout.emplace_back(RowVisibilityTableName(kind.kind), "branch_id");
 	}
 	complete_layout.emplace_back(RowVisibilityTableName("inlined_data"), "branch_id");
-	if (!Query(ColumnProbeSql(complete_layout))->HasError()) {
+	if (MetadataProbeSucceeded(*Query(ColumnProbeSql(complete_layout)))) {
 		return string();
 	}
 	auto layout = ProbeV2_0Layout();
@@ -1794,8 +1802,11 @@ bool DuckLakeMetadataManager::ProbeMetadataColumns() {
 				probed_columns[entry.name.GetIdentifierName()] = std::move(columns);
 			});
 		});
-	} catch (std::exception &) {
+	} catch (std::exception &ex) {
 		// LCOV_EXCL_START
+		if (ErrorData(ex).Type() == ExceptionType::INTERRUPT) {
+			throw;
+		}
 		probed_columns.clear();
 		return false;
 		// LCOV_EXCL_STOP
@@ -1812,7 +1823,7 @@ bool DuckLakeMetadataManager::ProbeMetadataColumns() {
 
 bool DuckLakeMetadataManager::ProbeMetadataColumnsFromListing(string query) {
 	auto result = Query(query);
-	if (!result->HasError()) {
+	if (MetadataProbeSucceeded(*result)) {
 		for (auto &row : *result) {
 			probed_columns[row.GetValue<string>(0)].push_back(Identifier(row.GetValue<string>(1)));
 		}
@@ -1851,7 +1862,7 @@ bool DuckLakeMetadataManager::HasMetadataColumn(const string &table, const strin
 			// LCOV_EXCL_START
 			// a catalog that lists no tables is probed table by table
 			auto result = Query(StringUtil::Format("SELECT * FROM {METADATA_CATALOG}.%s LIMIT 0", table));
-			if (!result->HasError()) {
+			if (MetadataProbeSucceeded(*result)) {
 				columns = result->GetNames();
 			}
 			// LCOV_EXCL_STOP
@@ -1905,7 +1916,7 @@ LEFT JOIN {METADATA_CATALOG}.ducklake_table tbl ON idt.table_id = tbl.table_id A
 		return;
 	}
 	// on a re-run one probe over all inlined tables detects an already migrated catalog
-	if (probe_renamed && !Query(renamed_probe)->HasError()) {
+	if (probe_renamed && MetadataProbeSucceeded(*Query(renamed_probe))) {
 		return;
 	}
 	map<Identifier, vector<pair<Identifier, Identifier>>> renames;
@@ -2002,6 +2013,9 @@ DuckLakeMetadata DuckLakeMetadataManager::LoadDuckLake() {
 SELECT key, value, scope, scope_id FROM {METADATA_CATALOG}.ducklake_metadata
 )");
 	if (result->HasError()) {
+		if (result->GetErrorObject().Type() == ExceptionType::INTERRUPT) {
+			result->ThrowIfError();
+		}
 		// preserve the original error in case the fallback also fails
 		auto original_error = result->GetErrorObject().RawMessage();
 		// we might be loading from a v0.1 database - if so we don't have scope yet
@@ -2009,6 +2023,9 @@ SELECT key, value, scope, scope_id FROM {METADATA_CATALOG}.ducklake_metadata
 SELECT key, value FROM {METADATA_CATALOG}.ducklake_metadata
 )");
 		if (result->HasError()) {
+			if (result->GetErrorObject().Type() == ExceptionType::INTERRUPT) {
+				result->ThrowIfError();
+			}
 			auto fallback_error = result->GetErrorObject().RawMessage();
 			throw IOException("Failed to load existing DuckLake: %s\nFollowed by: %s", original_error, fallback_error);
 		}
