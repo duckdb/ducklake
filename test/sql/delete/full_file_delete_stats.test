@@ -255,6 +255,6 @@ SELECT contains_null IS NULL, min_value IS NULL, max_value IS NULL
 FROM __ducklake_metadata_ducklake.ducklake_table t
 LEFT JOIN __ducklake_metadata_ducklake.ducklake_table_column_stats s
 ON s.table_id = t.table_id AND s.column_id = 2
-WHERE t.table_name = 'missing_stats' AND t.end_snapshot IS NULL
+WHERE t.table_name = 'missing_stats'
 ----
 true	true	true

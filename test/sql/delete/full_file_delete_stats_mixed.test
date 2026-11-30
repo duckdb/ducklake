@@ -146,7 +146,7 @@ SELECT s.min_value::INTEGER, s.max_value::INTEGER
 FROM md.ducklake_table_column_stats s
 JOIN md.ducklake_column c USING (table_id, column_id)
 JOIN md.ducklake_table t USING (table_id)
-WHERE t.table_name = 'nested' AND c.column_name = 'x' AND c.end_snapshot IS NULL
+WHERE t.table_name = 'nested' AND c.column_name = 'x'
 ----
 100	200
 
@@ -155,7 +155,7 @@ SELECT count(*)
 FROM md.ducklake_table_column_stats s
 JOIN md.ducklake_column c USING (table_id, column_id)
 JOIN md.ducklake_table t USING (table_id)
-WHERE t.table_name = 'nested' AND c.column_name = 's' AND c.end_snapshot IS NULL
+WHERE t.table_name = 'nested' AND c.column_name = 's'
 ----
 0
 

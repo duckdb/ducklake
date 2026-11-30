@@ -32,7 +32,7 @@ statement ok
 INSERT INTO ducklake.t VALUES (1, 'b')
 
 query I
-SELECT count(*) FROM md.ducklake_data_file WHERE end_snapshot IS NULL
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
 ----
 2
 
@@ -86,7 +86,7 @@ DELETE FROM ducklake.t WHERE id = 3
 1
 
 query I
-SELECT count(*) FROM md.ducklake_data_file WHERE end_snapshot IS NULL
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
 ----
 0
 

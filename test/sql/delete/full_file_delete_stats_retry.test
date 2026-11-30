@@ -44,7 +44,7 @@ SELECT record_count, min_value::BIGINT, max_value::BIGINT
 FROM __ducklake_metadata_ducklake.ducklake_table_stats
 JOIN __ducklake_metadata_ducklake.ducklake_table_column_stats USING (table_id)
 JOIN __ducklake_metadata_ducklake.ducklake_table USING (table_id)
-WHERE table_name = 't' AND end_snapshot IS NULL
+WHERE table_name = 't'
 ----
 100	0	99
 
