@@ -484,5 +484,68 @@ SELECT COUNT(*) FROM dl.t AT (VERSION => 'untouched')
 ----
 1
 
+# a branch another connection creates at a snapshot the transaction expired is not read by its name there
+statement ok con1
+BEGIN
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4])
+----
+4
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'late', version => 4)
+
+statement error con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'late')
+----
+No snapshot found at version late
+
+statement ok con1
+ROLLBACK
+
+# behind the rollback the name reads the branch
+query I
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'late')
+----
+2
+
+# the same for a name the transaction changed, whose branch is created again at a snapshot the transaction expired
+statement ok
+CALL ducklake_create_tag('dl', 'kept', version => 2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kept', version => 7)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_tag('dl', 'kept')
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'kept')
+----
+2
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'kept')
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [7])
+----
+7
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'kept', version => 7)
+
+statement error con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'kept')
+----
+No snapshot found at version kept
+
+statement ok con1
+ROLLBACK
+
 statement ok
 DETACH dl

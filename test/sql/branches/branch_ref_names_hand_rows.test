@@ -59,6 +59,10 @@ statement ok
 INSERT INTO meta.ducklake_branch VALUES (4, 'orphan', 9, 2), (5, 'unforked', 0, NULL), (6, 'loop_a', 7, 2),
     (7, 'loop_b', 6, 2)
 
+# adrift continues from nested at snapshot 9, which the chain of nested does not hold
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (8, 'adrift', 2, 9)
+
 # main does not read the head of a branch that holds a snapshot of its own
 statement error
 SELECT * FROM dl.t AT (VERSION => 'own')
@@ -96,6 +100,12 @@ statement error
 SELECT * FROM dl.t AT (VERSION => 'loop_a')
 ----
 Corrupt DuckLake - the parents of branch 6 form a cycle
+
+# the name of adrift reads no older snapshot in place of the one that is not there, here snapshot 2 of main
+statement error
+SELECT * FROM dl.t AT (VERSION => 'adrift')
+----
+No snapshot found at version adrift
 
 # two rows of one name, the name reads the last one
 statement ok

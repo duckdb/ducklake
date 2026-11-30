@@ -9065,11 +9065,16 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 		auto head = ParseSnapshot(*result);
 		// the branches are listed again behind the head read, a row found now was there when the head was read
 		branches = LoadBranches();
-		if (!DuckLakeBranchChain::FindBranch(branches, branch_id)) {
+		auto branch = DuckLakeBranchChain::FindBranch(branches, branch_id);
+		if (!branch) {
 			return optional_idx();
 		}
 		if (!head) {
 			throw InvalidInputException("Branch \"%s\" holds no snapshot", name);
+		}
+		// a head on a parent is the snapshot the branch continues from, an older one is read when that one is gone
+		if (head->branch_id != branch_id && branch->parent_branch_snapshot != head->snapshot_id) {
+			throw InvalidInputException("No snapshot found at version %s", name);
 		}
 		if (attached_chain.Contains(head->branch_id, head->snapshot_id)) {
 			return head->snapshot_id;
