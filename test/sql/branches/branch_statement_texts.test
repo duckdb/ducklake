@@ -211,6 +211,13 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE 
 ----
 43	true	true	true	false
 
+# no statement of the batch sets a lock timeout
+query I
+SELECT query LIKE '%lock_timeout%'
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+false
+
 # the branch that is left ends two inlined rows of main at a snapshot of its own
 statement ok
 INSERT INTO meta.ducklake_inlined_data_visibility
