@@ -62,7 +62,7 @@ SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 3)),
 statement ok
 CALL ducklake_drop_branch('dl', 'dev')
 
-# the next transaction on the attach of the dropped branch reads no head
+# the next transaction on the attach of the dropped branch is refused
 statement error
 SELECT list(i ORDER BY i) FROM at_dev.t
 ----
@@ -144,7 +144,7 @@ SELECT list(i ORDER BY i) FROM at_dev.t
 ----
 [1, 2, 3]
 
-# main expires the snapshot a dropped branch continued from, its attach answers the same and reads no older head
+# main expires the snapshot a dropped branch continued from, its attach answers the same and gives out no older head
 statement ok
 CALL ducklake_drop_branch('dl', 'old')
 

@@ -7817,12 +7817,12 @@ string DuckLakeMetadataManager::HeadSnapshotFilter(const string &head_predicate)
 	    "snapshot_id = (SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE %s)", head_predicate);
 }
 
-string DuckLakeMetadataManager::HeadSnapshotQuery(const string &head_predicate, const string &filter) {
+string DuckLakeMetadataManager::HeadSnapshotQuery(const string &head_predicate) {
 	return StringUtil::Format(R"(SELECT snapshot_id, schema_version, next_catalog_id, next_file_id,
 (SELECT MAX(value) FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'version'), branch_id
 FROM {METADATA_CATALOG}.ducklake_snapshot
-WHERE (%s) AND %s%s;)",
-	                          head_predicate, HeadSnapshotFilter(head_predicate), filter);
+WHERE (%s) AND %s;)",
+	                          head_predicate, HeadSnapshotFilter(head_predicate));
 }
 
 string DuckLakeMetadataManager::BranchLineageFilter() const {
@@ -7846,14 +7846,7 @@ string DuckLakeMetadataManager::GetLatestSnapshotQuery() const {
 	if (!catalog.SupportsBranching()) {
 		return LatestSnapshotQuery();
 	}
-	string branch_filter;
-	if (catalog.OnBranch()) {
-		// a branch whose row is gone has no head
-		branch_filter =
-		    StringUtil::Format(" AND EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_branch WHERE branch_id = %llu)",
-		                       catalog.AttachedBranchId());
-	}
-	return HeadSnapshotQuery(catalog.AttachedChain().Predicate(""), branch_filter);
+	return HeadSnapshotQuery(catalog.AttachedChain().Predicate(""));
 }
 
 string DuckLakeMetadataManager::MainSnapshotFilter() const {
@@ -7866,18 +7859,18 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	string catalog_version;
 	auto snapshot = ParseSnapshot(*result, &catalog_version);
 	auto &catalog = transaction.GetCatalog();
-	if (!snapshot) {
-		if (catalog.OnBranch()) {
-			// the head read finds nothing once the row of the attached branch is gone
-			auto branches = LoadBranches();
-			if (!DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId())) {
-				throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped",
-				                            catalog.AttachedBranchName(), catalog.GetName().GetIdentifierName());
-			}
+	if (catalog.OnBranch()) {
+		// the branches are listed behind the head read, a row found now was there when the head was read
+		auto branches = LoadBranches();
+		if (!DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId())) {
+			throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped",
+			                            catalog.AttachedBranchName(), catalog.GetName().GetIdentifierName());
 		}
+	}
+	if (!snapshot) {
 		throw InvalidInputException("No snapshot found in DuckLake");
 	}
-	auto attached_version = DuckLakeVersionToString(catalog.GetDuckLakeVersion());
+	auto attached_version = DuckLakeVersionToString(transaction.GetCatalog().GetDuckLakeVersion());
 	if (!catalog_version.empty() && catalog_version != attached_version) {
 		throw InvalidInputException("The catalog was migrated by another connection from version %s to %s, reattach "
 		                            "to pick up the new version",

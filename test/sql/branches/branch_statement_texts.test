@@ -482,7 +482,7 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# on the attach of a branch the name main lists no branch, the one head read is the one of the transaction
+# on the attach of a branch the name main lists no branch, the one listing and the one head read are of the transaction
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
     count(*) FILTER (WHERE query LIKE
@@ -491,7 +491,7 @@ SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
         'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = '))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	0	1
+1	1	1
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -513,7 +513,7 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# the name of the attached branch lists the branches and reads no head besides the one of the transaction
+# the name of the attached branch lists the branches once more and reads no head besides the one of the transaction
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
     count(*) FILTER (WHERE query LIKE
@@ -522,13 +522,7 @@ SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
         'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = '))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	1	1
-
-# the id of the attached branch, which its head read names
-query I
-SELECT branch_id FROM ducklake_branches('br') WHERE branch_name = 'by_name'
-----
-3
+1	2	1
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -544,14 +538,26 @@ SELECT COUNT(*) FROM br.t
 statement ok
 CALL disable_logging()
 
-# the head read of a branch attach asks for the row of its branch, no other statement of the read names the table
-query II
-SELECT count(*) FILTER (WHERE query LIKE '%AND snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE %'
-        AND query LIKE '%) AND EXISTS (SELECT 1 FROM %ducklake_branch WHERE branch_id = 3);%'),
+# the head read of a branch attach names no branch table, the one statement of the read that does lists the branches
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(query,
+        'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = ')
+        AND NOT regexp_matches(query, 'ducklake_branch\b')),
+    count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	1
+1	1	1
+
+# the branches are listed behind the head read, a row found then was there when the head was read
+query I
+SELECT max(timestamp) FILTER (WHERE regexp_matches(query,
+        'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = '))
+    < min(timestamp) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true
 
 statement ok
 DETACH br

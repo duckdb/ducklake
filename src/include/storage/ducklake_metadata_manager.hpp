@@ -498,8 +498,8 @@ public:
 	static string GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids = {});
 	//! The filter that selects the head of the snapshots the predicate matches
 	static string HeadSnapshotFilter(const string &head_predicate);
-	//! The head the predicate selects with the catalog version and its branch, the filter is a conjunct preceded by AND
-	static string HeadSnapshotQuery(const string &head_predicate, const string &filter = string());
+	//! The head of the snapshots the predicate selects with the catalog version and its branch
+	static string HeadSnapshotQuery(const string &head_predicate);
 	//! Pure parsers for the results of the above queries.
 	static unique_ptr<DuckLakeSnapshot> ParseSnapshot(QueryResult &result,
 	                                                  optional_ptr<string> catalog_version = nullptr);
