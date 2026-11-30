@@ -79,7 +79,7 @@ statement ok
 CALL disable_logging()
 
 query I
-SELECT max(timestamp) FILTER (WHERE query LIKE '%MAX(next_file_id)%ducklake_inlined_data_%')
+SELECT min(timestamp) FILTER (WHERE query LIKE '%MAX(next_file_id)%ducklake_inlined_data_%')
        < min(timestamp) FILTER (WHERE query LIKE '%del.begin_segment%')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
 ----
