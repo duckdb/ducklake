@@ -1,0 +1,105 @@
+# name: test/sql/stats/rewrite_inlined_row_count_beside_branch_row.test
+# description: a rewrite of main that leaves a deleted inlined row counts the inlined rows born on main, not a row of a branch in the same payload
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a file of 100 rows and two inlined rows, one row of each deleted
+statement ok
+CREATE TABLE dl.p (i INTEGER)
+
+statement ok
+INSERT INTO dl.p SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.p VALUES (1000), (1001)
+
+statement ok
+DELETE FROM dl.p WHERE i = 5
+
+statement ok
+DELETE FROM dl.p WHERE i = 1000
+
+query II
+SELECT table_id, table_name FROM meta.ducklake_inlined_data_tables
+----
+1	ducklake_inlined_data_1_1
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 5)
+
+# dev commits an inlined row, it reads the head of main and the row counter of p
+statement ok
+BEGIN
+
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 0
+ORDER BY snapshot_id DESC LIMIT 1
+----
+5	1	2	2
+
+query II
+SELECT table_id, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+1	102
+
+# its snapshot, the next snapshot of main with the counters it ends at, and the changes of both
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (6, NOW(), 1, 2, 3, 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (6, NOW(), 1, 2, 3, 0)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (6, NULL, NULL, NULL, NULL, 0)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (6, 'inlined_insert:1', NULL, NULL, NULL, 1)
+
+# the row id 102 in the payload of p, and the row counter behind it
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+    VALUES (102, 6, 30, 1)
+
+statement ok
+UPDATE meta.ducklake_table_stats SET next_row_id = 103 WHERE table_id = 1
+
+statement ok
+COMMIT
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	102	103
+
+# the rewrite removes the deleted row of the file, the deleted inlined row stays stored
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'p', delete_threshold => 0)
+
+# 99 rows of the file and the two stored rows of main, the row of dev is not counted
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	101	103
+
+query I
+SELECT count(*) FROM dl.p
+----
+100
+
+statement ok
+DETACH dl

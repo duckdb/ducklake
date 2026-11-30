@@ -620,7 +620,8 @@
         "test/sql/migration/v20_inlined_interrupted_step.test",
         "test/sql/deletion_inlining/inlined_file_delete_branch_column.test",
         "test/sql/compaction/merge_adjacent_time_filters_beside_branch_snapshot.test",
-        "test/sql/retry/branch_shared_ids_recompute_row_counter.test"
+        "test/sql/retry/branch_shared_ids_recompute_row_counter.test",
+        "test/sql/stats/rewrite_inlined_row_count_beside_branch_row.test"
       ]
     },
     {
