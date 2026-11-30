@@ -89,7 +89,7 @@ struct DuckLakeDeleteFileWriter {
 	                              DuckLakeDeleteFile &delete_file, idx_t commit_snapshot);
 };
 
-//! What the scan of a branch read about the deletes of a data file beside the copy of its delete file
+//! What a scan of a branch read about the deletes of a data file
 struct DuckLakeScannedDeletes {
 	//! The snapshots of the inlined file deletions that other branches of the chain wrote, by row position
 	unordered_map<idx_t, idx_t> inherited_inlined_deletions;
