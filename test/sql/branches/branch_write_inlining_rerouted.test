@@ -267,6 +267,12 @@ SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 ----
 1
 
+# the three files scheduled for deletion are the delete files dev2 replaced
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+3
+
 query I
 SELECT list(i ORDER BY i) FILTER (WHERE i < 52) FROM dl.t
 ----

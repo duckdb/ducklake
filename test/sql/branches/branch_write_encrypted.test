@@ -43,6 +43,12 @@ DELETE FROM dl.t WHERE i = 2
 
 include test/template/branch_lake_state.test_template
 
+# the one file scheduled for deletion is the delete file main replaced
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
+
 # dev copies both delete files of main, replaces its own file on file 0 and updates a row of file 1
 statement ok
 DELETE FROM dev.t WHERE i IN (3, 12)
@@ -123,6 +129,12 @@ query I
 SELECT count(DISTINCT main) FROM lake_state
 ----
 1
+
+# dev scheduled the two delete files it replaced beside the one of main
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+3
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t

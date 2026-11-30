@@ -336,6 +336,12 @@ SELECT count(DISTINCT main) FROM lake_state
 ----
 1
 
+# the four files scheduled for deletion are the delete files dev replaced
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+4
+
 # main deletes a row of file 1 inlined past the fork, a retried delete of dev on that file commits all the same
 statement ok
 ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS inl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

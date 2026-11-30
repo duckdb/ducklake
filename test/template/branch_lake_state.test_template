@@ -4,7 +4,7 @@ statement ok
 CREATE TEMP TABLE IF NOT EXISTS lake_state (meta VARCHAR, main VARCHAR, branch_1 VARCHAR, table_stats VARCHAR,
     files BIGINT)
 
-# a row belongs to the branch its branch column names, else to the one whose id range holds its file id, else to main
+# a row without a branch column belongs to the branch that added its file, a scheduled file to none, the rest to main
 statement ok
 INSERT INTO lake_state (meta, main, branch_1, table_stats)
 SELECT md5(string_agg(r, chr(10) ORDER BY r)), md5(string_agg(r, chr(10) ORDER BY r) FILTER (WHERE b = 0)),
@@ -18,17 +18,19 @@ FROM (
 	UNION ALL SELECT branch_id, 'column_tag ' || t::VARCHAR FROM meta.ducklake_column_tag t
 	UNION ALL SELECT branch_id, 'column_tag_visibility ' || t::VARCHAR FROM meta.ducklake_column_tag_visibility t
 	UNION ALL SELECT branch_id, 'column_visibility ' || t::VARCHAR FROM meta.ducklake_column_visibility t
-	UNION ALL SELECT data_file_id // 1099511627776, 'data_file ' || t::VARCHAR FROM meta.ducklake_data_file t
-	UNION ALL SELECT delete_file_id // 1099511627776, 'delete_file ' || t::VARCHAR FROM meta.ducklake_delete_file t
+	UNION ALL SELECT v.branch_id, 'data_file ' || t::VARCHAR FROM meta.ducklake_data_file t
+		LEFT JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND NOT v.is_delete
+	UNION ALL SELECT v.branch_id, 'delete_file ' || t::VARCHAR FROM meta.ducklake_delete_file t
+		LEFT JOIN meta.ducklake_delete_file_visibility v ON v.delete_file_id = t.delete_file_id AND NOT v.is_delete
 	UNION ALL SELECT branch_id, 'delete_file_visibility ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t
-	UNION ALL SELECT data_file_id // 1099511627776, 'file_column_stats ' || t::VARCHAR
-		FROM meta.ducklake_file_column_stats t
-	UNION ALL SELECT data_file_id // 1099511627776, 'file_partition_value ' || t::VARCHAR
-		FROM meta.ducklake_file_partition_value t
-	UNION ALL SELECT data_file_id // 1099511627776, 'file_variant_stats ' || t::VARCHAR
-		FROM meta.ducklake_file_variant_stats t
+	UNION ALL SELECT v.branch_id, 'file_column_stats ' || t::VARCHAR FROM meta.ducklake_file_column_stats t
+		LEFT JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND NOT v.is_delete
+	UNION ALL SELECT v.branch_id, 'file_partition_value ' || t::VARCHAR FROM meta.ducklake_file_partition_value t
+		LEFT JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND NOT v.is_delete
+	UNION ALL SELECT v.branch_id, 'file_variant_stats ' || t::VARCHAR FROM meta.ducklake_file_variant_stats t
+		LEFT JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND NOT v.is_delete
 	UNION ALL SELECT branch_id, 'file_visibility ' || t::VARCHAR FROM meta.ducklake_file_visibility t
-	UNION ALL SELECT data_file_id // 1099511627776, 'files_scheduled_for_deletion ' || t::VARCHAR
+	UNION ALL SELECT NULL, 'files_scheduled_for_deletion ' || t::VARCHAR
 		FROM meta.ducklake_files_scheduled_for_deletion t
 	UNION ALL SELECT 0, 'inlined_data_tables ' || t::VARCHAR FROM meta.ducklake_inlined_data_tables t
 	UNION ALL SELECT branch_id, 'inlined_data_visibility ' || t::VARCHAR FROM meta.ducklake_inlined_data_visibility t

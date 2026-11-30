@@ -97,6 +97,12 @@ SELECT count(DISTINCT main) FROM lake_state
 ----
 1
 
+# the one file scheduled for deletion is the delete file the first merge of dev replaced
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
+
 query IIITT
 FROM dev.table_changes('t', 8, 8) ORDER BY ALL
 ----

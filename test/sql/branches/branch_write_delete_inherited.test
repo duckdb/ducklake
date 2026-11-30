@@ -382,6 +382,12 @@ SELECT count(DISTINCT branch_1), max(files) - min(files) FROM (FROM lake_state O
 ----
 1	2
 
+# the cleanup left no file scheduled for deletion
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
 query II
 SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 11) WHERE i > 20),
        (SELECT count(DISTINCT rowid) = count(*) FROM dev.t AT (VERSION => 11))

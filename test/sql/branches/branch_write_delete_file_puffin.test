@@ -89,6 +89,12 @@ CALL ducklake_flush_inlined_data('dl')
 
 include test/template/branch_lake_state.test_template
 
+# the one file scheduled for deletion is the deletion vector main replaced
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
+
 # the next delete of dev on file 0 replaces its vector in place
 statement ok
 DELETE FROM dev.t WHERE i = 3
@@ -115,6 +121,12 @@ query I
 SELECT count(DISTINCT main) FROM lake_state
 ----
 1
+
+# dev scheduled the two deletion vectors it replaced beside the one of main
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+3
 
 query ITIII
 SELECT data_file_id, format, delete_count, partial_max, snapshot_id FROM meta.ducklake_delete_file

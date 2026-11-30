@@ -240,6 +240,12 @@ SELECT count(DISTINCT main) FROM lake_state
 ----
 1
 
+# the one file scheduled for deletion is the delete file the branch replaced
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
+
 query I
 SELECT count(*) FROM dev.t
 ----

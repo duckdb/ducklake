@@ -80,6 +80,12 @@ DELETE FROM dl.t WHERE i IN (2, 201)
 
 include test/template/branch_lake_state.test_template
 
+# the three files scheduled for deletion are the delete files main replaced
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+3
+
 # the path of the youngest delete file a branch holds on a data file
 statement ok
 CREATE MACRO delete_file_path(branch, file) AS (
@@ -281,6 +287,12 @@ query I
 SELECT count(DISTINCT main) FROM lake_state
 ----
 1
+
+# dev scheduled the two delete files it replaced beside the three of main
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+5
 
 # the rows of the four inherited files that are missing in a list
 statement ok
