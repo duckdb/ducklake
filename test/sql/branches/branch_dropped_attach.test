@@ -137,6 +137,12 @@ SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('at_dev')
 ----
 [main, old]
 
+# the dry run of an expiry reads no head either, the row the drop left is none of the snapshots it lists
+query I
+SELECT COUNT(*) FROM ducklake_expire_snapshots('at_dev', dry_run => true, versions => [3, 4])
+----
+0
+
 # the listing of the tags is the view of the attached branch, it reads the head first
 statement error
 SELECT tag_name FROM ducklake_tags('at_dev')
