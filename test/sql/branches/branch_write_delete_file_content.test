@@ -425,4 +425,41 @@ true
 
 endloop
 
+# kid2 forks from dev at 10, below the delete of dev on file 1, and folds the inlined deletion of main itself
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (3, 'kid2', 1, 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid2', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM kid2.t WHERE i = 102
+
+statement ok
+SET VARIABLE delete_files = added_delete_files(3)
+
+statement ok
+SET VARIABLE delete_file = delete_file_path(getvariable('delete_files'), 1)
+
+query II
+SELECT pos, _ducklake_internal_snapshot_id FROM read_parquet(getvariable('delete_file')) ORDER BY ALL
+----
+0	8
+2	11
+
+# a flush of main takes its inlined deletion out of the catalog, kid2 reads the rows it read before
+statement ok
+CALL ducklake_flush_inlined_data('dli')
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+0
+
+query I
+SELECT missing(list(i)) FROM kid2.t
+----
+[0, 1, 3, 100, 102, 200, 300]
+
 include test/template/branch_write_invariants.test_template
