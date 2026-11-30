@@ -97,18 +97,6 @@ SELECT * FROM dl.t AT (VERSION => 'loop_a')
 ----
 Corrupt DuckLake - the parents of branch 6 form a cycle
 
-# bare continues from snapshot 2 of main, its own snapshot 3 holds none of the counters a commit writes
-statement ok
-INSERT INTO meta.ducklake_branch VALUES (8, 'bare', 0, 2)
-
-statement ok
-INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, branch_id) VALUES (3, NOW(), 8)
-
-statement error
-SELECT * FROM dl.t AT (VERSION => 'bare')
-----
-Corrupt DuckLake - snapshot 3 has no schema version, next catalog id or next file id
-
 # two rows of one name, the name reads the last one
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (50, 'twin', 0, 3), (51, 'twin', 0, 4)

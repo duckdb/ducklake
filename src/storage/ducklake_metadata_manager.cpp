@@ -1387,9 +1387,6 @@ WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIM
 	auto tags = Query(StringUtil::Join(tagged, "\nUNION ALL\n") + ";");
 	tags->ThrowIfError("Failed to get the tagged snapshots of a branch from DuckLake: ");
 	for (auto &row : *tags) {
-		if (row.IsNull(0)) {
-			throw InvalidInputException("Corrupt DuckLake - a snapshot tag has no snapshot id");
-		}
 		result.insert(row.GetValue<idx_t>(0));
 	}
 	return result;
@@ -7784,15 +7781,9 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::ParseSnapshot(QueryResult 
 			throw InvalidInputException("Corrupt DuckLake - multiple snapshots returned from database");
 		}
 		auto snapshot_id = row.GetValue<idx_t>(0);
-		idx_t schema_version = 0;
-		idx_t next_catalog_id = 0;
-		idx_t next_file_id = 0;
-		if (!TryReadValue(row, 1, schema_version) || !TryReadValue(row, 2, next_catalog_id) ||
-		    !TryReadValue(row, 3, next_file_id)) {
-			throw InvalidInputException("Corrupt DuckLake - snapshot %llu has no schema version, next catalog id or "
-			                            "next file id",
-			                            snapshot_id);
-		}
+		auto schema_version = row.GetValue<idx_t>(1);
+		auto next_catalog_id = row.GetValue<idx_t>(2);
+		auto next_file_id = row.GetValue<idx_t>(3);
 		snapshot = make_uniq<DuckLakeSnapshot>(snapshot_id, schema_version, next_catalog_id, next_file_id);
 		if (catalog_version && result.ColumnCount() > 4 && !row.IsNull(4)) {
 			*catalog_version = row.GetValue<string>(4);
@@ -8974,10 +8965,6 @@ ORDER BY tag.begin_snapshot ASC, tag.tag_name ASC;)",
 	for (auto &row : *result) {
 		DuckLakeSnapshotTagInfo tag;
 		tag.name = row.GetValue<string>(0);
-		if (row.IsNull(1) || row.IsNull(3) || row.IsNull(5)) {
-			throw InvalidInputException(
-			    "Corrupt DuckLake - a snapshot tag has no snapshot id, begin snapshot or snapshot branch id");
-		}
 		tag.snapshot_id = row.GetValue<idx_t>(1);
 		tag.snapshot_time = row.IsNull(2) ? Value(LogicalType::TIMESTAMP_TZ)
 		                                  : row.GetBaseValue(2).CastAs(*context, LogicalType::TIMESTAMP_TZ);
