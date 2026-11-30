@@ -45,10 +45,14 @@ CALL ducklake_rewrite_data_files('lake', delete_threshold => 0.4)
 
 # Each unrewritten file still stores one deleted row.
 query TIII
-SELECT t.table_name, s.record_count, s.next_row_id,
-       s.file_size_bytes = (SELECT sum(d.file_size_bytes) FROM meta.ducklake_data_file d
-                            WHERE d.table_id = s.table_id AND d.end_snapshot IS NULL)
+WITH file_sizes AS (
+    SELECT 't0' AS table_name, sum(data_file_size_bytes) AS total FROM ducklake_list_files('lake', 't0')
+    UNION ALL
+    SELECT 't1', sum(data_file_size_bytes) FROM ducklake_list_files('lake', 't1')
+)
+SELECT t.table_name, s.record_count, s.next_row_id, s.file_size_bytes = f.total
 FROM meta.ducklake_table_stats s JOIN meta.ducklake_table t USING (table_id)
+JOIN file_sizes f USING (table_name)
 ORDER BY t.table_name
 ----
 t0	5	6	true
