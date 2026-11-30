@@ -42,8 +42,6 @@ static constexpr DuckLakeOptionMetadata DUCKLAKE_OPTIONS[] = {
                                "always write parquet"},
     {"sort_on_insert", "Whether to sort data on INSERT according to SET SORTED BY (default: true)"},
     {"skip_stats_columns", "Columns for which min/max bounds are not recorded (counts are still recorded)"},
-    {DuckLakeConstants::MAX_DROPPED_BRANCH_ID_KEY,
-     "The highest id of a dropped branch, a new branch gets an id above it"},
 };
 
 struct DuckLakeOptionsData : public TableFunctionData {

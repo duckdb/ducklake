@@ -75,24 +75,14 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE 
 ----
 43	43	true
 
-# one delete of the branch row for each id, then once the sweep, the raise and the write of the highest id
-query IIIII
+# one delete of the branch row for each id, then once the sweep
+query III
 SELECT len(regexp_extract_all(query, 'DELETE FROM \S+ducklake_branch WHERE branch_id = ')),
     len(regexp_extract_all(query, 'ducklake_snapshot_tag_visibility AS e')),
-    len(regexp_extract_all(query, 'UPDATE \S+ducklake_metadata SET value = ')),
-    len(regexp_extract_all(query, 'INSERT INTO \S+ducklake_metadata SELECT ')),
     strpos(query, 'ducklake_branch WHERE branch_id = 50;') < strpos(query, 'ducklake_snapshot_tag_visibility AS e')
-        AND strpos(query, 'ducklake_snapshot_tag_visibility AS e') < strpos(query, 'ducklake_metadata SET value = ')
-        AND strpos(query, 'ducklake_metadata SET value = ') < strpos(query, 'ducklake_metadata SELECT ')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-2	1	1	1	true
-
-# the commit records the highest of the ids it dropped
-query I
-SELECT value FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
-----
-50
+2	1	true
 
 # one snapshot of main holds both drops
 query II

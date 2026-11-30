@@ -86,23 +86,6 @@ SELECT bool_and(branch_id > parent_id) FROM ducklake_branches('dl') WHERE branch
 ----
 true
 
-# no branch was dropped, so the highest id of a dropped branch has no row yet
-query I
-SELECT COUNT(*) FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
-----
-0
-
-# the key is no option
-statement error
-CALL dl.set_option('max_dropped_branch_id', '0')
-----
-Unsupported option max_dropped_branch_id
-
-query I
-SELECT COUNT(*) FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
-----
-0
-
 # the snapshot of a creation repeats the schema version and both id counters of the snapshot before it
 query IIII
 SELECT c.snapshot_id, c.schema_version = p.schema_version, c.next_catalog_id = p.next_catalog_id,
@@ -160,14 +143,9 @@ stays_last
 statement ok
 ROLLBACK
 
-# the first drop writes the id of the dropped branch, here the highest id, and the next branch gets the id above it
+# the branch with the highest id is dropped, the next branch gets the id above it
 statement ok
 CALL ducklake_drop_branch('dl', 'd')
-
-query II
-SELECT value, scope IS NULL AND scope_id IS NULL FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
-----
-7	true
 
 # the snapshot of a drop is one of main and repeats the schema version and both id counters of the snapshot before it
 query IIIII
@@ -182,16 +160,11 @@ WHERE c.snapshot_id = 7
 statement ok
 CALL ducklake_create_branch('dl', 'e')
 
-# the drop of a branch with a lower id leaves the value
+# a branch with a lower id is dropped as well
 statement ok
 CALL ducklake_drop_branch('dl', 'b')
 
-query I
-SELECT value FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
-----
-7
-
-# a branch that is dropped and created again in one transaction gets an id above its old one, which the drop writes
+# a branch that is dropped and created again in one transaction gets an id above its old one
 statement ok
 BEGIN
 
@@ -204,12 +177,7 @@ CALL ducklake_create_branch('dl', 'e')
 statement ok
 COMMIT
 
-query I
-SELECT value FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
-----
-8
-
-# the value is read again by a new attach
+# a new attach gives the next branch the id above every id a branch holds or held
 statement ok
 DETACH dl
 
@@ -236,19 +204,3 @@ query I
 SELECT bool_and(branch_id > parent_id) FROM ducklake_branches('dl') WHERE branch_id <> 0
 ----
 true
-
-# the value lists among the options of the catalog and is still no option to set
-query IIII
-SELECT option_name, description, value, scope FROM ducklake_options('dl') WHERE option_name LIKE 'max_dropped%'
-----
-max_dropped_branch_id	The highest id of a dropped branch, a new branch gets an id above it	8	GLOBAL
-
-statement error
-CALL dl.set_option('max_dropped_branch_id', '0')
-----
-Unsupported option max_dropped_branch_id
-
-query II
-SELECT COUNT(*), MAX(value) FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
-----
-1	8

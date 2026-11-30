@@ -555,11 +555,6 @@ FROM meta.ducklake_snapshot_tag_visibility WHERE tag_name = 'of_keep'
 ----
 0	of_keep	0	true	true
 
-query I
-SELECT value = getvariable('dev')::VARCHAR FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
-----
-true
-
 # the batch of the drop deletes from the three inlined data tables and the deletion table ahead of the other tables
 query II
 SELECT ordinality, replace(target, '"', '')

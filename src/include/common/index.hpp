@@ -18,8 +18,6 @@ namespace duckdb {
 struct DuckLakeConstants {
 	static constexpr const idx_t TRANSACTION_LOCAL_ID_START = 9223372036854775808ULL;
 	static constexpr const idx_t TRANSACTION_LOCAL_ROW_ID_START = 1000000000000000000ULL;
-	//! The ducklake_metadata key of the highest id a dropped branch held
-	static constexpr const char *MAX_DROPPED_BRANCH_ID_KEY = "max_dropped_branch_id";
 
 	static bool IsTransactionLocalRowId(int64_t rid) {
 		return rid >= 0 && static_cast<idx_t>(rid) >= TRANSACTION_LOCAL_ROW_ID_START;

@@ -217,11 +217,6 @@ SELECT branch_id, branch_name FROM ducklake_branches('dl')
 1	a
 2	b
 
-query I
-SELECT value FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
-----
-3
-
 # a branch is not dropped once another branch continues from it, the commit behind another commit reads the rows again
 statement ok con1
 BEGIN

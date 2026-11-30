@@ -521,12 +521,6 @@ idx_t DuckLakeTransactionState::AllocateBranchIds(const DuckLakeCommitContext &c
 	for (auto &branch : branches) {
 		highest_id = MaxValue(highest_id, branch.branch_id);
 	}
-	auto result = context.conflict_query_executor(DuckLakeMetadataManager::MaxDroppedBranchIdQuery());
-	for (auto &row : *result) {
-		if (!row.IsNull(0)) {
-			highest_id = MaxValue(highest_id, row.GetValue<idx_t>(0));
-		}
-	}
 	// the row a drop leaves holds the id of its branch
 	auto snapshot_branches =
 	    context.conflict_query_executor("SELECT MAX(branch_id) FROM {METADATA_CATALOG}.ducklake_snapshot;");

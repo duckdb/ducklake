@@ -38,10 +38,9 @@ INSERT INTO dl.t VALUES (4)
 statement ok
 CALL disable_logging()
 
-# a commit of main names neither the branch table nor the key of the highest dropped branch id
+# a commit of main names no branch table
 query II
-SELECT count(*) > 0,
-    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b') OR query LIKE '%max_dropped_branch_id%')
+SELECT count(*) > 0, count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 true	0
@@ -59,14 +58,13 @@ statement ok
 CALL disable_logging()
 
 # an expiry names the branch table in its probe for branches alone
-query III
+query II
 SELECT count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')) > 0,
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')
-        AND query NOT LIKE '%SELECT EXISTS (SELECT 1 FROM %ducklake_branch WHERE branch_id <> 0);%'),
-    count(*) FILTER (WHERE query LIKE '%max_dropped_branch_id%')
+        AND query NOT LIKE '%SELECT EXISTS (SELECT 1 FROM %ducklake_branch WHERE branch_id <> 0);%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-true	0	0
+true	0
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -80,17 +78,15 @@ CALL ducklake_create_branch('dl', 'dev')
 statement ok
 CALL disable_logging()
 
-# the statement and the attempt list the branches, the attempt reads the highest dropped id and checks the head it read
-query III
+# the statement and the attempt list the branches, the attempt checks the head it read
+query II
 SELECT count(*) FILTER (WHERE query LIKE
         '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
-    count(*) FILTER (WHERE query LIKE '%SELECT MAX(CAST(value AS BIGINT)) FROM %ducklake_metadata WHERE key = %'
-        AND query LIKE '%max_dropped_branch_id% AND scope IS NULL;%'),
     count(*) FILTER (WHERE query LIKE
         '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 6)%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2	1	1
+2	1
 
 # a creation lists no tags, a tag may have the name of the branch
 query I
@@ -121,16 +117,14 @@ statement ok
 CALL disable_logging()
 
 # a creation at an older snapshot checks that snapshot
-query III
+query II
 SELECT count(*) FILTER (WHERE query LIKE
         '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
-    count(*) FILTER (WHERE query LIKE '%SELECT MAX(CAST(value AS BIGINT)) FROM %ducklake_metadata WHERE key = %'
-        AND query LIKE '%max_dropped_branch_id% AND scope IS NULL;%'),
     count(*) FILTER (WHERE query LIKE
         '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 3)%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2	1	1
+2	1
 
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
@@ -152,15 +146,14 @@ statement ok
 CALL disable_logging()
 
 # the statement and the attempt of a drop list the branches, the attempt reads the registered inlined tables
-query IIII
+query III
 SELECT count(*) FILTER (WHERE query LIKE
         '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
     count(*) FILTER (WHERE query LIKE '%SELECT table_id, table_name FROM %ducklake_inlined_data_tables;%'),
-    count(*) FILTER (WHERE query LIKE '%SELECT MAX(CAST(value AS BIGINT)) FROM %ducklake_metadata WHERE key = %'),
     count(*) FILTER (WHERE query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2	1	0	0
+2	1	0
 
 # its batch deletes from the inlined table, then from every table with a branch column, then the ends without a tag
 query II
@@ -203,19 +196,14 @@ ORDER BY ordinality
 30	ducklake_branch
 31	ducklake_snapshot_tag_visibility
 
-# every delete compares with the id of the dropped branch, behind them the highest dropped id is raised or written
-query IIIII
+# every delete compares with the id of the dropped branch, the sweep of the tag ends stands behind the last of them
+query III
 SELECT len(regexp_extract_all(query, 'branch_id"? = 1\b')),
-    query LIKE '%ducklake_branch WHERE branch_id = 1;%ducklake_snapshot_tag_visibility AS e%UPDATE %',
-    query LIKE '%UPDATE %ducklake_metadata SET value = CAST(GREATEST(CAST(value AS BIGINT), 1) AS VARCHAR) WHERE %'
-        AND query LIKE '% AS VARCHAR) WHERE key = %max_dropped_branch_id% AND scope IS NULL;%INSERT INTO %',
-    query LIKE '% AND scope IS NULL;%INSERT INTO %ducklake_metadata SELECT %max_dropped_branch_id%, %1%, NULL, NULL %'
-        AND query LIKE '%, NULL, NULL WHERE NOT EXISTS (SELECT 1 FROM %ducklake_metadata WHERE key = %'
-        AND query LIKE '%max_dropped_branch_id% AND scope IS NULL);%INSERT INTO %ducklake_snapshot_changes%',
+    query LIKE '%ducklake_branch WHERE branch_id = 1;%ducklake_snapshot_tag_visibility AS e%',
     regexp_matches(query, 'INSERT INTO \S+ducklake_branch\b')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-43	true	true	true	false
+43	true	false
 
 # no statement of the batch sets a lock timeout
 query I
@@ -271,8 +259,7 @@ statement ok
 CALL disable_logging()
 
 query II
-SELECT count(*) > 0,
-    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b') OR query LIKE '%max_dropped_branch_id%')
+SELECT count(*) > 0, count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 true	0
@@ -291,14 +278,13 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [3])
 statement ok
 CALL disable_logging()
 
-query III
+query II
 SELECT count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')) > 0,
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')
-        AND query NOT LIKE '%SELECT EXISTS (SELECT 1 FROM %ducklake_branch WHERE branch_id <> 0);%'),
-    count(*) FILTER (WHERE query LIKE '%max_dropped_branch_id%')
+        AND query NOT LIKE '%SELECT EXISTS (SELECT 1 FROM %ducklake_branch WHERE branch_id <> 0);%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-true	0	0
+true	0
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -314,8 +300,7 @@ CALL disable_logging()
 
 # a flush that moves no end of a branch reads no branch
 query II
-SELECT count(*) > 0,
-    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b') OR query LIKE '%max_dropped_branch_id%')
+SELECT count(*) > 0, count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 true	0

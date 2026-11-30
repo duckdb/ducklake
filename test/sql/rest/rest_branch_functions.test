@@ -2,8 +2,6 @@
 # description: The branch functions refuse a REST catalog, branches are managed on the server
 # group: [rest]
 
-require json
-
 include test/template/rest_setup.test_template
 
 statement ok
@@ -37,26 +35,6 @@ statement error
 FROM ducklake_branches('dl')
 ----
 DuckLake REST catalogs do not support branches
-
-# the server keeps the highest id of a dropped branch, an option request of a commit can neither set nor reset it
-query II
-SELECT status, response->>'$.error.message'
-FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-    '{"requests": [{"set_option": {"option": {"key": "max_dropped_branch_id", "value": "0"}}}]}')
-----
-400	The option "max_dropped_branch_id" is maintained by DuckLake and cannot be set or reset
-
-query II
-SELECT status, response->>'$.error.message'
-FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-    '{"requests": [{"set_option": {"option": {"key": "max_dropped_branch_id", "value": "0"}, "reset": true}}]}')
-----
-400	The option "max_dropped_branch_id" is maintained by DuckLake and cannot be set or reset
-
-query I rest_db:rest_server_con
-SELECT COUNT(*) FROM __ducklake_metadata_rest_lake.ducklake_metadata WHERE key = 'max_dropped_branch_id'
-----
-0
 
 query I
 SELECT i FROM dl.t

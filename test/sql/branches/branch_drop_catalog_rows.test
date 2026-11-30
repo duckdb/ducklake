@@ -207,12 +207,7 @@ SELECT i FROM dl.t ORDER BY i
 2
 3
 
-# the id of the dropped branch is kept, the next branch gets the id above it
-query I
-SELECT value = getvariable('reborn')::VARCHAR FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
-----
-true
-
+# the row the drop left keeps the id of the dropped branch, the next branch gets the id above it
 statement ok
 CALL ducklake_create_branch('dl', 'again')
 

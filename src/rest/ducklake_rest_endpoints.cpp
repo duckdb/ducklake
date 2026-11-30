@@ -1270,11 +1270,6 @@ void DuckLakeRESTCommit::RemapPartition(DuckLakeTableEntry &table, DuckLakeDataF
 
 void DuckLakeRESTCommit::SetOption(RESTSetOptionRequest &parameters) {
 	auto &option_in = parameters.option;
-	// a lower value of the key would hand the id of a dropped branch out again
-	if (option_in.key == DuckLakeConstants::MAX_DROPPED_BRANCH_ID_KEY) {
-		throw InvalidInputException("The option \"%s\" is maintained by DuckLake and cannot be set or reset",
-		                            option_in.key);
-	}
 	DuckLakeConfigOption option;
 	option.option.key = option_in.key;
 	option.option.value = option_in.value;

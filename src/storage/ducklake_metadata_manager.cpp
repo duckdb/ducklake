@@ -1220,12 +1220,6 @@ vector<DuckLakeBranchInfo> DuckLakeMetadataManager::LoadBranches() {
 	return ReadBranches(*result);
 }
 
-string DuckLakeMetadataManager::MaxDroppedBranchIdQuery() {
-	return StringUtil::Format("SELECT MAX(CAST(value AS BIGINT)) FROM {METADATA_CATALOG}.ducklake_metadata WHERE "
-	                          "key = %s AND scope IS NULL;",
-	                          SQLString(DuckLakeConstants::MAX_DROPPED_BRANCH_ID_KEY));
-}
-
 string DuckLakeMetadataManager::NewestOwnSnapshotQuery(idx_t branch_id) {
 	return StringUtil::Format(
 	    "SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu;", branch_id);
@@ -1291,17 +1285,6 @@ string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchIn
 		}
 		// the ends of the tags of other branches that named a snapshot of a dropped branch
 		result += DeleteOrphanRowEndsSql(RowKind("snapshot_tag")) + "\n";
-		// the key holds the highest id a dropped branch held, it only rises
-		auto key = SQLString::ToString(DuckLakeConstants::MAX_DROPPED_BRANCH_ID_KEY);
-		auto max_dropped_id = dropped_keys.rbegin()->first;
-		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = "
-		                             "CAST(GREATEST(CAST(value AS BIGINT), %llu) AS VARCHAR) WHERE key = %s AND scope "
-		                             "IS NULL;\n",
-		                             max_dropped_id, key);
-		result += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_metadata SELECT %s, '%llu', NULL, NULL "
-		                             "WHERE NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = "
-		                             "%s AND scope IS NULL);\n",
-		                             key, max_dropped_id, key);
 	}
 	for (idx_t i = 0; i < created.size(); i++) {
 		auto &branch = created[i];

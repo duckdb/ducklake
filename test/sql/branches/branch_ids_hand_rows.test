@@ -49,7 +49,7 @@ SELECT branch_id, branch_name FROM ducklake_branches('dl')
 51	g
 52	h
 
-# no drop ran, so nothing records the ids of the rows deleted by hand
+# no drop ran, so nothing keeps the ids of the rows deleted by hand
 statement ok
 DELETE FROM meta.ducklake_branch WHERE branch_id IN (51, 52)
 
@@ -84,19 +84,11 @@ SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
 ----
 4
 
-# a commit that only drops takes no id, the row is dropped and the catalog records its id
+# a commit that only drops takes no id, the row is dropped and its id stays with the row the drop leaves
 statement ok
 CALL ducklake_drop_branch('dl', 'top')
 
-query I
-SELECT value FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
-----
-9223372036854775807
-
-# the row the drop left holds the id too, with both deleted by hand the next id is above the highest id of the rows
-statement ok
-DELETE FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
-
+# with that row deleted by hand the next id is above the highest id of the rows again
 statement ok
 DELETE FROM meta.ducklake_snapshot WHERE branch_id = 9223372036854775807
 

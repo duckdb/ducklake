@@ -366,7 +366,6 @@
         "test/sql/branches/branch_fork_protection.test",
         "test/sql/branches/branch_ids.test",
         "test/sql/branches/branch_ids_hand_rows.test",
-        "test/sql/branches/branch_ids_seeded_mark.test",
         "test/sql/branches/branch_keyed_tables.test",
         "test/sql/branches/branch_listing.test",
         "test/sql/branches/branch_macro_rows.test",
