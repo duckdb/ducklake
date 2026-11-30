@@ -387,17 +387,18 @@ DELETE FROM dev.t WHERE i = 14
 statement ok
 CALL disable_logging()
 
-# the retry read the changes and the file events of dev once, the id arm compares with the file counter of dev
-query III
+# the retry read the changes and the file events of dev once at the file counter of dev, the lone commit read none
+query IIII
 SELECT count(*) FILTER (WHERE q LIKE '%snapshot_changes c WHERE c.snapshot_id > 12 AND c.branch_id = 1%'),
        count(*) FILTER (WHERE q LIKE '%(snapshot_id > 12 OR delete_file_id >= ' || getvariable('dev_counter') ||
                             ') AND branch_id = 1 )%'
                         AND q LIKE '%WHERE is_delete AND snapshot_id > 12 AND branch_id = 1%'),
-       count(*) FILTER (WHERE q LIKE '%delete_file_id >= %' AND q NOT LIKE '%AND branch_id = 1 )%')
+       count(*) FILTER (WHERE q LIKE '%delete_file_id >= %' AND q NOT LIKE '%AND branch_id = 1 )%'),
+       count(*) FILTER (WHERE q LIKE '%snapshot_changes c WHERE c.snapshot_id > % AND c.branch_id = 1%')
 FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS q FROM duckdb_logs_parsed('DuckLakeMetadata')
       WHERE catalog = 'dev')
 ----
-1	1	0
+1	1	0	1
 
 query I
 SELECT list(i ORDER BY i) FROM dev.t
