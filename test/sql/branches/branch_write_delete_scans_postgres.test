@@ -66,15 +66,17 @@ SELECT (SELECT count(*) FROM dev.paired), (SELECT count(*) FROM dev.single)
 ----
 999	999
 
-# the scan listings of dev before and behind the commit of main in the log
+# the scan listings of dev before and behind the commit of main in the log, and the listings of its delete sources
 statement ok
 CREATE MACRO listings_around_flush() AS TABLE
-SELECT count(*) FILTER (WHERE timestamp < flush) AS before_flush,
-       count(*) FILTER (WHERE timestamp > flush) AS behind_flush
-FROM duckdb_logs_parsed('DuckLakeMetadata'),
+SELECT count(*) FILTER (WHERE scan AND timestamp < flush) AS before_flush,
+       count(*) FILTER (WHERE scan AND timestamp > flush) AS behind_flush,
+       count(*) FILTER (WHERE lower(regexp_replace(query, '\s+', '', 'g'))
+                              LIKE '%selectdata.data_file_id,del.delete_file_id,data.record_count,%') AS delete_sources
+FROM (SELECT *, query LIKE '%del.begin_segment, del.delete_file_id%' AS scan
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'),
      (SELECT max(timestamp) AS flush FROM duckdb_logs_parsed('DuckLakeMetadata')
       WHERE catalog = 'dl' AND query LIKE 'CALL postgres_execute(%')
-WHERE catalog = 'dev' AND query LIKE '%del.begin_segment, del.delete_file_id%'
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
@@ -101,10 +103,10 @@ statement ok
 CALL disable_logging()
 
 # main flushed between the listings of two scans of the delete, the last listing alone read the flushed file
-query II
-SELECT before_flush >= 1, behind_flush FROM listings_around_flush()
+query III
+SELECT before_flush >= 1, behind_flush, delete_sources FROM listings_around_flush()
 ----
-true	1
+true	1	2
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -133,10 +135,10 @@ endloop
 statement ok
 CALL disable_logging()
 
-query II
-SELECT before_flush >= 1, behind_flush FROM listings_around_flush()
+query III
+SELECT before_flush >= 1, behind_flush, delete_sources FROM listings_around_flush()
 ----
-true	1
+true	1	1
 
 query III
 SELECT branch_id, snapshot_id, changes_made FROM meta.branch_delete_scans.ducklake_snapshot_changes
