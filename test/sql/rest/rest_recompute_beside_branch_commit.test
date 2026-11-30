@@ -1,5 +1,5 @@
-# name: test/sql/rest/rest_recompute_beside_gate_rows.test
-# description: a REST server that recomputes table stats keeps the row counter a commit of a branch moved after its client read the table
+# name: test/sql/rest/rest_recompute_beside_branch_commit.test
+# description: a REST server that recomputes table stats leaves the row counter where a commit of a branch moved it after its client read the table
 # group: [rest]
 
 include test/template/rest_setup.test_template
@@ -47,39 +47,32 @@ DELETE FROM dl.t WHERE i <= 2
 ----
 2
 
-# dev commits on the catalog of the server, it reads the head of main and the row counter of t
+# dev commits on the catalog of the server, it reads the id counter row and the row counter of t
 statement ok rest_db:rest_server_con
 BEGIN
 
-query IIII rest_db:rest_server_con
-SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM __ducklake_metadata_rest_lake.ducklake_snapshot
-WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
+query II rest_db:rest_server_con
+SELECT next_catalog_id, next_file_id FROM __ducklake_metadata_rest_lake.ducklake_id_counter
 ----
-3	1	2	2
+2	2
 
 query II rest_db:rest_server_con
-SELECT table_id, next_row_id FROM __ducklake_metadata_rest_lake.ducklake_table_stats WHERE table_id = 1
+SELECT table_id, next_row_id FROM __ducklake_metadata_rest_lake.ducklake_table_stats WHERE table_id IN (1)
 ----
 1	4
 
-# its snapshot, the next snapshot of main with the counters it ends at, and the changes of both
+# its snapshot with the pair it ends at, the move, the guarded row counter, its file and its changes
 statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
     next_catalog_id, next_file_id, branch_id) VALUES (4, NOW(), 1, 2, 3, 1)
 
 statement ok rest_db:rest_server_con
-INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
-    next_catalog_id, next_file_id, branch_id) VALUES (4, NOW(), 1, 2, 3, 0)
+UPDATE __ducklake_metadata_rest_lake.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 2 AND next_file_id = 2 THEN '2' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 3
 
 statement ok rest_db:rest_server_con
-INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
-    commit_extra_info, branch_id) VALUES (4, NULL, NULL, NULL, NULL, 0)
+UPDATE __ducklake_metadata_rest_lake.ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 4 THEN '6' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1
 
-statement ok rest_db:rest_server_con
-INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
-    commit_extra_info, branch_id) VALUES (4, 'inserted_into_table:1', NULL, NULL, NULL, 1)
-
-# file 2 with the row ids 4 and 5, and the row counter behind them
+# file 2 with the row ids 4 and 5
 statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_data_file (data_file_id, table_id, path, path_is_relative,
     file_format, record_count, file_size_bytes, row_id_start) SELECT 2, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_1.parquet',
@@ -89,7 +82,8 @@ statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_file_visibility VALUES (1, 1, 2, 4, false)
 
 statement ok rest_db:rest_server_con
-UPDATE __ducklake_metadata_rest_lake.ducklake_table_stats SET next_row_id = 6 WHERE table_id = 1
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (4, 'inserted_into_table:1', NULL, NULL, NULL, 1)
 
 statement ok rest_db:rest_server_con
 COMMIT
@@ -97,14 +91,15 @@ COMMIT
 statement ok
 COMMIT
 
-# the server checks for conflicts first, so the commit of the client lands behind the snapshot dev wrote for main
+# the commit of the client lands, the recompute forced a file id behind the file of dev and dev wrote no snapshot
+# of main
 query IIII rest_db:rest_server_con
 SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM __ducklake_metadata_rest_lake.ducklake_snapshot
 WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
 ----
-5	1	2	4
+4	1	2	4
 
-# the recomputed stats count the rows of file 1 and keep the row counter of dev
+# the recomputed stats count the rows of file 1, the server left the row counter where dev moved it
 query III rest_db:rest_server_con
 SELECT table_id, record_count, next_row_id FROM __ducklake_metadata_rest_lake.ducklake_table_stats
 ----
@@ -135,14 +130,13 @@ DELETE FROM dl.t WHERE i <= 4
 statement ok rest_db:rest_server_con
 BEGIN
 
-query IIII rest_db:rest_server_con
-SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM __ducklake_metadata_rest_lake.ducklake_snapshot
-WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
+query II rest_db:rest_server_con
+SELECT next_catalog_id, next_file_id FROM __ducklake_metadata_rest_lake.ducklake_id_counter
 ----
-6	1	2	5
+2	5
 
 query II rest_db:rest_server_con
-SELECT table_id, next_row_id FROM __ducklake_metadata_rest_lake.ducklake_table_stats WHERE table_id = 1
+SELECT table_id, next_row_id FROM __ducklake_metadata_rest_lake.ducklake_table_stats WHERE table_id IN (1)
 ----
 1	8
 
@@ -151,16 +145,10 @@ INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapsh
     next_catalog_id, next_file_id, branch_id) VALUES (5, NOW(), 1, 2, 6, 1)
 
 statement ok rest_db:rest_server_con
-INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
-    next_catalog_id, next_file_id, branch_id) VALUES (7, NOW(), 1, 2, 6, 0)
+UPDATE __ducklake_metadata_rest_lake.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 2 AND next_file_id = 5 THEN '2' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 6
 
 statement ok rest_db:rest_server_con
-INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
-    commit_extra_info, branch_id) VALUES (7, NULL, NULL, NULL, NULL, 0)
-
-statement ok rest_db:rest_server_con
-INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
-    commit_extra_info, branch_id) VALUES (5, 'inserted_into_table:1', NULL, NULL, NULL, 1)
+UPDATE __ducklake_metadata_rest_lake.ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 8 THEN '10' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1
 
 # file 5 with the row ids 8 and 9
 statement ok rest_db:rest_server_con
@@ -172,7 +160,8 @@ statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_file_visibility VALUES (1, 1, 5, 5, false)
 
 statement ok rest_db:rest_server_con
-UPDATE __ducklake_metadata_rest_lake.ducklake_table_stats SET next_row_id = 10 WHERE table_id = 1
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (5, 'inserted_into_table:1', NULL, NULL, NULL, 1)
 
 statement ok rest_db:rest_server_con
 COMMIT
@@ -184,9 +173,9 @@ query IIII rest_db:rest_server_con
 SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM __ducklake_metadata_rest_lake.ducklake_snapshot
 WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
 ----
-8	1	2	7
+6	1	2	7
 
-# the recomputed stats count the rows of file 4 and keep the row counter of dev
+# the recomputed stats count the rows of file 4, the row counter is where dev moved it
 query III rest_db:rest_server_con
 SELECT table_id, record_count, next_row_id FROM __ducklake_metadata_rest_lake.ducklake_table_stats
 ----
@@ -225,14 +214,13 @@ INSERT INTO dl.t VALUES (9)
 statement ok rest_db:rest_server_con
 BEGIN
 
-query IIII rest_db:rest_server_con
-SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM __ducklake_metadata_rest_lake.ducklake_snapshot
-WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
+query II rest_db:rest_server_con
+SELECT next_catalog_id, next_file_id FROM __ducklake_metadata_rest_lake.ducklake_id_counter
 ----
-9	1	2	8
+2	8
 
 query II rest_db:rest_server_con
-SELECT table_id, next_row_id FROM __ducklake_metadata_rest_lake.ducklake_table_stats WHERE table_id = 1
+SELECT table_id, next_row_id FROM __ducklake_metadata_rest_lake.ducklake_table_stats WHERE table_id IN (1)
 ----
 1	12
 
@@ -241,16 +229,10 @@ INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapsh
     next_catalog_id, next_file_id, branch_id) VALUES (6, NOW(), 1, 2, 9, 1)
 
 statement ok rest_db:rest_server_con
-INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
-    next_catalog_id, next_file_id, branch_id) VALUES (10, NOW(), 1, 2, 9, 0)
+UPDATE __ducklake_metadata_rest_lake.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 2 AND next_file_id = 8 THEN '2' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 9
 
 statement ok rest_db:rest_server_con
-INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
-    commit_extra_info, branch_id) VALUES (10, NULL, NULL, NULL, NULL, 0)
-
-statement ok rest_db:rest_server_con
-INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
-    commit_extra_info, branch_id) VALUES (6, 'inserted_into_table:1', NULL, NULL, NULL, 1)
+UPDATE __ducklake_metadata_rest_lake.ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 12 THEN '14' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1
 
 # file 8 with the row ids 12 and 13
 statement ok rest_db:rest_server_con
@@ -262,7 +244,8 @@ statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_file_visibility VALUES (1, 1, 8, 6, false)
 
 statement ok rest_db:rest_server_con
-UPDATE __ducklake_metadata_rest_lake.ducklake_table_stats SET next_row_id = 14 WHERE table_id = 1
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (6, 'inserted_into_table:1', NULL, NULL, NULL, 1)
 
 statement ok rest_db:rest_server_con
 COMMIT
@@ -274,7 +257,7 @@ query IIII rest_db:rest_server_con
 SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM __ducklake_metadata_rest_lake.ducklake_snapshot
 WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
 ----
-11	1	2	10
+8	1	2	10
 
 # the stats count the rows of file 7 and the row the client inserted, the row counter lies behind that row
 query III rest_db:rest_server_con
@@ -304,6 +287,13 @@ FROM __ducklake_metadata_rest_lake.ducklake_data_file f JOIN __ducklake_metadata
 7	0	10	2
 8	1	12	2
 9	0	14	1
+
+# main holds its own snapshots only
+query II rest_db:rest_server_con
+SELECT branch_id, count(*) FROM __ducklake_metadata_rest_lake.ducklake_snapshot GROUP BY branch_id ORDER BY branch_id
+----
+0	9
+1	3
 
 statement ok
 DETACH dl
