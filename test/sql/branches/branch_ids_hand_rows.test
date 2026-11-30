@@ -93,9 +93,12 @@ SELECT value FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
 ----
 9223372036854775807
 
-# with that record deleted by hand the next id is above the highest id of the rows again
+# the row the drop left holds the id too, with both deleted by hand the next id is above the highest id of the rows
 statement ok
 DELETE FROM meta.ducklake_metadata WHERE key = 'max_dropped_branch_id'
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 9223372036854775807
 
 statement ok
 CALL ducklake_create_branch('dl', 'after')
