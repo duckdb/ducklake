@@ -71,7 +71,7 @@ INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, c
 statement ok
 COMMIT
 
-# main read the row before dev moved it, so its move fails
+# main read the row before dev moved it, so its attempt fails with the text of its catalog
 statement error con1
 COMMIT
 ----
@@ -161,7 +161,7 @@ next_catalog_id = 5 AND next_file_id = 2 THEN '6'
 statement ok
 CALL truncate_duckdb_logs()
 
-# main takes a file id while dev takes a catalog id, the move of main names both counters and fails
+# main takes a file id while dev takes a catalog id, the move of main names both counters, so the two meet
 statement ok con1
 SET ducklake_max_retry_count = 0
 

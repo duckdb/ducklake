@@ -65,9 +65,25 @@ SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 ----
 3	2
 
+# the query log of the server shows the statements of the commits it runs
+statement ok
+CALL quack_query_by_name('meta', 'CALL enable_logging(''QueryLog'', storage => ''memory'')')
+
 # a staged insert of main reads the row on the server and takes the file id behind the file of dev
 statement ok
 INSERT INTO dl.t VALUES (3)
+
+statement ok
+CALL quack_query_by_name('meta', 'CALL disable_logging()')
+
+# the server read the id counter row and behind it the row counter of t, moved the row and guarded the row counter
+query I
+SELECT * FROM quack_query_by_name('meta', 'SELECT regexp_replace(trim(regexp_replace(message, ''\s+'', '' '', ''g'')), ''file_size_bytes=\d+'', ''file_size_bytes=N'') FROM duckdb_logs WHERE type = ''QueryLog'' AND (message LIKE ''%ducklake_id_counter%'' OR message LIKE ''%SELECT table_id, next_row_id%'' OR message LIKE ''UPDATE %ducklake_table_stats SET record_count=%'') ORDER BY timestamp')
+----
+SELECT next_catalog_id, next_file_id FROM "main".ducklake_id_counter;
+SELECT table_id, next_row_id FROM "main".ducklake_table_stats WHERE table_id IN (1) ;
+UPDATE "main".ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 3 AND next_file_id = 2 THEN '3' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 3;
+UPDATE "main".ducklake_table_stats SET record_count=3, file_size_bytes=N, next_row_id=CAST(CASE WHEN next_row_id = 4 THEN '5' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1;
 
 query IIII
 SELECT s.snapshot_id, s.next_catalog_id, s.next_file_id,

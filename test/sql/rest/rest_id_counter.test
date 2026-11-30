@@ -74,9 +74,30 @@ INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id
 statement ok rest_db:rest_server_con
 COMMIT
 
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 # the insert of the client takes the file id behind the file of dev, the head of main records the pair it ended at
 statement ok
 INSERT INTO dl.t VALUES (3)
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server read the id counter row and behind it the row counter of t, moved the row and guarded the row counter
+query I rest_db:rest_server_con
+SELECT regexp_replace(statement, 'file_size_bytes=\d+', 'file_size_bytes=N')
+FROM (SELECT timestamp, trim(regexp_replace(unnest(string_split(query, ';')), '\s+', ' ', 'g')) AS statement,
+        generate_subscripts(string_split(query, ';'), 1) AS position
+    FROM duckdb_logs_parsed('DuckLakeMetadata'))
+WHERE statement LIKE '%ducklake^_id^_counter%' ESCAPE '^' OR statement LIKE '%SELECT table^_id, next^_row^_id%' ESCAPE '^'
+    OR statement LIKE '%ducklake^_table^_stats SET record^_count=%' ESCAPE '^'
+ORDER BY timestamp, position
+----
+SELECT next_catalog_id, next_file_id FROM "__ducklake_metadata_rest_lake"."main".ducklake_id_counter
+SELECT table_id, next_row_id FROM "__ducklake_metadata_rest_lake"."main".ducklake_table_stats WHERE table_id IN (1)
+UPDATE "__ducklake_metadata_rest_lake"."main".ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 3 AND next_file_id = 2 THEN '3' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 3
+UPDATE "__ducklake_metadata_rest_lake"."main".ducklake_table_stats SET record_count=3, file_size_bytes=N, next_row_id=CAST(CASE WHEN next_row_id = 4 THEN '5' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1
 
 query IIII rest_db:rest_server_con
 SELECT s.snapshot_id, s.next_catalog_id, s.next_file_id,
