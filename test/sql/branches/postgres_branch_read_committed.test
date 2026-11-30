@@ -262,5 +262,133 @@ SELECT COUNT(*) FROM dl.t AT (VERSION => 'shared')
 statement ok con1
 ROLLBACK
 
+# a tag another connection creates answers ahead of a branch the transaction creates again under the name
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'again', version => 3)
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'again')
+----
+2
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'again', version => 2)
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'again')
+
+# nothing of the transaction is under the name, the tag answers
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'again')
+----
+1
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'again', version => 3)
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'again')
+----
+1
+
+statement ok con1
+ROLLBACK
+
+# a tag another connection moves answers as moved once the transaction dropped its branch and created it again
+statement ok
+CALL ducklake_create_tag('dl', 'moved', version => 2)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'moved', version => 9)
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'moved')
+----
+1
+
+statement ok con2
+CALL ducklake_replace_tag('dl', 'moved', version => 3)
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'moved')
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'moved', version => 9)
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'moved')
+----
+2
+
+statement ok con1
+ROLLBACK
+
+# a tag another connection creates answers once the transaction dropped its branch and the branch of that connection
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'other', version => 9)
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'other')
+----
+3
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'other', version => 2)
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'other', version => 3)
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'other')
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'other')
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'other')
+----
+1
+
+statement ok con1
+ROLLBACK
+
+# a branch another connection drops is gone for the name once the transaction created and dropped a branch under it
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_tag('dl', 'shared')
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'shared')
+----
+1
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'shared')
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'shared', version => 3)
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'shared')
+
+statement error con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'shared')
+----
+No snapshot tag with the name "shared" exists, nor does a branch
+
+statement ok con1
+ROLLBACK
+
 statement ok
 DETACH dl

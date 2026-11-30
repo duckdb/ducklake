@@ -2226,6 +2226,9 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 	if (pending) {
 		// a branch this transaction created leaves no trace, its expiries no longer keep what the branch read
 		new_branches.erase_at(NumericCast<idx_t>(pending.get() - new_branches.data()));
+		// what the committed rows answered under its name goes with it
+		committed_tag_names.erase(name);
+		committed_branch_names.erase(name);
 		ExpireReleasedSnapshots();
 		return;
 	}
@@ -2623,7 +2626,7 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 	// a live tag answers first, what this transaction dropped under the name gives way to the other kind
 	optional_idx resolved;
 	if (!tag_gone) {
-		// the committed rows answer once for a name, a second answer can differ where concurrent commits show
+		// the answer of the committed rows is kept, a second answer can differ where concurrent commits show
 		auto tag = committed_tag_names.find(name);
 		if (tag == committed_tag_names.end()) {
 			tag = committed_tag_names.emplace(name, metadata_manager->ResolveSnapshotTagName(name)).first;

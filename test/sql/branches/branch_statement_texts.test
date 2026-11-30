@@ -522,6 +522,47 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 1	2	1
 
 statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'pending', version => 5)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'pending')
+----
+4
+
+statement ok
+CALL ducklake_drop_branch('dl', 'pending')
+
+statement ok
+CALL ducklake_create_branch('dl', 'pending', version => 5)
+
+query I
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'pending')
+----
+4
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+# a branch its transaction dropped and created again lists the tags once more for the read by its name
+query I
+SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2
+
+statement ok
 DETACH dl
 
 statement ok

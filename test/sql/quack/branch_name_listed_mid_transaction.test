@@ -141,3 +141,38 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'shared')),
 
 statement ok con1
 ROLLBACK
+
+# a tag another connection creates answers ahead of a branch the transaction creates again under the name
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'again', version => 3)
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'again')
+----
+[2, 3]
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'again', version => 2)
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'again')
+
+# nothing of the transaction is under the name, the tag answers
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'again')
+----
+[2]
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'again', version => 3)
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'again')
+----
+[2]
+
+statement ok con1
+ROLLBACK
