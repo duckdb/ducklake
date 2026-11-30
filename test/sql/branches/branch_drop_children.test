@@ -12,7 +12,7 @@ test-env DATA_PATH {TEST_DIR}
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta')
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 CREATE TABLE dl.t AS SELECT 1 AS i
@@ -66,14 +66,14 @@ SELECT branch_id, branch_name FROM ducklake_branches('dl')
 ----
 0	main
 
-# the deletes by the 42 branch columns stand once for each id, the lower one first whatever the order of the drops
+# the deletes by the inlined table and the 42 branch columns stand once for each id, the lower id first
 query III
-SELECT len(regexp_extract_all(query, 'branch_id"? = 1\b')) >= 42,
-    len(regexp_extract_all(query, 'branch_id"? = 50\b')) >= 42,
+SELECT len(regexp_extract_all(query, 'branch_id"? = 1\b')),
+    len(regexp_extract_all(query, 'branch_id"? = 50\b')),
     strpos(query, 'ducklake_branch WHERE branch_id = 1;') < strpos(query, ' = 50')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-true	true	true
+43	43	true
 
 # one delete of the branch row for each id, then once the sweep, the raise and the write of the highest id
 query IIIII
