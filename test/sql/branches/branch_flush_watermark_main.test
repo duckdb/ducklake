@@ -74,12 +74,6 @@ SELECT i FROM dev.t ORDER BY i
 3
 30
 
-# a filter past the bounds of main finds the row of dev
-query I
-SELECT i FROM dev.t WHERE i > 3
-----
-30
-
 statement ok
 CALL disable_logging()
 

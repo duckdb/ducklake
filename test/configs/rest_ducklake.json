@@ -887,8 +887,6 @@
         "test/sql/branches/branch_version_space.test",
         "test/sql/compaction/compaction_candidates_beside_branch_events.test",
         "test/sql/retry/retry_conflict_read_branch_events.test",
-        "test/sql/branches/branch_table_stats_head_below_middle_segment.test",
-        "test/sql/branches/branch_table_stats_middle_segment_no_snapshot.test",
         "test/sql/branches/branch_write_after_main_ddl.test",
         "test/sql/branches/branch_write_ahead.test",
         "test/sql/branches/branch_write_attach.test",
