@@ -75,10 +75,10 @@ SELECT * FROM ducklake_branches('dl')
 0	main	NULL	NULL
 1	dev	0	2
 
-# the attach names no mode, a read only attach does not stand beside the writable attach of its catalog
+# the read only attach at the branch has a metadata catalog name of its own beside the writable attach
 statement ok
 ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS at_dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', READ_ONLY)
 
 query I
 SELECT list(i ORDER BY i) FROM at_dev.t
