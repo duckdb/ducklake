@@ -54,7 +54,8 @@
         "test/sql/retry/id_counter_conflict_sqlite.test",
         "test/sql/retry/id_counter_row_ids_sqlite.test",
         "test/sql/retry/id_counter_sqlite_native_cast.test",
-        "test/sql/branches/id_counter_hand_commit_read_sqlite.test"
+        "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
+        "test/sql/concurrent/id_counter_concurrent_sqlite.test"
       ]
     },
     {
@@ -98,7 +99,8 @@
         "test/sql/retry/id_counter_conflict_postgres.test",
         "test/sql/retry/id_counter_row_ids_postgres.test",
         "test/sql/retry/id_counter_batch_order_postgres.test",
-        "test/sql/branches/id_counter_hand_commit_read_postgres.test"
+        "test/sql/branches/id_counter_hand_commit_read_postgres.test",
+        "test/sql/concurrent/id_counter_concurrent_postgres.test"
       ]
     },
     {
@@ -296,6 +298,12 @@
       "reason": "A call of a Quack client reads what is committed when it runs, so a commit of main reads the id counter row a commit of a branch moved while its transaction was open and no attempt of it fails, test/sql/quack/id_counter_commits.test covers the catalog",
       "paths": [
         "test/sql/retry/id_counter_conflict.test"
+      ]
+    },
+    {
+      "reason": "Connections that write through the metadata catalog of one quack attach share its server session, so commits written by hand in threads supersede each other, test/sql/quack/id_counter_concurrent.test sends each of them through a session of its own",
+      "paths": [
+        "test/sql/concurrent/id_counter_concurrent.test"
       ]
     }
   ]

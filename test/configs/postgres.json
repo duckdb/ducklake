@@ -98,7 +98,8 @@
         "test/sql/retry/id_counter_conflict_sqlite.test",
         "test/sql/retry/id_counter_row_ids_sqlite.test",
         "test/sql/retry/id_counter_sqlite_native_cast.test",
-        "test/sql/branches/id_counter_hand_commit_read_sqlite.test"
+        "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
+        "test/sql/concurrent/id_counter_concurrent_sqlite.test"
       ]
     },
     {
