@@ -1670,11 +1670,8 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
                                         const DuckLakeRetryConfig &retry_config) {
 	vector<unique_ptr<SQLStatement>> inlined_inserts;
 	DuckLakeCommitContext context;
-	// conflict queries name the branch of the commit, the snapshot of a branch without commits carries its parent
-	auto conflict_snapshot = transaction_snapshot;
-	conflict_snapshot.branch_id = ducklake_catalog.AttachedBranchId();
 	context.conflict_query_executor = [&](string q) -> unique_ptr<QueryResult> {
-		auto result = metadata_manager->Query(conflict_snapshot, q);
+		auto result = metadata_manager->Query(transaction_snapshot, q);
 		result->ThrowIfError("Failed to commit DuckLake transaction - failed to get snapshot and "
 		                     "snapshot changes for conflict resolution:");
 		return result;
@@ -1967,7 +1964,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		};
 	}
 	context.snapshot_and_stats_query =
-	    metadata_manager->GetSnapshotAndStatsAndChangesQuery(conflict_snapshot, context.supports_v1_1_metadata);
+	    metadata_manager->GetSnapshotAndStatsAndChangesQuery(transaction_snapshot, context.supports_v1_1_metadata);
 	state->Commit(transaction_snapshot, transaction_changes, retry_config, context);
 	if (!committed_expiry.empty()) {
 		try {
