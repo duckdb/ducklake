@@ -622,7 +622,9 @@
         "test/sql/compaction/merge_adjacent_time_filters_beside_branch_snapshot.test",
         "test/sql/retry/branch_shared_ids_recompute_row_counter.test",
         "test/sql/stats/rewrite_inlined_row_count_beside_branch_row.test",
-        "test/sql/catalog/id_counter_table.test"
+        "test/sql/catalog/id_counter_table.test",
+        "test/sql/branches/id_counter_main_ids.test",
+        "test/sql/retry/id_counter_conflict.test"
       ]
     },
     {
@@ -763,7 +765,10 @@
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/data_inlining/data_inlining_variant_sql_rollback.test",
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
-        "test/sql/branches/branchless_commit_texts_postgres.test"
+        "test/sql/branches/branchless_commit_texts_postgres.test",
+        "test/sql/retry/id_counter_conflict_sqlite.test",
+        "test/sql/retry/id_counter_conflict_postgres.test",
+        "test/sql/quack/id_counter_commits.test"
       ]
     },
     {

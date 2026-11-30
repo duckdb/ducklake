@@ -27,6 +27,29 @@
 
 namespace duckdb {
 
+void DuckLakeCommitState::EnsureIdCounter() {
+	if (!id_counter_reader || read_id_counter) {
+		return;
+	}
+	auto result = id_counter_reader(DuckLakeMetadataManager::ReadIdCounterSql());
+	id_counter_read = DuckLakeMetadataManager::ParseIdCounter(*result);
+	read_id_counter = true;
+	// the row replaces the counters of the snapshot the attempt continues
+	commit_snapshot.next_catalog_id = id_counter_read.next_catalog_id;
+	commit_snapshot.next_file_id = id_counter_read.next_file_id;
+}
+
+idx_t DuckLakeCommitState::TakeCatalogId() {
+	EnsureIdCounter();
+	return commit_snapshot.next_catalog_id++;
+}
+
+idx_t DuckLakeCommitState::TakeFileId() {
+	EnsureIdCounter();
+	took_file_id = true;
+	return commit_snapshot.next_file_id++;
+}
+
 void DuckLakeCommitState::ClearRetypedCreatedBounds(TableIndex table_id,
                                                     map<FieldIndex, DuckLakeColumnStats> &column_stats) const {
 	auto entry = retyped_created_columns.find(table_id);
@@ -792,7 +815,7 @@ void GetNewMacroInfo(DuckLakeCommitState &commit_state, reference<CatalogEntry> 
 	auto &macro_entry = entry.get().Cast<MacroCatalogEntry>();
 	auto &ducklake_schema = macro_entry.schema.Cast<DuckLakeSchemaEntry>();
 	auto new_macro_info = DuckLakeTransactionState::GetMacroInfo(macro_entry);
-	new_macro_info.macro_id = MacroIndex(commit_state.commit_snapshot.next_catalog_id++);
+	new_macro_info.macro_id = MacroIndex(commit_state.TakeCatalogId());
 	commit_state.AddNewEntry(macro_entry, new_macro_info.macro_id.index);
 	new_macro_info.schema_id = commit_state.GetSchemaId(ducklake_schema);
 	result.new_macros.push_back(std::move(new_macro_info));
@@ -801,7 +824,7 @@ void GetNewMacroInfo(DuckLakeCommitState &commit_state, reference<CatalogEntry> 
 DuckLakeFileInfo DuckLakeTransactionState::GetNewDataFile(const DuckLakeDataFile &file,
                                                           DuckLakeCommitState &commit_state, TableIndex table_id,
                                                           optional_idx row_id_start) {
-	auto data_file = DuckLakeTransaction::BuildDataFileInfo(file, commit_state.commit_snapshot, table_id, row_id_start);
+	auto data_file = DuckLakeTransaction::BuildDataFileInfo(file, commit_state, table_id, row_id_start);
 	commit_state.PrepareFloatBounds(table_id, data_file.column_stats);
 	commit_state.ClearRetypedCreatedBounds(table_id, data_file.column_stats);
 	commit_state.RemapPartitionId(data_file.partition_id);
@@ -820,7 +843,7 @@ NewNameMapInfo DuckLakeTransactionState::GetNewNameMaps(DuckLakeCommitState &com
 		// generate a new mapping id
 		auto local_map_id = entry.first;
 		auto &mapping = *entry.second;
-		MappingIndex new_map_id(commit_state.commit_snapshot.next_file_id++);
+		MappingIndex new_map_id(commit_state.TakeFileId());
 
 		DuckLakeColumnMappingInfo map_info;
 		map_info.table_id = commit_state.GetTableId(mapping.table_id);
@@ -838,7 +861,7 @@ NewNameMapInfo DuckLakeTransactionState::GetNewNameMaps(DuckLakeCommitState &com
 }
 
 vector<DuckLakeDeleteFileInfo>
-DuckLakeTransactionState::GetNewDeleteFiles(const DuckLakeCommitState &commit_state,
+DuckLakeTransactionState::GetNewDeleteFiles(DuckLakeCommitState &commit_state,
                                             vector<DuckLakeOverwrittenDeleteFile> &overwritten_delete_files) const {
 	vector<DuckLakeDeleteFileInfo> result;
 	// handle delete files made to existing files
@@ -1915,7 +1938,7 @@ NewDataInfo DuckLakeTransactionState::GetNewDataFiles(
 
 			if (table_changes.new_data_files.empty()) {
 				// force an increment of file_id to signal a data change if we have only inlined data changes
-				commit_state.commit_snapshot.next_file_id++;
+				commit_state.TakeFileId();
 			}
 		}
 		// update the global stats for this table based on the newly written data
@@ -2415,7 +2438,7 @@ vector<DuckLakeSchemaInfo> DuckLakeTransactionState::GetNewSchemas(DuckLakeCommi
 		auto &schema_entry = schema_ref.get();
 		auto old_id = schema_entry.GetSchemaId();
 		DuckLakeSchemaInfo schema_info;
-		schema_info.id = SchemaIndex(commit_state.commit_snapshot.next_catalog_id++);
+		schema_info.id = SchemaIndex(commit_state.TakeCatalogId());
 		commit_state.AddNewEntry(schema_entry, schema_info.id.index);
 		auto parent = schema_entry.ParentDuckLakeSchema();
 		if (parent) {
@@ -2502,7 +2525,6 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	refreshed_table_sizes.clear();
 	set<TableIndex> refreshed_record_counts;
 	auto &commit_snapshot = commit_state.commit_snapshot;
-	auto initial_next_file_id = commit_snapshot.next_file_id;
 
 	EnsureCommitInfoProvided(commit_info);
 
@@ -2707,9 +2729,9 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		    DuckLakeMetadataManager::DropDataFiles(dropped_indexes, context.supports_file_visibility_events);
 		bool recomputed_stats = false;
 		batch_queries += UpdateStatsForDroppedFiles(stats, context, attempt_dropped_file_stats, recomputed_stats);
-		if (recomputed_stats && commit_snapshot.next_file_id == initial_next_file_id) {
+		if (recomputed_stats && !commit_state.took_file_id) {
 			// cached stats are keyed by the next file id, which a commit without new files keeps
-			commit_snapshot.next_file_id++;
+			commit_state.TakeFileId();
 		}
 	}
 
@@ -2787,7 +2809,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			}
 			if (compaction_rewrite_delete_changes.new_files.empty()) {
 				// cached stats are keyed by the next file id, which a rewrite without new files keeps
-				commit_snapshot.next_file_id++;
+				commit_state.TakeFileId();
 			}
 		}
 
@@ -3165,6 +3187,18 @@ static void CommitMetadata(const DuckLakeCommitContext &context, ErrorData &erro
 	context.report_commit_outcome(DuckLakeCommitOutcome::PUBLISHED);
 }
 
+//! Moves the id counter row from the counters the attempt read to the counters its ids ended at
+static string MoveIdCounterSql(const DuckLakeCommitState &commit_state) {
+	auto &read = commit_state.id_counter_read;
+	DuckLakeIdCounter ended;
+	ended.next_catalog_id = commit_state.commit_snapshot.next_catalog_id;
+	ended.next_file_id = commit_state.commit_snapshot.next_file_id;
+	if (ended.next_catalog_id == read.next_catalog_id && ended.next_file_id == read.next_file_id) {
+		throw InternalException("A commit that read the id counter took no id");
+	}
+	return DuckLakeMetadataManager::MoveIdCounterSql(read, ended);
+}
+
 void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
                                       const TransactionChangeInformation &transaction_changes,
                                       const DuckLakeRetryConfig &retry_config, const DuckLakeCommitContext &context) {
@@ -3221,10 +3255,20 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			context.set_delete_commit_snapshot(commit_snapshot.snapshot_id);
 			DuckLakeCommitState commit_state(commit_snapshot);
 			commit_state.supports_row_visibility = context.supports_row_visibility;
+			if (context.supports_v2_0_metadata) {
+				// the ids of a 2.0 catalog come from the id counter row every branch shares
+				commit_state.id_counter_reader = context.query_metadata;
+			}
 			string batch_queries;
 			if (wrote_snapshot) {
+				// the changes take the ids of the commit, so they are rendered before the batch names its counters
+				auto changes = CommitChanges(commit_state, attempt_changes, stats, context, attempt_dropped_file_stats);
 				// write the new snapshot
 				batch_queries = DuckLakeMetadataManager::InsertSnapshotSql(context.supports_v2_0_metadata);
+				if (commit_state.read_id_counter) {
+					// the move leads the batch behind the snapshot, so commits take the rows they share in one order
+					batch_queries += MoveIdCounterSql(commit_state);
+				}
 				if (!expired_snapshots.empty()) {
 					batch_queries +=
 					    DuckLakeMetadataManager::DeleteSnapshotsSql(expired_snapshots, context.supports_v2_0_metadata);
@@ -3232,8 +3276,7 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 				for (auto &tag : expiry.tags) {
 					batch_queries += DuckLakeMetadataManager::EndSnapshotTagSql(tag);
 				}
-				batch_queries +=
-				    CommitChanges(commit_state, attempt_changes, stats, context, attempt_dropped_file_stats);
+				batch_queries += changes;
 				batch_queries += WriteSnapshotChanges(commit_state, attempt_changes, context);
 			}
 			// on a catalog that commits each statement, running the batch already sends the commit

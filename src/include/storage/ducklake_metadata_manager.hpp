@@ -916,6 +916,12 @@ public:
 	static string GetMainBranchRowStatement();
 	//! The table whose one row holds the catalog id and file id counters
 	static string GetIdCounterTableStatement();
+	//! Reads the row of the id counter
+	static string ReadIdCounterSql();
+	//! The row the read returned, a table that does not hold one row is corrupt
+	static DuckLakeIdCounter ParseIdCounter(QueryResult &result);
+	//! Moves the row to the counters a commit ended at and fails unless the row holds the counters the commit read
+	static string MoveIdCounterSql(const DuckLakeIdCounter &read, const DuckLakeIdCounter &ended);
 	//! Every branch of the catalog
 	vector<DuckLakeBranchInfo> LoadBranches();
 	//! Whether the catalog holds any branch besides main, false before 2.0

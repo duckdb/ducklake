@@ -1196,6 +1196,34 @@ string DuckLakeMetadataManager::GetIdCounterTableStatement() {
 	return "CREATE TABLE {METADATA_CATALOG}.ducklake_id_counter(next_catalog_id BIGINT, next_file_id BIGINT);";
 }
 
+string DuckLakeMetadataManager::ReadIdCounterSql() {
+	return "SELECT next_catalog_id, next_file_id FROM {METADATA_CATALOG}.ducklake_id_counter;";
+}
+
+DuckLakeIdCounter DuckLakeMetadataManager::ParseIdCounter(QueryResult &result) {
+	result.ThrowIfError("Failed to read the id counter from DuckLake: ");
+	DuckLakeIdCounter id_counter;
+	idx_t row_count = 0;
+	for (auto &row : result) {
+		id_counter.next_catalog_id = row.GetValue<idx_t>(0);
+		id_counter.next_file_id = row.GetValue<idx_t>(1);
+		row_count++;
+	}
+	if (row_count != 1) {
+		throw InvalidInputException("Corrupt DuckLake - the id counter does not hold one row");
+	}
+	return id_counter;
+}
+
+string DuckLakeMetadataManager::MoveIdCounterSql(const DuckLakeIdCounter &read, const DuckLakeIdCounter &ended) {
+	// the statement has no WHERE, the cast of the conflict text fails it on a row another commit moved
+	return StringUtil::Format(
+	    "UPDATE {METADATA_CATALOG}.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = %llu "
+	    "AND next_file_id = %llu THEN '%llu' ELSE 'Transaction conflict - another commit moved the id counter' END AS "
+	    "BIGINT), next_file_id = %llu;",
+	    read.next_catalog_id, read.next_file_id, ended.next_catalog_id, ended.next_file_id);
+}
+
 vector<DuckLakeBranchInfo> DuckLakeMetadataManager::LoadBranches() {
 	auto result = Query(R"(
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot

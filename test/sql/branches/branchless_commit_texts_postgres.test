@@ -70,6 +70,25 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 4	4	4	4
 
+# the three commits that take an id read the id counter row and move it directly behind their snapshot row
+query III
+SELECT count(*) FILTER (WHERE query LIKE 'SELECT next^_catalog^_id, next^_file^_id FROM %ducklake^_id^_counter;' ESCAPE '^'),
+    count(*) FILTER (WHERE contains(query, 'ducklake_id_counter SET')),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_snapshot \(snapshot_id, snapshot_time, schema_version, ' ||
+        'next_catalog_id, next_file_id, branch_id\) VALUES \([^;]*\);UPDATE \S+\.ducklake_id_counter SET ' ||
+        'next_catalog_id = CAST\(CASE WHEN next_catalog_id = \d+ AND next_file_id = \d+ THEN '))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+3	3	3
+
+# the delete of the whole file takes no id, its batch does not name the id counter
+query II
+SELECT count(*), count(*) FILTER (WHERE contains(query, 'ducklake_id_counter'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT INTO \S+\.ducklake_snapshot \(')
+    AND contains(query, 'deleted_from_table') AND NOT contains(query, 'ducklake_delete_file')
+----
+1	0
+
 # the delete that dropped a file read the file statistics and the net row count below the file counter of its head
 query IIII
 SELECT count(*), count(*) FILTER (WHERE contains(query, 'NOT (')),

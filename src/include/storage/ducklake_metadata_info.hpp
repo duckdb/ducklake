@@ -347,6 +347,12 @@ struct DuckLakeSnapshotInfo {
 	Value commit_extra_info;
 };
 
+//! The row of the id counter table, the next catalog id and file id of every branch
+struct DuckLakeIdCounter {
+	idx_t next_catalog_id = 0;
+	idx_t next_file_id = 0;
+};
+
 struct DuckLakeBranchInfo {
 	idx_t branch_id = 0;
 	string name;

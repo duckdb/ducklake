@@ -11,10 +11,13 @@
 #include "common/ducklake_data_file.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "common/index.hpp"
+#include "duckdb/main/query_result.hpp"
 #include "storage/ducklake_metadata_info.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_view_entry.hpp"
+
+#include <functional>
 
 namespace duckdb {
 
@@ -85,6 +88,21 @@ struct DuckLakeCommitState {
 	ducklake_entry_oids_t new_entry_oids;
 	//! The existing tables that get a new inlined data table in this commit
 	set<TableIndex> replaced_inlined_tables;
+	//! Runs the read of the id counter row, set on a catalog that has the row
+	std::function<unique_ptr<QueryResult>(string)> id_counter_reader;
+	//! Whether this attempt read the id counter row
+	bool read_id_counter = false;
+	//! The row as this attempt read it, its ids count from there
+	DuckLakeIdCounter id_counter_read;
+	//! Whether this attempt took a file id
+	bool took_file_id = false;
+
+	//! Reads the id counter row unless this attempt read it
+	void EnsureIdCounter();
+	//! The next catalog id, the first id of an attempt reads the id counter row
+	idx_t TakeCatalogId();
+	//! The next file id, the first id of an attempt reads the id counter row
+	idx_t TakeFileId();
 
 	void AddNewEntry(const CatalogEntry &entry, idx_t id) {
 		new_entry_oids.emplace(make_pair(entry.type, id), entry.oid);

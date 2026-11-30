@@ -85,13 +85,15 @@ statement ok
 CALL disable_logging()
 
 # every version sent thirteen statements in two attempts, a batch counts as one statement
-query III
-SELECT version, count(*), count(*) FILTER (WHERE query LIKE 'INSERT INTO%') FROM logged GROUP BY version
+# on 2.0 each attempt also reads the id counter row for the file id its recompute forces
+query IIII
+SELECT version, count(*), count(*) FILTER (WHERE query LIKE 'INSERT INTO%'),
+    count(*) FILTER (WHERE contains(query, 'ducklake_id_counter;')) FROM logged GROUP BY version
 ORDER BY version DESC
 ----
-2.0-dev1	13	2
-1.1	13	2
-1.0	13	2
+2.0-dev1	15	2	2
+1.1	13	2	0
+1.0	13	2	0
 
 # a 2.0 and a 1.1 catalog run the same statements on the stats tables
 foreach version 2.0-dev1 1.1

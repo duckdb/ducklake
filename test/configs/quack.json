@@ -50,7 +50,8 @@
         "test/sql/metadata/sqlite_all_varchar.test",
         "test/sql/data_inlining/sqlite_column_limit.test",
         "test/sql/data_inlining/sqlite_system_column_names.test",
-        "test/sql/data_inlining/data_inlining_variant_sql_rollback.test"
+        "test/sql/data_inlining/data_inlining_variant_sql_rollback.test",
+        "test/sql/retry/id_counter_conflict_sqlite.test"
       ]
     },
     {
@@ -90,7 +91,8 @@
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
         "test/sql/branches/branchless_commit_texts_postgres.test",
-        "test/sql/retry/branch_shared_ids_recompute_row_counter_postgres.test"
+        "test/sql/retry/branch_shared_ids_recompute_row_counter_postgres.test",
+        "test/sql/retry/id_counter_conflict_postgres.test"
       ]
     },
     {
@@ -281,6 +283,12 @@
       "reason": "A quack commit batch goes through quack_query_by_name, so the client log holds no rehomed end delete",
       "paths": [
         "test/sql/branches/branch_flush_skipped_payload.test"
+      ]
+    },
+    {
+      "reason": "A call of a Quack client reads what is committed when it runs, so a commit of main reads the id counter row a commit of a branch moved while its transaction was open and no attempt of it fails, test/sql/quack/id_counter_commits.test covers the catalog",
+      "paths": [
+        "test/sql/retry/id_counter_conflict.test"
       ]
     }
   ]
