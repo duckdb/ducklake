@@ -117,3 +117,27 @@ No snapshot tag with the name "OLDER" exists, nor does a branch
 
 statement ok con1
 ROLLBACK
+
+# a tag another connection creates under the name of a branch the transaction created, the name keeps what it read
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'shared', version => 3)
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'shared')
+----
+[2, 3]
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'shared', version => 2)
+
+query II con1
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'shared')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'SHARED'))
+----
+[2, 3]	[2, 3]
+
+statement ok con1
+ROLLBACK

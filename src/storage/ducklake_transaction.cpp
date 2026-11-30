@@ -2623,13 +2623,23 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 	// a live tag answers first, what this transaction dropped under the name gives way to the other kind
 	optional_idx resolved;
 	if (!tag_gone) {
-		resolved = metadata_manager->ResolveSnapshotTagName(name);
+		// the committed rows answer once for a name, a second answer can differ where concurrent commits show
+		auto tag = committed_tag_names.find(name);
+		if (tag == committed_tag_names.end()) {
+			tag = committed_tag_names.emplace(name, metadata_manager->ResolveSnapshotTagName(name)).first;
+		}
+		resolved = tag->second;
 	}
 	if (!resolved.IsValid() && pending) {
 		resolved = pending->parent_branch_snapshot;
 	}
 	if (!resolved.IsValid() && !branch_gone) {
-		resolved = metadata_manager->ResolveBranchName(name, GetNewestVisibleSnapshotId());
+		auto branch = committed_branch_names.find(name);
+		if (branch == committed_branch_names.end()) {
+			auto head = metadata_manager->ResolveBranchName(name, GetNewestVisibleSnapshotId());
+			branch = committed_branch_names.emplace(name, head).first;
+		}
+		resolved = branch->second;
 	}
 	if (!resolved.IsValid()) {
 		metadata_manager->ThrowUnknownSnapshotName(name);

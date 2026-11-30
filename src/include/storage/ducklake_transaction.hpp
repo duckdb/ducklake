@@ -536,6 +536,9 @@ private:
 	unique_ptr<DuckLakeTransactionState> state;
 	//! Snapshot cache for the AT (...) conditions that are referenced in the transaction
 	value_map_t<DuckLakeSnapshot> snapshot_cache;
+	//! What the committed tags and the committed branches answered for the names this transaction changed
+	case_insensitive_map_t<optional_idx> committed_tag_names;
+	case_insensitive_map_t<optional_idx> committed_branch_names;
 	//! The snapshots the transaction expired, which its commit records in the snapshot changes
 	set<idx_t> expired_snapshot_ids;
 	//! New set of transaction-local name maps

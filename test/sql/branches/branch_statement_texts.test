@@ -479,6 +479,48 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	1	0
 
+# a tag under the name of the branch, the transaction drops it and creates a branch of its own
+statement ok
+CALL ducklake_create_tag('dl', 'by_name', version => 5)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'pending', version => 5)
+
+statement ok
+CALL ducklake_drop_tag('dl', 'by_name')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query IIII
+SELECT (SELECT COUNT(*) FROM dl.t AT (VERSION => 'pending')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 'PENDING')),
+    (SELECT COUNT(*) FROM dl.t AT (VERSION => 'by_name')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 'BY_NAME'))
+----
+4	4	3	3
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+# a name its transaction changed lists the tags or the branches for its first read, every other read keeps the answer
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
+    count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE regexp_matches(query,
+        'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = '))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	2	1
+
 statement ok
 DETACH dl
 
