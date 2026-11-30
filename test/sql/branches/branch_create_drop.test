@@ -129,64 +129,6 @@ CALL ducklake_create_branch('dl', '42')
 ----
 A branch cannot be named like a snapshot id, got "42"
 
-# a live snapshot tag holds its name
-statement ok
-CALL ducklake_create_tag('dl', 'release')
-
-statement error
-CALL ducklake_create_branch('dl', 'Release')
-----
-Cannot create branch "Release", a snapshot tag has this name
-
-# so does a tag this transaction creates, a tag it drops gives the name up
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_create_tag('dl', 'fresh')
-
-statement error
-CALL ducklake_create_branch('dl', 'fresh')
-----
-Cannot create branch "fresh", a snapshot tag has this name
-
-statement ok
-ROLLBACK
-
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_drop_tag('dl', 'release')
-
-statement ok
-CALL ducklake_create_branch('dl', 'release')
-
-statement ok
-ROLLBACK
-
-# a tag past its time holds its name until an expiry is committed, also inside the transaction of that expiry
-statement ok
-INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
-    expires_at) VALUES ('lapsed', 2, 0, 0, 2, TIMESTAMPTZ '2000-01-01 00:00:00+00')
-
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_expire_snapshots('dl', versions => [])
-
-statement error
-CALL ducklake_create_branch('dl', 'lapsed')
-----
-Cannot create branch "lapsed", a snapshot tag has this name
-
-statement ok
-ROLLBACK
-
-statement ok
-DELETE FROM meta.ducklake_snapshot_tag WHERE tag_name = 'lapsed'
-
 # a branch this transaction creates holds its name too
 statement ok
 BEGIN
@@ -239,7 +181,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 0	main	NULL	NULL
 1	dev	0	3
 2	past	0	2
-NULL	gone	0	7
+NULL	gone	0	6
 
 statement ok
 ROLLBACK
@@ -253,9 +195,9 @@ SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'gone'
 query I
 SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
 ----
-7
+6
 
-# a prepared creation binds again when it is executed, it continues from the head of then and not from snapshot 7
+# a prepared creation binds again when it is executed, it continues from the head of then and not from snapshot 6
 statement ok
 PREPARE create_prepared AS SELECT * FROM ducklake_create_branch('dl', 'prepared')
 
@@ -269,7 +211,7 @@ query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
     WHERE branch_name = 'prepared'
 ----
-3	prepared	0	8
+3	prepared	0	7
 
 # the function returns no row
 query I
@@ -359,12 +301,12 @@ SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariabl
 
 # the drop is a commit of main that records the name of the branch
 query I
-SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 11 AND branch_id = 0
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 10 AND branch_id = 0
 ----
 dropped_branch:"dev"
 
 query I
-SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 11
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 10
 ----
 {branches_dropped=[dev]}
 
@@ -417,7 +359,7 @@ SELECT branch_id = getvariable('redo') + 1 FROM ducklake_branches('dl') WHERE br
 true
 
 query I
-SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 13
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 12
 ----
 {branches_created=[redo], branches_dropped=[redo]}
 

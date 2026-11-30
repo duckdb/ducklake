@@ -2107,13 +2107,6 @@ void DuckLakeTransaction::CreateSnapshotTag(const string &name, idx_t snapshot_i
 	if (!FindSnapshotTag(name).empty() || state->expired_snapshot_tags.count(name)) {
 		throw InvalidInputException("A snapshot tag with the name \"%s\" already exists", name);
 	}
-	// a version reads main and the branches by name, so a new tag takes none of their names
-	if (StringUtil::CIEquals(name, "main")) {
-		throw InvalidInputException("A snapshot tag cannot be named \"main\"");
-	}
-	if (BranchNameTaken(name)) {
-		throw InvalidInputException("Cannot create snapshot tag \"%s\", a branch has this name", name);
-	}
 	CheckSnapshotTagExpiry(name, expires_at);
 	CheckNotExpiredInTransaction(snapshot_id, "tag");
 	DuckLakeSnapshotTagInfo tag;
@@ -2218,10 +2211,6 @@ void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_s
 	}
 	if (BranchNameTaken(name)) {
 		throw InvalidInputException("A branch with the name \"%s\" already exists", name);
-	}
-	// a live snapshot tag holds its name, also one that an expiry of this transaction drops at its commit
-	if (!FindSnapshotTag(name).empty() || state->expired_snapshot_tags.count(name)) {
-		throw InvalidInputException("Cannot create branch \"%s\", a snapshot tag has this name", name);
 	}
 	CheckNotExpiredInTransaction(parent_branch_snapshot, "branch from");
 	// the commit gives the branch its id
@@ -2632,29 +2621,31 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 	}
 	// a REST server resolves the branches of the lineage it serves
 	bool resolves_branches = ducklake_catalog.SupportsBranching() && !metadata_manager->IsRemote();
+	optional_ptr<const DuckLakeBranchInfo> pending;
 	if (resolves_branches) {
-		auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, name);
-		if (pending) {
-			return pending->parent_branch_snapshot;
-		}
+		pending = DuckLakeBranchChain::FindBranch(state->new_branches, name);
 	}
 	bool tag_gone = state->dropped_snapshot_tags.find(name) != state->dropped_snapshot_tags.end() ||
 	                state->expired_snapshot_tags.find(name) != state->expired_snapshot_tags.end();
 	bool branch_gone = resolves_branches && DuckLakeBranchChain::FindBranch(state->dropped_branches, name);
-	if (!tag_gone && !branch_gone) {
+	if (!pending && !tag_gone && !branch_gone) {
 		return optional_idx();
 	}
-	// what this transaction dropped under the name gives way to the other kind
-	optional_idx other;
+	// a live tag answers first, what this transaction dropped under the name gives way to the other kind
+	optional_idx resolved;
 	if (!tag_gone) {
-		other = metadata_manager->ResolveSnapshotTagName(name);
-	} else if (!branch_gone && resolves_branches) {
-		other = metadata_manager->ResolveBranchName(name, GetNewestVisibleSnapshotId());
+		resolved = metadata_manager->ResolveSnapshotTagName(name);
 	}
-	if (!other.IsValid()) {
+	if (!resolved.IsValid() && pending) {
+		resolved = pending->parent_branch_snapshot;
+	}
+	if (!resolved.IsValid() && !branch_gone && resolves_branches) {
+		resolved = metadata_manager->ResolveBranchName(name, GetNewestVisibleSnapshotId());
+	}
+	if (!resolved.IsValid()) {
 		metadata_manager->ThrowUnknownSnapshotName(name);
 	}
-	return other;
+	return resolved;
 }
 
 DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at_clause, SnapshotBound bound) {

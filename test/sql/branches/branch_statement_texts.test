@@ -92,6 +92,12 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 2	1	1
 
+# a creation lists no tags, a tag may have the name of the branch
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'ducklake_snapshot_tag\b')
+----
+0
+
 # the commit batch inserts the snapshot of main, the branch row with its id and the changes of the snapshot
 query IIII
 SELECT count(*), list_distinct(list(regexp_extract_all(query, 'INSERT INTO \S+\.(ducklake_\w+)', 1))),
@@ -371,14 +377,12 @@ CALL ducklake_create_tag('dl', 'second', version => 4)
 statement ok
 CALL disable_logging()
 
-# the creation of a tag lists the branches once, no other statement of it names the branch table
+# the creation of a tag names no branch table, a branch may have the name of the tag
 query II
-SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
-    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
+SELECT count(*) > 0, count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	1
+true	0
 
 statement ok
 CALL truncate_duckdb_logs()

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_ref_names.test
-# description: a version that is no snapshot id names a snapshot tag, main or a branch, which share their names
+# description: a version that is no snapshot id names a snapshot tag, main or a branch, a live tag answers first
 # group: [branches]
 
 require ducklake
@@ -223,10 +223,9 @@ SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'tip')
 statement ok
 ROLLBACK
 
-# a tag written by hand under the name of a branch answers ahead of the branch, it names snapshot 2
+# a tag takes the name of a branch and answers ahead of the branch, it names snapshot 2
 statement ok
-INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
-    expires_at) VALUES ('dev', 2, 0, 0, 8, NULL)
+CALL ducklake_create_tag('dl', 'dev', version => 2)
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
@@ -314,10 +313,9 @@ SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
 ----
 [2, 3]
 
-# a tag named main, which an earlier build could create, answers ahead of main
+# a tag takes the name main and answers ahead of main
 statement ok
-INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
-    expires_at) VALUES ('main', 2, 0, 0, 9, NULL)
+CALL ducklake_create_tag('dl', 'main', version => 2)
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'main')
@@ -334,7 +332,7 @@ CALL ducklake_create_tag('dl', 'main')
 ----
 A snapshot tag with the name "main" already exists
 
-# it can still be moved, given another expiry time and dropped
+# it is moved, given another expiry time and dropped as every tag is
 statement ok
 CALL ducklake_replace_tag('dl', 'main', version => 3)
 
@@ -371,72 +369,80 @@ SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'main')
 ----
 [2, 3, 4, 6, 8]
 
-# no new tag takes the name main
-statement error
-CALL ducklake_create_tag('dl', 'main')
-----
-A snapshot tag cannot be named "main"
-
-statement error
-CALL ducklake_create_tag('dl', 'MAIN', version => 2)
-----
-A snapshot tag cannot be named "main"
-
-# nor the name of a branch, in any case
-statement error
-CALL ducklake_create_tag('dl', 'tip')
-----
-Cannot create snapshot tag "tip", a branch has this name
-
-statement error
-CALL ducklake_create_tag('dl', 'TIP', version => 2)
-----
-Cannot create snapshot tag "TIP", a branch has this name
-
-# nor the name of a branch this transaction creates
+# a tag takes the name of a branch this transaction creates and answers ahead of it too
 statement ok
 BEGIN
 
 statement ok
 CALL ducklake_create_branch('dl', 'soon')
 
-statement error
-CALL ducklake_create_tag('dl', 'Soon')
+statement ok
+CALL ducklake_create_tag('dl', 'Soon', version => 2)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'soon')
 ----
-Cannot create snapshot tag "Soon", a branch has this name
+[2]
 
 statement ok
 ROLLBACK
 
-# a branch does not take the name of a live tag
+# a branch takes the name of a live tag, the tag answers ahead of the branch
 statement ok
-CALL ducklake_create_tag('dl', 'rel', version => 2)
+CALL ducklake_create_tag('dl', 'shared', version => 2)
 
-statement error
-CALL ducklake_create_branch('dl', 'rel', version => 4)
-----
-Cannot create branch "rel", a snapshot tag has this name
-
-# a transaction that drops the tag can create the branch, the name then reads the branch
 statement ok
 BEGIN
 
 statement ok
-CALL ducklake_drop_tag('dl', 'rel')
+CALL ducklake_create_branch('dl', 'shared', version => 4)
+
+# also in the transaction that creates the branch, until it drops the tag
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'shared')
+----
+[2]
 
 statement ok
-CALL ducklake_create_branch('dl', 'rel', version => 4)
+CALL ducklake_drop_tag('dl', 'shared')
 
 query I
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'rel')
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'shared')
 ----
 [2, 3, 4]
 
 statement ok
-COMMIT
+ROLLBACK
+
+statement ok
+CALL ducklake_create_branch('dl', 'shared', version => 4)
 
 query I
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'rel')
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'shared')
+----
+[2]
+
+# a tag dropped in this transaction loses precedence over a branch of the same name
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_tag('dl', 'shared')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'shared')
+----
+[2, 3, 4]
+
+statement ok
+ROLLBACK
+
+# behind the drop of the tag the name reads the branch
+statement ok
+CALL ducklake_drop_tag('dl', 'shared')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'shared')
 ----
 [2, 3, 4]
 
@@ -447,17 +453,16 @@ SELECT COUNT(*) FROM ducklake_tags('dl')
 
 # a name reads nothing once its branch is dropped
 statement ok
-CALL ducklake_drop_branch('dl', 'rel')
+CALL ducklake_drop_branch('dl', 'shared')
 
 statement error
-SELECT * FROM dl.t AT (VERSION => 'rel')
+SELECT * FROM dl.t AT (VERSION => 'shared')
 ----
-No snapshot tag with the name "rel" exists, nor does a branch
+No snapshot tag with the name "shared" exists, nor does a branch
 
 # a transaction that drops a tag named main reads the head it saw by the name, not a snapshot committed since
 statement ok
-INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
-    expires_at) VALUES ('main', 2, 0, 0, 14, NULL)
+CALL ducklake_create_tag('dl', 'main', version => 2)
 
 statement ok con1
 BEGIN
@@ -468,7 +473,7 @@ SELECT list(i ORDER BY i) FROM dl.t
 [2, 3, 4, 6, 8]
 
 statement ok con2
-INSERT INTO dl.t VALUES (16)
+INSERT INTO dl.t VALUES (20)
 
 statement ok con1
 CALL ducklake_drop_tag('dl', 'main')
@@ -484,4 +489,4 @@ COMMIT
 query I
 SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'main')
 ----
-[2, 3, 4, 6, 8, 16]
+[2, 3, 4, 6, 8, 20]

@@ -124,12 +124,6 @@ SELECT * FROM client.t AT (VERSION => 'dev')
 ----
 Reading branch "dev" requires attaching it with the BRANCH option
 
-# a client creates no tag, the name main is refused as every other name is
-statement error
-CALL ducklake_create_tag('client', 'main')
-----
-DuckLake REST catalogs do not support snapshot tags
-
 statement ok
 DETACH client
 
