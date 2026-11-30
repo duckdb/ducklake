@@ -118,6 +118,12 @@ SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
 ----
 6
 
+# it leaves no row either, the snapshot table holds snapshots of main alone
+query I
+SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0
+----
+0
+
 # among the branches a transaction creates a drop takes the one of the name alone, in another case of it too
 statement ok
 BEGIN
@@ -147,6 +153,12 @@ ROLLBACK
 statement ok
 CALL ducklake_drop_branch('dl', 'd')
 
+# the drop left one row of d under the key above the snapshot d continued from, without a time
+query III
+SELECT branch_id, snapshot_id, snapshot_time FROM meta.ducklake_snapshot WHERE branch_id <> 0
+----
+7	6	NULL
+
 # the snapshot of a drop is one of main and repeats the schema version and both id counters of the snapshot before it
 query IIIII
 SELECT c.snapshot_id, c.branch_id, c.schema_version = p.schema_version, c.next_catalog_id = p.next_catalog_id,
@@ -159,6 +171,11 @@ WHERE c.snapshot_id = 7
 
 statement ok
 CALL ducklake_create_branch('dl', 'e')
+
+query I
+SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'e'
+----
+8
 
 # a branch with a lower id is dropped as well
 statement ok
@@ -176,6 +193,14 @@ CALL ducklake_create_branch('dl', 'e')
 
 statement ok
 COMMIT
+
+# every drop left the row that holds the id of its branch
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE branch_id <> 0 ORDER BY branch_id
+----
+2	3
+7	6
+8	8
 
 # a new attach gives the next branch the id above every id a branch holds or held
 statement ok
@@ -204,3 +229,23 @@ query I
 SELECT bool_and(branch_id > parent_id) FROM ducklake_branches('dl') WHERE branch_id <> 0
 ----
 true
+
+# the highest id is dropped ahead of another attach, which does not give it out again
+statement ok
+CALL ducklake_drop_branch('dl', 'f')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CALL ducklake_create_branch('dl', 'g')
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl') WHERE branch_id > 6
+----
+9	e
+11	g
