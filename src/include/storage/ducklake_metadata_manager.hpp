@@ -479,8 +479,8 @@ public:
 	//! SQL on a fresh Connection without going through the metadata-manager wrapper.
 	//! keyed_lookups puts branch_id = 0 beside the predicates on snapshot_id, keyed_scans on a MAX over the table
 	static string LatestSnapshotQuery(bool keyed_lookups, bool keyed_scans);
-	//! With table ids only those tables' stats are read
-	static string GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids = {});
+	static string GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids = {},
+	                                    bool include_snapshot_id = false, bool keyed_scans = false);
 	//! Pure parsers for the results of the above queries.
 	static unique_ptr<DuckLakeSnapshot> ParseSnapshot(QueryResult &result,
 	                                                  optional_ptr<string> catalog_version = nullptr);
@@ -501,8 +501,8 @@ public:
 	                        const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &query_executor,
 	                        const string &base_data_path, const string &separator, bool supports_v1_1_metadata = false,
 	                        bool row_visibility = false);
-	//! The global stats of every table of the snapshot, or of the given tables
-	virtual vector<DuckLakeGlobalStatsInfo> GetGlobalTableStats(DuckLakeSnapshot snapshot,
+	//! The global stats and their snapshot, optionally restricted to the given tables
+	virtual vector<DuckLakeGlobalStatsInfo> GetGlobalTableStats(DuckLakeSnapshot snapshot, idx_t &latest_snapshot_id,
 	                                                            const vector<TableIndex> &table_ids = {});
 	//! Get the record count of every table that has global stats
 	virtual map<TableIndex, idx_t> GetTableRecordCounts(DuckLakeSnapshot snapshot);
@@ -1011,6 +1011,8 @@ protected:
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
 	virtual string GetLatestSnapshotQuery() const;
+	//! Read mutable global stats and their snapshot ID from the same metadata state
+	virtual string GetGlobalTableStatsQuery(const vector<TableIndex> &table_ids) const;
 	//! The branch conjunct of a lookup on snapshot_id, preceded by AND, empty where the engine would not use it
 	string MainSnapshotFilter() const;
 	//! The changes of the snapshots from first_snapshot to last_snapshot that recorded a rewrite
