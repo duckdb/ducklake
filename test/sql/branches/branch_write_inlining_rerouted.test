@@ -209,7 +209,7 @@ SELECT count(*), count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY ro
 ----
 5	1
 
-# an update that matches a row of the data file and an inlined row leaves no metadata row and no delete file
+# an update that matches a row of the data file and an inlined row leaves no metadata row and no file
 statement error
 UPDATE dev2.t SET i = i + 1000 WHERE i IN (1, 53)
 ----
@@ -218,7 +218,7 @@ UPDATE dev2.t SET i = i + 1000 WHERE i IN (1, 53)
 include test/template/branch_lake_state.test_template
 
 query II
-SELECT count(DISTINCT meta),
+SELECT count(DISTINCT (meta, files)),
        (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') WHERE file LIKE '%-delete.%')
 FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 ----
