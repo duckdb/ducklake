@@ -98,6 +98,9 @@ void QuackMetadataManager::ProbeServerCapabilities() {
 	// extension is available server-side).
 	string probe = "SELECT 1 FROM duckdb_functions() WHERE function_name = 'ducklake_commit' LIMIT 1";
 	auto result = Query(probe);
+	if (result && result->HasError() && result->GetErrorObject().Type() == ExceptionType::INTERRUPT) {
+		result->ThrowIfError();
+	}
 	if (!result || result->HasError()) {
 		// LCOV_EXCL_START
 		return;

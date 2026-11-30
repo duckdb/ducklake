@@ -162,6 +162,7 @@ void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &t
 			return;
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
+			context.BlockingInterruptCheck();
 			if (error.Type() == ExceptionType::INTERRUPT) {
 				error.Throw();
 			}
