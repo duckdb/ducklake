@@ -1063,7 +1063,7 @@ void DuckLakeCatalog::LoadNameMaps(DuckLakeTransaction &transaction) {
 	}
 	// name map entry not found - try to load any new ones
 	auto &metadata_manager = transaction.GetMetadataManager();
-	// a map of another lineage at or above the next file id of the snapshot is fetched by two loads
+	// a load also reads maps at or above the next file id of its snapshot, the next load fetches them again
 	AddNameMapsInternal(metadata_manager.GetColumnMappings(loaded_name_map_index));
 	loaded_name_map_index = snapshot.next_file_id;
 }
