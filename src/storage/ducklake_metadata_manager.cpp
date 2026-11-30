@@ -1310,6 +1310,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	auto migrate_query = V2_0SnapshotAdditionsSql(layout.additions) + V2_0FileEventsSql(layout.ranges) +
 	                     V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
+	migrate_query += V2_0IdCounterSql(layout.id_counter);
 	migrate_query += "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '2.0-dev1' WHERE key = 'version';\n";
 	ExecuteMigration(migrate_query, false, from_version, "2.0-dev1");
 }
@@ -1571,6 +1572,33 @@ string DuckLakeMetadataManager::V2_0LineageColumnsSql(const V2_0LineageColumns &
 	if (lineage.has_snapshot_tag_table) {
 		query += BranchColumnSql("ducklake_snapshot_tag", "snapshot_branch_id", lineage.has_snapshot_tag_target_branch);
 	}
+	return query;
+}
+
+DuckLakeMetadataManager::V2_0IdCounter DuckLakeMetadataManager::ProbeV2_0IdCounter() {
+	V2_0IdCounter id_counter;
+	id_counter.has_table = HasMetadataColumn("ducklake_id_counter", "next_catalog_id");
+	id_counter.has_pending = HasMetadataColumn("ducklake_id_counter_pending", "next_catalog_id");
+	return id_counter;
+}
+
+string DuckLakeMetadataManager::V2_0IdCounterSql(const V2_0IdCounter &id_counter) {
+	if (id_counter.has_table) {
+		return string();
+	}
+	// the record of the head of main is the one row of the table
+	string head_of_main = "SELECT next_catalog_id, next_file_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE "
+	                      "branch_id = 0 AND snapshot_id = (SELECT MAX(snapshot_id) FROM "
+	                      "{METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = 0)";
+	// the table is created with its row under its pending name, so a stop never leaves it without one
+	string query;
+	if (!id_counter.has_pending) {
+		query += "CREATE TABLE {METADATA_CATALOG}.ducklake_id_counter_pending AS " + head_of_main + ";\n";
+	}
+	// the seed fills a pending table that holds no row, a resumed step finds the row and writes nothing
+	query += "INSERT INTO {METADATA_CATALOG}.ducklake_id_counter_pending " + head_of_main +
+	         " AND NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_id_counter_pending);\n";
+	query += "ALTER TABLE {METADATA_CATALOG}.ducklake_id_counter_pending RENAME TO ducklake_id_counter;\n";
 	return query;
 }
 
@@ -1945,6 +1973,7 @@ DuckLakeMetadataManager::V2_0Layout DuckLakeMetadataManager::ProbeV2_0Layout() {
 	layout.rows = ProbeV2_0RowCompanions();
 	layout.lineage = ProbeV2_0LineageColumns();
 	layout.inlined = ProbeV2_0InlinedCompanion();
+	layout.id_counter = ProbeV2_0IdCounter();
 	return layout;
 }
 
@@ -1962,6 +1991,7 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 		complete_layout.emplace_back(RowVisibilityTableName(kind.kind), "branch_id");
 	}
 	complete_layout.emplace_back(RowVisibilityTableName("inlined_data"), "branch_id");
+	complete_layout.emplace_back("ducklake_id_counter", "next_catalog_id");
 	if (!Query(ColumnProbeSql(complete_layout))->HasError()) {
 		return string();
 	}
@@ -1988,6 +2018,9 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 	}
 	if (!layout.lineage.has_snapshot_tag_target_branch) {
 		return "the branch of the tagged snapshots";
+	}
+	if (!layout.id_counter.has_table) {
+		return "the id counter";
 	}
 	return string();
 }

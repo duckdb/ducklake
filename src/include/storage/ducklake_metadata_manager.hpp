@@ -1028,6 +1028,14 @@ public:
 	V2_0LineageColumns ProbeV2_0LineageColumns();
 	//! Adds the branch columns the catalog lacks and fills the branch of the existing rows
 	static string V2_0LineageColumnsSql(const V2_0LineageColumns &lineage);
+	//! The id counter table under its name and under its pending name, probed so an interrupted step resumes
+	struct V2_0IdCounter {
+		bool has_table = false;
+		bool has_pending = false;
+	};
+	V2_0IdCounter ProbeV2_0IdCounter();
+	//! Creates the id counter table a catalog lacks with the counters of the head of main as its row
+	static string V2_0IdCounterSql(const V2_0IdCounter &id_counter);
 	//! The shape of the catalog against the steps of 2.0, one probe of the metadata schema
 	struct V2_0Layout {
 		V2_0SnapshotAdditions additions;
@@ -1035,6 +1043,7 @@ public:
 		V2_0RowCompanions rows;
 		V2_0LineageColumns lineage;
 		V2_0InlinedCompanion inlined;
+		V2_0IdCounter id_counter;
 	};
 	V2_0Layout ProbeV2_0Layout();
 	//! Refuses the names and columns the inlined step cannot take and the inlined rows it does not convert

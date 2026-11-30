@@ -728,6 +728,7 @@
         "test/sql/migration/postgres_dev1_migration_skips_present_ddl.test",
         "test/sql/migration/postgres_row_companions_index_names.test",
         "test/sql/migration/postgres_dev_migration_failure.test",
+        "test/sql/migration/postgres_id_counter_retried_attach.test",
         "test/sql/migration/postgres_inlined_unknown_column.test",
         "test/sql/migration/postgres_v04_dev1_missing_inlined_table.test",
         "test/sql/migration/quack_concurrent_migration.test",
@@ -738,6 +739,7 @@
         "test/sql/quack/branch_shared_ids_recompute_row_counter.test",
         "test/sql/quack/expire_deferred_recompute.test",
         "test/sql/quack/flush_between_scan_reads.test",
+        "test/sql/quack/id_counter_migration_stop.test",
         "test/sql/quack/inlined_delete_table_listing.test",
         "test/sql/quack/inlined_superseded_drop_failure.test",
         "test/sql/quack/partial_file_count.test",
@@ -845,6 +847,7 @@
         "test/sql/branches/branch_version_gate.test",
         "test/sql/branches/branch_version_space.test",
         "test/sql/compaction/compaction_candidates_beside_branch_events.test",
+        "test/sql/migration/v20_id_counter_migration.test",
         "test/sql/retry/retry_conflict_read_branch_events.test"
       ]
     },
