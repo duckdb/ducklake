@@ -197,3 +197,19 @@ query I
 SELECT count(*) FROM duckdb_tables() WHERE database_name = 'missing'
 ----
 0
+
+statement ok
+DETACH missing
+
+# main as a branch name is a plain attach and creates the lake
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_missing.db' AS missing (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_missing',
+    BRANCH 'main', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE missing.t AS SELECT 42 AS i
+
+query I
+SELECT i FROM missing.t
+----
+42
