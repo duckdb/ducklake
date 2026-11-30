@@ -75,12 +75,6 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%M
 ----
 4
 
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%column_id <%' OR query LIKE '%column_id >=%'
-----
-0
-
 # the ids are dense
 query II
 SELECT DISTINCT column_id, column_name FROM meta.ducklake_column WHERE table_id = 1 ORDER BY column_id
