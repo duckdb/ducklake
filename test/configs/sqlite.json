@@ -149,7 +149,8 @@
         "test/sql/retry/branch_shared_ids_recompute_row_counter_postgres.test",
         "test/sql/retry/id_counter_conflict_postgres.test",
         "test/sql/retry/id_counter_row_ids_postgres.test",
-        "test/sql/retry/id_counter_batch_order_postgres.test"
+        "test/sql/retry/id_counter_batch_order_postgres.test",
+        "test/sql/branches/id_counter_hand_commit_read_postgres.test"
       ]
     },
     {
