@@ -2083,14 +2083,6 @@ DuckLakeTransaction::FindCommittedSnapshotTag(const string &name, vector<DuckLak
 	return nullptr;
 }
 
-bool DuckLakeTransaction::BranchNameTaken(const string &name) {
-	if (DuckLakeBranchChain::FindBranch(state->new_branches, name)) {
-		return true;
-	}
-	auto branches = GetMetadataManager().LoadBranches();
-	return state->FindLiveBranch(name, branches);
-}
-
 bool DuckLakeTransaction::SnapshotTagExpired(const DuckLakeSnapshotTagInfo &tag) const {
 	return !tag.expires_at.IsNull() && tag.expires_at.GetValue<timestamp_tz_t>() <= start_time;
 }
@@ -2209,7 +2201,9 @@ void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_s
 	if (StringUtil::CIEquals(name, "main")) {
 		throw InvalidInputException("A branch cannot be named \"main\"");
 	}
-	if (BranchNameTaken(name)) {
+	auto branches = GetMetadataManager().LoadBranches();
+	if (DuckLakeBranchChain::FindBranch(state->new_branches, name) ||
+	    DuckLakeBranchChain::FindBranch(branches, name, state->dropped_branches)) {
 		throw InvalidInputException("A branch with the name \"%s\" already exists", name);
 	}
 	CheckNotExpiredInTransaction(parent_branch_snapshot, "branch from");
@@ -2236,7 +2230,7 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 		return;
 	}
 	auto branches = GetMetadataManager().LoadBranches();
-	auto committed = state->FindLiveBranch(name, branches);
+	auto committed = DuckLakeBranchChain::FindBranch(branches, name, state->dropped_branches);
 	if (!committed) {
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 	}

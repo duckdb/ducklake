@@ -37,6 +37,10 @@ public:
 	//! The last branch whose name matches when case is ignored, null when there is none
 	static optional_ptr<const DuckLakeBranchInfo> FindBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                         const string &name);
+	//! The last branch of that name whose id none of the ignored branches has, null when there is none
+	static optional_ptr<const DuckLakeBranchInfo> FindBranch(const vector<DuckLakeBranchInfo> &branches,
+	                                                         const string &name,
+	                                                         const vector<DuckLakeBranchInfo> &ignored);
 	//! The first other branch that continues from the branch and is not among the ignored ones, null when none does
 	static optional_ptr<const DuckLakeBranchInfo> FindChild(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id,
 	                                                        const vector<DuckLakeBranchInfo> &ignored);

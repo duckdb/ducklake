@@ -27,9 +27,15 @@ optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindBranch(const vec
 
 optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindBranch(const vector<DuckLakeBranchInfo> &branches,
                                                                        const string &name) {
+	return FindBranch(branches, name, vector<DuckLakeBranchInfo>());
+}
+
+optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindBranch(const vector<DuckLakeBranchInfo> &branches,
+                                                                       const string &name,
+                                                                       const vector<DuckLakeBranchInfo> &ignored) {
 	optional_ptr<const DuckLakeBranchInfo> result;
 	for (auto &branch : branches) {
-		if (StringUtil::CIEquals(branch.name, name)) {
+		if (StringUtil::CIEquals(branch.name, name) && !FindBranch(ignored, branch.branch_id)) {
 			result = &branch;
 		}
 	}

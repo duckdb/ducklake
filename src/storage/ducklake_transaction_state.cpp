@@ -464,18 +464,6 @@ void DuckLakeTransactionState::CheckTaggedSnapshotsExist(const DuckLakeCommitCon
 	}
 }
 
-optional_ptr<const DuckLakeBranchInfo>
-DuckLakeTransactionState::FindLiveBranch(const string &name, const vector<DuckLakeBranchInfo> &branches) const {
-	optional_ptr<const DuckLakeBranchInfo> result;
-	for (auto &branch : branches) {
-		if (StringUtil::CIEquals(branch.name, name) &&
-		    !DuckLakeBranchChain::FindBranch(dropped_branches, branch.branch_id)) {
-			result = &branch;
-		}
-	}
-	return result;
-}
-
 void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext &context) {
 	if (new_branches.empty() && dropped_branches.empty()) {
 		return;
@@ -500,7 +488,7 @@ void DuckLakeTransactionState::CheckBranchConflicts(const vector<DuckLakeBranchI
 		}
 	}
 	for (auto &branch : new_branches) {
-		if (FindLiveBranch(branch.name, branches)) {
+		if (DuckLakeBranchChain::FindBranch(branches, branch.name, dropped_branches)) {
 			ThrowNameConflict(branch.name, "create branch", "created a branch with this name already");
 		}
 	}
