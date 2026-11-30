@@ -7676,7 +7676,7 @@ string DuckLakeMetadataManager::RefreshTableRowCountSql(TableIndex table_id, con
 	vector<string> deleted_counts;
 	counts.push_back(StringUtil::Format(R"(SELECT
 CASE WHEN COUNT(record_count) = COUNT(*) THEN COALESCE(SUM(record_count), 0) ELSE NULL END AS n
-FROM %s
+FROM %s data
 WHERE table_id = %d AND end_snapshot IS NULL)",
 	                                    data_files, table_id.index));
 	deleted_counts.push_back(StringUtil::Format(R"(SELECT COALESCE(SUM(del.delete_count), 0) AS n
@@ -7695,11 +7695,11 @@ WHERE data.table_id = %d AND data.end_snapshot IS NULL AND del.begin_snapshot <=
 	for (auto &table_name : inlined_tables) {
 		auto inlined_rows = InlinedRowSource(Identifier(table_name), col_names, row_visibility);
 		// Deleted inlined rows remain stored until a flush preserves them in a data file.
-		counts.push_back(StringUtil::Format("SELECT COUNT(*) AS n FROM %s WHERE %s < {SNAPSHOT_ID}", inlined_rows,
-		                                    col_names.begin_snapshot));
-		deleted_counts.push_back(
-		    StringUtil::Format("SELECT COUNT(*) AS n FROM %s WHERE %s < {SNAPSHOT_ID} AND %s <= {SNAPSHOT_ID}",
-		                       inlined_rows, col_names.begin_snapshot, col_names.end_snapshot));
+		counts.push_back(StringUtil::Format("SELECT COUNT(*) AS n FROM %s inlined_rows WHERE %s < {SNAPSHOT_ID}",
+		                                    inlined_rows, col_names.begin_snapshot));
+		deleted_counts.push_back(StringUtil::Format(
+		    "SELECT COUNT(*) AS n FROM %s inlined_rows WHERE %s < {SNAPSHOT_ID} AND %s <= {SNAPSHOT_ID}", inlined_rows,
+		    col_names.begin_snapshot, col_names.end_snapshot));
 	}
 	// Encoded inlined inserts run after the SQL batch, so count all pending inserts explicitly.
 	if (pending_inlined_rows) {
