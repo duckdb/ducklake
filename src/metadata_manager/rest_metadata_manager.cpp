@@ -202,14 +202,10 @@ unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot(BoundAtClause &at_
 	if (at_clause.Unit() == "timestamp") {
 		auto context = transaction.context.lock();
 		value = value.CastAs(*context, LogicalType::TIMESTAMP_TZ);
-	} else if (at_clause.Unit() == "version" && value.type().id() != LogicalTypeId::VARCHAR) {
-		// a value that is no string is the snapshot id an attach of the DuckLake casts it to
-		Value snapshot_id(value.DefaultCastAs(LogicalType::UBIGINT).ToString());
-		if (!DuckLakeUtil::TryParseSnapshotId(snapshot_id)) {
-			// the server would read digits that are no snapshot id as a name
-			throw InvalidInputException("No snapshot found at version %s", value.ToString());
-		}
-		value = snapshot_id;
+	} else if (at_clause.Unit() == "version" && value.type().id() != LogicalTypeId::VARCHAR &&
+	           !DuckLakeUtil::TryParseSnapshotId(value)) {
+		// a value that is no string and no snapshot id is no version, the server would read it as a name
+		throw InvalidInputException("No snapshot found at version %s", value.ToString());
 	}
 	RESTGetSnapshotAtRequest request;
 	request.unit = StringUtil::Lower(at_clause.Unit().GetIdentifierName());
