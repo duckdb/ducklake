@@ -295,3 +295,50 @@ query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [2, 3, 4, 7, 8, 9]
+
+# a tag named main and a tag named like the branch top, both older than the snapshot top continues from
+statement ok
+CALL ducklake_create_tag('dl', 'main', version => 2)
+
+statement ok
+CALL ducklake_create_tag('dl', 'top', version => 3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'top')
+
+# a tag named like the branch dev, newer than the snapshot top continues from
+statement ok
+CALL ducklake_create_tag('dl', 'dev', version => 2)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[2]
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS top (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'top', READ_ONLY)
+
+query I
+SELECT list(i ORDER BY i) FROM top.t
+----
+[2, 3, 4, 7, 8, 9]
+
+# on the attach of top a live tag answers ahead of the attached branch and of main
+query II
+SELECT (SELECT list(i ORDER BY i) FROM top.t AT (VERSION => 'top')),
+    (SELECT list(i ORDER BY i) FROM top.t AT (VERSION => 'main'))
+----
+[2, 3]	[2]
+
+# the tag dev is no tag of the attach, there the name reads the branch dev
+query I
+SELECT list(i ORDER BY i) FROM top.t AT (VERSION => 'dev')
+----
+[2, 3, 4]
+
+statement ok
+DETACH top
