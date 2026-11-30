@@ -34,8 +34,18 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement ok
 INSERT INTO dl.t VALUES (3)
 
+# each commit of dev carries a message, main inserts at the same snapshot numbers without one
+statement ok
+BEGIN
+
 statement ok
 INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'dev author', 'dev inserts 10')
+
+statement ok
+COMMIT
 
 statement ok
 INSERT INTO dl.t VALUES (4)
@@ -46,7 +56,16 @@ INSERT INTO dl.t VALUES (5)
 include test/template/branch_lake_state.test_template
 
 statement ok
+BEGIN
+
+statement ok
 INSERT INTO dev.t VALUES (11)
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'dev author', 'dev inserts 11')
+
+statement ok
+COMMIT
 
 include test/template/branch_lake_state.test_template
 
@@ -156,12 +175,12 @@ SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('dev5'))
 [1, 2, 10, 11]
 
 # the snapshots of an attach are those of its lineage, with the changes of its own branch past the fork
-query IT
-SELECT snapshot_id, changes FROM dev.snapshots() WHERE snapshot_id >= 3 ORDER BY snapshot_id
+query ITT
+SELECT snapshot_id, changes, commit_message FROM dev.snapshots() WHERE snapshot_id >= 3 ORDER BY snapshot_id
 ----
-3	{tables_inserted_into=[1]}
-4	{tables_inserted_into=[1]}
-5	{tables_inserted_into=[1]}
+3	{tables_inserted_into=[1]}	NULL
+4	{tables_inserted_into=[1]}	dev inserts 10
+5	{tables_inserted_into=[1]}	dev inserts 11
 
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM dev.snapshots()
