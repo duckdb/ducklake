@@ -1,0 +1,121 @@
+# name: test/sql/catalog/id_counter_table.test
+# description: a new 2.0-dev1 catalog holds the id counter table and its one row, a 1.1 or 1.0 catalog has no such table
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '2.0-dev1')
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+2.0-dev1
+
+# the table has the two counters and no other column
+query II
+SELECT column_name, data_type FROM (SELECT DISTINCT column_index, column_name, data_type FROM duckdb_columns()
+    WHERE database_name = 'meta' AND schema_name IN ('main', 'public') AND table_name = 'ducklake_id_counter')
+ORDER BY column_index
+----
+next_catalog_id	BIGINT
+next_file_id	BIGINT
+
+# its one row holds what the first snapshot records
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+1	0
+
+query I
+SELECT count(*) FROM meta.ducklake_id_counter
+----
+1
+
+query IIII
+SELECT snapshot_id, next_catalog_id, next_file_id, branch_id FROM meta.ducklake_snapshot
+----
+0	1	0	0
+
+# no table is left under the pending name of the migration step
+query I
+SELECT DISTINCT table_name FROM duckdb_tables() WHERE database_name = 'meta' AND schema_name IN ('main', 'public')
+    AND table_name LIKE 'ducklake_id_counter%'
+----
+ducklake_id_counter
+
+statement ok
+DETACH dl
+
+# the new catalog attaches again as it is
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+1	0
+
+statement ok
+DETACH dl
+
+# a 1.1 and a 1.0 catalog are created without the table and name it in no statement
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+foreach version 1.1 1.0
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS old (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files', METADATA_CATALOG 'old_meta', DUCKLAKE_VERSION '{version}')
+
+query I
+SELECT value = '{version}' FROM old.options() WHERE option_name = 'version'
+----
+true
+
+statement ok
+CREATE TABLE old.t AS SELECT 42 AS i
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'old_meta' AND table_name LIKE 'ducklake_id_counter%'
+----
+0
+
+statement error
+SELECT * FROM old_meta.ducklake_id_counter
+----
+Table with name ducklake_id_counter does not exist
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS old (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files')
+
+query I
+SELECT i FROM old.t
+----
+42
+
+statement ok
+DETACH old
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE query LIKE '%ducklake_id_counter%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0

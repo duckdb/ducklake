@@ -914,6 +914,8 @@ public:
 	static string GetBranchTableStatement();
 	//! Inserts the row of the main branch unless the table has it
 	static string GetMainBranchRowStatement();
+	//! The table whose one row holds the catalog id and file id counters
+	static string GetIdCounterTableStatement();
 	//! Every branch of the catalog
 	vector<DuckLakeBranchInfo> LoadBranches();
 	//! Whether the catalog holds any branch besides main, false before 2.0
