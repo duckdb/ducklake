@@ -439,5 +439,50 @@ No snapshot tag with the name "left" exists, nor does a branch
 statement ok con1
 ROLLBACK
 
+# a name keeps what it read behind an expiry of the transaction and behind the drop of another branch it created
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'untouched', version => 9)
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'aside', version => 9)
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'untouched')
+----
+3
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'untouched', version => 2)
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4])
+----
+4
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'untouched')
+----
+3
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'aside')
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'untouched')
+----
+3
+
+statement ok con1
+ROLLBACK
+
+# behind the rollback the tag answers
+query I
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'untouched')
+----
+1
+
 statement ok
 DETACH dl
