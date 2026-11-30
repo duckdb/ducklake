@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_ref_names_other_connection.test
-# description: a branch another connection creates is no version of a transaction that began before it
+# description: a transaction reads by name the branches it began with, not one created or dropped since
 # group: [branches]
 
 require ducklake
@@ -79,3 +79,41 @@ SELECT branch_name, parent_branch_snapshot FROM ducklake_branches('dl') WHERE br
 ----
 older	2
 newer	4
+
+# a branch another connection drops is still listed and read by a transaction that began before the drop
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 3]
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'older')
+
+# also once main expired the snapshot the branch continued from
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+query II con1
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'older')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'OLDER'))
+----
+[2]	[2]
+
+query I con1
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+[main, older, newer]
+
+statement ok con1
+COMMIT
+
+# its next transaction finds no branch of the name
+statement error con1
+SELECT * FROM dl.t AT (VERSION => 'older')
+----
+No snapshot tag with the name "older" exists, nor does a branch

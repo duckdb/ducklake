@@ -153,5 +153,36 @@ SELECT COUNT(*) FROM dl.t AT (VERSION => 'main')
 statement ok con1
 ROLLBACK
 
+# a branch another connection drops mid transaction is no longer listed, the spelling the transaction read stays
+statement ok con1
+BEGIN
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'older')
+----
+1
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'older')
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'older')
+----
+1
+
+query I con1
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+[main, mid, newer, level]
+
+# another spelling of the name is resolved again and finds no branch
+statement error con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'OLDER')
+----
+No snapshot tag with the name "OLDER" exists, nor does a branch
+
+statement ok con1
+ROLLBACK
+
 statement ok
 DETACH dl
