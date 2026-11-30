@@ -83,6 +83,12 @@ SELECT id FROM at_dev.current_snapshot()
 ----
 The branch "dev" that DuckLake "at_dev" is attached at was dropped
 
+# the listing of the snapshots reads the head first as well, the row the drop left is no snapshot it lists
+statement error
+SELECT snapshot_id FROM ducklake_snapshots('at_dev')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was dropped
+
 # a snapshot id the branch read is no way around it, nor is the name of the branch or the name main
 statement error
 SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 3)
@@ -343,6 +349,12 @@ query I con1
 SELECT list(i ORDER BY i) FROM at_late.t
 ----
 [1, 2, 3]
+
+# its newest snapshot is the one it read, not the row the drop left above it
+query I con1
+SELECT MAX(snapshot_id) = (SELECT id FROM at_late.current_snapshot()) FROM ducklake_snapshots('at_late')
+----
+true
 
 statement ok con1
 COMMIT
