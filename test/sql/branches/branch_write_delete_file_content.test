@@ -189,8 +189,11 @@ SELECT pos, _ducklake_internal_snapshot_id FROM read_parquet(getvariable('delete
 
 # the four delete files of dev carry their highest snapshot and begin at their commits
 query IIII
-SELECT data_file_id, delete_count, partial_max, snapshot_id FROM meta.ducklake_delete_file
-JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
+SELECT data_file_id, delete_count, partial_max,
+       (SELECT snapshot_id FROM meta.ducklake_delete_file_visibility v WHERE v.delete_file_id = d.delete_file_id)
+FROM meta.ducklake_delete_file d
+WHERE delete_file_id IN (SELECT delete_file_id FROM meta.ducklake_delete_file_visibility
+                         WHERE branch_id = 1 AND NOT is_delete) ORDER BY ALL
 ----
 0	3	10	10
 1	2	11	11
