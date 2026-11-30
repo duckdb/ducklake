@@ -1492,8 +1492,10 @@ idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, const Identifier
 	if (limit == 0) {
 		return 0;
 	}
-	string obstacle = "the DuckLake is attached at a branch";
-	if (!OnBranch()) {
+	string obstacle;
+	if (OnBranch()) {
+		obstacle = "the DuckLake is attached at a branch";
+	} else {
 		auto &transaction = DuckLakeTransaction::Get(context, *this);
 		obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
 	}
