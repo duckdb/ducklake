@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_flush_race_postgres.test
-# description: a statement of a branch under READ COMMITTED misses no inlined row that a flush of main moves meanwhile
+# description: a scan of a branch under READ COMMITTED misses no inlined row that a flush of main moves meanwhile
 # group: [branches]
 
 require ducklake
@@ -84,6 +84,44 @@ SELECT min(timestamp) FILTER (WHERE query LIKE '%MAX(next_file_id)%ducklake_inli
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
 ----
 true
+
+# late materialization joins two listings of a table on the row numbers of its files, dev plans no such join
+query II
+EXPLAIN DELETE FROM dev.deleted WHERE i IN (SELECT i FROM dev.deleted ORDER BY s DESC LIMIT 3)
+----
+physical_plan	<!REGEX>:.*file_row_number = file_row_number.*
+
+# main plans it on the same catalog
+query II
+EXPLAIN DELETE FROM dl.deleted WHERE i IN (SELECT i FROM dl.deleted ORDER BY s DESC LIMIT 3)
+----
+physical_plan	<REGEX>:.*file_row_number = file_row_number.*
+
+# a scan the optimizer copies for a common table expression that is read twice is planned the same way
+query II
+EXPLAIN WITH c AS (SELECT * FROM dev.scanned)
+SELECT x.i FROM (SELECT i FROM c ORDER BY s DESC LIMIT 3) x JOIN c y ON x.i = y.i LIMIT 100
+----
+physical_plan	<!REGEX>:.*file_row_number = file_row_number.*
+
+query II
+EXPLAIN WITH c AS (SELECT * FROM dl.scanned)
+SELECT x.i FROM (SELECT i FROM c ORDER BY s DESC LIMIT 3) x JOIN c y ON x.i = y.i LIMIT 100
+----
+physical_plan	<REGEX>:.*file_row_number = file_row_number.*
+
+# an attach of dev whose metadata reads show one snapshot plans the join as main does
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_repeatable (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_repeatable', METADATA_SCHEMA 'branch_flush_race', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+EXPLAIN DELETE FROM dev_repeatable.deleted WHERE i IN (SELECT i FROM dev_repeatable.deleted ORDER BY s DESC LIMIT 3)
+----
+physical_plan	<REGEX>:.*file_row_number = file_row_number.*
+
+statement ok
+DETACH dev_repeatable
 
 # three statements of dev stall on the first row of their data file, main flushes the inlined rows meanwhile
 concurrentloop threadid 0 4

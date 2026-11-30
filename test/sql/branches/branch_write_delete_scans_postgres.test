@@ -79,13 +79,13 @@ WHERE catalog = 'dev' AND query LIKE '%del.begin_segment, del.delete_file_id%'
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# the subquery is planned as two scans of the target joined on their row numbers, the first of them stalls
+# two scans of the target feed the delete, the one of the subquery reads row numbers and stalls on its first row
 concurrentloop threadid 0 2
 
 onlyif threadid=0
 statement ok
-DELETE FROM dev.paired WHERE i IN (SELECT i FROM dev.paired WHERE sleep_ms(CASE WHEN j = 0 THEN 5000 ELSE 0 END) IS NULL
-    ORDER BY j DESC LIMIT 1)
+DELETE FROM dev.paired WHERE i IN (SELECT max(j) FROM dev.paired
+    WHERE file_row_number >= 0 AND sleep_ms(CASE WHEN j = 0 THEN 5000 ELSE 0 END) IS NULL)
 
 onlyif threadid=1
 statement ok

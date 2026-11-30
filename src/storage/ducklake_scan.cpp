@@ -270,6 +270,13 @@ TableFunction DuckLakeFunctions::GetDuckLakeScanFunction(DatabaseInstance &insta
 	return function;
 }
 
+void DuckLakeFunctions::RestrictLateMaterialization(BaseTableFunction &function, DuckLakeTransaction &transaction) {
+	// late materialization joins two listings of the table, a flush of main between them moves rows the branch reads
+	if (transaction.GetCatalog().OnBranch() && transaction.GetMetadataManager().ShowsConcurrentCommits()) {
+		function.late_materialization = false;
+	}
+}
+
 DuckLakeFunctionInfo::DuckLakeFunctionInfo(DuckLakeTableEntry &table, DuckLakeTransaction &transaction_p,
                                            DuckLakeSnapshot snapshot)
     : table(table), transaction(transaction_p.shared_from_this()), snapshot(snapshot) {
@@ -360,6 +367,7 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 	// Look up the DuckLake catalog and table
 	auto &catalog = Catalog::GetCatalog(context, catalog_name);
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	DuckLakeFunctions::RestrictLateMaterialization(function, transaction);
 
 	// a time travel scan finds its table at the serialized snapshot
 	unique_ptr<BoundAtClause> at_clause;
