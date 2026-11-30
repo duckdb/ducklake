@@ -7775,7 +7775,7 @@ GROUP BY stats.table_id
 )",
 	                                 data_files, delete_files, GenerateIDList(table_ids));
 	auto exactness = include_exactness ? ", min_is_exact=NULL, max_is_exact=NULL" : "";
-	auto totals_table = supports_data_modifying_cte ? "file_totals" : "temp.__ducklake_file_totals";
+	auto totals_table = supports_data_modifying_cte ? "file_totals" : "temp.main.__ducklake_file_totals";
 	auto invalidate_bounds = StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_table_column_stats AS column_stats
 SET min_value=NULL, max_value=NULL%s
@@ -7798,7 +7798,7 @@ FROM %s totals WHERE stats.table_id = totals.table_id;
 	}
 	// Reuse totals across both updates on backends without data-modifying CTEs.
 	return "CREATE TEMP TABLE __ducklake_file_totals AS " + totals + ";\n" + invalidate_bounds + ";\n" +
-	       refresh_totals + "DROP TABLE temp.__ducklake_file_totals;\n";
+	       refresh_totals + "DROP TABLE temp.main.__ducklake_file_totals;\n";
 }
 
 string DuckLakeMetadataManager::RefreshTableSizesSql(const set<TableIndex> &table_ids, bool file_events) {
