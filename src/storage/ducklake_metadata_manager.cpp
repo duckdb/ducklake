@@ -7768,7 +7768,7 @@ FROM {METADATA_CATALOG}.ducklake_table_stats stats
 LEFT JOIN %s data
     ON data.table_id = stats.table_id AND data.end_snapshot IS NULL
 LEFT JOIN (SELECT data_file_id, SUM(delete_count) AS delete_count
-           FROM %s WHERE end_snapshot IS NULL GROUP BY data_file_id) deleted
+           FROM %s del WHERE end_snapshot IS NULL GROUP BY data_file_id) deleted
     ON deleted.data_file_id = data.data_file_id
 WHERE stats.table_id IN (%s)
 GROUP BY stats.table_id
