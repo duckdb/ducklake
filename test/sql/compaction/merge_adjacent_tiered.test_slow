@@ -30,12 +30,12 @@ INSERT INTO tiered SELECT {i} * 1000 + j, md5(({i} * 1000 + j)::varchar) || md5(
 endloop
 
 query I
-SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file WHERE end_snapshot IS NULL
+SELECT coalesce(sum(file_count), 0)::BIGINT FROM ducklake_table_info('ducklake')
 ----
 512
 
 # The bounds below allow up to twice each target for this fixed fixture, including overshoot and Parquet overhead.
-# Compaction preserves source snapshot ranges, so identify newly written files by their IDs.
+# Compaction preserves source snapshot ranges, so identify newly written files by their paths.
 
 # Tier 0 → Tier 1: merge tiny files (< 10KB) into ~50KB files
 statement ok
@@ -43,24 +43,28 @@ CALL ducklake_set_option('ducklake', 'target_file_size', '50KB');
 
 statement ok
 CREATE OR REPLACE TEMP TABLE prior_files AS
-SELECT data_file_id, file_size_bytes FROM __ducklake_metadata_ducklake.ducklake_data_file WHERE end_snapshot IS NULL
+SELECT data_file, data_file_size_bytes AS file_size_bytes FROM ducklake_list_files('ducklake', 'tiered')
 
 statement ok
 CALL ducklake_merge_adjacent_files('ducklake', 'tiered', max_file_size=>10000);
 
+statement ok
+CREATE OR REPLACE TEMP TABLE current_files AS
+SELECT data_file, data_file_size_bytes AS file_size_bytes FROM ducklake_list_files('ducklake', 'tiered')
+
 # Encoding and Bloom-filter overhead can change the number of groups, but each tier must compact toward its target.
 query II
 SELECT count(*) > 1 AND count(*) < (SELECT count(*) FROM prior_files),
-       max(file_size_bytes) FILTER (WHERE data_file_id NOT IN (SELECT data_file_id FROM prior_files)) < 100000
-FROM __ducklake_metadata_ducklake.ducklake_data_file WHERE end_snapshot IS NULL
+       max(file_size_bytes) FILTER (WHERE data_file NOT IN (SELECT data_file FROM prior_files)) < 100000
+FROM current_files
 ----
 true	true
 
 # Files outside this tier's size interval must remain live.
 query I
 SELECT count(*) FROM prior_files p
-JOIN __ducklake_metadata_ducklake.ducklake_data_file d USING (data_file_id)
-WHERE d.end_snapshot IS NOT NULL AND p.file_size_bytes >= 10000
+ANTI JOIN current_files d USING (data_file)
+WHERE p.file_size_bytes >= 10000
 ----
 0
 
@@ -70,24 +74,28 @@ CALL ducklake_set_option('ducklake', 'target_file_size', '200KB');
 
 statement ok
 CREATE OR REPLACE TEMP TABLE prior_files AS
-SELECT data_file_id, file_size_bytes FROM __ducklake_metadata_ducklake.ducklake_data_file WHERE end_snapshot IS NULL
+SELECT data_file, data_file_size_bytes AS file_size_bytes FROM ducklake_list_files('ducklake', 'tiered')
 
 statement ok
 CALL ducklake_merge_adjacent_files('ducklake', 'tiered', min_file_size=>10000, max_file_size=>100000);
 
+statement ok
+CREATE OR REPLACE TEMP TABLE current_files AS
+SELECT data_file, data_file_size_bytes AS file_size_bytes FROM ducklake_list_files('ducklake', 'tiered')
+
 # Encoding and Bloom-filter overhead can change the number of groups, but each tier must compact toward its target.
 query II
 SELECT count(*) > 1 AND count(*) < (SELECT count(*) FROM prior_files),
-       max(file_size_bytes) FILTER (WHERE data_file_id NOT IN (SELECT data_file_id FROM prior_files)) < 400000
-FROM __ducklake_metadata_ducklake.ducklake_data_file WHERE end_snapshot IS NULL
+       max(file_size_bytes) FILTER (WHERE data_file NOT IN (SELECT data_file FROM prior_files)) < 400000
+FROM current_files
 ----
 true	true
 
 # Files outside this tier's size interval must remain live.
 query I
 SELECT count(*) FROM prior_files p
-JOIN __ducklake_metadata_ducklake.ducklake_data_file d USING (data_file_id)
-WHERE d.end_snapshot IS NOT NULL AND (p.file_size_bytes < 10000 OR p.file_size_bytes >= 100000)
+ANTI JOIN current_files d USING (data_file)
+WHERE (p.file_size_bytes < 10000 OR p.file_size_bytes >= 100000)
 ----
 0
 
@@ -97,24 +105,28 @@ CALL ducklake_set_option('ducklake', 'target_file_size', '1MB');
 
 statement ok
 CREATE OR REPLACE TEMP TABLE prior_files AS
-SELECT data_file_id, file_size_bytes FROM __ducklake_metadata_ducklake.ducklake_data_file WHERE end_snapshot IS NULL
+SELECT data_file, data_file_size_bytes AS file_size_bytes FROM ducklake_list_files('ducklake', 'tiered')
 
 statement ok
 CALL ducklake_merge_adjacent_files('ducklake', 'tiered', min_file_size=>100000, max_file_size=>500000);
 
+statement ok
+CREATE OR REPLACE TEMP TABLE current_files AS
+SELECT data_file, data_file_size_bytes AS file_size_bytes FROM ducklake_list_files('ducklake', 'tiered')
+
 # Encoding and Bloom-filter overhead can change the number of groups, but each tier must compact toward its target.
 query II
 SELECT count(*) > 1 AND count(*) < (SELECT count(*) FROM prior_files),
-       max(file_size_bytes) FILTER (WHERE data_file_id NOT IN (SELECT data_file_id FROM prior_files)) < 2000000
-FROM __ducklake_metadata_ducklake.ducklake_data_file WHERE end_snapshot IS NULL
+       max(file_size_bytes) FILTER (WHERE data_file NOT IN (SELECT data_file FROM prior_files)) < 2000000
+FROM current_files
 ----
 true	true
 
 # Files outside this tier's size interval must remain live.
 query I
 SELECT count(*) FROM prior_files p
-JOIN __ducklake_metadata_ducklake.ducklake_data_file d USING (data_file_id)
-WHERE d.end_snapshot IS NOT NULL AND (p.file_size_bytes < 100000 OR p.file_size_bytes >= 500000)
+ANTI JOIN current_files d USING (data_file)
+WHERE (p.file_size_bytes < 100000 OR p.file_size_bytes >= 500000)
 ----
 0
 
@@ -126,7 +138,7 @@ statement ok
 CALL ducklake_merge_adjacent_files('ducklake', 'tiered');
 
 query I
-SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file WHERE end_snapshot IS NULL
+SELECT coalesce(sum(file_count), 0)::BIGINT FROM ducklake_table_info('ducklake')
 ----
 1
 
