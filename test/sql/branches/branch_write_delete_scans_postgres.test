@@ -1,0 +1,180 @@
+# name: test/sql/branches/branch_write_delete_scans_postgres.test
+# description: a delete of a branch with several scans of its target dates what main deleted before the fork right
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_delete_scans CASCADE')
+
+statement ok
+DETACH pg
+
+# a flush of deletions that share one snapshot writes a deletion vector without dates
+statement ok
+SET ducklake_write_deletion_vectors = true
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    METADATA_SCHEMA 'branch_delete_scans', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+# each table of main holds a data file and one inlined deletion, that of paired at 3 and that of single at 6
+foreach tbl paired single
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.{tbl} SELECT range, range FROM range(1000)
+
+statement ok
+DELETE FROM dl.{tbl} WHERE i = 5
+
+endloop
+
+query III
+SELECT (SELECT id FROM dl.current_snapshot()),
+       (SELECT count(*) FROM meta.branch_delete_scans.ducklake_inlined_delete_1),
+       (SELECT count(*) FROM meta.branch_delete_scans.ducklake_delete_file)
+----
+6	1	0
+
+# dev forks from main behind the inlined deletions
+statement ok
+INSERT INTO meta.branch_delete_scans.ducklake_branch VALUES (1, 'dev', 0, 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    METADATA_SCHEMA 'branch_delete_scans', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT count(*) FROM dev.paired), (SELECT count(*) FROM dev.single)
+----
+999	999
+
+# the scan listings of dev before and behind the commit of main in the log
+statement ok
+CREATE MACRO listings_around_flush() AS TABLE
+SELECT count(*) FILTER (WHERE timestamp < flush) AS before_flush,
+       count(*) FILTER (WHERE timestamp > flush) AS behind_flush
+FROM duckdb_logs_parsed('DuckLakeMetadata'),
+     (SELECT max(timestamp) AS flush FROM duckdb_logs_parsed('DuckLakeMetadata')
+      WHERE catalog = 'dl' AND query LIKE 'CALL postgres_execute(%')
+WHERE catalog = 'dev' AND query LIKE '%del.begin_segment, del.delete_file_id%'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the subquery is planned as two scans of the target joined on their row numbers, the first of them stalls
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+DELETE FROM dev.paired WHERE i IN (SELECT i FROM dev.paired WHERE sleep_ms(CASE WHEN j = 0 THEN 5000 ELSE 0 END) IS NULL
+    ORDER BY j DESC LIMIT 1)
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(2000)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'paired')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# main flushed between the listings of two scans of the delete, the last listing alone read the flushed file
+query II
+SELECT before_flush >= 1, behind_flush FROM listings_around_flush()
+----
+true	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the control, one scan of the target feeds the delete and lists the files behind the flush
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+DELETE FROM dev.single
+WHERE i IN (SELECT max(j) FROM dev.single WHERE sleep_ms(CASE WHEN j = 0 THEN 5000 ELSE 0 END) IS NULL)
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(2000)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'single')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT before_flush >= 1, behind_flush FROM listings_around_flush()
+----
+true	1
+
+query III
+SELECT branch_id, snapshot_id, changes_made FROM meta.branch_delete_scans.ducklake_snapshot_changes
+WHERE snapshot_id > 6 ORDER BY ALL
+----
+0	7	deleted_from_table:1
+0	8	deleted_from_table:2
+1	7	deleted_from_table:1
+1	8	deleted_from_table:2
+
+query II
+SELECT (SELECT count(*) FROM dev.paired), (SELECT count(*) FROM dev.single)
+----
+998	998
+
+# each feed of dev dates row 5 at the snapshot main deleted it at and row 999 at the commit of dev
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 'paired', 3, 8)
+GROUP BY ALL ORDER BY ALL
+----
+3	[5]
+7	[999]
+
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 'single', 6, 8)
+GROUP BY ALL ORDER BY ALL
+----
+6	[5]
+8	[999]
+
+query ITT
+SELECT snapshot_id, change_type, list(i ORDER BY i) FROM dev.table_changes('paired', 3, 8) GROUP BY ALL ORDER BY ALL
+----
+3	delete	[5]
+7	delete	[999]
+
+query ITT
+SELECT snapshot_id, change_type, list(i ORDER BY i) FROM dev.table_changes('single', 6, 8) GROUP BY ALL ORDER BY ALL
+----
+6	delete	[5]
+8	delete	[999]

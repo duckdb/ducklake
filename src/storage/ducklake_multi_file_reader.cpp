@@ -386,17 +386,17 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 			auto txn = read_info.GetTransaction();
 			bool has_local_delete = read_info.include_local_changes && txn &&
 			                        txn->HasLocalDeleteForFile(read_info.table_id, reader.GetFileName());
+			shared_ptr<DuckLakeDeleteData> delete_data_copy;
 			if (delete_map && !file_entry.delete_file.path.empty()) {
-				auto delete_data_copy = make_shared_ptr<DuckLakeDeleteData>(*delete_filter->delete_data);
+				delete_data_copy = make_shared_ptr<DuckLakeDeleteData>(*delete_filter->delete_data);
 				auto &copy_bound = file_entry.delete_snapshot_filter_max;
 				if (copy_bound.IsValid() && !has_local_delete && delete_data_copy->HasEmbeddedSnapshots()) {
 					// the deletes an ancestor dated past its cap never applied on the branch
 					delete_data_copy->TrimToSnapshot(copy_bound.GetIndex());
 				}
-				delete_map->AddDeleteData(reader.GetFileName(), std::move(delete_data_copy));
 			}
 			if (delete_map && txn->GetCatalog().OnBranch()) {
-				// a delete of a branch takes the inherited inlined deletions and the committed file from the scan
+				// a delete of a branch takes all it reads about the deletes of the file from one scan
 				DuckLakeScannedDeletes scanned_deletes;
 				scanned_deletes.inherited_inlined_deletions = file_entry.inherited_inlined_deletions;
 				if (!has_local_delete && file_entry.delete_file_id.IsValid()) {
@@ -406,7 +406,10 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 					committed_delete_file.branch_id = file_entry.delete_file_branch_id;
 					committed_delete_file.begin_snapshot = file_entry.delete_file_begin_snapshot;
 				}
-				delete_map->AddScannedDeletes(reader.GetFileName(), std::move(scanned_deletes));
+				delete_map->AddScannedDeletes(reader.GetFileName(), std::move(scanned_deletes),
+				                              std::move(delete_data_copy));
+			} else if (delete_data_copy) {
+				delete_map->AddDeleteData(reader.GetFileName(), std::move(delete_data_copy));
 			}
 			// Apply inlined file deletions (stored in metadata database instead of delete file)
 			if (!file_entry.inlined_file_deletions.empty()) {

@@ -125,9 +125,16 @@ struct DuckLakeDeleteMap {
 		delete_data_map.emplace(filename, std::move(delete_data));
 	}
 
-	void AddScannedDeletes(const string &filename, DuckLakeScannedDeletes scanned_deletes) {
+	//! The copy of a delete file is kept with the record of the same scan, the first scan of a data file wins both
+	void AddScannedDeletes(const string &filename, DuckLakeScannedDeletes scanned_deletes,
+	                       shared_ptr<DuckLakeDeleteData> delete_data) {
 		lock_guard<mutex> guard(lock);
-		scanned_deletes_map.emplace(filename, std::move(scanned_deletes));
+		if (!scanned_deletes_map.emplace(filename, std::move(scanned_deletes)).second) {
+			return;
+		}
+		if (delete_data) {
+			delete_data_map.emplace(filename, std::move(delete_data));
+		}
 	}
 
 	//! Empty for a data file the scan of a branch read no deletes of
