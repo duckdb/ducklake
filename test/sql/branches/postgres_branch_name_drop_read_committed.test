@@ -1,0 +1,121 @@
+# name: test/sql/branches/postgres_branch_name_drop_read_committed.test
+# description: a read by branch name finds no branch once a drop and an expiry commit between its statements
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_name_drop_rc CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_name_drop_rc', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+# every insert adds the id of its snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 2)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[2]
+
+# the next branch listing waits in the server until it is released and returns the rows it began with
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_name_drop_rc.listing_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_name_drop_rc.listing_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION branch_name_drop_rc.hold_first_listing() RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    IF nextval(''branch_name_drop_rc.listing_began'') = 1 THEN
+        FOR tick IN 1..2400 LOOP
+            IF (SELECT is_called FROM branch_name_drop_rc.listing_released) THEN
+                RETURN true;
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the branch listing was never released'';
+    END IF;
+    RETURN true;
+END $f$')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE branch_name_drop_rc.ducklake_branch RENAME TO ducklake_branch_rows')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW branch_name_drop_rc.ducklake_branch AS
+    SELECT * FROM branch_name_drop_rc.ducklake_branch_rows WHERE branch_name_drop_rc.hold_first_listing()')
+
+concurrentloop threadid 0 2
+
+# the reader lists dev and reads the head of dev behind the drop of dev and the expiry of snapshot 2
+onlyif threadid=0
+statement error
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+No snapshot tag with the name "dev" exists, nor does a branch
+
+# the other thread starts once the listing of the reader waits
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM branch_name_drop_rc.listing_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the reader never listed the branches'';
+END $w$')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [2])
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_name_drop_rc.listing_released''); END $r$')
+
+endloop
+
+# the drop and the expiry committed, a read of the head under snapshot 2 would hold no row
+query III
+SELECT (SELECT list(branch_name) FROM ducklake_branches('dl')),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')),
+    (SELECT COUNT(*) FROM dl.t AT (VERSION => 1))
+----
+[main]	[0, 1, 3, 4, 5, 6]	0
+
+statement ok
+DETACH dl

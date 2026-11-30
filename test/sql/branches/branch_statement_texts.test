@@ -409,7 +409,7 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# the first read of a branch name lists the tags and the branches and reads the head of the branch, the second none
+# the first read of a branch name lists the tags, the branches twice and reads the head of the branch, the second none
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
     count(*) FILTER (WHERE query LIKE
@@ -418,7 +418,19 @@ SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
         'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = '))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	1	1
+1	2	1
+
+# one listing stands ahead of the head read of the branch and one behind it
+query II
+SELECT min(timestamp) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
+    < min(timestamp) FILTER (WHERE regexp_matches(query,
+        'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = ')),
+    max(timestamp) FILTER (WHERE regexp_matches(query,
+        'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = '))
+    < max(timestamp) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	true
 
 statement ok
 CALL truncate_duckdb_logs()

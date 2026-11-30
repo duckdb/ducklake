@@ -9063,6 +9063,11 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 		auto result = Query(HeadSnapshotQuery(chain.Predicate("")));
 		result->ThrowIfError("Failed to query the head snapshot of a branch for DuckLake: ");
 		auto head = ParseSnapshot(*result);
+		// the branches are listed again behind the head read, a row found now was there when the head was read
+		branches = LoadBranches();
+		if (!DuckLakeBranchChain::FindBranch(branches, branch_id)) {
+			return optional_idx();
+		}
 		if (!head) {
 			throw InvalidInputException("Branch \"%s\" holds no snapshot", name);
 		}
