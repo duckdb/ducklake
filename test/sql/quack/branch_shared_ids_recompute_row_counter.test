@@ -1,0 +1,325 @@
+# name: test/sql/quack/branch_shared_ids_recompute_row_counter.test
+# description: a first attempt of a Quack client and a retry of the server recompute table stats with the row counter a branch moved
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# file 0 of t holds the row ids 0 and 1, file 1 the row ids 2 and 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3), (4)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+# the files the three commits of dev add, two rows each
+loop k 1 4
+
+statement ok
+COPY (SELECT i::INTEGER AS i FROM (VALUES ({k}0), ({k}1)) v(i)) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_{k}.parquet'
+    (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+endloop
+
+# a transaction of main drops the whole file 0, so its commit recomputes the stats of t, and creates a tag
+statement ok con1
+BEGIN
+
+query I con1
+DELETE FROM dl.t WHERE i <= 2
+----
+2
+
+statement ok con1
+CALL ducklake_create_tag('dl', 'first', version => 3)
+
+# dev commits beside it, it reads the head of main and the row counter of t
+statement ok
+BEGIN
+
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 0
+ORDER BY snapshot_id DESC LIMIT 1
+----
+3	1	2	2
+
+query II
+SELECT table_id, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+1	4
+
+# its snapshot, the next snapshot of main with the counters it ends at, and the changes of both
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (4, NOW(), 1, 2, 3, 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (4, NOW(), 1, 2, 3, 0)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (4, NULL, NULL, NULL, NULL, 0)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (4, 'inserted_into_table:1', NULL, NULL, NULL, 1)
+
+# file 2 with the row ids 4 and 5, and the row counter behind them
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 2, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_1.parquet', false, 'parquet', 2,
+    file_size_bytes, 4 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_1.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 2, 4, false)
+
+statement ok
+UPDATE meta.ducklake_table_stats SET next_row_id = 6 WHERE table_id = 1
+
+statement ok
+COMMIT
+
+statement ok con1
+COMMIT
+
+# a commit with a tag runs on the client, its first attempt read the snapshot dev wrote for main and lands behind it
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 0
+ORDER BY snapshot_id DESC LIMIT 1
+----
+5	1	2	4
+
+# the recomputed stats count the rows of file 1 and keep the row counter of dev
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	2	6
+
+# the next insert of main takes its row ids behind those of dev
+statement ok
+INSERT INTO dl.t VALUES (5), (6)
+
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+2	3
+3	4
+6	5
+7	6
+
+# a second attach of the server, the statements of the second thread run in a session of their own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta2')
+
+concurrentloop threadid 0 2
+
+# the first thread drops the whole file 1 in a commit the server runs, whose first retry waits 4 to 8 seconds
+onlyif threadid=0
+statement ok
+SET ducklake_retry_wait_ms = 8000
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query I
+DELETE FROM dl.t WHERE i <= 4
+----
+2
+
+onlyif threadid=0
+statement ok
+SELECT sleep_ms(2000)
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+# the second thread commits dev before the commit of main is sent, file 5 takes the row ids 8 and 9
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(500)
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta2.ducklake_snapshot WHERE branch_id = 0
+ORDER BY snapshot_id DESC LIMIT 1
+----
+6	1	2	5
+
+onlyif threadid=1
+query II
+SELECT table_id, next_row_id FROM meta2.ducklake_table_stats WHERE table_id = 1
+----
+1	8
+
+onlyif threadid=1
+statement ok
+INSERT INTO meta2.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (5, NOW(), 1, 2, 6, 1)
+
+onlyif threadid=1
+statement ok
+INSERT INTO meta2.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (7, NOW(), 1, 2, 6, 0)
+
+onlyif threadid=1
+statement ok
+INSERT INTO meta2.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (7, NULL, NULL, NULL, NULL, 0)
+
+onlyif threadid=1
+statement ok
+INSERT INTO meta2.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (5, 'inserted_into_table:1', NULL, NULL, NULL, 1)
+
+onlyif threadid=1
+statement ok
+INSERT INTO meta2.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 5, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_2.parquet', false, 'parquet', 2,
+    file_size_bytes, 8 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_2.parquet')
+
+onlyif threadid=1
+statement ok
+INSERT INTO meta2.ducklake_file_visibility VALUES (1, 1, 5, 5, false)
+
+onlyif threadid=1
+statement ok
+UPDATE meta2.ducklake_table_stats SET next_row_id = 10 WHERE table_id = 1
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+# and again while the server waits for its retry, file 6 takes the row ids 10 and 11
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(2500)
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta2.ducklake_snapshot WHERE branch_id = 0
+ORDER BY snapshot_id DESC LIMIT 1
+----
+7	1	2	6
+
+onlyif threadid=1
+query II
+SELECT table_id, next_row_id FROM meta2.ducklake_table_stats WHERE table_id = 1
+----
+1	10
+
+onlyif threadid=1
+statement ok
+INSERT INTO meta2.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (6, NOW(), 1, 2, 7, 1)
+
+onlyif threadid=1
+statement ok
+INSERT INTO meta2.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (8, NOW(), 1, 2, 7, 0)
+
+onlyif threadid=1
+statement ok
+INSERT INTO meta2.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (8, NULL, NULL, NULL, NULL, 0)
+
+onlyif threadid=1
+statement ok
+INSERT INTO meta2.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (6, 'inserted_into_table:1', NULL, NULL, NULL, 1)
+
+onlyif threadid=1
+statement ok
+INSERT INTO meta2.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 6, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_3.parquet', false, 'parquet', 2,
+    file_size_bytes, 10 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_3.parquet')
+
+onlyif threadid=1
+statement ok
+INSERT INTO meta2.ducklake_file_visibility VALUES (1, 1, 6, 6, false)
+
+onlyif threadid=1
+statement ok
+UPDATE meta2.ducklake_table_stats SET next_row_id = 12 WHERE table_id = 1
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+# the first attempt of the server failed on the first snapshot dev wrote for main, its retry lands behind the second
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+WHERE branch_id = 0 AND snapshot_id >= 6 ORDER BY snapshot_id
+----
+6	1	2	5
+7	1	2	6
+8	1	2	7
+9	1	2	8
+
+# the stats it recomputed count the rows of file 4 and keep the row counter of the second commit of dev
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	2	12
+
+# the next insert of main takes its row id behind those of dev
+statement ok
+INSERT INTO dl.t VALUES (7)
+
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+6	5
+7	6
+12	7
+
+# the row ids each file took with the branch that added it
+query IIII
+SELECT f.data_file_id, v.branch_id, f.row_id_start, f.record_count FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility v ON v.data_file_id = f.data_file_id AND NOT v.is_delete::BOOLEAN
+ORDER BY f.data_file_id
+----
+0	0	0	2
+1	0	2	2
+2	1	4	2
+4	0	6	2
+5	1	8	2
+6	1	10	2
+8	0	12	1
+
+statement ok
+DETACH dl2
+
+statement ok
+DETACH dl

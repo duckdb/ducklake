@@ -88,7 +88,8 @@
         "test/sql/metadata/postgres_attach_cache_clear.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
-        "test/sql/branches/branchless_commit_texts_postgres.test"
+        "test/sql/branches/branchless_commit_texts_postgres.test",
+        "test/sql/retry/branch_shared_ids_recompute_row_counter_postgres.test"
       ]
     },
     {
