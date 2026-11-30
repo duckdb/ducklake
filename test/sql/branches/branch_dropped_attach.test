@@ -106,11 +106,17 @@ SELECT list(i ORDER BY i) FROM at_old.t
 ----
 [1]
 
-# the listing reads no head, it shows the branches that are left
+# the listing of the branches reads no head, it shows the branches that are left
 query I
 SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('at_dev')
 ----
 [main, old]
+
+# the listing of the tags is the view of the attached branch, it reads the head first
+statement error
+SELECT tag_name FROM ducklake_tags('at_dev')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was dropped
 
 # a new branch of the name is another branch, the attach stays at the dropped one
 statement ok
