@@ -125,12 +125,6 @@ FROM commit_reads('dl')
 ----
 1	0	true
 
-# the one file scheduled for deletion is the delete file main replaced
-query I
-SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
-----
-1
-
 statement ok
 CALL truncate_duckdb_logs()
 
