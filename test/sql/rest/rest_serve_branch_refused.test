@@ -33,9 +33,10 @@ CREATE TEMP MACRO main_rows() AS (SELECT md5(string_agg(r, chr(10) ORDER BY r)) 
     SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t WHERE branch_id = 0
     UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t WHERE branch_id = 0
     UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t WHERE branch_id = 0
-    UNION ALL SELECT 'data file ' || t::VARCHAR FROM meta.ducklake_data_file t WHERE data_file_id < 1099511627776
+    UNION ALL SELECT 'data file ' || t::VARCHAR FROM meta.ducklake_data_file t
+        JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND v.branch_id = 0 AND NOT v.is_delete
     UNION ALL SELECT 'file stats ' || t::VARCHAR FROM meta.ducklake_file_column_stats t
-        WHERE data_file_id < 1099511627776
+        JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND v.branch_id = 0 AND NOT v.is_delete
     UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
     UNION ALL SELECT 'column stats ' || t::VARCHAR FROM meta.ducklake_table_column_stats t))
 

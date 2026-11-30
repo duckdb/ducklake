@@ -38,13 +38,13 @@ CREATE TEMP MACRO main_rows() AS (SELECT md5(string_agg(r, chr(10) ORDER BY r)) 
     UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t WHERE branch_id = 0
     UNION ALL SELECT 'delete file event ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t
         WHERE branch_id = 0
-    UNION ALL SELECT 'data file ' || t::VARCHAR FROM meta.ducklake_data_file t WHERE data_file_id < 1099511627776
+    UNION ALL SELECT 'data file ' || t::VARCHAR FROM meta.ducklake_data_file t
+        JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND v.branch_id = 0 AND NOT v.is_delete
     UNION ALL SELECT 'delete file ' || t::VARCHAR FROM meta.ducklake_delete_file t
-        WHERE delete_file_id < 1099511627776
+        JOIN meta.ducklake_delete_file_visibility v
+        ON v.delete_file_id = t.delete_file_id AND v.branch_id = 0 AND NOT v.is_delete
     UNION ALL SELECT 'file stats ' || t::VARCHAR FROM meta.ducklake_file_column_stats t
-        WHERE data_file_id < 1099511627776
-    UNION ALL SELECT 'scheduled ' || t::VARCHAR FROM meta.ducklake_files_scheduled_for_deletion t
-        WHERE data_file_id < 1099511627776
+        JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND v.branch_id = 0 AND NOT v.is_delete
     UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
     UNION ALL SELECT 'column stats ' || t::VARCHAR FROM meta.ducklake_table_column_stats t))
 
@@ -70,6 +70,12 @@ SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
 ----
 7	4	true
 
+# no commit of dev scheduled a file for deletion
+query I rest_db:rest_server_con
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
 # the rows of the branch in the metadata catalog, read before and after the client writes
 statement ok rest_db:rest_server_con
 CREATE TEMP MACRO branch_rows() AS (SELECT md5(string_agg(r, chr(10) ORDER BY r)) FROM (
@@ -78,9 +84,11 @@ CREATE TEMP MACRO branch_rows() AS (SELECT md5(string_agg(r, chr(10) ORDER BY r)
     UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t WHERE branch_id = 1
     UNION ALL SELECT 'delete file event ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t
         WHERE branch_id = 1
-    UNION ALL SELECT 'data file ' || t::VARCHAR FROM meta.ducklake_data_file t WHERE data_file_id >= 1099511627776
+    UNION ALL SELECT 'data file ' || t::VARCHAR FROM meta.ducklake_data_file t
+        JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND v.branch_id = 1 AND NOT v.is_delete
     UNION ALL SELECT 'delete file ' || t::VARCHAR FROM meta.ducklake_delete_file t
-        WHERE delete_file_id >= 1099511627776))
+        JOIN meta.ducklake_delete_file_visibility v
+        ON v.delete_file_id = t.delete_file_id AND v.branch_id = 1 AND NOT v.is_delete))
 
 statement ok rest_db:rest_server_con
 SET VARIABLE branch_rows = branch_rows()
@@ -175,6 +183,9 @@ statement ok rest_db:rest_server_con
 SET VARIABLE main_rows = main_rows()
 
 statement ok rest_db:rest_server_con
+SET VARIABLE scheduled = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+statement ok rest_db:rest_server_con
 DELETE FROM dev.t WHERE i = 20
 
 query I rest_db:rest_server_con
@@ -187,12 +198,18 @@ SELECT main_rows() = getvariable('main_rows')
 ----
 true
 
+# the delete of dev scheduled no file for deletion
+query I rest_db:rest_server_con
+SELECT count(*) = getvariable('scheduled') FROM meta.ducklake_files_scheduled_for_deletion
+----
+true
+
 query I
 SELECT list(i ORDER BY i) FROM client.t
 ----
 [2, 10, 11]
 
-# no row of the branch is dated at or below its fork and no event of a branch names a file of another id range
+# no row of the branch is dated at or below its fork, every file is added once, no branch ended a delete file of another
 query IIII rest_db:rest_server_con
 SELECT (SELECT count(*) FROM (SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot
                               UNION ALL SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes
@@ -200,12 +217,18 @@ SELECT (SELECT count(*) FROM (SELECT branch_id, snapshot_id FROM meta.ducklake_s
                               UNION ALL SELECT branch_id, snapshot_id FROM meta.ducklake_delete_file_visibility) r
         JOIN meta.ducklake_branch b USING (branch_id) WHERE r.snapshot_id <= b.parent_branch_snapshot),
        (SELECT count(*) FROM meta.ducklake_delete_file d
-        JOIN meta.ducklake_branch b ON b.branch_id = d.delete_file_id // 1099511627776
+        JOIN meta.ducklake_delete_file_visibility v ON v.delete_file_id = d.delete_file_id AND NOT v.is_delete
+        JOIN meta.ducklake_branch b ON b.branch_id = v.branch_id
         WHERE d.partial_max <= b.parent_branch_snapshot),
-       (SELECT count(*) FROM meta.ducklake_file_visibility
-        WHERE NOT is_delete AND branch_id <> data_file_id // 1099511627776),
-       (SELECT count(*) FROM meta.ducklake_delete_file_visibility
-        WHERE branch_id <> delete_file_id // 1099511627776)
+       (SELECT count(*) FROM meta.ducklake_data_file f
+        WHERE (SELECT count(*) FROM meta.ducklake_file_visibility v
+               WHERE v.data_file_id = f.data_file_id AND NOT v.is_delete) <> 1)
+       + (SELECT count(*) FROM meta.ducklake_delete_file d
+          WHERE (SELECT count(*) FROM meta.ducklake_delete_file_visibility v
+                 WHERE v.delete_file_id = d.delete_file_id AND NOT v.is_delete) <> 1),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility e
+        JOIN meta.ducklake_delete_file_visibility a ON a.delete_file_id = e.delete_file_id AND NOT a.is_delete
+        WHERE e.is_delete AND e.branch_id <> a.branch_id)
 ----
 0	0	0	0
 
