@@ -178,14 +178,14 @@ SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 statement error
 DELETE FROM dev2.t WHERE i IN (1, 52)
 ----
-<REGEX>:.*deleting or updating inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main.*
+<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 
 statement error
 TRUNCATE dev2.t
 ----
-<REGEX>:.*deleting or updating inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main.*
+<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 
@@ -193,14 +193,14 @@ include test/template/branch_lake_state.test_template
 statement error
 UPDATE dev2.t SET i = 100 WHERE i = 2
 ----
-<REGEX>:.*deleting or updating inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main.*
+<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 
 statement error
 MERGE INTO dev2.t USING (SELECT 1 AS i) src ON t.i = src.i WHEN MATCHED THEN DELETE
 ----
-<REGEX>:.*deleting or updating inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main.*
+<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 
@@ -213,7 +213,7 @@ SELECT count(*), count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY ro
 statement error
 UPDATE dev2.t SET i = i + 1000 WHERE i IN (1, 53)
 ----
-<REGEX>:.*deleting or updating inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main.*
+<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 
@@ -283,5 +283,54 @@ query I
 SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
 ----
 [1, 10, 11, 12]
+
+# main inlines the rows of a second table, dev3 forks from main at 8 and main drops the table past the fork
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+INSERT INTO dl.c VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (3, 'dev3', 0, 8)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev3 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev3', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DROP TABLE dl.c
+
+include test/template/branch_lake_state.test_template
+
+# a delete of dev3 that meets a row of the dropped table is refused, the text opens with what is not supported
+statement error
+DELETE FROM dev3.c WHERE i = 1
+----
+A DuckLake attached at a branch does not support deleting or updating inlined rows yet: flush them with
+
+include test/template/branch_lake_state.test_template
+
+# a flush of main does not reach the table main dropped, the delete stays refused
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement error
+DELETE FROM dev3.c WHERE i = 1
+----
+<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+
+include test/template/branch_lake_state.test_template
+
+# neither refusal and no flush left a row or a file, dev3 still reads the rows of the table
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 3)
+----
+3	1
+
+query I
+SELECT list(i ORDER BY i) FROM dev3.c
+----
+[1, 2, 3]
 
 include test/template/branch_write_invariants.test_template

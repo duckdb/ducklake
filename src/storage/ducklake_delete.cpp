@@ -391,7 +391,7 @@ SinkResultType DuckLakeDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 				    delete_map->GetExtendedFileInfo(file_path).data_type == DuckLakeDataType::INLINED_DATA) {
 					catalog.ThrowUnsupportedOnBranch(
 					    "deleting or updating inlined rows",
-					    "flush them with ducklake_flush_inlined_data on an attach of main");
+					    "flush them with ducklake_flush_inlined_data on an attach of main while main has the table");
 				}
 				local_state.filenames.emplace(file_index, std::move(file_path));
 			}

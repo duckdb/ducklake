@@ -318,7 +318,7 @@ include test/template/branch_lake_state.test_template
 statement error
 DELETE FROM dev.w WHERE i = 1
 ----
-<REGEX>:.*deleting or updating inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main.*
+<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 
