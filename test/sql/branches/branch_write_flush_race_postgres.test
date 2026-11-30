@@ -68,34 +68,83 @@ UPDATE dev.updated SET s = 'u' WHERE abs(i) < 3
 ----
 deleting or updating inlined rows
 
-# a scan of dev reads the inlined rows with the file counters before it lists the files
+# dev_shared names no level and reads at the level main opened the metadata catalog at
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_shared (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', METADATA_SCHEMA 'branch_flush_race', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev_repeatable opens a metadata catalog of its own at the default level
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_repeatable (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_repeatable', METADATA_SCHEMA 'branch_flush_race', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev_first opens a metadata catalog at the default level, main and dev_late name READ COMMITTED on it afterwards
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_first (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_first', METADATA_SCHEMA 'branch_flush_race', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_first (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_first', METADATA_SCHEMA 'branch_flush_race', META_ISOLATION_LEVEL 'READ COMMITTED',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_first', METADATA_SCHEMA 'branch_flush_race', META_ISOLATION_LEVEL 'READ COMMITTED',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the attach that opens a metadata catalog decides the level of every attach that names it
+query TT
+SELECT (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_first', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read
+
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
+foreach branch dev dev_shared dev_repeatable dev_first dev_late
+
 statement ok
-SELECT count(*) FROM dev.scanned
+SELECT count(*) FROM {branch}.scanned
+
+endloop
 
 statement ok
 CALL disable_logging()
 
-query I
-SELECT min(timestamp) FILTER (WHERE query LIKE '%MAX(next_file_id)%ducklake_inlined_data_%')
+# a scan reads the inlined rows with the file counters before it lists the files where its catalog reads READ COMMITTED
+query TIT
+SELECT catalog, count(*) FILTER (WHERE query LIKE '%MAX(next_file_id)%ducklake_inlined_data_%'),
+       min(timestamp) FILTER (WHERE query LIKE '%" inlined_data%')
        < min(timestamp) FILTER (WHERE query LIKE '%del.begin_segment%')
-FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog LIKE 'dev%' GROUP BY ALL ORDER BY ALL
 ----
-true
+dev	1	true
+dev_first	0	false
+dev_late	0	false
+dev_repeatable	0	false
+dev_shared	1	true
 
 # late materialization joins two listings of a table on the row numbers of its files, dev plans no such join
+foreach branch dev dev_shared
+
 query II
-EXPLAIN DELETE FROM dev.deleted WHERE i IN (SELECT i FROM dev.deleted ORDER BY s DESC LIMIT 3)
+EXPLAIN DELETE FROM {branch}.deleted WHERE i IN (SELECT i FROM {branch}.deleted ORDER BY s DESC LIMIT 3)
 ----
 physical_plan	<!REGEX>:.*file_row_number = file_row_number.*
 
-# main plans it on the same catalog
+endloop
+
+# main plans it on the same catalog, and so does dev through a metadata catalog opened at the default level
+foreach attach dl dev_repeatable dev_first dev_late
+
 query II
-EXPLAIN DELETE FROM dl.deleted WHERE i IN (SELECT i FROM dl.deleted ORDER BY s DESC LIMIT 3)
+EXPLAIN DELETE FROM {attach}.deleted WHERE i IN (SELECT i FROM {attach}.deleted ORDER BY s DESC LIMIT 3)
 ----
 physical_plan	<REGEX>:.*file_row_number = file_row_number.*
+
+endloop
 
 # a scan the optimizer copies for a common table expression that is read twice is planned the same way
 query II
@@ -110,18 +159,12 @@ SELECT x.i FROM (SELECT i FROM c ORDER BY s DESC LIMIT 3) x JOIN c y ON x.i = y.
 ----
 physical_plan	<REGEX>:.*file_row_number = file_row_number.*
 
-# an attach of dev whose metadata reads show one snapshot plans the join as main does
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_repeatable (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta_repeatable', METADATA_SCHEMA 'branch_flush_race', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
-
-query II
-EXPLAIN DELETE FROM dev_repeatable.deleted WHERE i IN (SELECT i FROM dev_repeatable.deleted ORDER BY s DESC LIMIT 3)
-----
-physical_plan	<REGEX>:.*file_row_number = file_row_number.*
+foreach attach dev_shared dev_repeatable dev_first dl_first dev_late
 
 statement ok
-DETACH dev_repeatable
+DETACH {attach}
+
+endloop
 
 # three statements of dev stall on the first row of their data file, main flushes the inlined rows meanwhile
 concurrentloop threadid 0 4
