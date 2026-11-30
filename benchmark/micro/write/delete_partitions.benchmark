@@ -21,7 +21,7 @@ DELETE FROM lake.events WHERE part < 50;
 
 result_query III
 SELECT Count, (SELECT count(*) FROM lake.events),
-(SELECT count(*) FROM __ducklake_metadata_lake.ducklake_data_file WHERE end_snapshot IS NULL)
+(SELECT count(*) FROM ducklake_list_files('lake', 'events'))
 FROM __answer
 ----
 307200	307200	150
