@@ -6,6 +6,7 @@ argument lake unrelated_files
 
 cache_file ${lake}_ready.marker
 
+# Synthetic URLs avoid filesystem lookups for the unused entries during cleanup.
 load
 @create ${lake}_pristine
 @attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
@@ -16,7 +17,8 @@ CREATE TABLE lake.small (i BIGINT);
 INSERT INTO lake.small SELECT range FROM range(1000);
 INSERT INTO lake.small SELECT range + 1000 FROM range(1000);
 INSERT INTO __ducklake_metadata_lake.ducklake_data_file
-SELECT f.* REPLACE (1000000 + r AS data_file_id, 'synthetic_' || r || '.parquet' AS path)
+SELECT f.* REPLACE (1000000 + r AS data_file_id,
+    'https://ducklake-benchmark.invalid/synthetic_' || r || '.parquet' AS path, false AS path_is_relative)
 FROM __ducklake_metadata_lake.ducklake_data_file f, range(1000000) t(r)
 WHERE f.table_id = 1;
 INSERT INTO __ducklake_metadata_lake.ducklake_file_visibility
