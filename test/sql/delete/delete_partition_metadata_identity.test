@@ -45,7 +45,7 @@ SELECT p, COUNT(*) FROM ducklake.eq_t GROUP BY p ORDER BY p
 keep	1
 
 query I
-SELECT COUNT(*) FROM md.ducklake_delete_file WHERE table_id = getvariable('eq_id') AND end_snapshot IS NULL
+SELECT delete_file_count FROM ducklake_table_info('ducklake') WHERE table_id = getvariable('eq_id')
 ----
 0
 
@@ -68,12 +68,9 @@ WHERE query LIKE '%SELECT COUNT(*)%FROM %ducklake_delete_file%WHERE table_id=%AN
 0
 
 query I
-SELECT COUNT(*)
-FROM md.ducklake_data_file data
-JOIN md.ducklake_file_partition_value part USING (data_file_id, table_id)
-WHERE data.table_id = getvariable('eq_id') AND data.end_snapshot IS NULL AND part.partition_value = 'drop'
+SELECT file_count FROM ducklake_table_info('ducklake') WHERE table_id = getvariable('eq_id')
 ----
-0
+1
 
 # IN over one identity partition column can drop all matching partition files.
 statement ok
@@ -105,17 +102,14 @@ b	1
 d	1
 
 query I
-SELECT COUNT(*) FROM md.ducklake_delete_file WHERE table_id = getvariable('in_id') AND end_snapshot IS NULL
+SELECT delete_file_count FROM ducklake_table_info('ducklake') WHERE table_id = getvariable('in_id')
 ----
 0
 
 query I
-SELECT COUNT(*)
-FROM md.ducklake_data_file data
-JOIN md.ducklake_file_partition_value part USING (data_file_id, table_id)
-WHERE data.table_id = getvariable('in_id') AND data.end_snapshot IS NULL AND part.partition_value IN ('a', 'c')
+SELECT file_count FROM ducklake_table_info('ducklake') WHERE table_id = getvariable('in_id')
 ----
-0
+2
 
 # Same-key OR is equivalent to an IN proof for one identity partition key.
 statement ok
@@ -317,7 +311,7 @@ SELECT COUNT(*), MIN(id), MAX(id) FROM ducklake.residual_t
 2	1	3
 
 query I
-SELECT COUNT(*) FROM md.ducklake_delete_file WHERE table_id = getvariable('residual_id') AND end_snapshot IS NULL
+SELECT delete_file_count FROM ducklake_table_info('ducklake') WHERE table_id = getvariable('residual_id')
 ----
 1
 
