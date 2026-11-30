@@ -165,7 +165,7 @@ SELECT count(*) IN (0, 5) FROM dev.deleted WHERE abs(i) < 3
 ----
 true
 
-# the read met each of its five rows, a row the flush moves inside the read of the inlined rows can come twice
+# the read met each of its five rows, a flush among the statements that read the inlined rows returns a moved row twice
 query I
 SELECT list(DISTINCT i ORDER BY i) FROM scanned_rows
 ----
