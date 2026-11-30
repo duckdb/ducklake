@@ -32,9 +32,7 @@ struct DuckLakeCommitContext {
 	//! Whether the inlined file deletion table of a table exists, it is created lazily
 	std::function<bool(TableIndex)> inlined_file_deletion_table_exists;
 	//! The inlined data tables and inlined deletion tables of the catalog, a branch drop clears their rows
-	std::function<DuckLakeInlinedTables()> list_inlined_tables = []() {
-		return DuckLakeInlinedTables();
-	};
+	std::function<DuckLakeInlinedTables()> list_inlined_tables;
 	//! Returns the latest snapshot for the first commit attempt.
 	std::function<DuckLakeSnapshot()> get_snapshot;
 	//! What the expiries of the transaction delete in the commit attempt, read after the latest snapshot

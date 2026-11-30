@@ -2619,15 +2619,10 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 	if (local_tag != state->new_snapshot_tags.end()) {
 		return local_tag->second.snapshot_id;
 	}
-	// a REST server resolves the branches of the lineage it serves
-	bool resolves_branches = ducklake_catalog.SupportsBranching() && !metadata_manager->IsRemote();
-	optional_ptr<const DuckLakeBranchInfo> pending;
-	if (resolves_branches) {
-		pending = DuckLakeBranchChain::FindBranch(state->new_branches, name);
-	}
+	auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, name);
 	bool tag_gone = state->dropped_snapshot_tags.find(name) != state->dropped_snapshot_tags.end() ||
 	                state->expired_snapshot_tags.find(name) != state->expired_snapshot_tags.end();
-	bool branch_gone = resolves_branches && DuckLakeBranchChain::FindBranch(state->dropped_branches, name);
+	bool branch_gone = DuckLakeBranchChain::FindBranch(state->dropped_branches, name);
 	if (!pending && !tag_gone && !branch_gone) {
 		return optional_idx();
 	}
@@ -2639,7 +2634,7 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 	if (!resolved.IsValid() && pending) {
 		resolved = pending->parent_branch_snapshot;
 	}
-	if (!resolved.IsValid() && !branch_gone && resolves_branches) {
+	if (!resolved.IsValid() && !branch_gone) {
 		resolved = metadata_manager->ResolveBranchName(name, GetNewestVisibleSnapshotId());
 	}
 	if (!resolved.IsValid()) {
