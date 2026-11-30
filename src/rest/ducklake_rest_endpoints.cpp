@@ -200,10 +200,17 @@ RESTSnapshotData DuckLakeRESTEndpoints::GetLatestSnapshot(DuckLakeRESTRequest &r
 
 RESTSnapshotData DuckLakeRESTEndpoints::GetSnapshotAt(DuckLakeRESTRequest &request,
                                                       const RESTGetSnapshotAtRequest &parameters) {
-	// the metadata manager tells a snapshot id from the name of a snapshot tag or a branch
-	Value value(parameters.value);
-	if (parameters.unit != "version") {
-		value = value.DefaultCastAs(LogicalType::TIMESTAMP_TZ);
+	Value value;
+	if (parameters.unit == "version") {
+		idx_t snapshot_id;
+		if (TryCast::Operation<string_t, idx_t>(string_t(parameters.value), snapshot_id)) {
+			value = Value::UBIGINT(snapshot_id);
+		} else {
+			// the name of a snapshot tag or a branch
+			value = Value(parameters.value);
+		}
+	} else {
+		value = Value(parameters.value).DefaultCastAs(LogicalType::TIMESTAMP_TZ);
 	}
 	BoundAtClause at_clause(Identifier(parameters.unit), value);
 	auto bound = SnapshotBound::UPPER_BOUND;
