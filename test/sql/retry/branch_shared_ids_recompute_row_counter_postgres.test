@@ -31,8 +31,8 @@ INSERT INTO dl.t VALUES (3), (4)
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
 
-# the files the three commits of dev add, two rows each
-loop k 1 4
+# the files the four commits of dev add, two rows each
+loop k 1 5
 
 statement ok
 COPY (SELECT i::INTEGER AS i FROM (VALUES ({k}0), ({k}1)) v(i)) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_{k}.parquet'
@@ -300,6 +300,77 @@ SELECT rowid, i FROM dl.t ORDER BY rowid
 10	7
 13	8
 
+# a transaction of main drops the whole file 6 without a tag, its first attempt starts from its own snapshot
+statement ok con1
+BEGIN
+
+query I con1
+DELETE FROM dl.t WHERE i = 7
+----
+1
+
+# dev commits beside it
+statement ok
+BEGIN
+
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 0
+ORDER BY snapshot_id DESC LIMIT 1
+----
+12	1	2	11
+
+query II
+SELECT table_id, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+1	14
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (7, NOW(), 1, 2, 12, 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (13, NOW(), 1, 2, 12, 0)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (13, NULL, NULL, NULL, NULL, 0)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (7, 'inserted_into_table:1', NULL, NULL, NULL, 1)
+
+# file 11 with the row ids 14 and 15
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 11, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_4.parquet', false, 'parquet', 2,
+    file_size_bytes, 14 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_4.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 11, 7, false)
+
+statement ok
+UPDATE meta.ducklake_table_stats SET next_row_id = 16 WHERE table_id = 1
+
+statement ok
+COMMIT
+
+statement ok con1
+COMMIT
+
+# the first attempt of main failed on the snapshot dev wrote for it, the retry lands behind it
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 0
+ORDER BY snapshot_id DESC LIMIT 1
+----
+14	1	2	13
+
+# the stats recomputed in the retry count the rows of the files 9 and 10 and keep the row counter of dev
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	2	16
+
 # the row ids each file took with the branch that added it, the rewritten file 9 keeps the row id of file 4
 query IIII
 SELECT f.data_file_id, v.branch_id, f.row_id_start, f.record_count FROM meta.ducklake_data_file f
@@ -315,16 +386,17 @@ ORDER BY f.data_file_id
 8	1	11	2
 9	0	NULL	1
 10	0	13	1
+11	1	14	2
 
 statement ok
 CALL disable_logging()
 
-# every commit of main since the fork landed in its first attempt, the three with a tag read the snapshot of dev
+# the three commits with a tag landed in their first attempt, the one without a tag in its second
 query I
 SELECT sum(len(regexp_extract_all(query, 'INSERT INTO \S+\.ducklake_snapshot \(')))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-6
+8
 
 statement ok
 DETACH dl
