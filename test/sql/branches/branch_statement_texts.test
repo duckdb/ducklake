@@ -78,15 +78,23 @@ CALL ducklake_create_branch('dl', 'dev')
 statement ok
 CALL disable_logging()
 
-# the statement and the attempt list the branches, the attempt checks the head it read
-query II
+# the statement and the attempt list the branches, the attempt reads the branch ids of the snapshots and checks its head
+query III
 SELECT count(*) FILTER (WHERE query LIKE
         '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE query LIKE '%SELECT MAX(branch_id) FROM %ducklake_snapshot;%'),
     count(*) FILTER (WHERE query LIKE
         '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 6)%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2	1
+2	1	1
+
+# besides the head read, which reads the version of the catalog, no statement of the creation names ducklake_metadata
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_metadata%' AND query NOT LIKE '%ducklake_metadata WHERE key = %version%'
+----
+0
 
 # a creation lists no tags, a tag may have the name of the branch
 query I
@@ -117,14 +125,15 @@ statement ok
 CALL disable_logging()
 
 # a creation at an older snapshot checks that snapshot
-query II
+query III
 SELECT count(*) FILTER (WHERE query LIKE
         '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE query LIKE '%SELECT MAX(branch_id) FROM %ducklake_snapshot;%'),
     count(*) FILTER (WHERE query LIKE
         '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 3)%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2	1
+2	1	1
 
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
@@ -155,7 +164,31 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 2	1	0
 
-# its batch deletes from the inlined table, then from every table with a branch column, then the ends without a tag
+# the attempt reads the newest snapshot of the dropped branch once and no branch id, a drop alone takes no id
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE branch_id = 1;%'),
+    count(*) FILTER (WHERE query LIKE '%SELECT MAX(branch_id) FROM %ducklake_snapshot;%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+# besides the head read no statement of the drop names ducklake_metadata
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_metadata%' AND query NOT LIKE '%ducklake_metadata WHERE key = %version%'
+----
+0
+
+# its batch begins the drop with a row of the branch without a time, under the key above snapshot 6 it continued from
+query II
+SELECT strpos(query, 'next_file_id, branch_id) VALUES (7, ') BETWEEN 1 AND strpos(query, 'DELETE FROM') - 1,
+    query LIKE '%ducklake_snapshot (snapshot_id, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (7, %'
+        AND regexp_matches(query, 'next_file_id, branch_id\) VALUES \(7, \d+, \d+, \d+, 1\);')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+true	true
+
+# it deletes from the inlined table, then from every table with a branch column, then the ends without a tag
 query II
 SELECT ordinality, replace(target, '"', '')
 FROM (SELECT regexp_extract_all(query, 'DELETE FROM \S+\.(\S+) ', 1) AS targets
@@ -204,6 +237,13 @@ SELECT len(regexp_extract_all(query, 'branch_id"? = 1\b')),
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
 43	true	false
+
+# the snapshots of the branch go below the key, the row under the key stays
+query I
+SELECT query LIKE '%ducklake_snapshot WHERE branch_id = 1 AND snapshot_id < 7;%'
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+true
 
 # no statement of the batch sets a lock timeout
 query I
