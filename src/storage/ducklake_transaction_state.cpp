@@ -1213,7 +1213,7 @@ static set<FieldIndex> ReadSkippedStatsFields(TableIndex table_id, const DuckLak
 bool DuckLakeTransactionState::TryRecomputeGlobalStats(
     TableIndex table_id, DuckLakeSnapshot snapshot, const CompactionInformation &rewrite_changes,
     const set<DataFileIndex> &removed_source_ids, const DuckLakeCommitContext &context, bool &deleted_rows_remain,
-    idx_t dropped_row_count, optional_ptr<DuckLakeTableStats> current_stats, DuckLakeTableStats &new_stats) {
+    idx_t dropped_row_count, optional_ptr<const DuckLakeTableStats> attempt_stats, DuckLakeTableStats &new_stats) {
 	deleted_rows_remain = false;
 	if (tables_changed_by_others.find(table_id) != tables_changed_by_others.end()) {
 		return false; // the stats below are read at the transaction snapshot, which misses the other commits
@@ -1225,6 +1225,7 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(
 		return false;
 		// LCOV_EXCL_STOP
 	}
+	auto current_stats = context.get_table_stats(table_id);
 	if (!current_stats) {
 		// no committed stats row exists yet - the UPDATE path of UpdateGlobalTableStats only refreshes existing rows
 		// LCOV_EXCL_START
@@ -1241,7 +1242,8 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(
 	}
 
 	new_stats = DuckLakeTableStats();
-	new_stats.next_row_id = current_stats->next_row_id; // monotonic - carried forward, never recomputed
+	// monotonic, never recomputed, carried forward from the stats the attempt read when it has them
+	new_stats.next_row_id = attempt_stats ? attempt_stats->next_row_id : current_stats->next_row_id;
 	idx_t parquet_gross_rows = 0;
 
 	// 1. Merge the per-file stats of the post-rewrite parquet files = (pre-commit visible files - removed) + new files.
@@ -1395,11 +1397,11 @@ static string RecomputedGlobalStatsSql(TableIndex table_id, DuckLakeTableStats s
 
 bool DuckLakeTransactionState::RecomputeGlobalStatsAfterRewrite(
     string &batch_query, TableIndex table_id, DuckLakeSnapshot snapshot, const CompactionInformation &rewrite_changes,
-    const set<DataFileIndex> &removed_source_ids, optional_ptr<DuckLakeTableStats> current_stats,
+    const set<DataFileIndex> &removed_source_ids, optional_ptr<const DuckLakeTableStats> attempt_stats,
     const DuckLakeCommitContext &context, bool &deleted_rows_remain) {
 	DuckLakeTableStats new_stats;
 	if (!TryRecomputeGlobalStats(table_id, snapshot, rewrite_changes, removed_source_ids, context, deleted_rows_remain,
-	                             0, current_stats, new_stats)) {
+	                             0, attempt_stats, new_stats)) {
 		return false;
 	}
 	batch_query += RecomputedGlobalStatsSql(table_id, std::move(new_stats), context);
@@ -1558,7 +1560,7 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 		}
 		DuckLakeTableStats recomputed;
 		if (delete_column_stats && !current_stats->record_count_unknown && !deletes_remaining_files &&
-		    TryRecomputeGlobalStatsAfterDrop(table_id, dropped_row_count, current_stats, context, recomputed)) {
+		    TryRecomputeGlobalStatsAfterDrop(table_id, dropped_row_count, current_stats.get(), context, recomputed)) {
 			// the remaining files are delete-free, so their stats describe the live rows exactly
 			result += RecomputedGlobalStatsSql(table_id, std::move(recomputed), context);
 			recomputed_stats = true;
@@ -1570,7 +1572,7 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 }
 
 bool DuckLakeTransactionState::TryRecomputeGlobalStatsAfterDrop(TableIndex table_id, idx_t dropped_row_count,
-                                                                optional_ptr<DuckLakeTableStats> current_stats,
+                                                                optional_ptr<const DuckLakeTableStats> attempt_stats,
                                                                 const DuckLakeCommitContext &context,
                                                                 DuckLakeTableStats &result) {
 	set<DataFileIndex> dropped_ids;
@@ -1604,7 +1606,7 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStatsAfterDrop(TableIndex table
 	CompactionInformation no_rewrite;
 	bool deleted_rows_remain;
 	return TryRecomputeGlobalStats(table_id, snapshot, no_rewrite, dropped_ids, context, deleted_rows_remain,
-	                               dropped_row_count - dropped_delete_count, current_stats, result);
+	                               dropped_row_count - dropped_delete_count, attempt_stats, result);
 }
 
 string DuckLakeTransactionState::WriteAddedFieldStats(const vector<DuckLakeAddedFields> &added_fields,
@@ -1832,7 +1834,8 @@ NewDataInfo DuckLakeTransactionState::GetNewDataFiles(
 		    !DeletesRemainingFiles(table_changes, dropped_files)) {
 			// merge the new data on top of the recomputed stats of the remaining files
 			DuckLakeTableStats recomputed;
-			if (TryRecomputeGlobalStatsAfterDrop(table_id, dropped_row_count, current_stats, context, recomputed)) {
+			if (TryRecomputeGlobalStatsAfterDrop(table_id, dropped_row_count, current_stats.get(), context,
+			                                     recomputed)) {
 				new_globals.stats = std::move(recomputed);
 				clear_column_stats = false;
 			}
@@ -2763,12 +2766,17 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			}
 			for (auto &table_entry : removed_source_ids_by_table) {
 				bool deleted_rows_remain;
-				shared_ptr<DuckLakeTableStats> current_stats_pin;
-				auto current_stats =
-				    GetCurrentTableStats(table_entry.first, dl_stats.get(), context, current_stats_pin);
+				// the stats of the table from the conflict read of this attempt, if it made one
+				optional_ptr<const DuckLakeTableStats> attempt_stats;
+				if (dl_stats) {
+					auto stats_entry = dl_stats->table_stats.find(table_entry.first);
+					if (stats_entry != dl_stats->table_stats.end()) {
+						attempt_stats = stats_entry->second.get();
+					}
+				}
 				if (RecomputeGlobalStatsAfterRewrite(batch_queries, table_entry.first, recompute_snapshot,
 				                                     compaction_rewrite_delete_changes, table_entry.second,
-				                                     current_stats, context, deleted_rows_remain)) {
+				                                     attempt_stats, context, deleted_rows_remain)) {
 					continue;
 				}
 				// keep the overcount while deleted rows remain, so the bounds stay inexact

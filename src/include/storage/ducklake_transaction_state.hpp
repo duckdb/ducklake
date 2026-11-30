@@ -292,21 +292,21 @@ public:
 	bool RecomputeGlobalStatsAfterRewrite(string &batch_query, TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                      const CompactionInformation &rewrite_changes,
 	                                      const set<DataFileIndex> &removed_source_ids,
-	                                      optional_ptr<DuckLakeTableStats> current_stats,
+	                                      optional_ptr<const DuckLakeTableStats> attempt_stats,
 	                                      const DuckLakeCommitContext &context, bool &deleted_rows_remain);
 	//! The recompute of RecomputeGlobalStatsAfterRewrite into `new_stats`, without writing it. `dropped_row_count`
 	//! live rows of files dropped by this commit are still part of the net row count of the table.
-	//! `current_stats` are the stats the attempt read, their row counter is carried over.
+	//! `attempt_stats` are the stats the attempt read, if any, their row counter is carried over.
 	bool TryRecomputeGlobalStats(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                             const CompactionInformation &rewrite_changes,
 	                             const set<DataFileIndex> &removed_source_ids, const DuckLakeCommitContext &context,
 	                             bool &deleted_rows_remain, idx_t dropped_row_count,
-	                             optional_ptr<DuckLakeTableStats> current_stats, DuckLakeTableStats &new_stats);
+	                             optional_ptr<const DuckLakeTableStats> attempt_stats, DuckLakeTableStats &new_stats);
 	//! After dropping whole data files, recompute the EXACT global stats of `table_id` from the files that remain
 	//! instead of discarding its column stats. Returns false, leaving the stats to the caller, when the remaining
 	//! files are not delete-free.
 	bool TryRecomputeGlobalStatsAfterDrop(TableIndex table_id, idx_t dropped_row_count,
-	                                      optional_ptr<DuckLakeTableStats> current_stats,
+	                                      optional_ptr<const DuckLakeTableStats> attempt_stats,
 	                                      const DuckLakeCommitContext &context, DuckLakeTableStats &result);
 	//! Merge committed inlined data's per-column min/max into `target` via typed SQL aggregates. Returns false if the
 	//! inlined data cannot be accounted for exactly (e.g. a non-scalar column), in which case the caller must not
