@@ -7762,14 +7762,18 @@ string DuckLakeMetadataManager::RefreshTableFileTotalsSql(const set<TableIndex> 
 	auto totals = StringUtil::Format(R"(SELECT stats.table_id,
     CASE WHEN COUNT(data.record_count) = COUNT(data.data_file_id)
          THEN COALESCE(SUM(data.record_count), 0) ELSE NULL END AS record_count,
-    COALESCE(SUM(data.file_size_bytes), 0) AS file_size_bytes
+    COALESCE(SUM(data.file_size_bytes), 0) AS file_size_bytes,
+    COALESCE(SUM(deleted.delete_count), 0) AS delete_count
 FROM {METADATA_CATALOG}.ducklake_table_stats stats
 LEFT JOIN %s data
     ON data.table_id = stats.table_id AND data.end_snapshot IS NULL
+LEFT JOIN (SELECT data_file_id, SUM(delete_count) AS delete_count
+           FROM %s WHERE end_snapshot IS NULL GROUP BY data_file_id) deleted
+    ON deleted.data_file_id = data.data_file_id
 WHERE stats.table_id IN (%s)
 GROUP BY stats.table_id
 )",
-	                                 data_files, GenerateIDList(table_ids));
+	                                 data_files, delete_files, GenerateIDList(table_ids));
 	auto exactness = include_exactness ? ", min_is_exact=NULL, max_is_exact=NULL" : "";
 	auto totals_table = supports_data_modifying_cte ? "file_totals" : "temp.__ducklake_file_totals";
 	auto invalidate_bounds = StringUtil::Format(R"(
@@ -7779,12 +7783,9 @@ FROM %s totals
 JOIN {METADATA_CATALOG}.ducklake_table_stats stats ON stats.table_id = totals.table_id
 WHERE column_stats.table_id = totals.table_id
   AND (stats.record_count IS NULL OR stats.record_count <> totals.record_count)
-  AND (SELECT COALESCE(SUM(del.delete_count), 0)
-       FROM %s del
-       JOIN %s data ON data.data_file_id = del.data_file_id
-       WHERE data.table_id = totals.table_id AND data.end_snapshot IS NULL AND del.end_snapshot IS NULL) = 0
+  AND totals.delete_count = 0
 )",
-	                                            exactness, totals_table, delete_files, data_files);
+	                                            exactness, totals_table);
 	auto refresh_totals = StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_table_stats AS stats
 SET record_count = totals.record_count, file_size_bytes = totals.file_size_bytes
