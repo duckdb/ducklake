@@ -1,0 +1,58 @@
+# name: test/sql/retry/id_counter_batch_order_postgres.test
+# description: on Postgres a batch that writes a stats row in front of its move deadlocks with one that moves first, a commit of main moves first and so waits at the id counter row behind an open commit and fails or goes through there, under repeatable read and under READ COMMITTED
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# under repeatable read the server refuses the update of a row a commit changed behind the snapshot of the transaction
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE wait_text = 'could not serialize access due to concurrent update'
+
+set variable wait_text <variable:wait_text>
+
+include test/template/id_counter_batch_order.test_template
+
+statement ok
+DETACH dl
+
+# a new catalog in place of the first
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA public CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA public')
+
+statement ok
+DETACH pg
+
+# under READ COMMITTED the server computes the move again on the row the other commit left, and its cast fails
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files_committed',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+SET VARIABLE wait_text = 'invalid input syntax for type bigint: "Transaction conflict - another commit moved the id counter"'
+
+set variable wait_text <variable:wait_text>
+
+include test/template/id_counter_batch_order.test_template
+
+statement ok
+DETACH dl

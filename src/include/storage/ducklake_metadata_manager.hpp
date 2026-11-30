@@ -771,7 +771,15 @@ public:
 	static string InsertSnapshotSql(bool write_branch_id);
 	static string WriteSnapshotChangesSql(const SnapshotChangeInfo &change_info,
 	                                      const DuckLakeSnapshotCommit &commit_info, bool write_branch_id);
-	static string UpdateGlobalTableStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness);
+	//! With the guard a statement that numbered rows fails unless the stats row holds the row counter the commit read
+	static string UpdateGlobalTableStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness,
+	                                        bool guard_row_counter);
+	//! Reads the row counters of the stats rows of the tables
+	static string ReadRowCountersSql(const vector<TableIndex> &table_ids);
+	//! The new row counter of a table as a value that fails unless its stats row holds the base
+	static string GuardedRowCounterSql(TableIndex table_id, idx_t base, idx_t next_row_id);
+	//! The row counter of the first stats row of a table as a value that fails when the table has a stats row
+	static string GuardedFirstRowCounterSql(TableIndex table_id, idx_t next_row_id);
 	static string InsertTableColumnStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness);
 	//! Set the stored table sizes to the size of the live data files, and the known record counts of the given tables
 	//! to the rows of the live data files

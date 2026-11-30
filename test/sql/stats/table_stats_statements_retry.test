@@ -95,8 +95,20 @@ ORDER BY version DESC
 1.1	13	2	0
 1.0	13	2	0
 
-# a 2.0 and a 1.1 catalog run the same statements on the stats tables
-foreach version 2.0-dev1 1.1
+# the batches of both attempts, between them the stats arm of the conflict read and the read of the stats of t
+# on 2.0 the recompute numbers no row, so both attempts leave the row counter out of their statement
+query I
+SELECT regexp_replace(statement, '^.* UNION ALL ', 'UNION ALL ') FROM stats_statements('2.0-dev1')
+----
+UPDATE "meta"."main".ducklake_table_stats SET record_count=20, file_size_bytes=N WHERE table_id=2
+WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '0', '19', NULL, CAST(true AS BOOLEAN), CAST(true AS BOOLEAN))) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=2 AND column_id=cid
+UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id) ORDER BY table_id ASC NULLS FIRST
+SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN (SELECT * FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (2) ) ducklake_table_column_stats USING (table_id) WHERE table_id IN (2) ORDER BY table_id ASC
+UPDATE "meta"."main".ducklake_table_stats SET record_count=20, file_size_bytes=N WHERE table_id=2
+WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '0', '19', NULL, CAST(true AS BOOLEAN), CAST(true AS BOOLEAN))) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=2 AND column_id=cid
+
+# a 1.1 catalog writes the row counter its recompute read
+foreach version 1.1
 
 # the batches of both attempts, between them the stats arm of the conflict read and the read of the stats of t
 query I

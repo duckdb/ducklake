@@ -1,5 +1,5 @@
 # name: test/sql/stats/table_stats_statements.test
-# description: the statements of main that read and write the table stats keep their texts on 2.0, 1.1 and 1.0 catalogs
+# description: the statements of main that read and write the table stats, on 2.0 an insert reads the row counter of its table and guards it, 1.1 and 1.0 catalogs keep their texts
 # group: [stats]
 
 require ducklake
@@ -12,8 +12,8 @@ CREATE TEMP TABLE logged(version VARCHAR, step VARCHAR, logged_at TIMESTAMPTZ, q
 # the statements of a step that name a stats table of main, in the order they ran, with the file sizes masked
 statement ok
 CREATE MACRO stats_statements(version_name, step_name) AS TABLE
-SELECT regexp_replace(regexp_replace(statement, 'file_size_bytes=\d+', 'file_size_bytes=N'),
-    '(ducklake_table_stats VALUES \(\d+, \d+, \d+, )\d+\)', '\1N)') AS statement
+SELECT regexp_replace(regexp_replace(regexp_replace(statement, 'file_size_bytes=\d+', 'file_size_bytes=N'),
+    '(ducklake_table_stats VALUES \(\d+, \d+, \d+, )\d+\)', '\1N)'), '( END AS BIGINT\), )\d+\)$', '\1N)') AS statement
 FROM (SELECT logged_at, trim(regexp_replace(unnest(string_split(query, ';')), '\s+', ' ', 'g')) AS statement,
         generate_subscripts(string_split(query, ';'), 1) AS position
     FROM logged WHERE version = version_name AND step = step_name)
@@ -156,8 +156,63 @@ endloop
 statement ok
 CALL disable_logging()
 
-# a 2.0 and a 1.1 catalog run the same statements but for the rewrite
-foreach version 2.0-dev1 1.1
+# the stats tables of main
+query I
+SELECT statement FROM stats_statements('2.0-dev1', 'create')
+----
+CREATE TABLE "meta"."main".ducklake_table_stats(table_id BIGINT, record_count BIGINT, next_row_id BIGINT, file_size_bytes BIGINT)
+CREATE TABLE "meta"."main".ducklake_table_column_stats(table_id BIGINT, column_id BIGINT, contains_null BOOLEAN, contains_nan BOOLEAN, min_value VARCHAR, max_value VARCHAR, extra_stats VARCHAR, min_is_exact BOOLEAN, max_is_exact BOOLEAN)
+
+# on 2.0 the first insert reads the row counter of its table, finds no row and inserts one that fails beside another
+query I
+SELECT statement FROM stats_statements('2.0-dev1', 'first insert')
+----
+SELECT table_id, next_row_id FROM "meta"."main".ducklake_table_stats WHERE table_id IN (1)
+SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN (SELECT * FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (1) ) ducklake_table_column_stats USING (table_id) WHERE table_id IN (1) ORDER BY table_id ASC
+INSERT INTO "meta"."main".ducklake_table_stats VALUES (1, 3, CAST(CASE WHEN EXISTS (SELECT 1 FROM "meta"."main".ducklake_table_stats WHERE table_id = 1) THEN 'Transaction conflict - another commit moved the row id counter of table 1' ELSE '3' END AS BIGINT), N)
+INSERT INTO "meta"."main".ducklake_table_column_stats VALUES (1, 1, false, NULL, '1', '3', NULL, true, true)
+
+# the second insert numbers its rows from the row counter it read and moves it on condition that the row still holds it
+query I
+SELECT statement FROM stats_statements('2.0-dev1', 'second insert')
+----
+SELECT table_id, next_row_id FROM "meta"."main".ducklake_table_stats WHERE table_id IN (1)
+SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN (SELECT * FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (1) ) ducklake_table_column_stats USING (table_id) WHERE table_id IN (1) ORDER BY table_id ASC
+UPDATE "meta"."main".ducklake_table_stats SET record_count=5, file_size_bytes=N, next_row_id=CAST(CASE WHEN next_row_id = 3 THEN '5' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1
+WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '1', '5', NULL, CAST(true AS BOOLEAN), CAST(true AS BOOLEAN))) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=1 AND column_id=cid
+
+# a scan reads the rows of every table
+query I
+SELECT statement FROM stats_statements('2.0-dev1', 'row delete')
+----
+SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id) ORDER BY table_id ASC
+
+# a dropped file numbers no row, so its statement leaves the row counter out
+query I
+SELECT statement FROM stats_statements('2.0-dev1', 'file drop')
+----
+SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id) ORDER BY table_id ASC
+UPDATE "meta"."main".ducklake_table_stats SET record_count=2, file_size_bytes=N WHERE table_id=1
+DELETE FROM "meta"."main".ducklake_table_column_stats WHERE table_id=1
+
+query I
+SELECT statement FROM stats_statements('2.0-dev1', 'record counts')
+----
+SELECT table_id, record_count FROM "meta"."main".ducklake_table_stats
+
+query I
+SELECT statement FROM stats_statements('2.0-dev1', 'scan')
+----
+SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id) ORDER BY table_id ASC
+
+query I
+SELECT statement FROM stats_statements('2.0-dev1', 'expiry')
+----
+DELETE FROM "meta"."main".ducklake_table_stats WHERE table_id IN (3)
+DELETE FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (3)
+
+# a 1.1 catalog numbers rows from the stats its commit holds and writes the row counter in every statement
+foreach version 1.1
 
 # the stats tables of main
 query I
@@ -291,6 +346,18 @@ SELECT statement FROM stats_statements('1.0', 'expiry')
 ----
 DELETE FROM "meta"."main".ducklake_table_stats WHERE table_id IN (3)
 DELETE FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (3)
+
+# on 2.0 five inserts read a row counter and ten commits read the id counter row and move it in their batch
+# a catalog before 2.0 reads no row counter and names the id counter in no statement
+query IIII
+SELECT version, count(*) FILTER (WHERE query LIKE '%SELECT table^_id, next^_row^_id%' ESCAPE '^'),
+    count(*) FILTER (WHERE query LIKE 'SELECT next^_catalog^_id, next^_file^_id FROM %ducklake^_id^_counter;' ESCAPE '^'),
+    count(*) FILTER (WHERE contains(query, 'ducklake_id_counter'))
+FROM logged GROUP BY version ORDER BY version DESC
+----
+2.0-dev1	5	10	21
+1.1	0	0	0
+1.0	0	0	0
 
 # no statement of a catalog before 2.0 names the branch of an inlined row
 query IT

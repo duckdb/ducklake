@@ -624,7 +624,8 @@
         "test/sql/stats/rewrite_inlined_row_count_beside_branch_row.test",
         "test/sql/catalog/id_counter_table.test",
         "test/sql/branches/id_counter_main_ids.test",
-        "test/sql/retry/id_counter_conflict.test"
+        "test/sql/retry/id_counter_conflict.test",
+        "test/sql/retry/id_counter_row_ids.test"
       ]
     },
     {
@@ -768,7 +769,11 @@
         "test/sql/branches/branchless_commit_texts_postgres.test",
         "test/sql/retry/id_counter_conflict_sqlite.test",
         "test/sql/retry/id_counter_conflict_postgres.test",
-        "test/sql/quack/id_counter_commits.test"
+        "test/sql/quack/id_counter_commits.test",
+        "test/sql/retry/id_counter_row_ids_sqlite.test",
+        "test/sql/retry/id_counter_sqlite_native_cast.test",
+        "test/sql/retry/id_counter_row_ids_postgres.test",
+        "test/sql/retry/id_counter_batch_order_postgres.test"
       ]
     },
     {
