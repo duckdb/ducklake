@@ -84,6 +84,31 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE 
 ----
 2	1	true
 
+# the attempt read the newest snapshot of each branch once
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE branch_id = 1;%'),
+    count(*) FILTER (WHERE query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE branch_id = 50;%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
+
+# the block of each branch begins with the row under its next snapshot key, ahead of the first delete by its id
+query III
+SELECT regexp_extract_all(query, 'branch_id\) VALUES \((\d+), \d+, \d+, \d+, (\d+)\);', 1),
+    regexp_extract_all(query, 'branch_id\) VALUES \((\d+), \d+, \d+, \d+, (\d+)\);', 2),
+    strpos(query, ', 1);') < strpos(query, ' = 1') AND strpos(query, 'ducklake_branch WHERE branch_id = 1;')
+        < strpos(query, ', 50);') AND strpos(query, ', 50);') < strpos(query, ' = 50')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+[2, 2]	[1, 50]	true
+
+# both drops left their row, each under the key above the snapshot its branch continued from
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE branch_id <> 0 ORDER BY branch_id
+----
+1	2
+50	2
+
 # one snapshot of main holds both drops
 query II
 SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 3
@@ -96,6 +121,12 @@ CALL ducklake_create_branch('dl', 'p2')
 
 statement ok
 SET VARIABLE p2 = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'p2')
+
+# the id of neither dropped branch is given out again
+query I
+SELECT getvariable('p2')
+----
+51
 
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (60, 'c2', getvariable('p2'), 1)
@@ -233,6 +264,14 @@ CALL ducklake_drop_branch('dl', 'orphan')
 
 statement ok
 CALL ducklake_drop_branch('dl', 'unforked')
+
+# each left its row under the key above the snapshot it continued from, the row without one under the first key
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE branch_id >= 70 ORDER BY branch_id
+----
+70	2
+71	2
+72	0
 
 query II
 SELECT branch_id, branch_name FROM ducklake_branches('dl')

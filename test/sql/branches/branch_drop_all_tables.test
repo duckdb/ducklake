@@ -532,6 +532,16 @@ SELECT table_name, total - others FROM branch_rows WHERE stage = 'after' AND tot
 ----
 ducklake_snapshot	1
 
+# that row stands under the key above the snapshot of dev, without a time, with the numbers of the snapshot of the drop
+query IIIII
+SELECT d.snapshot_id = getvariable('own') + 1, d.snapshot_time IS NULL, d.schema_version = m.schema_version,
+    d.next_catalog_id = m.next_catalog_id, d.next_file_id = m.next_file_id
+FROM meta.ducklake_snapshot d, meta.ducklake_snapshot m
+WHERE d.branch_id = getvariable('dev') AND m.branch_id = 0
+    AND m.snapshot_id = (SELECT MAX(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+----
+true	true	true	true	true
+
 # the other rows are all there but for one end of the tag of main, the commit of the drop adds its two rows
 query II
 SELECT a.table_name, a.others - b.others
