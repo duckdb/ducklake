@@ -819,7 +819,7 @@ public:
 	virtual string GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness) const;
 	//! The lineage read of the attached chain, a catalog that shows concurrent commits reads it in one statement
 	virtual string GetLineageTableStatsQuery(DuckLakeSnapshot head, const vector<TableIndex> &table_ids) const;
-	//! On a branch the stats rows are the entries of the lineage of the chain at the head the result holds
+	//! On a branch the stats rows are those of the lineage of the chain, each entry keeps its next row id alone
 	static SnapshotChangeInfo ParseSnapshotAndStatsAndChanges(QueryResult &result, SnapshotAndStats &current_snapshot,
 	                                                          const DuckLakeBranchChain &chain);
 	virtual unique_ptr<DuckLakeSnapshot> GetSnapshot();
