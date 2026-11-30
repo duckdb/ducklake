@@ -1857,10 +1857,6 @@ void DuckLakeTransactionState::RemoveColumnsWithValues(TableIndex table_id, set<
 void DuckLakeTransactionState::ResolveNullOnlyBounds(TableIndex table_id, const LocalTableDataChanges &table_changes,
                                                      DuckLakeTableStats &stats, idx_t snapshot_id,
                                                      const DuckLakeCommitContext &context) const {
-	if (context.commit_chain.OnBranch()) {
-		// the reads that find the live values of a column follow main, so a branch keeps unknown bounds unknown
-		return;
-	}
 	// committed stats do not tell all NULL values apart from invalidated bounds, the live data does
 	set<FieldIndex> null_only_columns;
 	for (auto &entry : stats.column_stats) {
