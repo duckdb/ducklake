@@ -233,6 +233,36 @@ USE dl.main
 statement ok con3
 DETACH at_home
 
+# main expires every snapshot a dropped branch read, its attach answers the dropped text and not a missing snapshot
+statement ok
+CALL ducklake_create_branch('dl', 'early', version => 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_early (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'early')
+
+query I
+SELECT id FROM at_early.current_snapshot()
+----
+1
+
+statement ok
+CALL ducklake_drop_branch('dl', 'early')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [0, 1]) ORDER BY snapshot_id
+----
+0
+1
+
+statement error
+SELECT id FROM at_early.current_snapshot()
+----
+The branch "early" that DuckLake "at_early" is attached at was dropped
+
+statement ok
+DETACH at_early
+
 # a transaction that read its head before the drop keeps reading, the next one on the attach fails
 statement ok
 CALL ducklake_create_branch('dl', 'late')
