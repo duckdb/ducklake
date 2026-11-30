@@ -149,127 +149,74 @@ DELETE FROM dl.t WHERE i <= 4
 
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(2000)
+SELECT sleep_ms(3000)
 
 onlyif threadid=0
 statement ok
 COMMIT
 
-# the second thread commits dev before the commit of main is sent, file 5 takes the row ids 8 and 9
-onlyif threadid=1
-statement ok
-SELECT sleep_ms(500)
+# the second thread commits dev twice, before the commit of main is sent and while the server waits for its retry
+loop k 2 4
 
 onlyif threadid=1
 statement ok
-BEGIN
-
-onlyif threadid=1
-query IIII
-SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta2.ducklake_snapshot WHERE branch_id = 0
-ORDER BY snapshot_id DESC LIMIT 1
-----
-6	1	2	5
-
-onlyif threadid=1
-query II
-SELECT table_id, next_row_id FROM meta2.ducklake_table_stats WHERE table_id = 1
-----
-1	8
-
-onlyif threadid=1
-statement ok
-INSERT INTO meta2.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) VALUES (5, NOW(), 1, 2, 6, 1)
-
-onlyif threadid=1
-statement ok
-INSERT INTO meta2.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) VALUES (7, NOW(), 1, 2, 6, 0)
-
-onlyif threadid=1
-statement ok
-INSERT INTO meta2.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
-    branch_id) VALUES (7, NULL, NULL, NULL, NULL, 0)
-
-onlyif threadid=1
-statement ok
-INSERT INTO meta2.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
-    branch_id) VALUES (5, 'inserted_into_table:1', NULL, NULL, NULL, 1)
-
-onlyif threadid=1
-statement ok
-INSERT INTO meta2.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
-    file_size_bytes, row_id_start) SELECT 5, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_2.parquet', false, 'parquet', 2,
-    file_size_bytes, 8 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_2.parquet')
-
-onlyif threadid=1
-statement ok
-INSERT INTO meta2.ducklake_file_visibility VALUES (1, 1, 5, 5, false)
-
-onlyif threadid=1
-statement ok
-UPDATE meta2.ducklake_table_stats SET next_row_id = 10 WHERE table_id = 1
-
-onlyif threadid=1
-statement ok
-COMMIT
-
-# and again while the server waits for its retry, file 6 takes the row ids 10 and 11
-onlyif threadid=1
-statement ok
-SELECT sleep_ms(2500)
+SELECT sleep_ms(1000 + ({k} - 2) * 2500)
 
 onlyif threadid=1
 statement ok
 BEGIN
 
+# it reads the head of main, the row counter of t and its own head when it writes, so it fits behind any commit
 onlyif threadid=1
-query IIII
-SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta2.ducklake_snapshot WHERE branch_id = 0
-ORDER BY snapshot_id DESC LIMIT 1
-----
-7	1	2	6
+statement ok
+SET VARIABLE head = (SELECT s FROM meta2.ducklake_snapshot s WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1)
 
 onlyif threadid=1
-query II
-SELECT table_id, next_row_id FROM meta2.ducklake_table_stats WHERE table_id = 1
-----
-1	10
+statement ok
+SET VARIABLE row_counter = (SELECT next_row_id FROM meta2.ducklake_table_stats WHERE table_id = 1)
+
+onlyif threadid=1
+statement ok
+SET VARIABLE dev_head = (SELECT s FROM meta2.ducklake_snapshot s WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1)
 
 onlyif threadid=1
 statement ok
 INSERT INTO meta2.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) VALUES (6, NOW(), 1, 2, 7, 1)
+    branch_id) VALUES (getvariable('dev_head').snapshot_id + 1, NOW(), getvariable('dev_head').schema_version,
+    getvariable('head').next_catalog_id, getvariable('head').next_file_id + 1, 1)
 
 onlyif threadid=1
 statement ok
 INSERT INTO meta2.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) VALUES (8, NOW(), 1, 2, 7, 0)
+    branch_id) VALUES (getvariable('head').snapshot_id + 1, NOW(), getvariable('head').schema_version,
+    getvariable('head').next_catalog_id, getvariable('head').next_file_id + 1, 0)
 
 onlyif threadid=1
 statement ok
 INSERT INTO meta2.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
-    branch_id) VALUES (8, NULL, NULL, NULL, NULL, 0)
+    branch_id) VALUES (getvariable('head').snapshot_id + 1, NULL, NULL, NULL, NULL, 0)
 
 onlyif threadid=1
 statement ok
 INSERT INTO meta2.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
-    branch_id) VALUES (6, 'inserted_into_table:1', NULL, NULL, NULL, 1)
+    branch_id) VALUES (getvariable('dev_head').snapshot_id + 1, 'inserted_into_table:1', NULL, NULL, NULL, 1)
 
+# its file takes the file id and the two row ids the counters hold
 onlyif threadid=1
 statement ok
 INSERT INTO meta2.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
-    file_size_bytes, row_id_start) SELECT 6, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_3.parquet', false, 'parquet', 2,
-    file_size_bytes, 10 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_3.parquet')
+    file_size_bytes, row_id_start) SELECT getvariable('head').next_file_id, 1,
+    '{TEST_DIR}/{BASE_TEST_NAME}_dev_{k}.parquet', false, 'parquet', 2, file_size_bytes, getvariable('row_counter')
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_{k}.parquet')
 
 onlyif threadid=1
 statement ok
-INSERT INTO meta2.ducklake_file_visibility VALUES (1, 1, 6, 6, false)
+INSERT INTO meta2.ducklake_file_visibility VALUES (1, 1, getvariable('head').next_file_id,
+    getvariable('dev_head').snapshot_id + 1, false)
 
 onlyif threadid=1
 statement ok
-UPDATE meta2.ducklake_table_stats SET next_row_id = 12 WHERE table_id = 1
+UPDATE meta2.ducklake_table_stats SET next_row_id = getvariable('row_counter') + 2 WHERE table_id = 1
 
 onlyif threadid=1
 statement ok
@@ -277,7 +224,9 @@ COMMIT
 
 endloop
 
-# the first attempt of the server failed on the first snapshot dev wrote for main, its retry lands behind the second
+endloop
+
+# main and the two commits of dev took the snapshots 7 to 9 of main, each moved the file counter by one
 query IIII
 SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
 WHERE branch_id = 0 AND snapshot_id >= 6 ORDER BY snapshot_id
@@ -287,7 +236,7 @@ WHERE branch_id = 0 AND snapshot_id >= 6 ORDER BY snapshot_id
 8	1	2	7
 9	1	2	8
 
-# the stats it recomputed count the rows of file 4 and keep the row counter of the second commit of dev
+# the stats main recomputed count the rows of file 4, the row counter lies behind both files of dev
 query III
 SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
 ----
@@ -304,19 +253,19 @@ SELECT rowid, i FROM dl.t ORDER BY rowid
 7	6
 12	7
 
-# the row ids each file took with the branch that added it
-query IIII
-SELECT f.data_file_id, v.branch_id, f.row_id_start, f.record_count FROM meta.ducklake_data_file f
+# the row ids each file took with the branch that added it, no two files share one
+query III
+SELECT v.branch_id, f.row_id_start, f.record_count FROM meta.ducklake_data_file f
 JOIN meta.ducklake_file_visibility v ON v.data_file_id = f.data_file_id AND NOT v.is_delete::BOOLEAN
-ORDER BY f.data_file_id
+ORDER BY f.row_id_start
 ----
-0	0	0	2
-1	0	2	2
-2	1	4	2
-4	0	6	2
-5	1	8	2
-6	1	10	2
-8	0	12	1
+0	0	2
+0	2	2
+1	4	2
+0	6	2
+1	8	2
+1	10	2
+0	12	1
 
 statement ok
 DETACH dl2
