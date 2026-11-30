@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_dropped_attach.test
-# description: an attach at a branch fails at the head read of its next transaction once the branch is dropped
+# description: the next transaction on an attach at a branch is refused once the branch is dropped
 # group: [branches]
 
 require ducklake
