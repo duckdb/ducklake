@@ -337,19 +337,15 @@ SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('kid', 'main', '
 [1, 2, 3]	8
 
 # each attach reads one delete file on the data file
-query III
-SELECT (SELECT delete_file_count FROM ducklake_table_info('dev')),
-       (SELECT delete_file_count FROM ducklake_table_info('kid')),
-       (SELECT delete_file_count FROM ducklake_table_info('dl'))
-----
-1	1	1
+foreach lake dev kid dl
 
-query III
-SELECT (SELECT count(delete_file) FROM ducklake_list_files('dev', 't')),
-       (SELECT count(delete_file) FROM ducklake_list_files('kid', 't')),
-       (SELECT count(delete_file) FROM ducklake_list_files('dl', 't'))
+query II
+SELECT (SELECT delete_file_count FROM ducklake_table_info('{lake}')),
+       (SELECT count(delete_file) FROM ducklake_list_files('{lake}', 't'))
 ----
-1	1	1
+1	1
+
+endloop
 
 include test/template/branch_write_invariants.test_template
 

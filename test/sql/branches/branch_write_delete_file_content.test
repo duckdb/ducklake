@@ -402,19 +402,23 @@ SELECT (SELECT count(*) FROM ducklake_table_deletions('kid', 'main', 't', 6, 13)
 9	0
 
 # each attach reads one delete file on each data file its lineage deleted from
-query III
+query II
 SELECT (SELECT (count(*), count(delete_file)) FROM ducklake_list_files('dev', 't')),
-       (SELECT (count(*), count(delete_file)) FROM ducklake_list_files('kid', 't')),
-       (SELECT (count(*), count(delete_file)) FROM ducklake_list_files('dl', 't'))
+       (SELECT (file_count, delete_file_count) FROM ducklake_table_info('dev'))
 ----
-(5, 5)	(4, 4)	(4, 3)
+(5, 5)	(5, 5)
 
-query III
-SELECT (SELECT (file_count, delete_file_count) FROM ducklake_table_info('dev')),
-       (SELECT (file_count, delete_file_count) FROM ducklake_table_info('kid')),
+query II
+SELECT (SELECT (count(*), count(delete_file)) FROM ducklake_list_files('kid', 't')),
+       (SELECT (file_count, delete_file_count) FROM ducklake_table_info('kid'))
+----
+(4, 4)	(4, 4)
+
+query II
+SELECT (SELECT (count(*), count(delete_file)) FROM ducklake_list_files('dl', 't')),
        (SELECT (file_count, delete_file_count) FROM ducklake_table_info('dl'))
 ----
-(5, 5)	(4, 4)	(4, 3)
+(4, 3)	(4, 3)
 
 foreach lake dev kid
 

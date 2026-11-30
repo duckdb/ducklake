@@ -266,21 +266,17 @@ SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', '
 [23]	[11, 21, 41]	21
 
 # each attach lists the six data files with the delete files of its lineage
-query IIII
-SELECT (SELECT count(*) FROM ducklake_list_files('dev', 't')),
-       (SELECT count(delete_file) FROM ducklake_list_files('dev', 't')),
-       (SELECT count(*) FROM ducklake_list_files('dl', 't')),
-       (SELECT count(delete_file) FROM ducklake_list_files('dl', 't'))
-----
-6	4	6	4
-
-query IIII
-SELECT dev.file_count, dev.delete_file_count, dl.file_count, dl.delete_file_count
-FROM ducklake_table_info('dev') dev, ducklake_table_info('dl') dl
-----
-6	4	6	4
-
 foreach lake dev dl
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('{lake}', 't')
+----
+6	4
+
+query II
+SELECT file_count, delete_file_count FROM ducklake_table_info('{lake}')
+----
+6	4
 
 query I
 SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
@@ -365,10 +361,15 @@ FROM dev.table_changes('t', 12, 13) ORDER BY ALL
 13	19	delete	52
 13	20	delete	53
 
-query II
-SELECT (SELECT file_count FROM ducklake_table_info('dev')), (SELECT file_count FROM ducklake_table_info('dl'))
+query I
+SELECT file_count FROM ducklake_table_info('dev')
 ----
-0	5
+0
+
+query I
+SELECT file_count FROM ducklake_table_info('dl')
+----
+5
 
 include test/template/branch_write_invariants.test_template
 

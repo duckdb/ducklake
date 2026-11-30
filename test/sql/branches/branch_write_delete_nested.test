@@ -242,21 +242,15 @@ SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('below', 'main',
 [4]	8
 
 # each attach reads one delete file on the inherited data file
-query IIII
-SELECT (SELECT delete_file_count FROM ducklake_table_info('dev')),
-       (SELECT delete_file_count FROM ducklake_table_info('own')),
-       (SELECT delete_file_count FROM ducklake_table_info('at_fork')),
-       (SELECT delete_file_count FROM ducklake_table_info('below'))
-----
-1	1	1	1
+foreach lake dev own at_fork below
 
-query IIII
-SELECT (SELECT count(delete_file) FROM ducklake_list_files('dev', 't')),
-       (SELECT count(delete_file) FROM ducklake_list_files('own', 't')),
-       (SELECT count(delete_file) FROM ducklake_list_files('at_fork', 't')),
-       (SELECT count(delete_file) FROM ducklake_list_files('below', 't'))
+query II
+SELECT (SELECT delete_file_count FROM ducklake_table_info('{lake}')),
+       (SELECT count(delete_file) FROM ducklake_list_files('{lake}', 't'))
 ----
-1	1	1	1
+1	1
+
+endloop
 
 # a second delete of own replaces its delete file in place, no chain forks from own
 statement ok
