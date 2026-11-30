@@ -155,6 +155,40 @@ SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'expired_head'
 ----
 0
 
+# a commit that creates several branches checks the snapshot of each, here the one of the second of three was expired
+statement ok con1
+SET VARIABLE fork = (SELECT MAX(snapshot_id) - 1 FROM ducklake_snapshots('dl'))
+
+statement ok con2
+SET VARIABLE fork = (SELECT MAX(snapshot_id) - 1 FROM ducklake_snapshots('dl'))
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'kept_first')
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'expired_between', version => getvariable('fork'))
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'kept_last')
+
+query I con2
+SELECT snapshot_id = getvariable('fork') FROM ducklake_expire_snapshots('dl', versions => [getvariable('fork')])
+----
+true
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*create branch expired_between at snapshot \d+ - but another transaction has expired the snapshot.*
+
+query I
+SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name IN ('kept_first', 'expired_between', 'kept_last')
+----
+0
+
 # two transactions drop the same branch, the second commit fails
 statement ok con1
 BEGIN
