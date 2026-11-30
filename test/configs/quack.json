@@ -298,6 +298,12 @@
       "paths": [
         "test/sql/branches/branch_ref_names_other_connection.test"
       ]
+    },
+    {
+      "reason": "Quack starts no commit batch beside the transaction a second connection holds open on its catalog",
+      "paths": [
+        "test/sql/branches/branch_drop_commit_concurrent.test"
+      ]
     }
   ]
 }
