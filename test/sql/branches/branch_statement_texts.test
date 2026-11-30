@@ -572,10 +572,14 @@ CALL ducklake_create_branch('dl', 'pending', version => 5)
 statement ok
 CALL ducklake_create_branch('dl', 'beside', version => 5)
 
-query II
-SELECT (SELECT COUNT(*) FROM dl.t AT (VERSION => 'pending')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 'beside'))
+statement ok
+CALL ducklake_create_branch('dl', 'rel', version => 5)
+
+query III
+SELECT (SELECT COUNT(*) FROM dl.t AT (VERSION => 'pending')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 'beside')),
+    (SELECT COUNT(*) FROM dl.t AT (VERSION => 'rel'))
 ----
-4	4
+4	4	3
 
 query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [6])
@@ -588,10 +592,11 @@ CALL truncate_duckdb_logs()
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-query II
-SELECT (SELECT COUNT(*) FROM dl.t AT (VERSION => 'pending')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 'beside'))
+query III
+SELECT (SELECT COUNT(*) FROM dl.t AT (VERSION => 'pending')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 'beside')),
+    (SELECT COUNT(*) FROM dl.t AT (VERSION => 'rel'))
 ----
-4	4
+4	4	3
 
 statement ok
 CALL disable_logging()
