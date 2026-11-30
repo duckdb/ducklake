@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_drop_flush_concurrent.test
-# description: a flush of main and the drop of a branch that commit beside each other leave no row of the branch
+# description: a flush of main and the drop of a branch beside each other leave no end and no deletion row of the branch
 # group: [branches]
 
 require ducklake

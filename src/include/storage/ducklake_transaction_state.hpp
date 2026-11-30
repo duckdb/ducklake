@@ -237,7 +237,7 @@ public:
 	//! The pairs of branch and snapshot that still exist among the given ones
 	static set<pair<idx_t, idx_t>> ExistingSnapshots(const DuckLakeCommitContext &context,
 	                                                 const vector<pair<idx_t, idx_t>> &targets);
-	//! Validates the branch changes against the committed branches and takes the ids of the new ones
+	//! Validates the branch changes against the committed branches, takes the ids of new and the keys of dropped ones
 	void PrepareBranchChanges(const DuckLakeCommitContext &context);
 	//! Fails when a committed branch conflicts with a branch this commit creates or drops
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const;

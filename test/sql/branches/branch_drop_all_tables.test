@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_drop_all_tables.test
-# description: a drop deletes the rows of the branch from every table with a branch column and no row of another branch
+# description: a drop deletes every row of the branch but the one under its snapshot key and no row of another branch
 # group: [branches]
 
 require ducklake
