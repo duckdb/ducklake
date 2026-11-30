@@ -2472,6 +2472,16 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 				entry++;
 			}
 		}
+		// a name the committed rows answered with an expired snapshot is asked again
+		for (auto names : {&committed_tag_names, &committed_branch_names}) {
+			for (auto entry = names->begin(); entry != names->end();) {
+				if (entry->second.IsValid() && expired_ids.find(entry->second.GetIndex()) != expired_ids.end()) {
+					entry = names->erase(entry);
+				} else {
+					entry++;
+				}
+			}
+		}
 	}
 	return expired;
 }
