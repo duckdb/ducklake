@@ -206,7 +206,7 @@ FROM dev_rows()
 4	NULL	2	0
 
 query IIII
-SELECT (SELECT list((i, rowid % 1099511627776) ORDER BY i) FROM dev.t WHERE rowid >= 1099511627776),
+SELECT (SELECT list((i, rowid % 1099511627776) ORDER BY i) FROM dev.t WHERE i > 20),
        (SELECT list((i, rowid % 1099511627776) ORDER BY i) FROM dev.u),
        (SELECT list((i, rowid % 1099511627776) ORDER BY i) FROM dev.e), (SELECT list(i ORDER BY i) FROM dev.t)
 ----

@@ -160,7 +160,8 @@ DELETE FROM dev2.t WHERE i = 51
 
 query III
 SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id <> 0),
-       (SELECT count(*) FROM meta.ducklake_delete_file WHERE delete_file_id // 1099511627776 = 2),
+       (SELECT count(*) FROM meta.ducklake_delete_file JOIN meta.ducklake_delete_file_visibility USING (delete_file_id)
+        WHERE branch_id = 2 AND NOT is_delete),
        (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 2)
 ----
 0	1	0

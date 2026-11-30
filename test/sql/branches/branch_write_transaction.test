@@ -152,7 +152,8 @@ query IIII
 SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND snapshot_id = 7 AND NOT is_delete),
        (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND snapshot_id = 7 AND is_delete),
        (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1 AND snapshot_id = 7),
-       (SELECT count(*) FROM meta.ducklake_delete_file WHERE delete_file_id < 1099511627776)
+       (SELECT count(*) FROM meta.ducklake_delete_file JOIN meta.ducklake_delete_file_visibility USING (delete_file_id)
+        WHERE branch_id = 0 AND NOT is_delete)
 ----
 1	1	2	0
 

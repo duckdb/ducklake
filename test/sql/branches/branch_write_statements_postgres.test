@@ -71,7 +71,8 @@ WHERE query LIKE 'CALL postgres_execute(%'
 
 # the file and its rows take the ids of the branch
 query III
-SELECT data_file_id, row_id_start, record_count FROM meta.ducklake_data_file WHERE data_file_id >= 1099511627776
+SELECT data_file_id, row_id_start, record_count FROM meta.ducklake_data_file
+JOIN meta.ducklake_file_visibility USING (data_file_id) WHERE branch_id = 1 AND NOT is_delete
 ----
 1099511627776	1099511627776	1
 

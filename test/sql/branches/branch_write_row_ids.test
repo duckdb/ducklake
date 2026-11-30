@@ -110,8 +110,8 @@ SELECT max(rowid), count(*), count(DISTINCT rowid) FROM dev.t
 1099511627782	9	9
 
 query III
-SELECT table_id, row_id_start, record_count FROM meta.ducklake_data_file WHERE data_file_id >= 1099511627776
-ORDER BY ALL
+SELECT f.table_id, row_id_start, record_count FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility USING (data_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
 ----
 1	1099511627776	2
 1	1099511627778	1
@@ -149,6 +149,9 @@ include test/template/branch_lake_state.test_template
 
 # an update keeps the row ids of an inherited and an own row, its file takes the next start of the counter
 statement ok
+SET VARIABLE last_row_id = (SELECT max(rowid) FROM dev.t)
+
+statement ok
 UPDATE dev.t SET i = i + 1000 WHERE i IN (1, 10)
 
 query II
@@ -163,7 +166,8 @@ SELECT max(rowid), count(*), count(DISTINCT rowid) FROM dev.t
 1099511627782	9	9
 
 query II
-SELECT row_id_start, record_count FROM meta.ducklake_data_file WHERE row_id_start > 1099511627782
+SELECT row_id_start, record_count FROM meta.ducklake_data_file JOIN meta.ducklake_file_visibility USING (data_file_id)
+WHERE branch_id = 1 AND NOT is_delete AND row_id_start > getvariable('last_row_id')
 ----
 1099511627783	2
 

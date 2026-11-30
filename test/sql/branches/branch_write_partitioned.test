@@ -41,7 +41,7 @@ statement ok
 INSERT INTO dev.t VALUES (12, 'a'), (11, 'a'), (14, 'b'), (9, 'c'), (7, 'c'), (8, 'c')
 
 query TT
-SELECT p, list(i ORDER BY rowid) FROM dev.t WHERE rowid >= 1099511627776 GROUP BY ALL ORDER BY ALL
+SELECT p, list(i ORDER BY rowid) FROM dev.t WHERE i > 4 GROUP BY ALL ORDER BY ALL
 ----
 a	[11, 12]
 b	[14]
@@ -49,7 +49,8 @@ c	[7, 8, 9]
 
 query TII
 SELECT partition_value, count(*), sum(record_count) FROM meta.ducklake_file_partition_value
-JOIN meta.ducklake_data_file USING (data_file_id) WHERE data_file_id >= 1099511627776 GROUP BY ALL ORDER BY ALL
+JOIN meta.ducklake_data_file USING (data_file_id) JOIN meta.ducklake_file_visibility USING (data_file_id)
+WHERE branch_id = 1 AND NOT is_delete GROUP BY ALL ORDER BY ALL
 ----
 a	1	2
 b	1	1
@@ -82,8 +83,10 @@ SELECT count(DISTINCT main) FROM lake_state
 
 # the files of the partition b end, the inherited file of a ends with the row the update moved
 query TTI
-SELECT partition_value, data_file_id >= 1099511627776, snapshot_id FROM meta.ducklake_file_visibility
-JOIN meta.ducklake_file_partition_value USING (data_file_id) WHERE branch_id = 1 AND is_delete ORDER BY ALL
+SELECT partition_value, a.branch_id = 1, e.snapshot_id FROM meta.ducklake_file_visibility e
+JOIN meta.ducklake_file_visibility a ON a.data_file_id = e.data_file_id AND NOT a.is_delete
+JOIN meta.ducklake_file_partition_value p ON p.data_file_id = e.data_file_id
+WHERE e.branch_id = 1 AND e.is_delete ORDER BY ALL
 ----
 a	false	8
 b	false	7
@@ -91,7 +94,8 @@ b	true	7
 
 query TII
 SELECT partition_value, count(*), sum(record_count) FROM meta.ducklake_file_partition_value
-JOIN meta.ducklake_data_file USING (data_file_id) WHERE data_file_id >= 1099511627776 GROUP BY ALL ORDER BY ALL
+JOIN meta.ducklake_data_file USING (data_file_id) JOIN meta.ducklake_file_visibility USING (data_file_id)
+WHERE branch_id = 1 AND NOT is_delete GROUP BY ALL ORDER BY ALL
 ----
 a	1	2
 b	1	1

@@ -153,7 +153,8 @@ SELECT (SELECT count(*) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t AT (VER
 # the own file ends by an event of the branch at the snapshot of the removal, its delete file keeps its add event alone
 query IIIT
 SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility
-WHERE data_file_id >= 1099511627776 ORDER BY ALL
+WHERE data_file_id IN (SELECT data_file_id FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND NOT is_delete)
+ORDER BY ALL
 ----
 1	1099511627776	7	false
 1	1099511627776	9	true

@@ -136,10 +136,10 @@ GROUP BY ALL ORDER BY ALL
 4	[4, 5]
 5	[3, 4]
 
-# the ids of the files and of the rows of each branch come from its own range
+# the files and the delete files each branch added, the row ids of its files come from its own range
 query III
-SELECT data_file_id // 1099511627776, count(*), min(row_id_start) // 1099511627776 FROM meta.ducklake_data_file
-GROUP BY ALL ORDER BY ALL
+SELECT branch_id, count(*), min(row_id_start) // 1099511627776 FROM meta.ducklake_data_file
+JOIN meta.ducklake_file_visibility USING (data_file_id) WHERE NOT is_delete GROUP BY ALL ORDER BY ALL
 ----
 0	2	0
 1	1	1
@@ -149,8 +149,9 @@ GROUP BY ALL ORDER BY ALL
 5	1	5
 
 query IIIII
-SELECT delete_file_id // 1099511627776, delete_file_id % 1099511627776, data_file_id, delete_count, partial_max
-FROM meta.ducklake_delete_file ORDER BY ALL
+SELECT branch_id, delete_file_id % 1099511627776, data_file_id, delete_count, partial_max
+FROM meta.ducklake_delete_file JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE NOT is_delete
+ORDER BY ALL
 ----
 1	1	0	1	NULL
 1	2	1	1	NULL

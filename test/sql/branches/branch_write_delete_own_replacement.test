@@ -31,12 +31,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the delete files of dev, their events and the files scheduled for deletion
-statement ok
-CREATE MACRO dev_delete_files() AS TABLE
-SELECT delete_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
-WHERE delete_file_id >= 1099511627776 ORDER BY ALL
-
+# the delete file events of dev
 statement ok
 CREATE MACRO dev_delete_events() AS TABLE
 SELECT delete_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility
@@ -65,7 +60,8 @@ statement ok
 DELETE FROM dev.t WHERE i = 2
 
 query III
-FROM dev_delete_files()
+SELECT delete_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
 ----
 1099511627776	2	4
 
@@ -92,7 +88,8 @@ SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 1
 
 query III
-FROM dev_delete_files()
+SELECT delete_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
 ----
 1099511627777	3	5
 
@@ -194,7 +191,8 @@ SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 1
 
 query III
-FROM dev_delete_files()
+SELECT delete_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
 ----
 1099511627778	4	6
 
@@ -258,7 +256,8 @@ SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 3)
 1
 
 query III
-FROM dev_delete_files()
+SELECT delete_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
 ----
 1099511627779	5	7
 

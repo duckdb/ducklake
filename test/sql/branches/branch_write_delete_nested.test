@@ -139,8 +139,8 @@ SELECT list(i ORDER BY i) FROM below.t
 
 # each child copied the delete file of its chain up to the cap of the segment that wrote it
 query IIII
-SELECT delete_file_id // 1099511627776, delete_file_id % 1099511627776, delete_count, partial_max
-FROM meta.ducklake_delete_file ORDER BY ALL
+SELECT branch_id, delete_file_id % 1099511627776, delete_count, partial_max FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE NOT is_delete ORDER BY ALL
 ----
 0	2	2	4
 1	2	4	7
@@ -263,9 +263,8 @@ statement ok
 DELETE FROM own.t WHERE i = 5
 
 query IIII
-SELECT delete_file_id % 1099511627776, delete_count, partial_max,
-       (SELECT snapshot_id FROM meta.ducklake_delete_file_visibility WHERE branch_id = 2)
-FROM meta.ducklake_delete_file WHERE delete_file_id // 1099511627776 = 2
+SELECT delete_file_id % 1099511627776, delete_count, partial_max, snapshot_id FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 2 AND NOT is_delete
 ----
 1	5	7	6
 

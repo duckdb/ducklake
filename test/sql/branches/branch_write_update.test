@@ -42,7 +42,7 @@ UPDATE dev.t SET j = 'B' WHERE i = 2
 
 query IIII
 SELECT delete_file_id, data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
-WHERE delete_file_id >= 1099511627776
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete
 ----
 1099511627778	0	2	5
 
@@ -124,7 +124,8 @@ SELECT i, j, CASE WHEN i = 12 THEN 12 ELSE rowid END FROM dev.t ORDER BY i
 12	z	12
 
 query III
-SELECT count(*), count(DISTINCT rowid), min(rowid) FILTER (WHERE i = 12) >= 1099511627778 FROM dev.t
+SELECT count(*), count(DISTINCT rowid),
+       min(rowid) FILTER (WHERE i = 12) > (SELECT max(rowid) FROM dev.t AT (VERSION => 6)) FROM dev.t
 ----
 4	4	true
 

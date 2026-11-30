@@ -86,8 +86,8 @@ SELECT data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_vis
 1099511627776	8	false
 
 query III
-SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file WHERE delete_file_id >= 1099511627776
-ORDER BY ALL
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
 ----
 0	2	9
 2	1	NULL

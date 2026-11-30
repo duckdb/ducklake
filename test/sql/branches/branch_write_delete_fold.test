@@ -139,7 +139,8 @@ SELECT count(DISTINCT branch_1) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 
 
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_1),
-       (SELECT count(*) FROM meta.ducklake_delete_file WHERE delete_file_id < 1099511627776)
+       (SELECT count(*) FROM meta.ducklake_delete_file JOIN meta.ducklake_delete_file_visibility USING (delete_file_id)
+        WHERE branch_id = 0 AND NOT is_delete)
 ----
 0	2
 
@@ -174,7 +175,7 @@ DELETE FROM dev.t WHERE i = 3
 
 query IIII
 SELECT delete_file_id, data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
-WHERE delete_file_id >= 1099511627776
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete
 ----
 1099511627777	0	3	8
 

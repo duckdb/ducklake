@@ -86,8 +86,8 @@ ORDER BY snapshot_id
 1	4	1099511627776	1099511627778
 
 query III
-SELECT data_file_id, row_id_start, record_count FROM meta.ducklake_data_file WHERE data_file_id >= 1099511627776
-ORDER BY data_file_id
+SELECT data_file_id, row_id_start, record_count FROM meta.ducklake_data_file
+JOIN meta.ducklake_file_visibility USING (data_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY data_file_id
 ----
 1099511627776	1099511627776	1
 1099511627777	1099511627777	2
