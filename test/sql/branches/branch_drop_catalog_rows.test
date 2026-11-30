@@ -170,11 +170,13 @@ SELECT (SELECT COUNT(*) FROM meta.ducklake_column WHERE branch_id = getvariable(
 ----
 0	0	0
 
+# the two snapshots of reborn are gone with their changes, the drop left the row under the key above them
 query II
-SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('reborn')),
+SELECT (SELECT list(snapshot_id - getvariable('fork')) FROM meta.ducklake_snapshot
+        WHERE branch_id = getvariable('reborn')),
     (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = getvariable('reborn'))
 ----
-0	0
+[3]	0
 
 # the inlined file deletions of reborn are gone with it, also from the deletion table without a catalog table
 query II

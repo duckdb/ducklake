@@ -137,12 +137,13 @@ SET VARIABLE branch_file = (SELECT data_file_id FROM meta.ducklake_file_visibili
 statement ok
 CALL ducklake_drop_branch('dl', 'dev')
 
+# snapshot 3 of the branch is gone, the drop left the row under the key above it
 query III
-SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+SELECT (SELECT list(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
     (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1),
     (SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1)
 ----
-0	0	0
+[4]	0	0
 
 query I
 SELECT COUNT(*) FROM ducklake_expire_snapshots('dl', versions => [2], dry_run => true)

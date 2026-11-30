@@ -1226,6 +1226,11 @@ string DuckLakeMetadataManager::MaxDroppedBranchIdQuery() {
 	                          SQLString(DuckLakeConstants::MAX_DROPPED_BRANCH_ID_KEY));
 }
 
+string DuckLakeMetadataManager::NewestOwnSnapshotQuery(idx_t branch_id) {
+	return StringUtil::Format(
+	    "SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu;", branch_id);
+}
+
 vector<DuckLakeMetadataManager::BranchKeyedTable> DuckLakeMetadataManager::BranchKeyedTables() {
 	vector<BranchKeyedTable> tables;
 	tables.push_back({"ducklake_file_visibility", {"branch_id"}});
@@ -1249,17 +1254,20 @@ vector<DuckLakeMetadataManager::BranchKeyedTable> DuckLakeMetadataManager::Branc
 }
 
 string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchInfo> &created, idx_t first_branch_id,
-                                                   const vector<DuckLakeBranchInfo> &dropped,
+                                                   const map<idx_t, idx_t> &dropped_keys,
                                                    const DuckLakeInlinedTables &inlined_tables) {
 	string result;
-	if (!dropped.empty()) {
-		set<idx_t> dropped_ids;
-		for (auto &branch : dropped) {
-			dropped_ids.insert(branch.branch_id);
-		}
+	if (!dropped_keys.empty()) {
 		// every catalog that reaches 2.0 carries the prefixed names of 1.1
 		DuckLakeInlinedColNames col_names(true);
-		for (auto &branch_id : dropped_ids) {
+		for (auto &dropped : dropped_keys) {
+			auto branch_id = dropped.first;
+			auto snapshot_key = dropped.second;
+			// the row stays under the next snapshot key of the branch, a commit of the branch fails on it
+			result += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_snapshot (snapshot_id, "
+			                             "schema_version, next_catalog_id, next_file_id, branch_id) VALUES (%llu, "
+			                             "{SCHEMA_VERSION}, {NEXT_CATALOG_ID}, {NEXT_FILE_ID}, %llu);\n",
+			                             snapshot_key, branch_id);
 			for (auto &table : inlined_tables.payloads) {
 				result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s = %llu;\n", table,
 				                             col_names.branch_id, branch_id);
@@ -1273,15 +1281,19 @@ string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchIn
 				for (auto &column : table.branch_columns) {
 					filters.push_back(StringUtil::Format("%s = %llu", column, branch_id));
 				}
-				result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s;\n", table.table,
-				                             StringUtil::Join(filters, " OR "));
+				auto filter = StringUtil::Join(filters, " OR ");
+				if (table.table == "ducklake_snapshot") {
+					// the snapshots of the branch go, the row under its next key does not
+					filter += StringUtil::Format(" AND snapshot_id < %llu", snapshot_key);
+				}
+				result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s;\n", table.table, filter);
 			}
 		}
 		// the ends of the tags of other branches that named a snapshot of a dropped branch
 		result += DeleteOrphanRowEndsSql(RowKind("snapshot_tag")) + "\n";
 		// the key holds the highest id a dropped branch held, it only rises
 		auto key = SQLString::ToString(DuckLakeConstants::MAX_DROPPED_BRANCH_ID_KEY);
-		auto max_dropped_id = *dropped_ids.rbegin();
+		auto max_dropped_id = dropped_keys.rbegin()->first;
 		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = "
 		                             "CAST(GREATEST(CAST(value AS BIGINT), %llu) AS VARCHAR) WHERE key = %s AND scope "
 		                             "IS NULL;\n",
@@ -1352,8 +1364,7 @@ set<idx_t> DuckLakeMetadataManager::GetBranchProtectedSnapshots(idx_t branch_id,
 	// expiries are per branch, it keeps the snapshots other branches continue from and its head
 	result = LoadBranchCaps(branch_id);
 	result.insert(pending_forks.begin(), pending_forks.end());
-	auto query = Query(StringUtil::Format(
-	    "SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu;", branch_id));
+	auto query = Query(NewestOwnSnapshotQuery(branch_id));
 	query->ThrowIfError("Failed to get branch protected snapshots from DuckLake: ");
 	for (auto &row : *query) {
 		if (!row.IsNull(0)) {

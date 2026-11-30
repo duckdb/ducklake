@@ -933,6 +933,8 @@ public:
 	vector<DuckLakeBranchInfo> LoadBranches();
 	//! The statement that reads the highest id a dropped branch held, NULL when no branch was dropped yet
 	static string MaxDroppedBranchIdQuery();
+	//! The statement that reads the newest snapshot a branch holds itself, NULL when it holds none
+	static string NewestOwnSnapshotQuery(idx_t branch_id);
 	//! A catalog table with the columns that hold the id of a branch
 	struct BranchKeyedTable {
 		string table;
@@ -940,9 +942,9 @@ public:
 	};
 	//! The catalog tables a branch drop clears, the branch row last
 	static vector<BranchKeyedTable> BranchKeyedTables();
-	//! The statements of the branches a commit drops and creates, a drop clears every row keyed by the branch
+	//! The statements of the branches a commit drops and creates, a dropped id keeps one row under its snapshot key
 	static string WriteBranchChanges(const vector<DuckLakeBranchInfo> &created, idx_t first_branch_id,
-	                                 const vector<DuckLakeBranchInfo> &dropped,
+	                                 const map<idx_t, idx_t> &dropped_keys,
 	                                 const DuckLakeInlinedTables &inlined_tables);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();

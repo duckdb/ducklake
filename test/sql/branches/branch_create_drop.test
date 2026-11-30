@@ -291,13 +291,14 @@ SELECT branch_id, branch_name FROM ducklake_branches('dl')
 3	prepared
 4	counted
 
+# the drop left one row of the branch, under the key above its snapshot 4
 query IIII
-SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('dev')),
+SELECT (SELECT list(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('dev')),
     (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = getvariable('dev')),
     (SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE branch_id = getvariable('dev')),
     (SELECT COUNT(*) FROM meta.ducklake_table_visibility WHERE branch_id = getvariable('dev'))
 ----
-0	0	0	0
+[5]	0	0	0
 
 # the drop is a commit of main that records the name of the branch
 query I

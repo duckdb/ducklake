@@ -245,6 +245,9 @@ public:
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
+	//! The next snapshot key of every branch this commit drops, by the id of the branch
+	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,
+	                                    const vector<DuckLakeBranchInfo> &branches) const;
 	//! The ids of the snapshots the tags point at, as a SQL list
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
@@ -392,6 +395,8 @@ public:
 	vector<DuckLakeBranchInfo> dropped_branches;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;
+	//! The snapshot key that the commit attempt takes for every branch it drops, by the id of the branch
+	map<idx_t, idx_t> dropped_branch_keys;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
 	map<TableIndex, TableIndex> committed_tables;
 	//! The oids of the entries the commit created, by their committed id

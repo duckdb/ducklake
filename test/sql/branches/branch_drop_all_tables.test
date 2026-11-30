@@ -521,11 +521,16 @@ FROM meta.ducklake_inlined_data_{payload}
 
 endloop
 
-# no table holds a row that names dev in any of its branch columns
+# no table holds a row that names dev in any of its branch columns, but for the one row the drop left
 query II
-SELECT count(*), bool_and(total = others) FROM branch_rows WHERE stage = 'after'
+SELECT count(*), count(*) FILTER (WHERE total = others) FROM branch_rows WHERE stage = 'after'
 ----
-33	true
+33	32
+
+query II
+SELECT table_name, total - others FROM branch_rows WHERE stage = 'after' AND total <> others
+----
+ducklake_snapshot	1
 
 # the other rows are all there but for one end of the tag of main, the commit of the drop adds its two rows
 query II

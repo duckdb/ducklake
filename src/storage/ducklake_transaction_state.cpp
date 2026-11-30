@@ -473,6 +473,7 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	auto branches = DuckLakeMetadataManager::ReadBranches(*result);
 	CheckBranchConflicts(branches);
 	CheckBranchForksExist(context);
+	dropped_branch_keys = DroppedBranchKeys(context, branches);
 	if (!new_branches.empty()) {
 		next_branch_id = AllocateBranchIds(context, branches);
 	}
@@ -527,6 +528,25 @@ idx_t DuckLakeTransactionState::AllocateBranchIds(const DuckLakeCommitContext &c
 		}
 	}
 	return highest_id + 1;
+}
+
+map<idx_t, idx_t> DuckLakeTransactionState::DroppedBranchKeys(const DuckLakeCommitContext &context,
+                                                              const vector<DuckLakeBranchInfo> &branches) const {
+	map<idx_t, idx_t> keys;
+	for (auto &dropped : dropped_branches) {
+		// the newest snapshot the branch holds, or else the snapshot it continues from
+		auto head = DuckLakeBranchChain::FindBranch(branches, dropped.branch_id)->parent_branch_snapshot;
+		auto result =
+		    context.conflict_query_executor(DuckLakeMetadataManager::NewestOwnSnapshotQuery(dropped.branch_id));
+		for (auto &row : *result) {
+			if (!row.IsNull(0)) {
+				head = row.GetValue<idx_t>(0);
+			}
+		}
+		// a branch row without either takes the first key
+		keys[dropped.branch_id] = head.IsValid() ? head.GetIndex() + 1 : 0;
+	}
+	return keys;
 }
 
 namespace {
@@ -2650,7 +2670,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		inlined_tables = context.list_inlined_tables();
 	}
 	batch_queries +=
-	    DuckLakeMetadataManager::WriteBranchChanges(new_branches, next_branch_id, dropped_branches, inlined_tables);
+	    DuckLakeMetadataManager::WriteBranchChanges(new_branches, next_branch_id, dropped_branch_keys, inlined_tables);
 	auto relative_paths = [&](const auto &entries) {
 		vector<DuckLakePath> result;
 		result.reserve(entries.size());
