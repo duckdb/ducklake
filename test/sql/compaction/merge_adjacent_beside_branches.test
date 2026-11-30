@@ -52,12 +52,10 @@ SELECT v.snapshot_id, f.record_count FROM meta.ducklake_file_visibility v JOIN m
 3	1
 4	3
 
-# the listing names no fork and bounds the begin of no file, one read of the forks follows (a quack log is not counted)
+# the listing names no fork and bounds the begin of no file, one read of the forks follows
 query IIII
-SELECT CASE WHEN counted THEN listings ELSE 1 END, CASE WHEN counted THEN bounded ELSE 0 END,
-       CASE WHEN counted THEN fork_reads ELSE 1 END, CASE WHEN counted THEN listed < forks_read ELSE true END
-FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
-             count(*) FILTER (WHERE query LIKE '%snapshot_ranges AS%'
+SELECT listings, bounded, fork_reads, listed < forks_read
+FROM (SELECT count(*) FILTER (WHERE query LIKE '%snapshot_ranges AS%'
                               AND query NOT LIKE '%parent_branch_snapshot%') AS listings,
              count(*) FILTER (WHERE query LIKE '%snapshot_ranges AS%'
                               AND regexp_matches(query, 'data\.begin_snapshot\s*[<>]')) AS bounded,

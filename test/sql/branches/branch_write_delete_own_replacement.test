@@ -40,9 +40,8 @@ WHERE branch_id = 1 ORDER BY ALL
 # whether the logged commit of dev holds the three statements of a replacement and no end of a delete file
 statement ok
 CREATE MACRO commit_log(replaced_file) AS TABLE
-SELECT CASE WHEN counted THEN deletes = 2 AND replaced = 3 AND ends = 0 ELSE true END AS expected
-FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
-             count(*) FILTER (WHERE statement LIKE '%DELETE FROM %') AS deletes,
+SELECT deletes = 2 AND replaced = 3 AND ends = 0 AS expected
+FROM (SELECT count(*) FILTER (WHERE statement LIKE '%DELETE FROM %') AS deletes,
              count(*) FILTER (WHERE statement LIKE '%DELETE FROM %ducklake_delete_file WHERE delete_file_id IN ('
                                                    || replaced_file || ')%'
                               OR statement LIKE '%DELETE FROM %ducklake_delete_file_visibility WHERE delete_file_id '

@@ -49,8 +49,7 @@ CALL disable_logging()
 # the counter is the stats row of the branch, the second commit read it and no row id of a data file
 query II
 SELECT count(*) FILTER (WHERE query LIKE '%row_id_start%'),
-       CASE WHEN (SELECT catalog_type FROM ducklake_settings('dev')) IN ('duckdb', 'sqlite', 'postgres')
-            THEN count(*) FILTER (WHERE query LIKE '%ducklake_table_branch_stats s%') ELSE 1 END
+       count(*) FILTER (WHERE query LIKE '%ducklake_table_branch_stats s%')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
 ----
 0	1

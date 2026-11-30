@@ -85,16 +85,14 @@ SELECT list(i ORDER BY i) FILTER (WHERE i > 20) FROM solo.t
 ----
 [22, 23, 24, 25, 26]
 
-# the file conflict reads dev logged that end both event filters in its branch (a quack log is not counted)
+# the file conflict reads dev logged that end both event filters in its branch
 statement ok
 CREATE MACRO branch_conflict_reads() AS TABLE
-SELECT CASE WHEN counted THEN reads ELSE 1 END AS reads, CASE WHEN counted THEN other_reads ELSE 0 END AS other_reads
-FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
-             count(*) FILTER (WHERE q LIKE '%(snapshot_id > % OR delete_file_id >= %) AND branch_id = 1 )%'
-                              AND q LIKE '%WHERE is_delete AND snapshot_id > % AND branch_id = 1%') AS reads,
-             count(*) FILTER (WHERE q NOT LIKE '%AND branch_id = 1 )%') AS other_reads
-      FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS q FROM duckdb_logs_parsed('DuckLakeMetadata')
-            WHERE catalog = 'dev' AND query LIKE '%delete_file_id >= %'))
+SELECT count(*) FILTER (WHERE q LIKE '%(snapshot_id > % OR delete_file_id >= %) AND branch_id = 1 )%'
+                        AND q LIKE '%WHERE is_delete AND snapshot_id > % AND branch_id = 1%') AS reads,
+       count(*) FILTER (WHERE q NOT LIKE '%AND branch_id = 1 )%') AS other_reads
+FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS q FROM duckdb_logs_parsed('DuckLakeMetadata')
+      WHERE catalog = 'dev' AND query LIKE '%delete_file_id >= %')
 
 statement ok
 CALL enable_logging('DuckLakeMetadata')
@@ -388,18 +386,13 @@ CALL disable_logging()
 
 # the retry read the changes and the file events of dev once, the id arm compares with the file counter of dev
 query III
-SELECT CASE WHEN counted THEN conflict_reads ELSE 1 END, CASE WHEN counted THEN file_reads ELSE 1 END,
-       CASE WHEN counted THEN other_file_reads ELSE 0 END
-FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
-             count(*) FILTER (WHERE q LIKE '%snapshot_changes c WHERE c.snapshot_id > 12 AND c.branch_id = 1%')
-                 AS conflict_reads,
-             count(*) FILTER (WHERE q LIKE '%(snapshot_id > 12 OR delete_file_id >= ' || getvariable('dev_counter') ||
-                                  ') AND branch_id = 1 )%'
-                              AND q LIKE '%WHERE is_delete AND snapshot_id > 12 AND branch_id = 1%') AS file_reads,
-             count(*) FILTER (WHERE q LIKE '%delete_file_id >= %' AND q NOT LIKE '%AND branch_id = 1 )%')
-                 AS other_file_reads
-      FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS q FROM duckdb_logs_parsed('DuckLakeMetadata')
-            WHERE catalog = 'dev'))
+SELECT count(*) FILTER (WHERE q LIKE '%snapshot_changes c WHERE c.snapshot_id > 12 AND c.branch_id = 1%'),
+       count(*) FILTER (WHERE q LIKE '%(snapshot_id > 12 OR delete_file_id >= ' || getvariable('dev_counter') ||
+                            ') AND branch_id = 1 )%'
+                        AND q LIKE '%WHERE is_delete AND snapshot_id > 12 AND branch_id = 1%'),
+       count(*) FILTER (WHERE q LIKE '%delete_file_id >= %' AND q NOT LIKE '%AND branch_id = 1 )%')
+FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS q FROM duckdb_logs_parsed('DuckLakeMetadata')
+      WHERE catalog = 'dev')
 ----
 1	1	0
 
