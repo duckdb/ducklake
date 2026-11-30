@@ -883,7 +883,7 @@ public:
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots);
 	//! Deletes the ends of a kind whose version row is gone
 	void DeleteOrphanRowEnds(const RowVisibilityKind &kind);
-	//! The statement that deletes them, a branch drop runs it in its commit batch
+	//! The statement that deletes those ends, a branch drop runs it in its commit batch
 	static string DeleteOrphanRowEndsSql(const RowVisibilityKind &kind);
 	virtual vector<DuckLakeTableSizeInfo> GetTableSizes(DuckLakeSnapshot snapshot);
 	//! The tables with more than one live data file within the size bounds of the merge
@@ -927,7 +927,7 @@ public:
 	static string GetMainBranchRowStatement();
 	//! The statement that reads every branch of the catalog
 	static string BranchesQuery();
-	//! The branches in the rows that statement returns
+	//! The branches in the rows of BranchesQuery
 	static vector<DuckLakeBranchInfo> ReadBranches(QueryResult &result);
 	//! Every branch of the catalog
 	vector<DuckLakeBranchInfo> LoadBranches();

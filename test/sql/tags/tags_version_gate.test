@@ -100,7 +100,7 @@ CALL ducklake_set_tag_expiry('dl', 'v1', NULL)
 ----
 Cannot write to "dl", which is attached in read-only mode
 
-# the read-only refusal comes ahead of the name check
+# the read only refusal comes ahead of the name check
 statement error
 CALL ducklake_replace_tag('dl', NULL)
 ----
