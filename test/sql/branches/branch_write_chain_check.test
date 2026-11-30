@@ -91,6 +91,12 @@ INSERT INTO dev.t VALUES (10)
 ----
 <REGEX>:.*transaction\.\nBranch "dev" was dropped or changed since it was attached: detach and attach it again.*
 
+# the chain of feature caps main at another snapshot, its own row is what it was
+statement error
+INSERT INTO feature.t VALUES (30)
+----
+<REGEX>:.*transaction\.\nBranch "feature" was dropped or changed since it was attached: detach and attach it again.*
+
 include test/template/branch_lake_state.test_template
 
 query I
@@ -111,6 +117,12 @@ statement error
 INSERT INTO dev.t VALUES (10)
 ----
 <REGEX>:.*transaction\.\nBranch "dev" was dropped or changed since it was attached: detach and attach it again.*
+
+# the chain of feature runs through another branch, its own row is what it was
+statement error
+INSERT INTO feature.t VALUES (30)
+----
+<REGEX>:.*transaction\.\nBranch "feature" was dropped or changed since it was attached: detach and attach it again.*
 
 include test/template/branch_lake_state.test_template
 
