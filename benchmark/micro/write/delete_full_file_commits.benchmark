@@ -41,8 +41,7 @@ DELETE FROM lake.frag WHERE id >= 38912 AND id < 40960;
 # A missed reset leaves nothing for the deletes
 result_query III
 SELECT Count, (SELECT count(*) FROM lake.frag),
-(SELECT count(*) FROM __ducklake_metadata_lake.ducklake_data_file WHERE end_snapshot IS NULL AND table_id = (
-SELECT table_id FROM __ducklake_metadata_lake.ducklake_table WHERE table_name = 'frag' AND end_snapshot IS NULL))
+(SELECT count(*) FROM ducklake_list_files('lake', 'frag'))
 FROM __answer
 ----
 2048	2007040	980
