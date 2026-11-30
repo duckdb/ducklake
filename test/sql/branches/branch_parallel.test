@@ -29,7 +29,7 @@ SELECT COUNT(*) FROM (SELECT * FROM ducklake_create_branch('dl', 'a{i}')
 
 endloop
 
-# every branch has an id of its own, the four of a statement continue from its commit
+# every branch has an id of its own, the four of a statement continue from the snapshot it read
 query IIIII
 SELECT COUNT(*), COUNT(DISTINCT branch_id), MIN(branch_id), MAX(branch_id), COUNT(DISTINCT parent_branch_snapshot)
 FROM ducklake_branches('dl') WHERE branch_id <> 0
@@ -39,4 +39,4 @@ FROM ducklake_branches('dl') WHERE branch_id <> 0
 query II
 SELECT MIN(parent_branch_snapshot), MAX(parent_branch_snapshot) FROM ducklake_branches('dl')
 ----
-2	41
+1	40

@@ -34,7 +34,7 @@ CALL ducklake_create_branch('dl', 'dev', version => 3)
 statement ok
 INSERT INTO dl.t VALUES (6)
 
-# tip is created alone at the head, so it continues from its own creation, snapshot 7
+# tip is created at the head, snapshot 6, its creation is snapshot 7
 statement ok
 CALL ducklake_create_branch('dl', 'tip')
 
@@ -46,7 +46,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 ----
 0	main	NULL	NULL
 1	dev	0	3
-2	tip	0	7
+2	tip	0	6
 
 # the name of a branch reads the snapshot the branch continues from, in any case
 query I

@@ -353,8 +353,6 @@ struct DuckLakeBranchInfo {
 	//! The parent branch and the snapshot of it the branch continues from, unset on main
 	optional_idx parent_id;
 	optional_idx parent_branch_snapshot;
-	//! Whether an option named the snapshot a branch this transaction creates continues from
-	bool fork_named = false;
 };
 
 //! The inlined tables a branch drop clears

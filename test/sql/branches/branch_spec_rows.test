@@ -83,7 +83,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 query I
 SELECT id FROM dl.current_snapshot()
 ----
-5
+4
 
 query II
 SELECT i, j FROM dl.t WHERE i = 5
@@ -103,9 +103,9 @@ SELECT COUNT(*) FROM dl.t
 # the view of dev caps main at the fork, so the sort of the fork is live there and the replacement is beyond it
 query I
 SELECT se.expression FROM meta.ducklake_sort_expression se JOIN meta.ducklake_sort_info s USING (sort_id)
-WHERE s.branch_id = 0 AND s.begin_snapshot <= 5 AND NOT EXISTS (SELECT 1 FROM meta.ducklake_sort_visibility e
+WHERE s.branch_id = 0 AND s.begin_snapshot <= 4 AND NOT EXISTS (SELECT 1 FROM meta.ducklake_sort_visibility e
     WHERE e.sort_id = s.sort_id AND e.row_branch_id = s.branch_id AND e.row_snapshot = s.begin_snapshot
-    AND e.branch_id = 0 AND e.end_snapshot <= 5)
+    AND e.branch_id = 0 AND e.end_snapshot <= 4)
 ----
 j
 

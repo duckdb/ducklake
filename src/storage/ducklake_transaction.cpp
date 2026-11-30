@@ -1056,13 +1056,9 @@ bool DuckLakeTransaction::ChangesMade() const {
 }
 
 bool DuckLakeTransaction::ChangesMadeBesidesExpiry() const {
-	return !state->new_branches.empty() || ChangesMadeBesidesNewBranches();
-}
-
-bool DuckLakeTransaction::ChangesMadeBesidesNewBranches() const {
 	return state->SchemaChangesMade() || state->local_changes.HasChanges() || !state->dropped_files.empty() ||
 	       !new_name_maps.name_maps.empty() || !state->new_snapshot_tags.empty() ||
-	       !state->dropped_snapshot_tags.empty() || !state->dropped_branches.empty() ||
+	       !state->dropped_snapshot_tags.empty() || !state->new_branches.empty() || !state->dropped_branches.empty() ||
 	       metadata_manager->HasPendingChanges();
 }
 
@@ -1712,7 +1708,6 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		};
 		context.only_expires_snapshots = !ChangesMadeBesidesExpiry();
 	}
-	context.only_creates_branches = !ChangesMadeBesidesNewBranches();
 	context.set_delete_commit_snapshot = [&](idx_t commit_snapshot) {
 		// the client context has no active transaction during the commit
 		state->local_changes.SetDeleteCommitSnapshot(*GetConnection().context, *this, commit_snapshot);
@@ -2216,7 +2211,7 @@ void DuckLakeTransaction::DropSnapshotTag(const string &name) {
 	ExpireReleasedSnapshots();
 }
 
-void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_snapshot, bool fork_named) {
+void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_snapshot) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	if (StringUtil::CIEquals(name, "main")) {
 		throw InvalidInputException("A branch cannot be named \"main\"");
@@ -2235,7 +2230,6 @@ void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_s
 	branch.name = name;
 	branch.parent_id = ducklake_catalog.AttachedChain().OwnerOf(parent_branch_snapshot);
 	branch.parent_branch_snapshot = parent_branch_snapshot;
-	branch.fork_named = fork_named;
 	state->new_branches.push_back(std::move(branch));
 }
 

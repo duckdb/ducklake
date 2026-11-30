@@ -47,8 +47,6 @@ struct DuckLakeCommitContext {
 	    };
 	//! Whether expiring snapshots is the only change of the transaction
 	bool only_expires_snapshots = false;
-	//! Whether the transaction changes nothing but the branches it creates, an expiry aside
-	bool only_creates_branches = false;
 	//! The commit snapshot can be older than the metadata it reads, so even the first attempt checks conflicts
 	bool check_conflicts_first = false;
 	//! Rewrites the delete files whose new deletes are not dated to the commit snapshot.
@@ -242,23 +240,16 @@ public:
 	static set<pair<idx_t, idx_t>> ExistingSnapshots(const DuckLakeCommitContext &context,
 	                                                 const vector<pair<idx_t, idx_t>> &targets);
 	//! Validates the branch changes against the committed branches and takes the ids of the new ones
-	void PrepareBranchChanges(const DuckLakeCommitContext &context, const SnapshotAndStats &head);
+	void PrepareBranchChanges(const DuckLakeCommitContext &context);
 	//! Fails when a committed branch conflicts with a branch this commit creates or drops
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const;
-	//! Fails when a new branch that cannot fork at the commit continues from a snapshot that was expired meanwhile
-	void CheckBranchForksExist(const DuckLakeCommitContext &context, idx_t head_snapshot_id) const;
+	//! Fails when a new branch continues from a snapshot that was expired meanwhile
+	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
 	//! The last committed branch of the name that this transaction has not dropped
 	optional_ptr<const DuckLakeBranchInfo> FindLiveBranch(const string &name,
 	                                                      const vector<DuckLakeBranchInfo> &branches) const;
-	//! Whether a new branch may continue from the snapshot of the commit that follows the head
-	bool MayForkAtCommit(const DuckLakeBranchInfo &branch, idx_t head_snapshot_id,
-	                     const DuckLakeCommitContext &context) const;
-	//! The branches this commit creates, each with the snapshot its row continues from
-	vector<DuckLakeBranchInfo> GetNewBranches(const DuckLakeSnapshot &commit_snapshot,
-	                                          const TransactionChangeInformation &changes,
-	                                          const DuckLakeCommitContext &context) const;
 	//! The ids of the snapshots the tags point at, as a SQL list
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,

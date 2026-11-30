@@ -42,11 +42,11 @@ COMMIT
 statement ok con2
 COMMIT
 
-# the first commit continues from itself, the second one was retried and continues from the snapshot it read
+# both continue from the snapshot their transactions read, the second commit was retried behind the first
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
 ----
-1	a	0	3
+1	a	0	2
 2	b	0	2
 
 # three transactions create one branch name in three spellings, the commits behind the first one fail

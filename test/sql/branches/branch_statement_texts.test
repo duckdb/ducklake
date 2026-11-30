@@ -80,23 +80,24 @@ CALL ducklake_create_branch('dl', 'dev')
 statement ok
 CALL disable_logging()
 
-# the statement and the attempt list the branches, the attempt reads the highest dropped id and checks no snapshot
+# the statement and the attempt list the branches, the attempt reads the highest dropped id and checks the head it read
 query III
 SELECT count(*) FILTER (WHERE query LIKE
         '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
     count(*) FILTER (WHERE query LIKE '%SELECT MAX(CAST(value AS BIGINT)) FROM %ducklake_metadata WHERE key = %'
         AND query LIKE '%max_dropped_branch_id% AND scope IS NULL;%'),
-    count(*) FILTER (WHERE query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %')
+    count(*) FILTER (WHERE query LIKE
+        '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 6)%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2	1	0
+2	1	1
 
 # the commit batch inserts the snapshot of main, the branch row with its id and the changes of the snapshot
 query IIII
 SELECT count(*), list_distinct(list(regexp_extract_all(query, 'INSERT INTO \S+\.(ducklake_\w+)', 1))),
     bool_or(regexp_matches(query, '\b(DELETE|UPDATE)\b')),
     bool_and(query LIKE '%ducklake_branch (branch_id, branch_name, parent_id, parent_branch_snapshot) VALUES (1, %'
-        AND query LIKE '%VALUES (1, %dev%, 0, 7);%')
+        AND query LIKE '%VALUES (1, %dev%, 0, 6);%')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_branch\b')
 ----
 1	[[ducklake_snapshot, ducklake_branch, ducklake_snapshot_changes]]	false	true
@@ -113,7 +114,7 @@ CALL ducklake_create_branch('dl', 'past', version => 3)
 statement ok
 CALL disable_logging()
 
-# a creation at an older snapshot checks in its commit attempt that the snapshot still exists
+# a creation at an older snapshot checks that snapshot
 query III
 SELECT count(*) FILTER (WHERE query LIKE
         '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),

@@ -45,7 +45,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_old (DATA_PATH '{DATA_PATH}/{BASE_
 query II
 SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT id FROM at_dev.current_snapshot())
 ----
-[1, 2]	4
+[1, 2]	3
 
 query II
 SELECT (SELECT list(i ORDER BY i) FROM at_old.t), (SELECT id FROM at_old.current_snapshot())

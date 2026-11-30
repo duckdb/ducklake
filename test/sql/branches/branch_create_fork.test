@@ -26,16 +26,16 @@ INSERT INTO dl.t VALUES (2)
 statement ok
 INSERT INTO dl.t VALUES (3)
 
-# a creation that stands alone in its commit continues from that commit, the fifth snapshot of main
+# a creation continues from the head its transaction reads, snapshot 4, its commit is the fifth snapshot of main
 statement ok
 CALL ducklake_create_branch('dl', 'lone')
 
 query III
 SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
 ----
-lone	0	5
+lone	0	4
 
-# two creations alone in one transaction list at the snapshot it reads and both continue from its commit
+# two creations of one transaction continue from the snapshot it reads, in its listing and behind its commit
 statement ok
 BEGIN
 
@@ -58,8 +58,8 @@ query III
 SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name LIKE 'pair%'
 ORDER BY branch_id
 ----
-pair_a	0	6
-pair_b	0	6
+pair_a	0	5
+pair_b	0	5
 
 # an older version
 statement ok
@@ -129,64 +129,6 @@ CALL ducklake_create_branch('dl', 'beside_expiry')
 statement ok
 COMMIT
 
-# an expiry that removes nothing is no change, snapshot 2 is kept for the branch that continues from it
-statement ok
-BEGIN
-
-query I
-SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
-----
-
-statement ok
-CALL ducklake_create_branch('dl', 'beside_idle_expiry')
-
-statement ok
-COMMIT
-
-# an expiry that only ends a tag past its time is a change of the commit too
-statement ok
-INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
-    expires_at) VALUES ('lapsed', 14, 0, 0, 14, TIMESTAMPTZ '2000-01-01 00:00:00+00')
-
-statement ok
-BEGIN
-
-query I
-SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [])
-----
-
-statement ok
-CALL ducklake_create_branch('dl', 'beside_lapsed_tag')
-
-statement ok
-COMMIT
-
-query I
-SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 15
-----
-{tags_dropped=[lapsed], branches_created=[beside_lapsed_tag]}
-
-# an option and a commit message are no change of a snapshot
-statement ok
-BEGIN
-
-statement ok
-CALL dl.set_option('target_file_size', '10MB')
-
-statement ok
-CALL dl.set_commit_message('me', 'a branch')
-
-statement ok
-CALL ducklake_create_branch('dl', 'beside_option')
-
-statement ok
-COMMIT
-
-query II
-SELECT changes, commit_message FROM ducklake_snapshots('dl') WHERE snapshot_id = 16
-----
-{branches_created=[beside_option]}	a branch
-
 query III
 SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
 WHERE branch_name NOT IN ('main', 'lone', 'pair_a', 'pair_b') ORDER BY branch_id
@@ -198,9 +140,6 @@ at_head_by_time	0	9
 beside_insert	0	10
 beside_tag	0	11
 beside_expiry	0	12
-beside_idle_expiry	0	14
-beside_lapsed_tag	0	14
-beside_option	0	16
 
 # the options exclude each other
 statement error
@@ -255,16 +194,16 @@ SELECT branch_name FROM ducklake_branches('dl') WHERE branch_name LIKE 'o%'
 o'k "q",c:{SNAPSHOT_ID}
 
 query I
-SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 17 AND branch_id = 0
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 14 AND branch_id = 0
 ----
 created_branch:"o'k ""q"",c:{SNAPSHOT_ID}"
 
 query I
-SELECT changes['branches_created'][1] FROM ducklake_snapshots('dl') WHERE snapshot_id = 17
+SELECT changes['branches_created'][1] FROM ducklake_snapshots('dl') WHERE snapshot_id = 14
 ----
 o'k "q",c:{SNAPSHOT_ID}
 
-# the name reads the snapshot the branch continues from, its creation, which holds the rows of snapshot 14
+# the name reads the snapshot the branch continues from, snapshot 13
 query I
 SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'o''k "q",c:{SNAPSHOT_ID}')
 ----
@@ -286,20 +225,20 @@ COMMIT
 query III
 SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'beside_drop'
 ----
-beside_drop	0	17
+beside_drop	0	14
 
 # the name of the dropped branch is recorded as it was given
 query I
-SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 18 AND branch_id = 0
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 15 AND branch_id = 0
 ----
 created_branch:"beside_drop",dropped_branch:"o'k ""q"",c:{SNAPSHOT_ID}"
 
 query I
-SELECT changes['branches_dropped'][1] FROM ducklake_snapshots('dl') WHERE snapshot_id = 18
+SELECT changes['branches_dropped'][1] FROM ducklake_snapshots('dl') WHERE snapshot_id = 15
 ----
 o'k "q",c:{SNAPSHOT_ID}
 
-# what main reads at the snapshots the branches were created at
+# what main reads at snapshots the branches continue from
 query I
 SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 2)
 ----
@@ -340,7 +279,7 @@ DETACH br
 
 endloop
 
-foreach branch beside_tag beside_expiry beside_idle_expiry beside_lapsed_tag beside_option beside_drop
+foreach branch beside_tag beside_expiry beside_drop
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -355,32 +294,6 @@ statement ok
 DETACH br
 
 endloop
-
-# the branch beside the expiry lists the tag that its commit ended, the branch after it does not
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'beside_lapsed_tag', READ_ONLY)
-
-query II
-SELECT tag_name, snapshot_id FROM ducklake_tags('br') ORDER BY tag_name
-----
-lapsed	14
-mark	11
-
-statement ok
-DETACH br
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'beside_option', READ_ONLY)
-
-query II
-SELECT tag_name, snapshot_id FROM ducklake_tags('br') ORDER BY tag_name
-----
-mark	11
-
-statement ok
-DETACH br
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -426,12 +339,12 @@ COMMIT
 query III
 SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'retried'
 ----
-retried	0	18
+retried	0	15
 
 query II
-SELECT MAX(snapshot_id), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 18)) FROM ducklake_snapshots('dl')
+SELECT MAX(snapshot_id), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 15)) FROM ducklake_snapshots('dl')
 ----
-20	[1, 2, 3, 4]
+17	[1, 2, 3, 4]
 
 statement ok
 DETACH dl

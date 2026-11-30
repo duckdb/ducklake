@@ -23,7 +23,7 @@ INSERT INTO dl.t VALUES (1)
 statement ok
 SET VARIABLE inherited_file = (SELECT MAX(data_file_id) FROM meta.ducklake_data_file)
 
-# dev continues from the third snapshot of main, its own commit
+# dev continues from the second snapshot of main, the head its transaction read
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -40,15 +40,15 @@ SET VARIABLE event_file = (SELECT MAX(data_file_id) FROM meta.ducklake_data_file
 statement ok
 INSERT INTO meta.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
-SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('dev')
-FROM meta.ducklake_snapshot WHERE snapshot_id = 3 AND branch_id = 0
+SELECT 3, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('dev')
+FROM meta.ducklake_snapshot WHERE snapshot_id = 2 AND branch_id = 0
 
 statement ok
-INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, getvariable('dev'))
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, NULL, NULL, NULL, NULL, getvariable('dev'))
 
 statement ok
 INSERT INTO meta.ducklake_file_visibility
-SELECT getvariable('dev'), table_id, data_file_id, 4, FALSE
+SELECT getvariable('dev'), table_id, data_file_id, 3, FALSE
 FROM meta.ducklake_file_visibility WHERE data_file_id = getvariable('event_file') AND branch_id = 0
 
 # main ends both files in its fifth and sixth snapshot
@@ -63,7 +63,7 @@ INSERT INTO dl.t VALUES (3)
 
 # the snapshot a live branch continues from cannot be expired
 query I
-SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [3], dry_run => true)
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2], dry_run => true)
 ----
 
 statement ok
@@ -75,7 +75,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2, 3, 4, 5, 6]) ORDER BY snapshot_id
 ----
-2
+3
 4
 5
 6
@@ -105,14 +105,14 @@ CALL ducklake_drop_branch('dl', 'dev')
 
 # the drop released the fork
 query I
-SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [3], dry_run => true)
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2], dry_run => true)
 ----
-3
+2
 
 query I
-SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [3])
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
 ----
-3
+2
 
 statement ok
 CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
@@ -243,15 +243,14 @@ query II
 SELECT COUNT(*), MAX(snapshot_id) < getvariable('fork')
 FROM ducklake_expire_snapshots('dl', versions => range(getvariable('born'), getvariable('fork') + 1))
 ----
-2	true
+1	true
 
 statement ok
 COMMIT
 
-# the commit records the drop ahead of the snapshots it expired
+# the commit records the drop ahead of the snapshot it expired
 query I
-SELECT changes_made = 'dropped_branch:"third",expired_snapshot:' || getvariable('born') || ',expired_snapshot:' ||
-    (getvariable('born') + 1)
+SELECT changes_made = 'dropped_branch:"third",expired_snapshot:' || getvariable('born')
 FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
 ----
 true
@@ -268,11 +267,12 @@ SELECT (SELECT COUNT(*) FROM meta.ducklake_table WHERE table_name = 'g'),
 ----
 1	1
 
-# the next expiry takes the fork and with it the table and its file
-query I
-SELECT snapshot_id = getvariable('fork') FROM ducklake_expire_snapshots('dl', versions => [getvariable('fork')])
+# the next expiry takes the fork and the snapshot that created the branch, with them the table and its file
+query II
+SELECT COUNT(*), MIN(snapshot_id) = getvariable('fork')
+FROM ducklake_expire_snapshots('dl', versions => [getvariable('fork'), getvariable('fork') + 1])
 ----
-true
+2	true
 
 query II
 SELECT (SELECT COUNT(*) FROM meta.ducklake_table WHERE table_name = 'g'),
@@ -282,12 +282,12 @@ SELECT (SELECT COUNT(*) FROM meta.ducklake_table WHERE table_name = 'g'),
 
 # the expiries behind it find no file of a table that is gone
 query I
-SELECT COUNT(*) FROM ducklake_expire_snapshots('dl', versions => [getvariable('fork') + 1])
+SELECT COUNT(*) FROM ducklake_expire_snapshots('dl', versions => [getvariable('fork') + 2])
 ----
 1
 
 query I
-SELECT COUNT(*) FROM ducklake_expire_snapshots('dl', versions => [getvariable('fork') + 2])
+SELECT COUNT(*) FROM ducklake_expire_snapshots('dl', versions => [getvariable('fork') + 3])
 ----
 1
 
@@ -323,7 +323,7 @@ query II
 SELECT COUNT(*), MAX(snapshot_id) < getvariable('fork')
 FROM ducklake_expire_snapshots('dl', versions => range(getvariable('born'), getvariable('fork') + 1))
 ----
-2	true
+1	true
 
 statement ok
 CALL ducklake_drop_branch('dl', 'fourth')
@@ -346,10 +346,11 @@ SELECT (SELECT COUNT(*) FROM meta.ducklake_table WHERE table_name = 'h'),
 ----
 1	1
 
-query I
-SELECT snapshot_id = getvariable('fork') FROM ducklake_expire_snapshots('dl', versions => [getvariable('fork')])
+query II
+SELECT COUNT(*), MIN(snapshot_id) = getvariable('fork')
+FROM ducklake_expire_snapshots('dl', versions => [getvariable('fork'), getvariable('fork') + 1])
 ----
-true
+2	true
 
 query II
 SELECT (SELECT COUNT(*) FROM meta.ducklake_table WHERE table_name = 'h'),
@@ -358,12 +359,12 @@ SELECT (SELECT COUNT(*) FROM meta.ducklake_table WHERE table_name = 'h'),
 0	0
 
 query I
-SELECT COUNT(*) FROM ducklake_expire_snapshots('dl', versions => [getvariable('fork') + 1])
+SELECT COUNT(*) FROM ducklake_expire_snapshots('dl', versions => [getvariable('fork') + 2])
 ----
 1
 
 query I
-SELECT COUNT(*) FROM ducklake_expire_snapshots('dl', versions => [getvariable('fork') + 2])
+SELECT COUNT(*) FROM ducklake_expire_snapshots('dl', versions => [getvariable('fork') + 3])
 ----
 1
 

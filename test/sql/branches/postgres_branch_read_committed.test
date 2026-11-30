@@ -85,11 +85,31 @@ SELECT COUNT(*) FROM dl.t AT (VERSION => 'older')
 ----
 1
 
-# newer continues from its own creation, a snapshot the transaction does not see
+# newer continues from the creation of older, a snapshot the transaction does not see
 statement error con1
 SELECT COUNT(*) FROM dl.t AT (VERSION => 'newer')
 ----
 No snapshot found at version newer
+
+statement ok con1
+ROLLBACK
+
+# level continues from the head the transaction sees, so the transaction reads it by name
+statement ok con1
+BEGIN
+
+query I con1
+SELECT COUNT(*) FROM dl.t
+----
+2
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'level')
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'level')
+----
+2
 
 statement ok con1
 ROLLBACK
@@ -99,7 +119,8 @@ SELECT branch_name, parent_branch_snapshot FROM ducklake_branches('dl') WHERE br
 ----
 mid	2
 older	2
-newer	6
+newer	5
+level	6
 
 # a transaction that drops a tag named main, written by hand, reads the head it saw, not a snapshot committed since
 statement ok

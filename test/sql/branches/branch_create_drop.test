@@ -32,12 +32,12 @@ Success	BOOLEAN
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
-# the branch is one row, it continues from main at the snapshot that created it, the fourth of main
+# the branch is one row, it continues from main at the head its transaction read, its creation is the fourth snapshot
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
 ----
 0	main	NULL	NULL
-1	dev	0	4
+1	dev	0	3
 
 statement ok
 SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
@@ -81,7 +81,7 @@ SELECT i FROM dev.t
 query I
 SELECT id FROM dev.current_snapshot()
 ----
-4
+3
 
 statement ok
 DETACH dev
@@ -263,7 +263,7 @@ query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
 ----
 0	main	NULL	NULL
-1	dev	0	4
+1	dev	0	3
 2	past	0	2
 NULL	gone	0	7
 
@@ -281,7 +281,7 @@ SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
 ----
 7
 
-# a prepared creation binds again when it is executed, it continues from its own commit and not from snapshot 7
+# a prepared creation binds again when it is executed, it continues from the head of then and not from snapshot 7
 statement ok
 PREPARE create_prepared AS SELECT * FROM ducklake_create_branch('dl', 'prepared')
 
@@ -295,7 +295,7 @@ query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
     WHERE branch_name = 'prepared'
 ----
-3	prepared	0	9
+3	prepared	0	8
 
 # the function returns no row
 query I
@@ -334,19 +334,19 @@ Branch name cannot be NULL or empty
 statement ok
 INSERT INTO meta.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
-SELECT 5, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('dev')
-FROM meta.ducklake_snapshot WHERE snapshot_id = 4 AND branch_id = 0
+SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('dev')
+FROM meta.ducklake_snapshot WHERE snapshot_id = 3 AND branch_id = 0
 
 statement ok
-INSERT INTO meta.ducklake_snapshot_changes VALUES (5, NULL, NULL, NULL, NULL, getvariable('dev'))
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, getvariable('dev'))
 
 statement ok
 INSERT INTO meta.ducklake_table_visibility
-SELECT getvariable('dev'), table_id, branch_id, begin_snapshot, 5 FROM meta.ducklake_table WHERE table_name = 't'
+SELECT getvariable('dev'), table_id, branch_id, begin_snapshot, 4 FROM meta.ducklake_table WHERE table_name = 't'
 
 statement ok
 INSERT INTO meta.ducklake_file_visibility
-SELECT getvariable('dev'), table_id, data_file_id, 5, TRUE
+SELECT getvariable('dev'), table_id, data_file_id, 4, TRUE
 FROM meta.ducklake_file_visibility WHERE branch_id = 0 AND snapshot_id = 2
 
 query IIII

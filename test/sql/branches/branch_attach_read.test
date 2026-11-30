@@ -198,14 +198,14 @@ SELECT * FROM m.t AT (VERSION => 'dev')
 ----
 Reading branch "dev" requires attaching it with the BRANCH option
 
-# a branch created at the head continues from its creation, snapshot 7, and gets the id above the row written by hand
+# a branch created at the head continues from it, snapshot 6, and gets the id above the row written by hand
 statement ok
 CALL ducklake_create_branch('m', 'from_head')
 
 query III
 SELECT branch_id, parent_id, parent_branch_snapshot FROM ducklake_branches('m') WHERE branch_name = 'from_head'
 ----
-2	0	7
+2	0	6
 
 query I
 SELECT * FROM m.t AT (VERSION => 'from_head')

@@ -49,7 +49,7 @@ SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'older')
 ----
 [2]
 
-# newer continues from its own creation, which the transaction does not see, and is not listed either
+# newer continues from the snapshot the transaction reads, the transaction does not list it either
 statement ok con1
 BEGIN
 
@@ -78,4 +78,4 @@ query II
 SELECT branch_name, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0 ORDER BY branch_id
 ----
 older	2
-newer	5
+newer	4

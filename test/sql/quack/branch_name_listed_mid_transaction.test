@@ -46,7 +46,7 @@ SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'older')
 ----
 [2]
 
-# newer continues from its own creation, a snapshot the transaction does not see
+# newer continues from the creation of older, a snapshot the transaction does not see
 statement error con1
 SELECT * FROM dl.t AT (VERSION => 'newer')
 ----
@@ -60,8 +60,29 @@ SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'newer')
 ----
 [2, 3]
 
+# level continues from the head the transaction reads, so the transaction reads it by name
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 3]
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'level')
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'level')
+----
+[2, 3]
+
+statement ok con1
+ROLLBACK
+
 query II
 SELECT branch_name, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0 ORDER BY branch_id
 ----
 older	2
-newer	5
+newer	4
+level	5

@@ -60,7 +60,7 @@ SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5 AN
 ----
 dropped_tag:"old",created_branch:"dev",expired_snapshot:2
 
-# the commit holds more than the creation, so the branch continues from the snapshot its transaction read
+# the branch continues from the snapshot its transaction read
 query III
 SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
 ----

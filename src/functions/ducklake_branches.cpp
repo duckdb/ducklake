@@ -13,8 +13,6 @@ struct DuckLakeBranchData : public TableFunctionData {
 	string name;
 	//! The snapshot the new branch of ducklake_create_branch continues from
 	idx_t parent_branch_snapshot = DConstants::INVALID_INDEX;
-	//! Whether the version or the timestamp option named that snapshot
-	bool fork_named = false;
 };
 
 //! Branches are managed on the DuckLake that a REST server serves
@@ -44,15 +42,13 @@ static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFu
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
 	result->parent_branch_snapshot =
 	    DuckLakeTableFunctionUtil::SnapshotFromOptions(context, input, catalog, "ducklake_create_branch");
-	auto &options = input.named_parameters;
-	result->fork_named = options.find("version") != options.end() || options.find("timestamp") != options.end();
 	return std::move(result);
 }
 
 static void CreateBranchExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &data = data_p.bind_data->Cast<DuckLakeBranchData>();
 	auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
-	transaction.CreateBranch(data.name, data.parent_branch_snapshot, data.fork_named);
+	transaction.CreateBranch(data.name, data.parent_branch_snapshot);
 }
 
 static unique_ptr<FunctionData> DropBranchBind(ClientContext &context, TableFunctionBindInput &input,

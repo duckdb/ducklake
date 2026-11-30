@@ -76,7 +76,7 @@ ducklake_inlined_data_2_2
 ducklake_inlined_data_2_3
 ducklake_inlined_data_7_10
 
-# dev is dropped below and keep stays, both continue from the snapshot that creates them
+# dev is dropped below and keep stays, both continue from the snapshot their transaction reads
 statement ok
 BEGIN
 
