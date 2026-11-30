@@ -655,14 +655,23 @@ string DuckLakeMetadataManager::GetDeleteFileVisibilityTableStatement(bool if_no
 }
 
 static string FileSourceOverEvents(const string &prefix, const string &file_table, const string &visibility_table,
-                                   const string &file_id_column, const string &table_filter) {
+                                   const string &file_id_column, const string &table_filter,
+                                   const string &file_filter = string()) {
 	// the aggregate gives the planners one row per file to join
 	return StringUtil::Format("(SELECT f.*, v.begin_snapshot, v.end_snapshot FROM %s.%s f JOIN "
 	                          "(SELECT %s, MIN(CASE WHEN is_delete THEN NULL ELSE snapshot_id END) AS begin_snapshot, "
 	                          "MAX(CASE WHEN is_delete THEN snapshot_id ELSE NULL END) AS end_snapshot "
-	                          "FROM %s.%s WHERE branch_id = 0%s GROUP BY %s) v ON v.%s = f.%s)",
+	                          "FROM %s.%s WHERE branch_id = 0%s GROUP BY %s) v ON v.%s = f.%s%s)",
 	                          prefix, file_table, file_id_column, prefix, visibility_table, table_filter,
-	                          file_id_column, file_id_column, file_id_column);
+	                          file_id_column, file_id_column, file_id_column, file_filter);
+}
+
+static string FileSourceOverEvents(const string &prefix, const string &file_table, const string &visibility_table,
+                                   const string &file_id_column, const set<TableIndex> &table_ids) {
+	auto ids = GenerateIDList(table_ids);
+	auto events = ids.empty() ? string() : " AND table_id IN (" + ids + ")";
+	auto files = ids.empty() ? string() : " WHERE f.table_id IN (" + ids + ")";
+	return FileSourceOverEvents(prefix, file_table, visibility_table, file_id_column, events, files);
 }
 
 string DuckLakeMetadataManager::DataFileSource(bool file_events, const string &prefix, optional_idx table_id) {
@@ -687,8 +696,7 @@ string DuckLakeMetadataManager::DataFileSource(bool file_events, const string &p
 	if (!file_events) {
 		return prefix + ".ducklake_data_file";
 	}
-	auto filter = table_ids.empty() ? string() : " AND table_id IN (" + GenerateIDList(table_ids) + ")";
-	return FileSourceOverEvents(prefix, "ducklake_data_file", "ducklake_file_visibility", "data_file_id", filter);
+	return FileSourceOverEvents(prefix, "ducklake_data_file", "ducklake_file_visibility", "data_file_id", table_ids);
 }
 
 string DuckLakeMetadataManager::DeleteFileSource(bool file_events, const string &prefix,
@@ -696,9 +704,8 @@ string DuckLakeMetadataManager::DeleteFileSource(bool file_events, const string 
 	if (!file_events) {
 		return prefix + ".ducklake_delete_file";
 	}
-	auto filter = table_ids.empty() ? string() : " AND table_id IN (" + GenerateIDList(table_ids) + ")";
 	return FileSourceOverEvents(prefix, "ducklake_delete_file", "ducklake_delete_file_visibility", "delete_file_id",
-	                            filter);
+	                            table_ids);
 }
 
 bool DuckLakeMetadataManager::WritesFileVisibilityEvents() const {
