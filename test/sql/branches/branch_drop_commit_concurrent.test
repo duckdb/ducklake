@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_drop_commit_concurrent.test
-# description: a commit of a branch and the drop of that branch beside each other meet on the key the drop takes
+# description: a commit of a branch and the drop of that branch meet on the key the drop takes when both read one head
 # group: [branches]
 
 require ducklake
@@ -135,3 +135,72 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 3
 4	{branches_dropped=[dev]}
 5	{branches_created=[dev]}
 6	{branches_dropped=[dev]}
+
+# a third order, the commit read its head before another commit of the branch landed ahead of the drop
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok con2
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok con2
+SET VARIABLE head = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok con3
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok con3
+SET VARIABLE head = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('dev')
+----
+0
+
+# the other commit takes the key above the head both read
+statement ok con3
+BEGIN
+
+statement ok con3
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT getvariable('head') + 1, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('dev')
+FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_id = 0
+
+statement ok con3
+INSERT INTO meta.ducklake_snapshot_changes
+VALUES (getvariable('head') + 1, NULL, NULL, NULL, NULL, getvariable('dev'))
+
+statement ok con3
+COMMIT
+
+# the drop takes the key above that snapshot and deletes it
+statement ok con1
+CALL ducklake_drop_branch('dl', 'dev')
+
+# the row of the drop holds one key, the key below it is free again and the open commit is not held off
+statement ok con2
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT getvariable('head') + 1, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('dev')
+FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_id = 0
+
+statement ok con2
+INSERT INTO meta.ducklake_snapshot_changes
+VALUES (getvariable('head') + 1, NULL, NULL, NULL, NULL, getvariable('dev'))
+
+statement ok con2
+COMMIT
+
+# its rows stay under the dropped branch, the snapshot with a time below the row of the drop
+query III con2
+SELECT (SELECT list(snapshot_id - getvariable('head') ORDER BY snapshot_id) FROM meta.ducklake_snapshot
+        WHERE branch_id = getvariable('dev')),
+    (SELECT list(snapshot_time IS NULL ORDER BY snapshot_id) FROM meta.ducklake_snapshot
+        WHERE branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = getvariable('dev'))
+----
+[1, 2]	[false, true]	1
