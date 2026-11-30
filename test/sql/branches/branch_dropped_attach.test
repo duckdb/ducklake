@@ -288,6 +288,35 @@ The branch "early" that DuckLake "at_early" is attached at was dropped
 statement ok
 DETACH at_early
 
+# the tag listing of an attach pinned at a snapshot reads the head alone, it answers once main expired that snapshot
+statement ok
+CALL ducklake_create_tag('dl', 'rel', version => 6)
+
+statement ok
+CALL ducklake_create_branch('dl', 'pinned')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_pinned (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'pinned', SNAPSHOT_VERSION 13)
+
+query II
+SELECT tag_name, snapshot_id FROM ducklake_tags('at_pinned')
+----
+rel	6
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [13])
+----
+13
+
+query II
+SELECT tag_name, snapshot_id FROM ducklake_tags('at_pinned')
+----
+rel	6
+
+statement ok
+DETACH at_pinned
+
 # a transaction that read its head before the drop keeps reading, the next one on the attach fails
 statement ok
 CALL ducklake_create_branch('dl', 'late')

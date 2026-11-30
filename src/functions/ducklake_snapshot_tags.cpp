@@ -129,7 +129,7 @@ static unique_ptr<FunctionData> TagsBind(ClientContext &context, TableFunctionBi
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	if (catalog.OnBranch()) {
 		// the tags are the view of the attached branch, the head read fails once that branch is dropped
-		transaction.GetSnapshot();
+		transaction.GetNewestVisibleSnapshotId();
 	}
 	for (auto &tag : transaction.GetSnapshotTags()) {
 		vector<Value> row;
