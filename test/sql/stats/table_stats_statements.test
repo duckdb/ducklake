@@ -145,13 +145,6 @@ SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER 
 1	2	5
 2	101	102
 
-# a catalog before 2.0 has no stats tables of branches
-skipif version=2.0-dev1
-query I
-SELECT count(*) FROM duckdb_tables() WHERE database_name = 'meta' AND table_name LIKE 'ducklake_table_branch%'
-----
-0
-
 statement ok
 DETACH dl
 
@@ -299,9 +292,9 @@ SELECT statement FROM stats_statements('1.0', 'expiry')
 DELETE FROM "meta"."main".ducklake_table_stats WHERE table_id IN (3)
 DELETE FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (3)
 
-# no statement of a catalog before 2.0 names a stats table of the branches or the branch of an inlined row
+# no statement of a catalog before 2.0 names the branch of an inlined row
 query IT
 SELECT version, count(*) > 0 FROM logged
-WHERE contains(query, 'ducklake_table_branch') OR contains(query, '_ducklake_branch_id') GROUP BY version
+WHERE contains(query, '_ducklake_branch_id') GROUP BY version
 ----
 2.0-dev1	true

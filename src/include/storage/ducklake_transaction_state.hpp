@@ -206,10 +206,6 @@ struct DuckLakeCommitContext {
 	DuckLakeInlinedColNames InlinedColNames() const {
 		return DuckLakeInlinedColNames(supports_v1_1_metadata, supports_row_visibility);
 	}
-	//! The stats rows the commit writes, those of the committing branch
-	DuckLakeStatsRows StatsRows() const {
-		return DuckLakeStatsRows(commit_chain.BranchId());
-	}
 };
 
 //! Holds the per-transaction mutable change state (new/dropped/renamed catalog entries, local file

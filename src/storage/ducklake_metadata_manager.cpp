@@ -178,25 +178,6 @@ bool DuckLakeInlinedColNames::ConflictsWith(const Identifier &name) const {
 	       name == "_ducklake_internal_snapshot_id" || name == "_ducklake_internal_row_id";
 }
 
-DuckLakeStatsRows::DuckLakeStatsRows(idx_t branch_id_p) : branch_id(branch_id_p) {
-	if (branch_id == 0) {
-		table_stats = "ducklake_table_stats";
-		column_stats = "ducklake_table_column_stats";
-		return;
-	}
-	table_stats = BRANCH_TABLE_STATS;
-	column_stats = BRANCH_COLUMN_STATS;
-	value = to_string(branch_id) + ", ";
-}
-
-string DuckLakeStatsRows::Restrict(const string &condition, const string &alias) const {
-	if (branch_id == 0) {
-		return condition;
-	}
-	auto branch = StringUtil::Format("%sbranch_id = %llu", alias.empty() ? string() : alias + ".", branch_id);
-	return condition.empty() ? branch : branch + " AND " + condition;
-}
-
 string DuckLakeMetadataManager::GetInliningObstacle(const Identifier &name, const LogicalType &type) {
 	if (InlinedColNames().ConflictsWith(name)) {
 		return StringUtil::Format("column %s has the name of an internal column of inlined data tables", name);
@@ -1205,20 +1186,6 @@ string DuckLakeMetadataManager::GetBranchTableStatement() {
 	       "parent_id BIGINT, parent_branch_snapshot BIGINT);";
 }
 
-string DuckLakeMetadataManager::GetTableBranchStatsTableStatement(bool if_not_exists) {
-	return StringUtil::Format("CREATE TABLE %s{METADATA_CATALOG}.%s(branch_id BIGINT, table_id BIGINT, record_count "
-	                          "BIGINT, next_row_id BIGINT, file_size_bytes BIGINT, PRIMARY KEY(branch_id, table_id));",
-	                          if_not_exists ? "IF NOT EXISTS " : "", DuckLakeStatsRows::BRANCH_TABLE_STATS);
-}
-
-string DuckLakeMetadataManager::GetTableBranchColumnStatsTableStatement(bool if_not_exists) {
-	return StringUtil::Format(
-	    "CREATE TABLE %s{METADATA_CATALOG}.%s(branch_id BIGINT, table_id BIGINT, column_id BIGINT, contains_null "
-	    "BOOLEAN, contains_nan BOOLEAN, min_value VARCHAR, max_value VARCHAR, extra_stats VARCHAR, min_is_exact "
-	    "BOOLEAN, max_is_exact BOOLEAN, PRIMARY KEY(branch_id, table_id, column_id));",
-	    if_not_exists ? "IF NOT EXISTS " : "", DuckLakeStatsRows::BRANCH_COLUMN_STATS);
-}
-
 string DuckLakeMetadataManager::GetMainBranchRowStatement() {
 	return "INSERT INTO {METADATA_CATALOG}.ducklake_branch SELECT 0, 'main', NULL, NULL "
 	       "WHERE NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_branch WHERE branch_id = 0);";
@@ -1338,7 +1305,6 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	auto migrate_query = V2_0SnapshotAdditionsSql(layout.additions) + V2_0FileEventsSql(layout.ranges) +
 	                     V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
-	migrate_query += V2_0BranchStatsSql(layout.branch_stats);
 	migrate_query += "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '2.0-dev1' WHERE key = 'version';\n";
 	ExecuteMigration(migrate_query, false, from_version, "2.0-dev1");
 }
@@ -1599,25 +1565,6 @@ string DuckLakeMetadataManager::V2_0LineageColumnsSql(const V2_0LineageColumns &
 	auto query = BranchColumnSql("ducklake_schema_versions", "branch_id", lineage.has_schema_versions_branch);
 	if (lineage.has_snapshot_tag_table) {
 		query += BranchColumnSql("ducklake_snapshot_tag", "snapshot_branch_id", lineage.has_snapshot_tag_target_branch);
-	}
-	return query;
-}
-
-DuckLakeMetadataManager::V2_0BranchStats DuckLakeMetadataManager::ProbeV2_0BranchStats() {
-	V2_0BranchStats branch_stats;
-	branch_stats.has_table_stats = HasMetadataColumn(DuckLakeStatsRows::BRANCH_TABLE_STATS, "branch_id");
-	branch_stats.has_column_stats = HasMetadataColumn(DuckLakeStatsRows::BRANCH_COLUMN_STATS, "branch_id");
-	return branch_stats;
-}
-
-string DuckLakeMetadataManager::V2_0BranchStatsSql(const V2_0BranchStats &branch_stats) {
-	// the tables start empty, so each statement leaves a state the probes recognize
-	string query;
-	if (!branch_stats.has_table_stats) {
-		query += GetTableBranchStatsTableStatement(true) + "\n";
-	}
-	if (!branch_stats.has_column_stats) {
-		query += GetTableBranchColumnStatsTableStatement(true) + "\n";
 	}
 	return query;
 }
@@ -1993,7 +1940,6 @@ DuckLakeMetadataManager::V2_0Layout DuckLakeMetadataManager::ProbeV2_0Layout() {
 	layout.rows = ProbeV2_0RowCompanions();
 	layout.lineage = ProbeV2_0LineageColumns();
 	layout.inlined = ProbeV2_0InlinedCompanion();
-	layout.branch_stats = ProbeV2_0BranchStats();
 	return layout;
 }
 
@@ -2011,8 +1957,6 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 		complete_layout.emplace_back(RowVisibilityTableName(kind.kind), "branch_id");
 	}
 	complete_layout.emplace_back(RowVisibilityTableName("inlined_data"), "branch_id");
-	complete_layout.emplace_back(DuckLakeStatsRows::BRANCH_TABLE_STATS, "branch_id");
-	complete_layout.emplace_back(DuckLakeStatsRows::BRANCH_COLUMN_STATS, "branch_id");
 	if (!Query(ColumnProbeSql(complete_layout))->HasError()) {
 		return string();
 	}
@@ -2039,9 +1983,6 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 	}
 	if (!layout.lineage.has_snapshot_tag_target_branch) {
 		return "the branch of the tagged snapshots";
-	}
-	if (!layout.branch_stats.has_table_stats || !layout.branch_stats.has_column_stats) {
-		return "the table stats of the branches";
 	}
 	return string();
 }
@@ -8253,37 +8194,37 @@ struct ColumnStatsSQL {
 };
 
 string DuckLakeMetadataManager::InsertTableColumnStatsSql(const DuckLakeGlobalStatsInfo &stats,
-                                                          bool write_stats_exactness, const DuckLakeStatsRows &rows) {
+                                                          bool write_stats_exactness) {
 	vector<string> column_stats_values;
 	for (auto &col_stats : stats.column_stats) {
 		auto sql = ColumnStatsSQL::FromColumnStats(col_stats);
-		auto column_stats_value = StringUtil::Format("(%s%d, %d, %s, %s, %s, %s, %s", rows.value, stats.table_id.index,
-		                                             col_stats.column_id.index, sql.contains_null, sql.contains_nan,
-		                                             sql.min_val, sql.max_val, sql.extra_stats);
+		auto column_stats_value =
+		    StringUtil::Format("(%d, %d, %s, %s, %s, %s, %s", stats.table_id.index, col_stats.column_id.index,
+		                       sql.contains_null, sql.contains_nan, sql.min_val, sql.max_val, sql.extra_stats);
 		if (write_stats_exactness) {
 			column_stats_value += StringUtil::Format(", %s, %s", sql.min_is_exact, sql.max_is_exact);
 		}
 		column_stats_values.push_back(column_stats_value + ")");
 	}
-	return InsertValuesSql(rows.column_stats, column_stats_values);
+	return InsertValuesSql("ducklake_table_column_stats", column_stats_values);
 }
 
 string DuckLakeMetadataManager::UpdateGlobalTableStatsSql(const DuckLakeGlobalStatsInfo &stats,
-                                                          bool write_stats_exactness, const DuckLakeStatsRows &rows) {
+                                                          bool write_stats_exactness) {
 	string batch_query;
 	auto record_count = stats.record_count_unknown ? string("NULL") : to_string(stats.record_count);
 
 	if (!stats.initialized) {
-		batch_query += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.%s VALUES (%s%d, %s, %d, %d);",
-		                                  rows.table_stats, rows.value, stats.table_id.index, record_count,
-		                                  stats.next_row_id, stats.table_size_bytes);
-		batch_query += InsertTableColumnStatsSql(stats, write_stats_exactness, rows);
+		batch_query +=
+		    StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_table_stats VALUES (%d, %s, %d, %d);",
+		                       stats.table_id.index, record_count, stats.next_row_id, stats.table_size_bytes);
+		batch_query += InsertTableColumnStatsSql(stats, write_stats_exactness);
 	} else {
 		// stats have been initialized - update them
 		batch_query += StringUtil::Format(
-		    "UPDATE {METADATA_CATALOG}.%s SET record_count=%s, file_size_bytes=%d, next_row_id=%d WHERE %s;",
-		    rows.table_stats, record_count, stats.table_size_bytes, stats.next_row_id,
-		    rows.Restrict(StringUtil::Format("table_id=%d", stats.table_id.index)));
+		    "UPDATE {METADATA_CATALOG}.ducklake_table_stats SET record_count=%s, file_size_bytes=%d, "
+		    "next_row_id=%d WHERE table_id=%d;",
+		    record_count, stats.table_size_bytes, stats.next_row_id, stats.table_id.index);
 		// One UPDATE for all columns, which only changes existing rows: a column without a stats row, such as a struct
 		// container, stays without one. ANSI CAST(... AS BOOLEAN) works on DuckDB, Postgres and SQLite, where `::` does
 		// not parse.
@@ -8308,12 +8249,11 @@ string DuckLakeMetadataManager::UpdateGlobalTableStatsSql(const DuckLakeGlobalSt
 			}
 			batch_query += StringUtil::Format(
 			    "WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats%s) AS "
-			    "(VALUES %s) UPDATE {METADATA_CATALOG}.%s SET "
+			    "(VALUES %s) UPDATE {METADATA_CATALOG}.ducklake_table_column_stats SET "
 			    "contains_null=new_contains_null, "
 			    "contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats%s "
-			    "FROM new_values WHERE %s;",
-			    exactness_columns, StringUtil::Join(new_values, ", "), rows.column_stats, exactness_set,
-			    rows.Restrict(StringUtil::Format("table_id=%d AND column_id=cid", stats.table_id.index)));
+			    "FROM new_values WHERE table_id=%d AND column_id=cid;",
+			    exactness_columns, StringUtil::Join(new_values, ", "), exactness_set, stats.table_id.index);
 		}
 	}
 	return batch_query;
@@ -8321,35 +8261,29 @@ string DuckLakeMetadataManager::UpdateGlobalTableStatsSql(const DuckLakeGlobalSt
 
 string DuckLakeMetadataManager::AddInlinedRowCountsSql(TableIndex table_id,
                                                        const vector<Identifier> &inlined_table_names,
-                                                       const DuckLakeInlinedColNames &col_names,
-                                                       const DuckLakeBranchChain &chain) {
-	DuckLakeStatsRows rows(chain.BranchId());
-	string born_in_view;
+                                                       const DuckLakeInlinedColNames &col_names) {
+	// the versions born on main, a payload of 2.0 holds those of every branch
+	string born_on_main;
 	if (col_names.has_branch_id) {
-		born_in_view = " WHERE " + ChainConjunct(chain, "", col_names.begin_snapshot.GetIdentifierName(),
-		                                         col_names.branch_id.GetIdentifierName());
+		born_on_main = " WHERE " + col_names.branch_id.GetIdentifierName() + " = 0";
 	}
 	string batch_query;
 	// deleted inlined rows stay stored until a flush writes them to a file, one statement per table bounds the depth
 	for (auto &inlined_table_name : inlined_table_names) {
-		batch_query += StringUtil::Format(
-		    R"(
-UPDATE {METADATA_CATALOG}.%s
+		batch_query += StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_table_stats
 SET record_count = record_count + (SELECT COUNT(*) FROM {METADATA_CATALOG}.%s%s)
-WHERE %s;)",
-		    rows.table_stats, inlined_table_name, born_in_view,
-		    rows.Restrict(StringUtil::Format("table_id = %d AND record_count IS NOT NULL", table_id.index)));
+WHERE table_id = %d AND record_count IS NOT NULL;)",
+		                                  inlined_table_name, born_on_main, table_id.index);
 	}
 	return batch_query;
 }
 
 string DuckLakeMetadataManager::RefreshTableSizesSql(const set<TableIndex> &table_ids,
-                                                     const set<TableIndex> &record_count_tables, bool file_events,
-                                                     const DuckLakeBranchChain &chain) {
-	DuckLakeStatsRows rows(chain.BranchId());
+                                                     const set<TableIndex> &record_count_tables, bool file_events) {
 	string batch_query;
 	for (auto &table_id : table_ids) {
-		auto data_files = DataFileSource(file_events, chain, "{METADATA_CATALOG}", table_id.index);
+		auto data_files = DataFileSource(file_events, "{METADATA_CATALOG}", table_id.index);
 		string record_count;
 		if (record_count_tables.find(table_id) != record_count_tables.end()) {
 			// an unknown count stays unknown
@@ -8361,13 +8295,12 @@ string DuckLakeMetadataManager::RefreshTableSizesSql(const set<TableIndex> &tabl
 			                                  data_files, table_id.index);
 		}
 		batch_query += StringUtil::Format(R"(
-UPDATE {METADATA_CATALOG}.%s SET file_size_bytes = (
+UPDATE {METADATA_CATALOG}.ducklake_table_stats SET file_size_bytes = (
 	SELECT COALESCE(SUM(data.file_size_bytes), 0)
 	FROM %s data
 	WHERE data.table_id = %d AND data.end_snapshot IS NULL
-)%s WHERE %s;)",
-		                                  rows.table_stats, data_files, table_id.index, record_count,
-		                                  rows.Restrict(StringUtil::Format("table_id = %d", table_id.index)));
+)%s WHERE table_id = %d;)",
+		                                  data_files, table_id.index, record_count, table_id.index);
 	}
 	return batch_query;
 }

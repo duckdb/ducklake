@@ -64,10 +64,6 @@ statement ok
 INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1000, 4, false)
 
 statement ok
-INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
-    VALUES (1, 1, NULL, 101, NULL)
-
-statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
 
 query II

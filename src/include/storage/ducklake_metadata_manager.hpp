@@ -97,24 +97,6 @@ struct DuckLakeInlinedColNames {
 	Identifier branch_id = "branch_id";
 };
 
-//! The stats rows of one branch, the two tables of main or the tables of the branches under the key of one
-struct DuckLakeStatsRows {
-	static constexpr const char *BRANCH_TABLE_STATS = "ducklake_table_branch_stats";
-	static constexpr const char *BRANCH_COLUMN_STATS = "ducklake_table_branch_column_stats";
-
-	//! Branch 0 is main, whose statements name no branch
-	explicit DuckLakeStatsRows(idx_t branch_id);
-
-	idx_t branch_id;
-	string table_stats;
-	string column_stats;
-	//! The branch in front of the values of a row, empty for main
-	string value;
-
-	//! The condition on the rows of the branch alone, unchanged for main
-	string Restrict(const string &condition, const string &alias = string()) const;
-};
-
 struct CTERequirement {
 	idx_t column_field_index;
 	unordered_set<string> referenced_stats;
@@ -789,16 +771,15 @@ public:
 	static string InsertSnapshotSql(bool write_branch_id);
 	static string WriteSnapshotChangesSql(const SnapshotChangeInfo &change_info,
 	                                      const DuckLakeSnapshotCommit &commit_info, bool write_branch_id);
-	static string UpdateGlobalTableStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness,
-	                                        const DuckLakeStatsRows &rows);
-	static string InsertTableColumnStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness,
-	                                        const DuckLakeStatsRows &rows);
-	//! Set the table sizes and known record counts the branch of the chain stores to the live data files of its view
+	static string UpdateGlobalTableStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness);
+	static string InsertTableColumnStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness);
+	//! Set the stored table sizes to the size of the live data files, and the known record counts of the given tables
+	//! to the rows of the live data files
 	static string RefreshTableSizesSql(const set<TableIndex> &table_ids, const set<TableIndex> &record_count_tables,
-	                                   bool file_events, const DuckLakeBranchChain &chain);
-	//! Add the rows the inlined data tables store in the view of the chain to a known record count of its branch
+	                                   bool file_events);
+	//! Add the rows of main stored in the inlined data tables to a known record count
 	static string AddInlinedRowCountsSql(TableIndex table_id, const vector<Identifier> &inlined_table_names,
-	                                     const DuckLakeInlinedColNames &col_names, const DuckLakeBranchChain &chain);
+	                                     const DuckLakeInlinedColNames &col_names);
 	static SnapshotChangeInfo
 	GetSnapshotAndStatsAndChanges(SnapshotAndStats &current_snapshot,
 	                              const std::function<unique_ptr<QueryResult>(string)> &executor, const string &query,
@@ -931,9 +912,6 @@ public:
 	                                         const string &file_id_column);
 	static string GetSnapshotTagTableStatement();
 	static string GetBranchTableStatement();
-	//! The stats rows of the branches other than main, whose rows stay in the stats tables of 1.x
-	static string GetTableBranchStatsTableStatement(bool if_not_exists = false);
-	static string GetTableBranchColumnStatsTableStatement(bool if_not_exists = false);
 	//! Inserts the row of the main branch unless the table has it
 	static string GetMainBranchRowStatement();
 	//! Every branch of the catalog
@@ -1048,14 +1026,6 @@ public:
 	V2_0LineageColumns ProbeV2_0LineageColumns();
 	//! Adds the branch columns the catalog lacks and fills the branch of the existing rows
 	static string V2_0LineageColumnsSql(const V2_0LineageColumns &lineage);
-	//! The stats tables of the branches, probed so an interrupted step resumes
-	struct V2_0BranchStats {
-		bool has_table_stats = false;
-		bool has_column_stats = false;
-	};
-	V2_0BranchStats ProbeV2_0BranchStats();
-	//! Creates the stats tables of the branches the catalog lacks
-	static string V2_0BranchStatsSql(const V2_0BranchStats &branch_stats);
 	//! The shape of the catalog against the steps of 2.0, one probe of the metadata schema
 	struct V2_0Layout {
 		V2_0SnapshotAdditions additions;
@@ -1063,7 +1033,6 @@ public:
 		V2_0RowCompanions rows;
 		V2_0LineageColumns lineage;
 		V2_0InlinedCompanion inlined;
-		V2_0BranchStats branch_stats;
 	};
 	V2_0Layout ProbeV2_0Layout();
 	//! Refuses the names and columns the inlined step cannot take and the inlined rows it does not convert

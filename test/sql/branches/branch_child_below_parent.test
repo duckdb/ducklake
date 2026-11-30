@@ -48,10 +48,6 @@ INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relat
 statement ok
 INSERT INTO meta.ducklake_file_visibility VALUES (2, 1, 2000, 3, false)
 
-statement ok
-INSERT INTO meta.ducklake_table_branch_stats (branch_id, table_id, record_count, next_row_id, file_size_bytes)
-    VALUES (2, 1, NULL, 201, NULL)
-
 # the attach does not compare the id of a branch with the id of its parent
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS feature (METADATA_CATALOG 'meta', BRANCH 'feature')
