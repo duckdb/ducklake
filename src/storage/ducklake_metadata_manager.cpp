@@ -1578,7 +1578,6 @@ string DuckLakeMetadataManager::V2_0LineageColumnsSql(const V2_0LineageColumns &
 DuckLakeMetadataManager::V2_0IdCounter DuckLakeMetadataManager::ProbeV2_0IdCounter() {
 	V2_0IdCounter id_counter;
 	id_counter.has_table = HasMetadataColumn("ducklake_id_counter", "next_catalog_id");
-	id_counter.has_pending = HasMetadataColumn("ducklake_id_counter_pending", "next_catalog_id");
 	return id_counter;
 }
 
@@ -1587,15 +1586,14 @@ string DuckLakeMetadataManager::V2_0IdCounterSql(const V2_0IdCounter &id_counter
 		return string();
 	}
 	// the record of the head of main is the one row of the table
-	string head_of_main = "SELECT next_catalog_id, next_file_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE "
-	                      "branch_id = 0 AND snapshot_id = (SELECT MAX(snapshot_id) FROM "
-	                      "{METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = 0)";
-	// the table is created with its row under its pending name, so a stop never leaves it without one
-	string query;
-	if (!id_counter.has_pending) {
-		query += "CREATE TABLE {METADATA_CATALOG}.ducklake_id_counter_pending AS " + head_of_main + ";\n";
-	}
-	// the seed fills a pending table that holds no row, a resumed step finds the row and writes nothing
+	const string main_branch = "branch_id = 0";
+	auto head_of_main = "SELECT next_catalog_id, next_file_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE " +
+	                    main_branch + " AND " + HeadSnapshotFilter(main_branch);
+	// a pending table of an earlier attempt goes, the step starts over from the head of the moment
+	string query = "DROP TABLE IF EXISTS {METADATA_CATALOG}.ducklake_id_counter_pending;\n";
+	// the table is created with its row under its pending name, the rename into place closes the step
+	query += "CREATE TABLE {METADATA_CATALOG}.ducklake_id_counter_pending AS " + head_of_main + ";\n";
+	// the seed writes the row a Postgres catalog can lose behind a rolled back attempt of the same process
 	query += "INSERT INTO {METADATA_CATALOG}.ducklake_id_counter_pending " + head_of_main +
 	         " AND NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_id_counter_pending);\n";
 	query += "ALTER TABLE {METADATA_CATALOG}.ducklake_id_counter_pending RENAME TO ducklake_id_counter;\n";

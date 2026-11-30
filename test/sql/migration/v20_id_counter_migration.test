@@ -1,5 +1,5 @@
 # name: test/sql/migration/v20_id_counter_migration.test
-# description: the 2.0-dev1 migration creates the id counter with the counters of the head of main and resumes a stop
+# description: the 2.0-dev1 migration creates the id counter from the head of main and starts over behind a stop
 # group: [migration]
 
 require ducklake
@@ -9,6 +9,9 @@ require parquet
 test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -39,6 +42,19 @@ SELECT snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot OR
 
 statement ok
 DETACH dl
+
+statement ok
+CALL disable_logging()
+
+# creating the 1.1 catalog, committing on it and detaching it named the table in no statement
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE query LIKE '%ducklake_id_counter%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0
+
+statement ok
+CALL truncate_duckdb_logs()
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage = 'memory')
@@ -80,12 +96,14 @@ ORDER BY column_index
 next_catalog_id	BIGINT
 next_file_id	BIGINT
 
-# the step is the last of the batch, its first statement creates the pending table with the row
+# the four statements of the step stand between the lineage columns and the version update, the last of the batch
 query I
-SELECT instr(query, 'snapshot_branch_id') < instr(query, 'ducklake_id_counter_pending AS SELECT next_catalog_id')
-    AND instr(query, 'ducklake_id_counter_pending AS SELECT next_catalog_id') <
-        instr(query, 'RENAME TO ducklake_id_counter;')
-    AND instr(query, 'RENAME TO ducklake_id_counter;') < instr(query, '2.0-dev1')
+SELECT regexp_matches(query, 'ducklake_schema_versions SET branch_id = 0 WHERE branch_id IS NULL;\s+' ||
+    'DROP TABLE IF EXISTS \S+ducklake_id_counter_pending;\s+' ||
+    'CREATE TABLE \S+ducklake_id_counter_pending AS SELECT next_catalog_id, next_file_id FROM .+;\s+' ||
+    'INSERT INTO \S+ducklake_id_counter_pending SELECT .+ AND NOT EXISTS \(SELECT 1 FROM \S+\);\s+' ||
+    'ALTER TABLE \S+ducklake_id_counter_pending RENAME TO ducklake_id_counter;\s+' ||
+    'UPDATE \S+ducklake_metadata SET value = ''+2.0-dev1')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%RENAME TO ducklake_id_counter;%'
 ----
 true
@@ -159,7 +177,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
 
-# the seed reads the head of main alone, not the rows of the branches beside it
+# the row is the record of the head of main alone, the rows of the branches beside it are not counted
 query II
 SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 ----
@@ -170,7 +188,7 @@ SELECT count(*) FROM meta.ducklake_id_counter
 ----
 1
 
-# a pending table that holds no row, which the seed of the step fills
+# the step starts over from a pending table that holds no row
 statement ok
 DROP TABLE meta.ducklake_id_counter
 
@@ -180,6 +198,7 @@ CREATE TABLE meta.ducklake_id_counter_pending(next_catalog_id BIGINT, next_file_
 statement ok
 DETACH dl
 
+# the pending name is not the table, so the catalog is still refused
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
 ----
@@ -189,23 +208,17 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
 
-# the step creates no second table, seeds the one it finds and renames it into place
-query II
-SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+query III
+SELECT count(*), min(next_catalog_id), min(next_file_id) FROM meta.ducklake_id_counter
 ----
-3	2
-
-query I
-SELECT count(*) FROM meta.ducklake_id_counter
-----
-1
+1	3	2
 
 statement error
 SELECT * FROM meta.ducklake_id_counter_pending
 ----
 does not exist
 
-# a stop behind the first statement or behind the seed leaves the pending table with its row
+# and from one that holds the row a stop behind the second or the third statement leaves
 statement ok
 DROP TABLE meta.ducklake_id_counter
 
@@ -218,25 +231,51 @@ INSERT INTO meta.ducklake_id_counter_pending VALUES (3, 2)
 statement ok
 DETACH dl
 
-statement error
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT count(*), min(next_catalog_id), min(next_file_id) FROM meta.ducklake_id_counter
 ----
-DuckLake catalog version is 2.0-dev1, but the catalog lacks the id counter. To automatically migrate
+1	3	2
+
+statement error
+SELECT * FROM meta.ducklake_id_counter_pending
+----
+does not exist
+
+# main commits, so the row of that stop is the pair of an older head
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+query III
+SELECT snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 0
+ORDER BY snapshot_id DESC LIMIT 1
+----
+5	3	3
+
+statement ok
+DROP TABLE meta.ducklake_id_counter
+
+statement ok
+CREATE TABLE meta.ducklake_id_counter_pending(next_catalog_id BIGINT, next_file_id BIGINT)
+
+statement ok
+INSERT INTO meta.ducklake_id_counter_pending VALUES (3, 2)
+
+statement ok
+DETACH dl
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
 
-# the resumed seed writes no second row
-query II
-SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+# the step drops the pending table it finds, the row is the pair of the head of the moment
+query III
+SELECT count(*), min(next_catalog_id), min(next_file_id) FROM meta.ducklake_id_counter
 ----
-3	2
-
-query I
-SELECT count(*) FROM meta.ducklake_id_counter
-----
-1
+1	3	3
 
 statement error
 SELECT * FROM meta.ducklake_id_counter_pending
@@ -268,7 +307,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_id_count
 
 # the migrated catalog commits on main and reads what it held
 statement ok
-INSERT INTO dl.t VALUES (4)
+INSERT INTO dl.t VALUES (5)
 
 query I
 SELECT i FROM dl.t ORDER BY i
@@ -277,6 +316,7 @@ SELECT i FROM dl.t ORDER BY i
 2
 3
 4
+5
 
 query I
 SELECT a FROM dl.w

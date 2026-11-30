@@ -59,10 +59,10 @@ reject_version_update
 statement ok
 CALL disable_logging()
 
-# the attach and its two retries ran the step from its first statement
+# the attach and its two retries each started the step over with the drop of the pending table
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%CREATE TABLE %ducklake_id_counter_pending AS SELECT next_catalog_id, next_file_id FROM %'
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query,
+    'DROP TABLE IF EXISTS \S+ducklake_id_counter_pending;\s+CREATE TABLE \S+ducklake_id_counter_pending AS SELECT ')
 ----
 3
 
@@ -98,6 +98,62 @@ SELECT * FROM postgres_query('pg', 'SELECT count(*) FROM pg_indexes
     WHERE schemaname = ''id_counter_retried_attach'' AND tablename LIKE ''ducklake_id_counter%''')
 ----
 0
+
+statement ok
+DETACH dl
+
+# a table of the final name without the counters stops every attempt inside the step, at its rename
+statement ok
+CALL postgres_execute('pg', 'DROP TABLE id_counter_retried_attach.ducklake_id_counter')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TABLE id_counter_retried_attach.ducklake_id_counter(stopper INTEGER)')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'id_counter_retried_attach', AUTOMATIC_MIGRATION TRUE)
+----
+relation "ducklake_id_counter" already exists
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query,
+    'DROP TABLE IF EXISTS \S+ducklake_id_counter_pending;\s+CREATE TABLE \S+ducklake_id_counter_pending AS SELECT ')
+----
+3
+
+# the three attempts were rolled back, the server holds the table that stopped them and no pending table
+query I
+SELECT * FROM postgres_query('pg', 'SELECT tablename FROM pg_tables
+    WHERE schemaname = ''id_counter_retried_attach'' AND tablename LIKE ''ducklake_id_counter%''')
+----
+ducklake_id_counter
+
+statement ok
+CALL postgres_execute('pg', 'DROP TABLE id_counter_retried_attach.ducklake_id_counter')
+
+# the next attach of the process runs the step behind the stopped attempts and the table holds its row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'id_counter_retried_attach', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT * FROM postgres_query('pg', 'SELECT tablename FROM pg_tables
+    WHERE schemaname = ''id_counter_retried_attach'' AND tablename LIKE ''ducklake_id_counter%''')
+----
+ducklake_id_counter
+
+query II
+SELECT * FROM postgres_query('pg', 'SELECT next_catalog_id, next_file_id
+    FROM id_counter_retried_attach.ducklake_id_counter')
+----
+2	1
 
 statement ok
 DETACH dl
