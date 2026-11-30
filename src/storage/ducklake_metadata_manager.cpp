@@ -655,12 +655,8 @@ string DuckLakeMetadataManager::GetDeleteFileVisibilityTableStatement(bool if_no
 }
 
 static string FileSourceOverEvents(const string &prefix, const string &file_table, const string &visibility_table,
-                                   const string &file_id_column, optional_idx table_id) {
+                                   const string &file_id_column, const string &table_filter) {
 	// the aggregate gives the planners one row per file to join
-	string table_filter;
-	if (table_id.IsValid()) {
-		table_filter = StringUtil::Format(" AND table_id = %d", table_id.GetIndex());
-	}
 	return StringUtil::Format("(SELECT f.*, v.begin_snapshot, v.end_snapshot FROM %s.%s f JOIN "
 	                          "(SELECT %s, MIN(CASE WHEN is_delete THEN NULL ELSE snapshot_id END) AS begin_snapshot, "
 	                          "MAX(CASE WHEN is_delete THEN snapshot_id ELSE NULL END) AS end_snapshot "
@@ -673,15 +669,36 @@ string DuckLakeMetadataManager::DataFileSource(bool file_events, const string &p
 	if (!file_events) {
 		return prefix + ".ducklake_data_file";
 	}
-	return FileSourceOverEvents(prefix, "ducklake_data_file", "ducklake_file_visibility", "data_file_id", table_id);
+	auto filter = table_id.IsValid() ? StringUtil::Format(" AND table_id = %d", table_id.GetIndex()) : string();
+	return FileSourceOverEvents(prefix, "ducklake_data_file", "ducklake_file_visibility", "data_file_id", filter);
 }
 
 string DuckLakeMetadataManager::DeleteFileSource(bool file_events, const string &prefix, optional_idx table_id) {
 	if (!file_events) {
 		return prefix + ".ducklake_delete_file";
 	}
+	auto filter = table_id.IsValid() ? StringUtil::Format(" AND table_id = %d", table_id.GetIndex()) : string();
 	return FileSourceOverEvents(prefix, "ducklake_delete_file", "ducklake_delete_file_visibility", "delete_file_id",
-	                            table_id);
+	                            filter);
+}
+
+string DuckLakeMetadataManager::DataFileSource(bool file_events, const string &prefix,
+                                               const set<TableIndex> &table_ids) {
+	if (!file_events) {
+		return prefix + ".ducklake_data_file";
+	}
+	auto filter = table_ids.empty() ? string() : " AND table_id IN (" + GenerateIDList(table_ids) + ")";
+	return FileSourceOverEvents(prefix, "ducklake_data_file", "ducklake_file_visibility", "data_file_id", filter);
+}
+
+string DuckLakeMetadataManager::DeleteFileSource(bool file_events, const string &prefix,
+                                                 const set<TableIndex> &table_ids) {
+	if (!file_events) {
+		return prefix + ".ducklake_delete_file";
+	}
+	auto filter = table_ids.empty() ? string() : " AND table_id IN (" + GenerateIDList(table_ids) + ")";
+	return FileSourceOverEvents(prefix, "ducklake_delete_file", "ducklake_delete_file_visibility", "delete_file_id",
+	                            filter);
 }
 
 bool DuckLakeMetadataManager::WritesFileVisibilityEvents() const {
@@ -7740,8 +7757,8 @@ string DuckLakeMetadataManager::RefreshTableFileTotalsSql(const set<TableIndex> 
 	if (table_ids.empty()) {
 		return string();
 	}
-	auto data_files = DataFileSource(file_events, "{METADATA_CATALOG}");
-	auto delete_files = DeleteFileSource(file_events, "{METADATA_CATALOG}");
+	auto data_files = DataFileSource(file_events, "{METADATA_CATALOG}", table_ids);
+	auto delete_files = DeleteFileSource(file_events, "{METADATA_CATALOG}", table_ids);
 	auto totals = StringUtil::Format(R"(WITH file_totals AS (
 SELECT stats.table_id,
     CASE WHEN COUNT(data.record_count) = COUNT(data.data_file_id)

@@ -438,6 +438,8 @@ public:
 	//! A file table with begin_snapshot and end_snapshot, derived from the branch 0 events when the catalog keeps them
 	static string DataFileSource(bool file_events, const string &prefix, optional_idx table_id = optional_idx());
 	static string DeleteFileSource(bool file_events, const string &prefix, optional_idx table_id = optional_idx());
+	static string DataFileSource(bool file_events, const string &prefix, const set<TableIndex> &table_ids);
+	static string DeleteFileSource(bool file_events, const string &prefix, const set<TableIndex> &table_ids);
 	bool WritesFileVisibilityEvents() const;
 	//! The file sources of the attached catalog, with the table filter pushed into the events when given
 	string DataFiles() const;

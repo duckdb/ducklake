@@ -1,0 +1,26 @@
+# name: benchmark/micro/compaction/merge_adjacent_unrelated_files.benchmark
+# description: Merge two files while another table has one million unrelated file metadata rows
+# group: [compaction]
+
+name Merge Adjacent Files In A Large Catalog
+group micro
+subgroup compaction
+
+require ducklake
+
+require parquet
+
+argument work merge_unrelated_files_work
+
+include benchmark/micro/fixtures/unrelated_files.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+SELECT sum(files_processed) AS processed, sum(files_created) AS created
+FROM ducklake_merge_adjacent_files('lake', 'small');
+
+result_query IIII
+SELECT processed, created, (SELECT count(*) FROM lake.small), (SELECT sum(i) FROM lake.small) FROM __answer;
+----
+2	1	2000	1999000
