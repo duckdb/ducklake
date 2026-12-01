@@ -18,6 +18,8 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, META_ISOLATION_LEVEL 'READ COMMITTED')
 
+include test/template/open_batch_hold.test_template
+
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
@@ -122,22 +124,43 @@ onlyif threadid=0
 statement ok
 CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (4, NOW(), 3, 5, 1, 1); UPDATE ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 4 AND next_file_id = 1 THEN ''5'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT), next_file_id = 1; INSERT INTO ducklake_view VALUES (4, ''00000000-0000-0000-0000-000000000002'', 4, 0, ''w2'', ''duckdb'', ''SELECT 42 AS a'', '''', 1); INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (4, ''created_view:"main"."w2"'', NULL, NULL, NULL, 1)', prepare=FALSE)
 
+# dev tells main with a file that its batch is open and commits once the batch of main waits for the row
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(3000)
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_retry.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
 
 onlyif threadid=0
 statement ok
 COMMIT
 
-# main read the row dev had not committed, it waits at the row and fails when dev commits, its retry lands
+# main creates its table in a transaction at the start of its thread
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(500)
+BEGIN
 
 onlyif threadid=1
 statement ok
 CREATE TABLE dl.b (i INTEGER)
+
+# its commit comes once the batch of dev is open, the wait polls for ten seconds at most
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(CASE WHEN (SELECT count(*)
+    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_retry.csv')) = 1 THEN 0
+    ELSE least(10 * ({wait} + 1), 200) END)
+
+endloop
+
+# it reads the row dev has not committed, waits at the row and fails when dev commits, its retry lands
+onlyif threadid=1
+statement ok
+COMMIT
 
 endloop
 
@@ -176,7 +199,11 @@ CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snaps
 
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(3000)
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_no_retry.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
 
 onlyif threadid=0
 statement ok
@@ -188,11 +215,25 @@ SET ducklake_max_retry_count = 0
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(500)
+BEGIN
+
+onlyif threadid=1
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(CASE WHEN (SELECT count(*)
+    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_no_retry.csv')) = 1 THEN 0
+    ELSE least(10 * ({wait} + 1), 200) END)
+
+endloop
 
 onlyif threadid=1
 statement error
-CREATE TABLE dl.c (i INTEGER)
+COMMIT
 ----
 invalid input syntax for type bigint: "Transaction conflict - another commit moved the id counter"
 

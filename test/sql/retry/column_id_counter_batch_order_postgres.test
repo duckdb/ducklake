@@ -27,7 +27,7 @@ set variable wait_text <variable:wait_text>
 # the threads of an include tell each other where they are with files that carry the name of its level
 set variable level repeatable_read
 
-include test/template/column_id_counter_hold.test_template
+include test/template/open_batch_hold.test_template
 
 include test/template/column_id_counter_batch_order.test_template
 

@@ -28,7 +28,7 @@ SET VARIABLE open_batch_text = 'Conflict on update!'
 
 set variable open_batch_text <variable:open_batch_text>
 
-include test/template/column_id_counter_hold.test_template
+include test/template/open_batch_hold.test_template
 
 include test/template/column_id_counter_conflict.test_template
 

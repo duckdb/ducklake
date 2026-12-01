@@ -25,7 +25,7 @@ set variable attempt_moves 0
 
 set variable unshared_retry_count 0
 
-include test/template/column_id_counter_hold.test_template
+include test/template/open_batch_hold.test_template
 
 include test/template/column_id_counter_conflict.test_template
 
