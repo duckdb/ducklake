@@ -59,6 +59,7 @@
         "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
         "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test",
+        "test/sql/retry/retry_conflict_read_branch_events_sqlite.test",
         "test/sql/retry/branch_shared_ids_recompute_row_counter_sqlite.test",
         "test/sql/branches/branchless_commit_texts_sqlite.test"
       ]

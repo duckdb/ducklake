@@ -797,6 +797,7 @@
         "test/sql/concurrent/id_counter_concurrent_postgres.test",
         "test/sql/quack/column_id_counter_concurrent.test",
         "test/sql/quack/id_counter_concurrent.test",
+        "test/sql/retry/retry_conflict_read_branch_events_sqlite.test",
         "test/sql/retry/branch_shared_ids_recompute_row_counter_sqlite.test",
         "test/sql/branches/branchless_commit_texts_sqlite.test"
       ]
