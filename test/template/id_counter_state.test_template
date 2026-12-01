@@ -1,6 +1,6 @@
 # Sets {id_counter_state}, needs meta, inlining limit 0, integer columns, ids of schemas, tables, views and files alone
 
-# the pair, ids held twice, what is off where no id is burned and main only adds files, snapshots and changes of main
+# the pair, ids held twice, what is off, snapshots and changes of main, no id may be burned and main may only add files
 statement ok
 SET VARIABLE id_counter_state = $state$WITH catalog_ids AS (SELECT schema_id AS id FROM meta.ducklake_schema
         UNION ALL SELECT table_id FROM meta.ducklake_table UNION ALL SELECT view_id FROM meta.ducklake_view),
