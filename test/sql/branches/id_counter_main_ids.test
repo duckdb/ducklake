@@ -353,5 +353,45 @@ SELECT table_id, table_name FROM meta.ducklake_table WHERE table_name = 'x'
 ----
 501	x
 
+# a stats row without a row id counter refuses a commit that numbers rows, the attach holds the stats of f
+query I
+SELECT count(*) FROM dl.f
+----
+3
+
+statement ok
+UPDATE meta.ducklake_table_stats SET next_row_id = NULL WHERE table_id = 1
+
+statement error
+INSERT INTO dl.f VALUES (0.5, 5, NULL, NULL)
+----
+Corrupt DuckLake - the stats row of table 1 holds no row id counter
+
+# the refused commit moved no counter
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+502	601
+
+# the session stays usable and with the counter back the insert takes the row id 4
+statement ok
+UPDATE meta.ducklake_table_stats SET next_row_id = 4 WHERE table_id = 1
+
+statement ok
+INSERT INTO dl.f VALUES (0.5, 5, NULL, NULL)
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+1	4	5
+
+query II
+SELECT rowid, k FROM dl.f ORDER BY rowid
+----
+0	1
+1	2
+3	4
+4	5
+
 statement ok
 DETACH dl
