@@ -364,7 +364,7 @@ INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, c
 
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(1500)
+SELECT sleep_ms(2500)
 
 onlyif threadid=0
 statement ok
@@ -455,7 +455,7 @@ INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, c
 
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(1500)
+SELECT sleep_ms(2500)
 
 onlyif threadid=0
 statement ok
