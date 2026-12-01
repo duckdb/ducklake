@@ -8002,10 +8002,6 @@ LIMIT 1;)",
 	                                       *newest_expired, lineage_condition, *newest_expired, lineage_condition));
 	bounds->ThrowIfError("Failed to query the snapshots around an expired snapshot of DuckLake: ");
 	for (auto &row : *bounds) {
-		if (chain.OnBranch() && row.IsNull(2)) {
-			// the row a dropped branch leaves under its next key has no time and is no snapshot
-			break;
-		}
 		auto first_after_gap = row.GetValue<idx_t>(1);
 		auto gap_time = row.GetValue<string>(2);
 		auto first_expired = *expired_ids.begin();

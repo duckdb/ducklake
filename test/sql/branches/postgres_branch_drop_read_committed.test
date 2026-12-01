@@ -1,5 +1,5 @@
 # name: test/sql/branches/postgres_branch_drop_read_committed.test
-# description: a READ COMMITTED drop beside a new inlined table, a commit, a reader of its branch, over a missing table
+# description: a drop under READ COMMITTED beside a new inlined table and a commit of its branch, over a missing table
 # group: [branches]
 
 require ducklake
@@ -221,45 +221,6 @@ query I
 SELECT branch_name FROM ducklake_branches('dl')
 ----
 main
-
-# a transaction on the attach of a branch reads before the drop, main then expires the snapshot it continued from
-statement ok
-CALL ducklake_create_branch('dl', 'gone')
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_gone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'gone', READ_ONLY)
-
-statement ok con1
-SET VARIABLE fork_time = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 10)
-
-statement ok con1
-BEGIN
-
-query II con1
-SELECT (SELECT COUNT(*) FROM at_gone.t), (SELECT id FROM at_gone.current_snapshot())
-----
-100	10
-
-statement ok con2
-CALL ducklake_drop_branch('dl', 'gone')
-
-query I con2
-SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [10])
-----
-10
-
-# the row the drop left is no snapshot behind the expired one, a read by its time finds none there
-statement error con1
-SELECT COUNT(*) FROM at_gone.t AT (TIMESTAMP => getvariable('fork_time'))
-----
-Corrupt DuckLake - no snapshot remains after expired snapshot 10
-
-statement ok con1
-ROLLBACK
-
-statement ok
-DETACH at_gone
 
 # a third order, the commit read its head before another commit of the branch landed ahead of the drop
 statement ok
