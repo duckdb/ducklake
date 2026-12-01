@@ -2862,9 +2862,7 @@ static string TableStatsQuery(const string &select_list, bool include_column_sta
 		                  "tbl.end_snapshot IS NULL)"));
 	}
 	auto query = "\nSELECT " + select_list + "\nFROM {METADATA_CATALOG}.ducklake_table_stats\n";
-	if (include_column_stats && table_filter.empty()) {
-		query += "LEFT JOIN {METADATA_CATALOG}.ducklake_table_column_stats USING (table_id)\n";
-	} else if (include_column_stats) {
+	if (include_column_stats) {
 		// the join does not pass the filter on to the column stats, so a scan of them filters on its own
 		query += "LEFT JOIN (SELECT * FROM {METADATA_CATALOG}.ducklake_table_column_stats " + table_filter +
 		         ") ducklake_table_column_stats USING (table_id)\n";
