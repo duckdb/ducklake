@@ -22,6 +22,12 @@ set variable attempt_moves 1
 
 set variable unshared_retry_count 0
 
+# so a pause keeps a batch of dev open, a commit of main ends the same way beside it and behind it
+statement ok
+SET VARIABLE hold = 'SELECT sleep_ms(2500)'
+
+set variable hold <variable:hold>
+
 include test/template/column_id_counter_conflict.test_template
 
 include test/template/column_id_counter_conflict_snapshot.test_template

@@ -3,6 +3,7 @@
 # {attempt_reads} is how often a commit of main reads a row dev moved behind its ALTER, {attempt_moves} how many
 # batches with the move of that row it sends, {unshared_retry_count} the retry count with which it lands beside a
 # commit of dev that shares no row with it
+# {hold} is the statement with which dev keeps a batch open beside a commit of main
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -317,7 +318,7 @@ SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY ta
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# the batch of dev is open and holds the row of t while main adds a column to t, then dev commits
+# the batch of dev is open and holds the row of t while main commits a column of t, then dev commits
 concurrentloop threadid 0 2
 
 onlyif threadid=0
@@ -364,20 +365,30 @@ INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, c
 
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(2500)
+{hold}
 
 onlyif threadid=0
 statement ok
 COMMIT
 
-# main meets the open batch at its move or at the lock of the catalog and ends once dev has committed
+# main reads the row for its ALTER in front of the commit of dev
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+ALTER TABLE dl.t ADD COLUMN m INTEGER
+
+# its commit comes once the batch of dev is open
 onlyif threadid=1
 statement ok
 SELECT sleep_ms(500)
 
+# it meets the open batch at its move or at the lock of the catalog and ends once dev has committed
 onlyif threadid=1
 statement error
-ALTER TABLE dl.t ADD COLUMN m INTEGER
+COMMIT
 ----
 Transaction conflict - attempting to alter table with index "1" - but another transaction has altered it
 
@@ -455,7 +466,7 @@ INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, c
 
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(2500)
+{hold}
 
 onlyif threadid=0
 statement ok
@@ -463,11 +474,19 @@ ROLLBACK
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(500)
+BEGIN
 
 onlyif threadid=1
 statement ok
 ALTER TABLE dl.t ADD COLUMN m INTEGER
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(500)
+
+onlyif threadid=1
+statement ok
+COMMIT
 
 endloop
 
