@@ -1975,7 +1975,9 @@ NewDataInfo DuckLakeTransactionState::GetNewDataFiles(
 		if (context.supports_v2_0_metadata) {
 			if (!commit_state.took_file_id) {
 				// the id counter row orders the commits that number rows, so each of them has to move it
+				// LCOV_EXCL_START
 				throw InternalException("A commit that adds data to a table took no file id");
+				// LCOV_EXCL_STOP
 			}
 			if (new_stats.next_row_id > row_id_base) {
 				new_globals.row_id_base = row_id_base;
@@ -3224,7 +3226,9 @@ static string MoveIdCounterSql(const DuckLakeCommitState &commit_state) {
 	ended.next_catalog_id = commit_state.commit_snapshot.next_catalog_id;
 	ended.next_file_id = commit_state.commit_snapshot.next_file_id;
 	if (ended.next_catalog_id == read.next_catalog_id && ended.next_file_id == read.next_file_id) {
+		// LCOV_EXCL_START
 		throw InternalException("A commit that read the id counter took no id");
+		// LCOV_EXCL_STOP
 	}
 	return DuckLakeMetadataManager::MoveIdCounterSql(read, ended);
 }
