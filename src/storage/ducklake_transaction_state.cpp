@@ -2243,6 +2243,10 @@ void DuckLakeTransactionState::GetNewTableInfo(DuckLakeCommitState &commit_state
 			}
 			auto new_table = DuckLakeTransaction::GetNewTable(commit_state, table);
 			auto new_table_id = new_table.id;
+			if (local_change.type == LocalChangeType::CREATED) {
+				// the column id counter of a created table starts behind the fields of its newest entry
+				new_table.next_column_id = tables.front().get().LocalNextColumnId();
+			}
 			result.new_tables.push_back(std::move(new_table));
 			// a 2.0 row has one version per birth, so later changes of this transaction rewrite the created table's
 			// fields, while a 1.x catalog keeps a version row per change

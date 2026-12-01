@@ -930,6 +930,8 @@ public:
 	static DuckLakeIdCounter ParseIdCounter(QueryResult &result);
 	//! Moves the row to the counters a commit ended at and fails unless the row holds the counters the commit read
 	static string MoveIdCounterSql(const DuckLakeIdCounter &read, const DuckLakeIdCounter &ended);
+	//! The table whose row of a table holds the id of its next column
+	static string GetColumnIdCounterTableStatement();
 	//! Every branch of the catalog
 	vector<DuckLakeBranchInfo> LoadBranches();
 	//! Whether the catalog holds any branch besides main, false before 2.0
@@ -1049,6 +1051,13 @@ public:
 	V2_0IdCounter ProbeV2_0IdCounter();
 	//! Builds the id counter table a catalog lacks from the head of main, an interrupted step starts over
 	static string V2_0IdCounterSql(const V2_0IdCounter &id_counter);
+	//! Whether the catalog holds the column id counter table under its name, the one probe of the step
+	struct V2_0ColumnIdCounter {
+		bool has_table = false;
+	};
+	V2_0ColumnIdCounter ProbeV2_0ColumnIdCounter();
+	//! Builds the column id counter table a catalog lacks from the column ids it holds, an interrupted step starts over
+	static string V2_0ColumnIdCounterSql(const V2_0ColumnIdCounter &column_id_counter);
 	//! The shape of the catalog against the steps of 2.0, one probe of the metadata schema
 	struct V2_0Layout {
 		V2_0SnapshotAdditions additions;
@@ -1057,6 +1066,7 @@ public:
 		V2_0LineageColumns lineage;
 		V2_0InlinedCompanion inlined;
 		V2_0IdCounter id_counter;
+		V2_0ColumnIdCounter column_id_counter;
 	};
 	V2_0Layout ProbeV2_0Layout();
 	//! Refuses the names and columns the inlined step cannot take and the inlined rows it does not convert

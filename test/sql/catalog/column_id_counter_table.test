@@ -1,0 +1,279 @@
+# name: test/sql/catalog/column_id_counter_table.test
+# description: a new 2.0-dev1 catalog holds the column id counter table and no row, every CREATE TABLE writes the row of its table with the number behind its last field, a 1.1 or 1.0 catalog has no such table
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '2.0-dev1')
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+2.0-dev1
+
+# the table has the id of a table and its counter and no other column
+query II
+SELECT column_name, data_type FROM (SELECT DISTINCT column_index, column_name, data_type FROM duckdb_columns()
+    WHERE database_name = 'meta' AND schema_name IN ('main', 'public') AND table_name = 'ducklake_column_id_counter')
+ORDER BY column_index
+----
+table_id	BIGINT
+next_column_id	BIGINT
+
+# a new catalog holds no table, so the counter holds no row
+query I
+SELECT count(*) FROM meta.ducklake_column_id_counter
+----
+0
+
+# no table is left under the pending name of the migration step
+query I
+SELECT DISTINCT table_name FROM duckdb_tables() WHERE database_name = 'meta' AND schema_name IN ('main', 'public')
+    AND table_name LIKE 'ducklake_column_id_counter%'
+----
+ducklake_column_id_counter
+
+statement ok
+DETACH dl
+
+# the new catalog attaches again as it is
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+# a schema and a view number no column
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+CREATE VIEW dl.s.v AS SELECT 42 AS a
+
+query I
+SELECT count(*) FROM meta.ducklake_column_id_counter
+----
+0
+
+# a plain table, its number stands behind its two columns
+statement ok
+CREATE TABLE dl.a (i INTEGER, j VARCHAR)
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+3	3
+
+# nested fields count, the struct with its two fields, the list with its element and the map with its key and value
+statement ok
+CREATE TABLE dl.b (x INTEGER, s STRUCT(p INTEGER, q INTEGER), l INTEGER[], m MAP(VARCHAR, INTEGER))
+
+# a table created from a query
+statement ok
+CREATE TABLE dl.c AS SELECT 1 AS k, 'x' AS v
+
+# a table created and altered in one transaction carries the number behind its alters
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.g (i INTEGER)
+
+statement ok
+ALTER TABLE dl.g ADD COLUMN j INTEGER
+
+statement ok
+ALTER TABLE dl.g ADD COLUMN t STRUCT(p INTEGER)
+
+statement ok
+ALTER TABLE dl.g ADD COLUMN t.q INTEGER
+
+statement ok
+ALTER TABLE dl.g ALTER t TYPE STRUCT(p INTEGER, q INTEGER, r INTEGER)
+
+statement ok
+COMMIT
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+3	3
+4	10
+5	3
+6	7
+
+# the two tables of one commit, one of them renamed before the commit
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.h (i INTEGER)
+
+statement ok
+ALTER TABLE dl.h RENAME TO h2
+
+statement ok
+CREATE TABLE dl.s.k (i INTEGER, j INTEGER, k INTEGER)
+
+statement ok
+COMMIT
+
+# a table that is created and dropped in one transaction gets no row
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.x (i INTEGER)
+
+statement ok
+DROP TABLE dl.x
+
+statement ok
+CREATE VIEW dl.w AS SELECT 1 AS a
+
+statement ok
+COMMIT
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+3	3
+4	10
+5	3
+6	7
+7	2
+8	4
+
+# a renamed table is a new version of a table that keeps its id, it gets no second row
+statement ok
+ALTER TABLE dl.a RENAME TO a2
+
+statement ok
+ALTER TABLE dl.s.k RENAME TO k2
+
+# a dropped table keeps its row until an expiry removes its rows
+statement ok
+DROP TABLE dl.c
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+3	3
+4	10
+5	3
+6	7
+7	2
+8	4
+
+query II
+SELECT table_id, table_name FROM meta.ducklake_table ORDER BY table_id, begin_snapshot
+----
+3	a
+3	a2
+4	b
+5	c
+6	g
+7	h2
+8	k
+8	k2
+
+# every row is the number behind the highest column id of its table
+query II
+SELECT table_id, max(column_id) + 1 FROM meta.ducklake_column GROUP BY table_id ORDER BY table_id
+----
+3	3
+4	10
+5	3
+6	7
+7	2
+8	4
+
+statement ok
+CALL disable_logging()
+
+# the five commits that create a table are the statements that name the counter, the renames and the drop are not
+# each names it in one plain insert directly behind the column rows of its new tables, a tuple per table
+query II
+SELECT regexp_matches(query, 'INSERT INTO \S+ducklake_column \([^;]*;\s*INSERT INTO \S+ducklake_column_id_counter \('),
+    regexp_extract(query, 'ducklake_column_id_counter \(table_id, next_column_id\) VALUES ([^;]*);', 1)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_column_id_counter') ORDER BY timestamp
+----
+true	(3, 3)
+true	(4, 10)
+true	(5, 3)
+true	(6, 7)
+true	(7, 2), (8, 4)
+
+statement ok
+DETACH dl
+
+# a 1.1 and a 1.0 catalog are created without the table and name it in no statement
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+foreach version 1.1 1.0
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS old (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files', METADATA_CATALOG 'old_meta', DUCKLAKE_VERSION '{version}')
+
+query I
+SELECT value = '{version}' FROM old.options() WHERE option_name = 'version'
+----
+true
+
+statement ok
+CREATE TABLE old.t (i INTEGER, s STRUCT(p INTEGER))
+
+statement ok
+CREATE TABLE old.u AS SELECT 42 AS i
+
+statement ok
+ALTER TABLE old.u RENAME TO u2
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'old_meta' AND table_name LIKE 'ducklake_column_id_counter%'
+----
+0
+
+statement error
+SELECT * FROM old_meta.ducklake_column_id_counter
+----
+Table with name ducklake_column_id_counter does not exist
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS old (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files')
+
+query I
+SELECT i FROM old.u2
+----
+42
+
+statement ok
+DETACH old
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE contains(query, 'ducklake_column_id_counter'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0

@@ -1224,6 +1224,10 @@ string DuckLakeMetadataManager::MoveIdCounterSql(const DuckLakeIdCounter &read, 
 	    read.next_catalog_id, read.next_file_id, ended.next_catalog_id, ended.next_file_id);
 }
 
+string DuckLakeMetadataManager::GetColumnIdCounterTableStatement() {
+	return "CREATE TABLE {METADATA_CATALOG}.ducklake_column_id_counter(table_id BIGINT, next_column_id BIGINT);";
+}
+
 vector<DuckLakeBranchInfo> DuckLakeMetadataManager::LoadBranches() {
 	auto result = Query(R"(
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot
@@ -1339,6 +1343,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	                     V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
 	migrate_query += V2_0IdCounterSql(layout.id_counter);
+	migrate_query += V2_0ColumnIdCounterSql(layout.column_id_counter);
 	migrate_query += "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '2.0-dev1' WHERE key = 'version';\n";
 	ExecuteMigration(migrate_query, false, from_version, "2.0-dev1");
 }
@@ -1625,6 +1630,33 @@ string DuckLakeMetadataManager::V2_0IdCounterSql(const V2_0IdCounter &id_counter
 	query += "INSERT INTO {METADATA_CATALOG}.ducklake_id_counter_pending " + head_of_main +
 	         " AND NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_id_counter_pending);\n";
 	query += "ALTER TABLE {METADATA_CATALOG}.ducklake_id_counter_pending RENAME TO ducklake_id_counter;\n";
+	return query;
+}
+
+DuckLakeMetadataManager::V2_0ColumnIdCounter DuckLakeMetadataManager::ProbeV2_0ColumnIdCounter() {
+	V2_0ColumnIdCounter column_id_counter;
+	column_id_counter.has_table = HasMetadataColumn("ducklake_column_id_counter", "next_column_id");
+	return column_id_counter;
+}
+
+string DuckLakeMetadataManager::V2_0ColumnIdCounterSql(const V2_0ColumnIdCounter &column_id_counter) {
+	if (column_id_counter.has_table) {
+		return string();
+	}
+	// the row of a table holds the id behind the highest one its columns and its file statistics name
+	const string next_column_ids =
+	    "SELECT table_id, MAX(column_id) + 1 AS next_column_id FROM (SELECT table_id, column_id FROM "
+	    "{METADATA_CATALOG}.ducklake_column UNION ALL SELECT table_id, column_id FROM "
+	    "{METADATA_CATALOG}.ducklake_file_column_stats) AS column_ids";
+	const string pending = "{METADATA_CATALOG}.ducklake_column_id_counter_pending";
+	// a pending table of an earlier attempt goes, the step starts over from the column ids of the moment
+	string query = "DROP TABLE IF EXISTS " + pending + ";\n";
+	// the table is created with its rows under its pending name, the rename into place closes the step
+	query += "CREATE TABLE " + pending + " AS " + next_column_ids + " GROUP BY table_id;\n";
+	// the seed writes the rows a Postgres catalog can lose behind a rolled back attempt of the same process
+	query += "INSERT INTO " + pending + " " + next_column_ids + " WHERE NOT EXISTS (SELECT 1 FROM " + pending +
+	         ") GROUP BY table_id;\n";
+	query += "ALTER TABLE " + pending + " RENAME TO ducklake_column_id_counter;\n";
 	return query;
 }
 
@@ -2000,6 +2032,7 @@ DuckLakeMetadataManager::V2_0Layout DuckLakeMetadataManager::ProbeV2_0Layout() {
 	layout.lineage = ProbeV2_0LineageColumns();
 	layout.inlined = ProbeV2_0InlinedCompanion();
 	layout.id_counter = ProbeV2_0IdCounter();
+	layout.column_id_counter = ProbeV2_0ColumnIdCounter();
 	return layout;
 }
 
@@ -2018,6 +2051,7 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 	}
 	complete_layout.emplace_back(RowVisibilityTableName("inlined_data"), "branch_id");
 	complete_layout.emplace_back("ducklake_id_counter", "next_catalog_id");
+	complete_layout.emplace_back("ducklake_column_id_counter", "next_column_id");
 	if (!Query(ColumnProbeSql(complete_layout))->HasError()) {
 		return string();
 	}
@@ -2047,6 +2081,9 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 	}
 	if (!layout.id_counter.has_table) {
 		return "the id counter";
+	}
+	if (!layout.column_id_counter.has_table) {
+		return "the column id counter";
 	}
 	return string();
 }
@@ -5645,6 +5682,7 @@ string DuckLakeMetadataManager::WriteNewTables(const vector<DuckLakeTableInfo> &
 
 	vector<string> table_values;
 	vector<string> column_values;
+	vector<string> column_counter_values;
 	for (idx_t i = 0; i < new_tables.size(); ++i) {
 		auto &table = new_tables[i];
 		auto &path = resolved_paths[i];
@@ -5655,6 +5693,11 @@ string DuckLakeMetadataManager::WriteNewTables(const vector<DuckLakeTableInfo> &
 		for (auto &column : table.columns) {
 			ColumnToSQLRecursive(column, table.id, optional_idx(), "NULL", row_visibility, column_values);
 		}
+		if (row_visibility && table.next_column_id.IsValid()) {
+			// a table that gets its id in this commit gets its row of the column id counter
+			column_counter_values.push_back(
+			    StringUtil::Format("(%d, %d)", table.id.index, table.next_column_id.GetIndex()));
+		}
 	}
 	string table_name = "ducklake_table";
 	if (row_visibility) {
@@ -5662,7 +5705,8 @@ string DuckLakeMetadataManager::WriteNewTables(const vector<DuckLakeTableInfo> &
 		    " (table_id, table_uuid, begin_snapshot, schema_id, table_name, path, path_is_relative, branch_id)";
 	}
 	return InsertValuesSql(table_name, table_values) +
-	       InsertValuesSql(ColumnInsertColumns(row_visibility), column_values);
+	       InsertValuesSql(ColumnInsertColumns(row_visibility), column_values) +
+	       InsertValuesSql("ducklake_column_id_counter (table_id, next_column_id)", column_counter_values);
 }
 
 Identifier DuckLakeMetadataManager::GetInlinedTableQueries(DuckLakeSnapshot commit_snapshot,
@@ -9230,6 +9274,7 @@ WHERE table_id IN (%s);)",
 			tables_to_delete_from.push_back("ducklake_column_visibility");
 			tables_to_delete_from.push_back("ducklake_column_tag_visibility");
 			tables_to_delete_from.push_back("ducklake_inlined_data_visibility");
+			tables_to_delete_from.push_back("ducklake_column_id_counter");
 		}
 		for (auto &delete_tbl : tables_to_delete_from) {
 			auto result = Execute(StringUtil::Format(R"(
