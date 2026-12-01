@@ -55,6 +55,7 @@
         "test/sql/retry/column_id_counter_conflict_sqlite.test",
         "test/sql/retry/id_counter_row_ids_sqlite.test",
         "test/sql/retry/id_counter_sqlite_native_cast.test",
+        "test/sql/branches/column_id_counter_hand_commit_read_sqlite.test",
         "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test"
       ]
@@ -103,6 +104,7 @@
         "test/sql/retry/id_counter_row_ids_postgres.test",
         "test/sql/retry/id_counter_batch_order_postgres.test",
         "test/sql/retry/column_id_counter_batch_order_postgres.test",
+        "test/sql/branches/column_id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/id_counter_hand_commit_read_postgres.test",
         "test/sql/concurrent/id_counter_concurrent_postgres.test"
       ]
