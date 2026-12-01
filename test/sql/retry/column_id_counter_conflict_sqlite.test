@@ -31,11 +31,7 @@ SET VARIABLE open_batch_text = 'database is locked'
 
 set variable open_batch_text <variable:open_batch_text>
 
-# so a pause keeps a batch of dev open, a commit of main ends the same way beside it and behind it
-statement ok
-SET VARIABLE hold = 'SELECT sleep_ms(2500)'
-
-set variable hold <variable:hold>
+include test/template/column_id_counter_hold.test_template
 
 include test/template/column_id_counter_conflict.test_template
 

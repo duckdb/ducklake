@@ -25,20 +25,7 @@ set variable attempt_moves 0
 
 set variable unshared_retry_count 0
 
-# so dev keeps a batch open until the batch of main waits for its row, the statement fails when none comes
-statement ok
-SET VARIABLE hold = 'CALL postgres_execute(''meta'', ''DO $$
-BEGIN
-	FOR i IN 1..1200 LOOP
-		IF EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid))) THEN
-			RETURN;
-		END IF;
-		PERFORM pg_sleep(0.05);
-	END LOOP;
-	RAISE EXCEPTION $m$no batch waited for a row of this one$m$;
-END $$'', prepare=FALSE)'
-
-set variable hold <variable:hold>
+include test/template/column_id_counter_hold.test_template
 
 include test/template/column_id_counter_conflict.test_template
 

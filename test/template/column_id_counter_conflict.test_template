@@ -3,7 +3,7 @@
 # {attempt_reads} is how often a commit of main reads a row dev moved behind its ALTER, {attempt_moves} how many
 # batches with the move of that row it sends, {unshared_retry_count} the retry count with which it lands beside a
 # commit of dev that shares no row with it
-# {hold} is the statement with which dev keeps a batch open beside a commit of main
+# {hold} is the statement of the hold template with which dev keeps a batch open beside a commit of main
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)

@@ -14,21 +14,6 @@ require-env DUCKLAKE_CONNECTION
 
 test-env DATA_PATH {TEST_DIR}
 
-# dev keeps a batch open until the batch of a commit of main waits for a row it holds and fails when none comes
-statement ok
-SET VARIABLE hold = 'CALL postgres_execute(''meta'', ''DO $$
-BEGIN
-	FOR i IN 1..1200 LOOP
-		IF EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid))) THEN
-			RETURN;
-		END IF;
-		PERFORM pg_sleep(0.05);
-	END LOOP;
-	RAISE EXCEPTION $m$no batch waited for a row of this one$m$;
-END $$'', prepare=FALSE)'
-
-set variable hold <variable:hold>
-
 # under repeatable read the server refuses the update of a row a commit changed behind the snapshot of the transaction
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -38,6 +23,8 @@ statement ok
 SET VARIABLE wait_text = 'could not serialize access due to concurrent update'
 
 set variable wait_text <variable:wait_text>
+
+include test/template/column_id_counter_hold.test_template
 
 include test/template/column_id_counter_batch_order.test_template
 

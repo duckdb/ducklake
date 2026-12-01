@@ -1,6 +1,6 @@
 # Batches by hand and commits of main in flight on the lake dl of a Postgres catalog, whose metadata catalog is meta
 # {wait_text} is what a batch that waited at the id counter row meets when the other commit lands
-# {hold} is the statement with which dev keeps a batch open until the batch of a commit of main waits for a row of it
+# {hold} is the statement of the hold template with which a batch stays open until another batch waits for a row of it
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
