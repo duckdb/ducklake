@@ -31,17 +31,17 @@ public:
 	static DuckLakeBranchChain Main();
 	//! Walks the parents of the branch to the root, fails on a cycle or a missing parent
 	static DuckLakeBranchChain Resolve(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id);
-	//! The branch with the id, null when there is none
+	//! The branch with the id, if any
 	static optional_ptr<const DuckLakeBranchInfo> FindBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                         idx_t branch_id);
-	//! The last branch whose name matches when case is ignored, null when there is none
+	//! The last branch of that name, case ignored
 	static optional_ptr<const DuckLakeBranchInfo> FindBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                         const string &name);
-	//! The last branch of that name whose id none of the ignored branches has, null when there is none
+	//! The last branch of that name outside the ignored ones
 	static optional_ptr<const DuckLakeBranchInfo> FindBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                         const string &name,
 	                                                         const vector<DuckLakeBranchInfo> &ignored);
-	//! The first other branch that continues from the branch and is not among the ignored ones, null when none does
+	//! The first branch outside the ignored ones that continues from the branch
 	static optional_ptr<const DuckLakeBranchInfo> FindChild(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id,
 	                                                        const vector<DuckLakeBranchInfo> &ignored);
 
