@@ -1,0 +1,31 @@
+# name: benchmark/micro/compaction/merge_adjacent_unrelated_deletes_v10.benchmark
+# description: Merge two files beside a million unrelated delete files in a DuckLake 1.0 catalog
+# group: [compaction]
+
+name Merge Adjacent Files With Unrelated Deletes 1.0
+group micro
+subgroup compaction
+
+require ducklake
+
+require parquet
+
+argument lake unrelated_delete_files_v10
+
+argument work merge_unrelated_deletes_v10_work
+
+argument version 1.0
+
+include benchmark/micro/fixtures/unrelated_delete_files.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+SELECT sum(files_processed) AS processed, sum(files_created) AS created
+FROM ducklake_merge_adjacent_files('lake', 'small');
+
+result_query IIIII
+SELECT processed, created, (SELECT count(*) FROM lake.small), (SELECT sum(i) FROM lake.small),
+       (SELECT value = '1.0' FROM __ducklake_metadata_lake.ducklake_metadata WHERE key = 'version') FROM __answer;
+----
+2	1	2000	1999000	true
