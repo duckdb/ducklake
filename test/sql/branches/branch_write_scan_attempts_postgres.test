@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_scan_attempts_postgres.test
-# description: a scan of a branch under READ COMMITTED ends with a conflict when a counter moves in all ten attempts
+# description: a scan of a branch under READ COMMITTED gives up when each of ten attempts lists a file written since
 # group: [branches]
 
 require ducklake
@@ -43,29 +43,16 @@ INSERT INTO dl.inlined SELECT range FROM range(100)
 statement ok
 INSERT INTO dl.inlined VALUES (-1), (-2)
 
-# plain is created without inlining and holds a data file, it has no inlined data table
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_plain (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', METADATA_SCHEMA '{METADATA_SCHEMA}', META_ISOLATION_LEVEL 'READ COMMITTED',
-    DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-CREATE TABLE dl_plain.plain (i INTEGER)
-
-statement ok
-INSERT INTO dl_plain.plain SELECT range FROM range(100)
-
 query II
-SELECT (SELECT id FROM dl.current_snapshot()),
-       (SELECT count(*) FROM meta.{METADATA_SCHEMA}.ducklake_inlined_data_tables)
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM meta.{METADATA_SCHEMA}.ducklake_data_file)
 ----
-5	1
+3	1
 
 statement ok
 SET VARIABLE file_counter = (SELECT max(next_file_id) FROM meta.{METADATA_SCHEMA}.ducklake_snapshot)
 
 statement ok
-INSERT INTO meta.{METADATA_SCHEMA}.ducklake_branch VALUES (1, 'dev', 0, 5)
+INSERT INTO meta.{METADATA_SCHEMA}.ducklake_branch VALUES (1, 'dev', 0, 3)
 
 # the reader is dev on connections of its own
 statement ok
@@ -74,80 +61,73 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION} application_name={METADATA_SCHEMA}_reader
     METADATA_SCHEMA '{METADATA_SCHEMA}', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev',
     DATA_INLINING_ROW_LIMIT 0)
 
-query II
-SELECT (SELECT count(*) FROM dev.inlined), (SELECT count(*) FROM dev.plain)
+query I
+SELECT count(*) FROM dev.inlined
 ----
-102	100
+102
 
 statement ok
-CALL postgres_execute('meta', 'CREATE SEQUENCE {METADATA_SCHEMA}.listings')
+CALL postgres_execute('meta', 'CREATE SEQUENCE {METADATA_SCHEMA}.inlined_reads')
 
-# every file listing of the reader raises the file counter of main inside the transaction of the reader
+# every read of the inlined rows by the reader adds a file of main at its file counter, inside the reading transaction
 statement ok
-CALL postgres_execute('meta', 'CREATE FUNCTION {METADATA_SCHEMA}.raise_counter() RETURNS BOOLEAN
-LANGUAGE plpgsql VOLATILE AS $raise$
+CALL postgres_execute('meta', 'CREATE FUNCTION {METADATA_SCHEMA}.write_file() RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $write$
+DECLARE
+    written BIGINT;
 BEGIN
     IF current_setting(''application_name'') = ''{METADATA_SCHEMA}_reader''
-       AND current_setting(''ducklake_test.listing'', true) IS DISTINCT FROM statement_timestamp()::TEXT THEN
-        PERFORM set_config(''ducklake_test.listing'', statement_timestamp()::TEXT, false);
-        PERFORM nextval(''{METADATA_SCHEMA}.listings'');
+       AND current_setting(''ducklake_test.inlined_read'', true) IS DISTINCT FROM statement_timestamp()::TEXT THEN
+        PERFORM set_config(''ducklake_test.inlined_read'', statement_timestamp()::TEXT, false);
+        PERFORM nextval(''{METADATA_SCHEMA}.inlined_reads'');
         UPDATE {METADATA_SCHEMA}.ducklake_snapshot SET next_file_id = next_file_id + 1
-        WHERE branch_id = 0 AND snapshot_id = 5;
+        WHERE branch_id = 0 AND snapshot_id = 3 RETURNING next_file_id - 1 INTO written;
+        INSERT INTO {METADATA_SCHEMA}.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format,
+            record_count, file_size_bytes, row_id_start)
+        VALUES (written, 1, ''written_'' || written || ''.parquet'', true, ''parquet'', 1, 1, 1000 + written);
+        INSERT INTO {METADATA_SCHEMA}.ducklake_file_visibility VALUES (0, 1, written, 3, false);
     END IF;
     RETURN true;
-END $raise$')
+END $write$')
 
 statement ok
-CALL postgres_execute('meta', 'ALTER TABLE {METADATA_SCHEMA}.ducklake_data_file RENAME TO listed_data_file')
+CALL postgres_execute('meta', 'ALTER TABLE {METADATA_SCHEMA}.ducklake_inlined_data_1_1 RENAME TO read_rows')
 
 statement ok
-CALL postgres_execute('meta', 'CREATE VIEW {METADATA_SCHEMA}.ducklake_data_file AS
-    SELECT * FROM {METADATA_SCHEMA}.listed_data_file WHERE {METADATA_SCHEMA}.raise_counter()')
+CALL postgres_execute('meta', 'CREATE VIEW {METADATA_SCHEMA}.ducklake_inlined_data_1_1 AS
+    SELECT * FROM {METADATA_SCHEMA}.read_rows WHERE {METADATA_SCHEMA}.write_file()')
 
-# the scan of a table without inlined data ends behind its tenth attempt
-statement error
-SELECT sum(i) FROM dev.plain
-----
-Transaction conflict - concurrent commits kept writing data while table "plain" was read, run the transaction again
-
-query I
-SELECT * FROM postgres_query('meta', 'SELECT last_value FROM {METADATA_SCHEMA}.listings')
-----
-10
-
-# so does the scan of a table with inlined rows, no file reached the counter it read with them
+# each attempt lists the file written behind the file counters it read first, the scan ends behind the tenth
 statement error
 SELECT sum(i) FROM dev.inlined
 ----
-Transaction conflict - concurrent commits kept writing data while table "inlined" was read, run the transaction again
+Transaction conflict - the inlined data of table "inlined" kept moving to files while it was read
 
 query I
-SELECT * FROM postgres_query('meta', 'SELECT last_value FROM {METADATA_SCHEMA}.listings')
+SELECT * FROM postgres_query('meta', 'SELECT last_value FROM {METADATA_SCHEMA}.inlined_reads')
 ----
-20
+10
 
-# both transactions of the reader rolled back, the file counter of main stands where it stood
-query T
-SELECT max(next_file_id) = getvariable('file_counter') FROM meta.{METADATA_SCHEMA}.ducklake_snapshot
+# the transaction of the reader rolled back, main holds its one file and its file counter stands where it stood
+query IT
+SELECT (SELECT count(*) FROM meta.{METADATA_SCHEMA}.ducklake_data_file),
+       (SELECT max(next_file_id) = getvariable('file_counter') FROM meta.{METADATA_SCHEMA}.ducklake_snapshot)
 ----
-true
+1	true
 
 statement ok
-CALL postgres_execute('meta', 'DROP VIEW {METADATA_SCHEMA}.ducklake_data_file')
+CALL postgres_execute('meta', 'DROP VIEW {METADATA_SCHEMA}.ducklake_inlined_data_1_1')
 
 statement ok
-CALL postgres_execute('meta', 'ALTER TABLE {METADATA_SCHEMA}.listed_data_file RENAME TO ducklake_data_file')
+CALL postgres_execute('meta', 'ALTER TABLE {METADATA_SCHEMA}.read_rows RENAME TO ducklake_inlined_data_1_1')
 
-query II
-SELECT (SELECT count(*) FROM dev.inlined), (SELECT count(*) FROM dev.plain)
+query I
+SELECT count(*) FROM dev.inlined
 ----
-102	100
+102
 
 statement ok
 DETACH dev
-
-statement ok
-DETACH dl_plain
 
 statement ok
 DETACH dl

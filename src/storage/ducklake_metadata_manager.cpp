@@ -6779,15 +6779,15 @@ vector<pair<idx_t, string>> DuckLakeMetadataManager::FileCounterColumns() const 
 	return columns;
 }
 
-vector<optional_idx> DuckLakeMetadataManager::ReadFileCounters() {
+map<idx_t, idx_t> DuckLakeMetadataManager::ReadFileCounters() {
 	auto columns = FileCounterColumns();
 	auto result = Query(
 	    "SELECT " + StringUtil::Join(columns, ", ", [](const pair<idx_t, string> &column) { return column.second; }));
 	result->ThrowIfError("Failed to read the file counters from DuckLake: ");
-	vector<optional_idx> counters;
+	map<idx_t, idx_t> counters;
 	for (auto &row : *result) {
 		for (idx_t i = 0; i < columns.size(); i++) {
-			counters.push_back(OptIdx(row, i));
+			counters[columns[i].first] = row.IsNull(i) ? 0 : row.GetValue<idx_t>(i);
 		}
 	}
 	return counters;

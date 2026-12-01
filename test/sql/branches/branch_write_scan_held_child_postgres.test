@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_scan_held_child_postgres.test
-# description: a scan of a child under READ COMMITTED reads again when main or its parent writes a file inside its reads
+# description: a scan of a child under READ COMMITTED reads every row once while main or its parent commits beside it
 # group: [branches]
 
 require ducklake
@@ -127,35 +127,41 @@ INSERT INTO meta.{METADATA_SCHEMA}.hold_released VALUES ('flushed')
 
 endloop
 
-# the file listing is held while dev deletes row 4, which replaces the delete file kid inherits from dev
+# a view counts the file listings of the reader
 statement ok
-CALL postgres_execute('meta', 'ALTER TABLE {METADATA_SCHEMA}.ducklake_data_file RENAME TO held_data_file')
+CALL postgres_execute('meta', 'ALTER TABLE {METADATA_SCHEMA}.ducklake_data_file RENAME TO counted_data_file')
 
 statement ok
 CALL postgres_execute('meta', 'CREATE VIEW {METADATA_SCHEMA}.ducklake_data_file AS
-    SELECT * FROM {METADATA_SCHEMA}.held_data_file WHERE {METADATA_SCHEMA}.hold(''replaced'')')
+    SELECT * FROM {METADATA_SCHEMA}.counted_data_file WHERE {METADATA_SCHEMA}.counted(''replaced'')')
+
+# the commit of dev waits at the gate until the scan of kid waits for its file list
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER gate BEFORE INSERT ON {METADATA_SCHEMA}.ducklake_snapshot
+    FOR EACH STATEMENT EXECUTE FUNCTION {METADATA_SCHEMA}.gate()')
 
 concurrentloop threadid 0 2
+
+# the scan starts once the commit beside it holds the gate
+onlyif threadid=0
+query T
+SELECT * FROM postgres_query('meta', 'SELECT {METADATA_SCHEMA}.await_gate()')
+----
+true
 
 onlyif threadid=0
 statement ok
 CREATE TABLE replaced_rows AS SELECT i FROM kid.replaced
 
-onlyif threadid=1
-query T
-SELECT * FROM postgres_query('meta', 'SELECT {METADATA_SCHEMA}.await_reader()')
-----
-true
-
+# dev deletes row 4, which replaces the delete file kid inherits from dev
 onlyif threadid=1
 statement ok
 DELETE FROM dev.replaced WHERE i = 4
 
-onlyif threadid=1
-statement ok
-INSERT INTO meta.{METADATA_SCHEMA}.hold_released VALUES ('replaced')
-
 endloop
+
+statement ok
+CALL postgres_execute('meta', 'DROP TRIGGER gate ON {METADATA_SCHEMA}.ducklake_snapshot')
 
 # the read beside the flush of main returned every row of kid once and not the row main deleted
 query IIII
@@ -163,16 +169,17 @@ SELECT count(*), count(DISTINCT i), min(i), max(i) FROM flushed_rows
 ----
 102	102	-2	99
 
-# kid reads the delete of dev before its fork and not the one behind it, the scan listed the files a second time
+# kid reads the delete of dev before its fork and not the one behind it from the delete file dev replaced meanwhile
 query IIIIT
 SELECT count(*), count(DISTINCT i), min(i), max(i), list(i ORDER BY i) FILTER (WHERE i < 6) FROM replaced_rows
 ----
 99	99	0	99	[0, 1, 2, 4, 5]
 
+# the scan listed its files once
 query I
 SELECT count(*) FROM meta.{METADATA_SCHEMA}.hold_scans WHERE hold_name = 'replaced'
 ----
-2
+1
 
 # main moved its inlined rows, dev replaced its delete file
 query IIT

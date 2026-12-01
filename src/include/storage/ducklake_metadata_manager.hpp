@@ -844,8 +844,8 @@ public:
 	unordered_map<idx_t, idx_t> GetNextColumnIds(const vector<DuckLakeTableInfo> &tables);
 	//! The file counter of each segment of the attached chain as a scalar subquery with its branch, root first
 	vector<pair<idx_t, string>> FileCounterColumns() const;
-	//! The file counters of the segments in a statement of their own, unset for a segment without a snapshot
-	vector<optional_idx> ReadFileCounters();
+	//! The file counter of each segment by its branch in a statement of their own, 0 for a segment without a snapshot
+	map<idx_t, idx_t> ReadFileCounters();
 	virtual unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
 	                                                const vector<string> &columns_to_read);
 	virtual unique_ptr<QueryResult> ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,

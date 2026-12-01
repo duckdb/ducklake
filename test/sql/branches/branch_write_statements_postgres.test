@@ -146,23 +146,18 @@ SELECT sum(i) FROM dev_read_committed.t
 statement ok
 CALL disable_logging()
 
-# its scan reads the file counters of main and of dev alone, in front of its other reads and again behind them
+# t has no inlined data table, so its scan reads no file counter and lists its files once
 query IT
 SELECT row_number() OVER (ORDER BY timestamp),
-       CASE WHEN query LIKE 'SELECT (SELECT MAX(next_file_id) FROM %ducklake_snapshot WHERE branch_id = 0), %'
-                 AND query LIKE '%, (SELECT MAX(next_file_id) FROM %ducklake_snapshot WHERE branch_id = 1)'
-            THEN 'file counters'
-            WHEN query LIKE '%(SELECT MAX(value) FROM %ducklake_metadata WHERE key = %' THEN 'chain head'
+       CASE WHEN query LIKE '%(SELECT MAX(value) FROM %ducklake_metadata WHERE key = %' THEN 'chain head'
             WHEN query LIKE '%FROM pg_catalog.pg_tables WHERE %' THEN 'deletion tables'
             WHEN query LIKE '%del.begin_segment%' THEN 'file listing'
             ELSE query END
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev_read_committed' ORDER BY ALL
 ----
 1	chain head
-2	file counters
-3	deletion tables
-4	file listing
-5	file counters
+2	deletion tables
+3	file listing
 
 statement ok
 DETACH dev_read_committed

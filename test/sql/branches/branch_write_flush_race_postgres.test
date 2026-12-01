@@ -126,20 +126,24 @@ dev_late	0	false
 dev_repeatable	0	false
 dev_shared	1	true
 
-# there it also reads the file counters alone, once in front of the inlined rows and once behind the listing
+# a statement that reads the file counter of main and of dev and nothing else
+statement ok
+CREATE MACRO reads_file_counters(query) AS
+    query LIKE 'SELECT (SELECT MAX(next_file_id) FROM %ducklake_snapshot WHERE branch_id = 0), %'
+    AND query LIKE '%, (SELECT MAX(next_file_id) FROM %ducklake_snapshot WHERE branch_id = 1)'
+
+# there the scan issues it once, in front of its read of the inlined rows
 query TIT
-SELECT catalog, count(*) FILTER (WHERE query LIKE 'SELECT (SELECT MAX(next_file_id)%'),
-       min(timestamp) FILTER (WHERE query LIKE 'SELECT (SELECT MAX(next_file_id)%')
+SELECT catalog, count(*) FILTER (WHERE reads_file_counters(query)),
+       min(timestamp) FILTER (WHERE reads_file_counters(query))
        < min(timestamp) FILTER (WHERE query LIKE '%" inlined_data%')
-       AND max(timestamp) FILTER (WHERE query LIKE 'SELECT (SELECT MAX(next_file_id)%')
-           > max(timestamp) FILTER (WHERE query LIKE '%del.begin_segment%')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog LIKE 'dev%' GROUP BY ALL ORDER BY ALL
 ----
-dev	2	true
+dev	1	true
 dev_first	0	NULL
 dev_late	0	NULL
 dev_repeatable	0	NULL
-dev_shared	2	true
+dev_shared	1	true
 
 statement ok
 SET VARIABLE fork_time = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 9)

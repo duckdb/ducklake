@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_scan_held_listing_postgres.test
-# description: under READ COMMITTED a branch lists a table without inlined data again when a file is written meanwhile
+# description: a scan of a branch under READ COMMITTED reads right and lists once beside a commit before its file list
 # group: [branches]
 
 require ducklake
@@ -92,28 +92,33 @@ SELECT (SELECT count(*) FROM dev.replaced), (SELECT count(*) FROM dev.flushed), 
 ----
 99	98	100	100	100
 
+# a view counts the file listings of the reader
 statement ok
-CALL postgres_execute('meta', 'ALTER TABLE {METADATA_SCHEMA}.ducklake_data_file RENAME TO held_data_file')
+CALL postgres_execute('meta', 'ALTER TABLE {METADATA_SCHEMA}.ducklake_data_file RENAME TO counted_data_file')
 
-# each scan of dev is held in its file listing until its mover has committed
+# each commit waits at the gate until the scan of dev has read the inlined deletions and waits for its file list
 foreach tbl replaced flushed inserted idle inlined
 
 statement ok
 CALL postgres_execute('meta', 'CREATE OR REPLACE VIEW {METADATA_SCHEMA}.ducklake_data_file AS
-    SELECT * FROM {METADATA_SCHEMA}.held_data_file WHERE {METADATA_SCHEMA}.hold(''{tbl}'')')
+    SELECT * FROM {METADATA_SCHEMA}.counted_data_file WHERE {METADATA_SCHEMA}.counted(''{tbl}'')')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER gate BEFORE INSERT ON {METADATA_SCHEMA}.ducklake_snapshot
+    FOR EACH STATEMENT EXECUTE FUNCTION {METADATA_SCHEMA}.gate()')
 
 concurrentloop threadid 0 2
+
+# the scan starts once the commit beside it holds the gate
+onlyif threadid=0
+query T
+SELECT * FROM postgres_query('meta', 'SELECT {METADATA_SCHEMA}.await_gate()')
+----
+true
 
 onlyif threadid=0
 statement ok
 CREATE TABLE {tbl}_rows AS SELECT i FROM dev.{tbl}
-
-# the mover waits until the reader waits
-onlyif threadid=1
-query T
-SELECT * FROM postgres_query('meta', 'SELECT {METADATA_SCHEMA}.await_reader()')
-----
-true
 
 # the second attach of dev deletes row 4, which replaces the delete file of dev
 onlyif threadid=1&&tbl=replaced
@@ -140,21 +145,20 @@ onlyif threadid=1&&tbl=inlined
 statement ok
 INSERT INTO dl_inlining.inlined VALUES (100)
 
-onlyif threadid=1
+endloop
+
 statement ok
-INSERT INTO meta.{METADATA_SCHEMA}.hold_released VALUES ('{tbl}')
+CALL postgres_execute('meta', 'DROP TRIGGER gate ON {METADATA_SCHEMA}.ducklake_snapshot')
 
 endloop
 
-endloop
-
-# the scan began before row 4 was deleted and reads it, row 3 stays deleted
+# the scan began before row 4 was deleted and reads it from the delete file that replaced the one it began with
 query IIIIT
 SELECT count(*), count(DISTINCT i), min(i), max(i), list(i ORDER BY i) FILTER (WHERE i < 6) FROM replaced_rows
 ----
 99	99	0	99	[0, 1, 2, 4, 5]
 
-# the rows 1 and 2 that main deleted before the fork stay deleted
+# row 2 was read as an inlined deletion and again in the delete file of the flush, it stays deleted once
 query IIIIT
 SELECT count(*), count(DISTINCT i), min(i), max(i), list(i ORDER BY i) FILTER (WHERE i < 5) FROM flushed_rows
 ----
@@ -170,15 +174,15 @@ SELECT count(*), count(DISTINCT i), min(i), max(i) FROM {tbl}_rows
 
 endloop
 
-# a scan listed the files again where its mover took a file id, the scan beside the inlined deletion listed once
+# every scan listed its files once
 query TI
 SELECT hold_name, count(*) FROM meta.{METADATA_SCHEMA}.hold_scans GROUP BY ALL ORDER BY ALL
 ----
-flushed	2
+flushed	1
 idle	1
-inlined	2
-inserted	2
-replaced	2
+inlined	1
+inserted	1
+replaced	1
 
 # the movers committed what they were to commit
 query IIIII

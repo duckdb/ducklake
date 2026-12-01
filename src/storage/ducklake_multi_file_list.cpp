@@ -699,21 +699,18 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 	// a commit of main conflicts with a flush between its reads, a commit of a branch does not
 	bool reads_latest_commits = metadata_manager.CommitsEachStatement() ||
 	                            (transaction.GetCatalog().OnBranch() && metadata_manager.ShowsConcurrentCommits());
-	// where a statement reads each metadata table at a state of its own the file counters are read around its reads
-	bool brackets_reads = reads_latest_commits && !metadata_manager.CommitsEachStatement();
 	// a remote metadata manager reads the files and the inlined rows of the same snapshot
-	if (!reads_latest_commits || metadata_manager.IsRemote() || (inlined_data_tables.empty() && !brackets_reads)) {
+	if (!reads_latest_commits || metadata_manager.IsRemote() || inlined_data_tables.empty()) {
 		return metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
 		                                         read_info.include_local_changes, scan_projection);
 	}
 	// every query sees the latest commits, so the inlined rows are read first and again if a file was written since
-	bool written_since = false;
 	for (idx_t attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
 		map<idx_t, idx_t> next_file_ids;
-		vector<optional_idx> file_counters;
 		inlined_rows.clear();
-		if (brackets_reads) {
-			file_counters = metadata_manager.ReadFileCounters();
+		if (!metadata_manager.CommitsEachStatement()) {
+			// such a catalog reads each table of a statement at a state of its own, so the file counters come first
+			next_file_ids = metadata_manager.ReadFileCounters();
 		}
 		if (attempt > 0) {
 			// the flush can have dropped an inlined table it emptied
@@ -743,20 +740,13 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 		auto result = metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
 		                                                read_info.include_local_changes, scan_projection);
 		// without inlined rows a flush cannot move any of them, a file written since reaches the counter of its branch
-		written_since = std::any_of(result.begin(), result.end(), [&](const DuckLakeFileListEntry &entry) {
+		bool written_since = std::any_of(result.begin(), result.end(), [&](const DuckLakeFileListEntry &entry) {
 			auto counter = next_file_ids.find(entry.snapshot_branch_id);
 			return entry.file_id.IsValid() && counter != next_file_ids.end() && entry.file_id.index >= counter->second;
 		});
-		// a commit that wrote a file during the reads moved the file counter of its branch
-		bool counter_moved = brackets_reads && metadata_manager.ReadFileCounters() != file_counters;
-		if (!written_since && !counter_moved) {
+		if (!written_since) {
 			return result;
 		}
-	}
-	if (!written_since) {
-		throw TransactionException("Transaction conflict - concurrent commits kept writing data while table %s "
-		                           "was read, run the transaction again",
-		                           read_info.table.name);
 	}
 	throw TransactionException("Transaction conflict - the inlined data of table %s kept moving to files while "
 	                           "it was read",
