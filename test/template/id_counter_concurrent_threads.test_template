@@ -7,16 +7,18 @@ loop stage 0 2
 concurrentloop threadid 0 4
 
 # a statement by hand may fail only with a text of a lost commit, the last is the Postgres scanner behind a cache clear
-loop i 0 8
+loop i 0 32
 
-# two threads commit on main, a commit that takes a catalog id and one that takes a file id and a row id
+# two threads commit on main in their first 8 turns, a table takes a catalog id and an insert a file id and a row id
 onlyif threadid<2
 onlyif stage=1
+onlyif i<8
 statement ok
 CREATE TABLE dl.m_{threadid}_{i} (i INTEGER)
 
 onlyif threadid<2
 onlyif stage=1
+onlyif i<8
 statement ok
 INSERT INTO dl.t VALUES ({threadid} * 100 + {i} + 1)
 
@@ -164,6 +166,12 @@ statement maybe
 ROLLBACK
 ----
 <REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+# beside main a branch thread pauses behind its two commits, which leaves room for a commit of main to land
+onlyif threadid>1
+onlyif stage=1
+statement ok
+SELECT sleep_ms(50)
 
 endloop
 

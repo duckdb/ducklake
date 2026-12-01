@@ -1,5 +1,5 @@
 # name: test/sql/quack/id_counter_concurrent.test
-# description: on a Quack catalog commits of main and commits of two branches sent by hand as batches at once take every id from the id counter row once, the row ends at its seed plus the ids and main holds its own snapshots alone
+# description: on a Quack catalog threads of commits of main and threads of commits of two branches sent by hand as batches take every id from the id counter row once, in the second stage main and the branches take ids behind each other and in each stage a commit by hand loses, the row ends at its seed plus the ids and main holds its own snapshots alone
 # group: [quack]
 
 require notwindows
@@ -29,16 +29,18 @@ loop stage 0 2
 concurrentloop threadid 0 4
 
 # a batch that takes ids may fail only with a text of a lost commit, the cast of its move or the open move of another
-loop i 0 8
+loop i 0 32
 
-# two threads commit on main, a table on the client loop and an insert the server commits
+# two threads commit on main in their first 8 turns, a table on the client loop and an insert the server commits
 onlyif threadid<2
 onlyif stage=1
+onlyif i<8
 statement ok
 CREATE TABLE dl.m_{threadid}_{i} (i INTEGER)
 
 onlyif threadid<2
 onlyif stage=1
+onlyif i<8
 statement ok
 INSERT INTO dl.t VALUES ({threadid} * 100 + {i} + 1)
 
@@ -106,6 +108,12 @@ INSERT INTO main.ducklake_snapshot_changes (snapshot_id, changes_made, author, c
     branch_id) VALUES ({0}, NULL, NULL, 'stage {stage}', NULL, {threadid} - 1);
 COMMIT;$batch$,
     getvariable('head').s + 1, getvariable('head').v, getvariable('head').c, getvariable('head').f))
+
+# beside main a branch thread pauses behind its two commits, which leaves room for a commit of main to land
+onlyif threadid>1
+onlyif stage=1
+statement ok
+SELECT sleep_ms(50)
 
 endloop
 

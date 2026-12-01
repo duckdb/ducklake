@@ -1,5 +1,5 @@
 # name: test/sql/concurrent/id_counter_concurrent_postgres.test
-# description: under READ COMMITTED commits of main and commits of two branches sent by hand as batches at once take every id from the id counter row once, the row ends at its seed plus the ids and main holds its own snapshots alone
+# description: under READ COMMITTED threads of commits of main and threads of commits of two branches sent by hand as batches take every id from the id counter row once, in the second stage main and the branches take ids behind each other and in each stage a commit by hand loses, the row ends at its seed plus the ids and main holds its own snapshots alone
 # group: [concurrent]
 
 require notwindows
@@ -36,16 +36,18 @@ loop stage 0 2
 concurrentloop threadid 0 4
 
 # a batch that takes ids may fail only with the text of a lost commit, the cast of its move
-loop i 0 8
+loop i 0 32
 
-# two threads commit on main, a commit that takes a catalog id and one that takes a file id and a row id
+# two threads commit on main in their first 8 turns, a table takes a catalog id and an insert a file id and a row id
 onlyif threadid<2
 onlyif stage=1
+onlyif i<8
 statement ok
 CREATE TABLE dl.m_{threadid}_{i} (i INTEGER)
 
 onlyif threadid<2
 onlyif stage=1
+onlyif i<8
 statement ok
 INSERT INTO dl.t VALUES ({threadid} * 100 + {i} + 1)
 
@@ -106,6 +108,12 @@ INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_
 INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id)
     VALUES ({0}, NULL, NULL, 'stage {stage}', NULL, {threadid} - 1)$batch$,
     getvariable('head').s + 1, getvariable('head').v, getvariable('head').c, getvariable('head').f), prepare=FALSE)
+
+# beside main a branch thread pauses behind its two commits, which leaves room for a commit of main to land
+onlyif threadid>1
+onlyif stage=1
+statement ok
+SELECT sleep_ms(50)
 
 endloop
 

@@ -1,5 +1,5 @@
 # name: test/sql/concurrent/id_counter_concurrent.test
-# description: commits of main and commits of two branches written by hand at once take every id from the id counter row once, the row ends at its seed plus the ids and main holds its own snapshots alone
+# description: threads of commits of main and threads of commits of two branches written by hand take every id from the id counter row once, in the second stage main and the branches take ids behind each other and in each stage a commit by hand loses, the row ends at its seed plus the ids and main holds its own snapshots alone
 # group: [concurrent]
 
 require notwindows
