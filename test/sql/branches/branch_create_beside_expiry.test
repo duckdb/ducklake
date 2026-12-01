@@ -28,6 +28,10 @@ DELETE FROM dl.t WHERE i IN (2, 3, 4)
 statement ok
 INSERT INTO dl.t VALUES (7, 'g')
 
+# main deletes the inlined row, so snapshot 4 alone reads it
+statement ok
+DELETE FROM dl.t WHERE i = 7
+
 statement ok
 ALTER TABLE dl.t DROP COLUMN k
 
@@ -37,16 +41,16 @@ DROP TABLE dl.t
 query II
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 ----
-6	2
+7	2
 
 # the statement of the open expiry selects every snapshot that reads the table
 statement ok con1
 BEGIN
 
 query I con1
-SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [1, 2, 3, 4, 5])
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [1, 2, 3, 4, 5, 6])
 ----
-[1, 2, 3, 4, 5]
+[1, 2, 3, 4, 5, 6]
 
 statement ok con2
 CALL ducklake_create_branch('dl', 'held', version => 4)
@@ -57,9 +61,9 @@ COMMIT
 
 query II
 SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')),
-    (SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 8)
+    (SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 9)
 ----
-[0, 4, 6, 7, 8]	{snapshots_expired=[1, 2, 3, 5]}
+[0, 4, 7, 8, 9]	{snapshots_expired=[1, 2, 3, 5, 6]}
 
 # nothing snapshot 4 reads is scheduled, both files stay on disk
 query II
@@ -68,25 +72,25 @@ SELECT (SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => tru
 ----
 0	2
 
-# the mirror, snapshot 9 alone reads the file of the table u
+# the mirror, snapshot 10 alone reads the file of the table u
 statement ok
 CREATE TABLE dl.u AS SELECT * FROM (VALUES (11), (12), (13)) v(j)
 
 statement ok
 DROP TABLE dl.u
 
-# the creation is open, its statement resolved snapshot 9
+# the creation is open, its statement resolved snapshot 10
 statement ok con1
 BEGIN
 
 statement ok con1
-CALL ducklake_create_branch('dl', 'dev', version => 9)
+CALL ducklake_create_branch('dl', 'dev', version => 10)
 
 # the expiry of another connection commits and a cleanup deletes the file
 query I
-SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [9])
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [10])
 ----
-[9]
+[10]
 
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
@@ -102,25 +106,25 @@ SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 statement error con1
 COMMIT
 ----
-Transaction conflict - attempting to create branch dev at snapshot 9 - but another transaction has expired the snapshot
+Transaction conflict - attempting to create branch dev at snapshot 10 - but another transaction has expired the snapshot
 
 query II
 SELECT (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'),
     (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl'))
 ----
-0	[0, 4, 6, 7, 8, 10, 11]
+0	[0, 4, 7, 8, 9, 11, 12]
 
 # a creation at a snapshot the expiry of another connection leaves commits behind the expiry
 statement ok con1
 BEGIN
 
 statement ok con1
-CALL ducklake_create_branch('dl', 'kept', version => 10)
+CALL ducklake_create_branch('dl', 'kept', version => 11)
 
 query I
-SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [6])
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [7])
 ----
-[6]
+[7]
 
 statement ok con1
 COMMIT
@@ -128,14 +132,14 @@ COMMIT
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
 ----
-[0, 4, 7, 8, 10, 11, 12, 13]
+[0, 4, 8, 9, 11, 12, 13, 14]
 
 query III
 SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
 ORDER BY branch_id
 ----
 held	0	4
-kept	0	10
+kept	0	11
 
 statement ok
 DETACH dl
