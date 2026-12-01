@@ -203,10 +203,11 @@ concurrentloop i 0 2
 statement ok
 SET VARIABLE step = (SELECT array_to_string(statements, ' ') FROM step)
 
+# a session that comes behind another meets a name that is taken or gone, or a write conflict of the catalog
 statement maybe
 CALL quack_query_by_name('srv{i}', getvariable('step'))
 ----
-<REGEX>:.*
+<REGEX>:.*(already exists|does not exist|conflict).*
 
 endloop
 
@@ -232,7 +233,7 @@ SET VARIABLE step = (SELECT array_to_string(statements, ' ') FROM step)
 statement maybe
 CALL quack_query_by_name('srv{i}', getvariable('step'))
 ----
-<REGEX>:.*
+<REGEX>:.*(already exists|does not exist|conflict).*
 
 endloop
 
