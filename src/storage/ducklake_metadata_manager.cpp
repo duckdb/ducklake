@@ -6762,6 +6762,37 @@ static string GetProjection(const vector<string> &columns_to_read) {
 	return StringUtil::Join(projections, ", ");
 }
 
+vector<pair<idx_t, string>> DuckLakeMetadataManager::FileCounterColumns() const {
+	auto &catalog = transaction.GetCatalog();
+	vector<pair<idx_t, string>> columns;
+	if (!catalog.SupportsBranching()) {
+		columns.emplace_back(0, "(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot)");
+		return columns;
+	}
+	for (auto &segment : catalog.AttachedChain().Segments()) {
+		columns.emplace_back(
+		    segment.branch_id,
+		    StringUtil::Format(
+		        "(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu)",
+		        segment.branch_id));
+	}
+	return columns;
+}
+
+vector<optional_idx> DuckLakeMetadataManager::ReadFileCounters() {
+	auto columns = FileCounterColumns();
+	auto result = Query(
+	    "SELECT " + StringUtil::Join(columns, ", ", [](const pair<idx_t, string> &column) { return column.second; }));
+	result->ThrowIfError("Failed to read the file counters from DuckLake: ");
+	vector<optional_idx> counters;
+	for (auto &row : *result) {
+		for (idx_t i = 0; i < columns.size(); i++) {
+			counters.push_back(OptIdx(row, i));
+		}
+	}
+	return counters;
+}
+
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedData(DuckLakeSnapshot snapshot,
                                                                  const Identifier &inlined_table_name,
                                                                  const vector<string> &columns_to_read) {
