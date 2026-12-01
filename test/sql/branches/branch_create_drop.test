@@ -282,7 +282,7 @@ SELECT COUNT(*) FROM dl.t
 statement ok
 CALL ducklake_drop_branch('dl', 'dev')
 
-# the branch is gone with its snapshot, its changes, its event and the end it wrote
+# the branch is gone with its snapshot, its event and the end it wrote
 query II
 SELECT branch_id, branch_name FROM ducklake_branches('dl')
 ----
@@ -291,14 +291,15 @@ SELECT branch_id, branch_name FROM ducklake_branches('dl')
 3	prepared
 4	counted
 
-# the drop left one row of the branch, under the key above its snapshot 4
+# the changes row of its snapshot 4 stays, the drop added the row under the key above it
 query IIII
-SELECT (SELECT list(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('dev')),
-    (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = getvariable('dev')),
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('dev')),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = getvariable('dev')),
     (SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE branch_id = getvariable('dev')),
     (SELECT COUNT(*) FROM meta.ducklake_table_visibility WHERE branch_id = getvariable('dev'))
 ----
-[5]	0	0	0
+0	[4, 5]	0	0
 
 # the drop is a commit of main that records the name of the branch
 query I
@@ -395,7 +396,7 @@ SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'counted'
 ----
 0
 
-# a drop beside a new table of its transaction, the commit moves the schema version and both id counters
+# a drop beside a new table of its transaction
 statement ok
 BEGIN
 
@@ -408,13 +409,9 @@ CALL ducklake_drop_branch('dl', 'past')
 statement ok
 COMMIT
 
-# the row the drop left has the key above snapshot 2, no time and the three numbers of the snapshot of that commit
+# the row the drop left is a changes row that holds the key above snapshot 2 and nothing else
 query IIIIII
-SELECT d.snapshot_id, d.snapshot_time, d.schema_version = m.schema_version, d.next_catalog_id = m.next_catalog_id,
-    d.next_file_id = m.next_file_id,
-    m.schema_version > p.schema_version AND m.next_catalog_id > p.next_catalog_id AND m.next_file_id > p.next_file_id
-FROM meta.ducklake_snapshot d, meta.ducklake_snapshot m, meta.ducklake_snapshot p
-WHERE d.branch_id = 2 AND m.branch_id = 0 AND p.branch_id = 0 AND p.snapshot_id = m.snapshot_id - 1
-    AND m.snapshot_id = (SELECT MAX(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+SELECT snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id
+FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
 ----
-3	NULL	true	true	true	true
+3	NULL	NULL	NULL	NULL	2

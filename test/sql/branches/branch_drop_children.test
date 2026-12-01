@@ -66,14 +66,14 @@ SELECT branch_id, branch_name FROM ducklake_branches('dl')
 ----
 0	main
 
-# the deletes by the inlined table and the 42 branch columns stand once for each id, the lower id first
+# the deletes by the inlined table and 41 of the 42 branch columns stand once for each id, the lower id first
 query III
 SELECT len(regexp_extract_all(query, 'branch_id"? = 1\b')),
     len(regexp_extract_all(query, 'branch_id"? = 50\b')),
     strpos(query, 'ducklake_branch WHERE branch_id = 1;') < strpos(query, ' = 50')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-43	43	true
+42	42	true
 
 # one delete of the branch row for each id, then once the sweep
 query III
@@ -92,19 +92,19 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	1
 
-# the block of each branch begins with the row under its next snapshot key, ahead of the first delete by its id
+# the block of each branch begins with the changes row under its next snapshot key, ahead of the first delete by its id
 query III
-SELECT regexp_extract_all(query, 'branch_id\) VALUES \((\d+), \d+, \d+, \d+, (\d+)\);', 1),
-    regexp_extract_all(query, 'branch_id\) VALUES \((\d+), \d+, \d+, \d+, (\d+)\);', 2),
+SELECT regexp_extract_all(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \((\d+), (\d+)\);', 1),
+    regexp_extract_all(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \((\d+), (\d+)\);', 2),
     strpos(query, ', 1);') < strpos(query, ' = 1') AND strpos(query, 'ducklake_branch WHERE branch_id = 1;')
         < strpos(query, ', 50);') AND strpos(query, ', 50);') < strpos(query, ' = 50')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
 [2, 2]	[1, 50]	true
 
-# both drops left their row, each under the key above the snapshot its branch continued from
+# both drops left their changes row, each under the key above the snapshot its branch continued from
 query II
-SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE branch_id <> 0 ORDER BY branch_id
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0 ORDER BY branch_id
 ----
 1	2
 50	2
@@ -265,9 +265,9 @@ CALL ducklake_drop_branch('dl', 'orphan')
 statement ok
 CALL ducklake_drop_branch('dl', 'unforked')
 
-# each left its row under the key above the snapshot it continued from, the row without one under the first key
+# each left its changes row under the key above the snapshot it continued from, the row without one under the first key
 query II
-SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE branch_id >= 70 ORDER BY branch_id
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id >= 70 ORDER BY branch_id
 ----
 70	2
 71	2

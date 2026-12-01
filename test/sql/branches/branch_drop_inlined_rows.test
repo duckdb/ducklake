@@ -149,13 +149,13 @@ FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
 ----
 1	2	false	false
 
-# the two snapshots of dev are gone with their changes, the drop left the row under the key above them
+# the two snapshots of dev are gone, their changes rows stay beside the row of the drop under the key above them
 query II
-SELECT (SELECT list(snapshot_id - getvariable('fork')) FROM meta.ducklake_snapshot
-        WHERE branch_id = getvariable('dev')),
-    (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = getvariable('dev'))
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('dev')),
+    (SELECT list(snapshot_id - getvariable('fork') ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = getvariable('dev'))
 ----
-[3]	0
+0	[1, 2, 3]
 
 query II
 SELECT i, j FROM dl.t ORDER BY i

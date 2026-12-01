@@ -1257,10 +1257,9 @@ string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchIn
 		for (auto &dropped : dropped_keys) {
 			auto branch_id = dropped.first;
 			auto snapshot_key = dropped.second;
-			// the row stays under the next snapshot key of the branch, a commit of the branch fails on it
-			result += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_snapshot (snapshot_id, "
-			                             "schema_version, next_catalog_id, next_file_id, branch_id) VALUES (%llu, "
-			                             "{SCHEMA_VERSION}, {NEXT_CATALOG_ID}, {NEXT_FILE_ID}, %llu);\n",
+			// the row takes the next snapshot key of the branch, a commit that read the same head fails on it
+			result += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_changes (snapshot_id, "
+			                             "branch_id) VALUES (%llu, %llu);\n",
 			                             snapshot_key, branch_id);
 			for (auto &table : inlined_tables.payloads) {
 				result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s = %llu;\n", table,
@@ -1271,16 +1270,16 @@ string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchIn
 				    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu;\n", table, branch_id);
 			}
 			for (auto &table : BranchKeyedTables()) {
+				if (table.table == "ducklake_snapshot_changes") {
+					// the changes rows of the branch stay, a commit that read an older head fails on one of them
+					continue;
+				}
 				vector<string> filters;
 				for (auto &column : table.branch_columns) {
 					filters.push_back(StringUtil::Format("%s = %llu", column, branch_id));
 				}
-				auto filter = StringUtil::Join(filters, " OR ");
-				if (table.table == "ducklake_snapshot") {
-					// the snapshots of the branch go, the row under its next key does not
-					filter += StringUtil::Format(" AND snapshot_id < %llu", snapshot_key);
-				}
-				result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s;\n", table.table, filter);
+				result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s;\n", table.table,
+				                             StringUtil::Join(filters, " OR "));
 			}
 		}
 		// the ends of the tags of other branches that named a snapshot of a dropped branch

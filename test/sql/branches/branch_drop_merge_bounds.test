@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_drop_merge_bounds.test
-# description: the row a drop leaves has no time, a merge of main bounded by a time selects the files it did before
+# description: a drop leaves no snapshot row, a merge of main bounded by a time selects the files it did before
 # group: [branches]
 
 require ducklake
@@ -100,11 +100,12 @@ main	older_before	2	1
 statement ok
 CALL ducklake_drop_branch('dl', 'dev')
 
-# the row the drop left has snapshot id 2, below the snapshot of the bound, and no time
-query IIII
-SELECT branch_id, snapshot_id, snapshot_time, snapshot_id < 4 FROM meta.ducklake_snapshot WHERE branch_id <> 0
+# the drop left no snapshot row, the row under its key 2 is a changes row
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0),
+    (SELECT list(snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0)
 ----
-1	2	NULL	true
+0	[2]
 
 # so the bounds are the same snapshots of main and the merges take the same files as ahead of the drop
 query IIII

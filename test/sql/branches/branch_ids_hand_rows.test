@@ -84,12 +84,12 @@ SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
 ----
 4
 
-# a commit that only drops takes no id, the row is dropped and its id stays with the row the drop leaves
+# a commit that only drops takes no id, the row is dropped and its id stays with the changes row the drop leaves
 statement ok
 CALL ducklake_drop_branch('dl', 'top')
 
 query II
-SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE branch_id <> 0
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
 ----
 9223372036854775807	2
 
@@ -101,7 +101,7 @@ out of range
 
 # with that row deleted by hand the next id is above the highest id of the rows again
 statement ok
-DELETE FROM meta.ducklake_snapshot WHERE branch_id = 9223372036854775807
+DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 9223372036854775807
 
 statement ok
 CALL ducklake_create_branch('dl', 'after')

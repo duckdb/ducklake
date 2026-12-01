@@ -217,9 +217,9 @@ SELECT branch_id, branch_name FROM ducklake_branches('dl')
 1	a
 2	b
 
-# the first drop left its one row under the key above snapshot 4, the commit that failed left none
+# the first drop left its one changes row under the key above snapshot 4, the commit that failed left none
 query II
-SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE branch_id <> 0
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
 ----
 3	5
 
@@ -331,7 +331,7 @@ statement ok con1
 COMMIT
 
 query II
-SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE branch_id = 2
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
 ----
 2	2
 

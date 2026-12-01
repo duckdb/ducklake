@@ -133,25 +133,30 @@ SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('again
 statement ok con1
 CALL ducklake_drop_branch('dl', 'again')
 
-# the snapshot of the commit is one above the head it read, the key the drop took
-statement error con2
+# the snapshot of the commit is one above the head it read, the drop left no snapshot of the branch for it to meet
+statement ok con2
 INSERT INTO meta.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
 SELECT getvariable('head') + 1, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('again')
 FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_id = 0
+
+# its changes row has the key the drop took
+statement error con2
+INSERT INTO meta.ducklake_snapshot_changes
+VALUES (getvariable('head') + 1, NULL, NULL, NULL, NULL, getvariable('again'))
 ----
 duplicate key value violates unique constraint
 
 statement ok con2
 ROLLBACK
 
-# the row the drop left is the one row of the branch
+# the changes row of the drop is the one row of the branch
 query II con2
-SELECT (SELECT list(snapshot_id - getvariable('head')) FROM meta.ducklake_snapshot
-        WHERE branch_id = getvariable('again')),
-    (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = getvariable('again'))
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('again')),
+    (SELECT list(snapshot_id - getvariable('head')) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = getvariable('again'))
 ----
-[1]	0
+0	[1]
 
 # the other order, the commit of the branch lands while the drop is open
 statement ok
@@ -200,17 +205,17 @@ CALL disable_logging()
 # the first attempt of the drop sees that commit and reads the head it moved
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%ducklake_snapshot (snapshot_id, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (%'
+WHERE query LIKE '%ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (%'
 ----
 1
 
-# it took the key above the snapshot of that commit, whose rows are gone
+# the snapshot of that commit is gone, its changes row stays below the one of the drop
 query II con2
-SELECT (SELECT list(snapshot_id - getvariable('head')) FROM meta.ducklake_snapshot
-        WHERE branch_id = getvariable('again')),
-    (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = getvariable('again'))
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('again')),
+    (SELECT list(snapshot_id - getvariable('head') ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = getvariable('again'))
 ----
-[2]	0
+0	[1, 2]
 
 query I
 SELECT branch_name FROM ducklake_branches('dl')
@@ -297,33 +302,34 @@ VALUES (getvariable('head') + 1, NULL, NULL, NULL, NULL, getvariable('again'))
 statement ok con3
 COMMIT
 
-# the drop takes the key above that snapshot and deletes it
+# the drop takes the key above that snapshot, deletes the snapshot and keeps its changes row
 statement ok con1
 CALL ducklake_drop_branch('dl', 'again')
 
-# the row of the drop holds one key, the key below it is free again and the open commit is not held off
+# the snapshot of the open commit meets no row, its number is the one of the snapshot the drop deleted
 statement ok con2
 INSERT INTO meta.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
 SELECT getvariable('head') + 1, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('again')
 FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_id = 0
 
-statement ok con2
+# its changes row fails on the changes row of the other commit, which the drop kept
+statement error con2
 INSERT INTO meta.ducklake_snapshot_changes
 VALUES (getvariable('head') + 1, NULL, NULL, NULL, NULL, getvariable('again'))
+----
+duplicate key value violates unique constraint
 
 statement ok con2
-COMMIT
+ROLLBACK
 
-# its rows stay under the dropped branch, the snapshot with a time below the row of the drop
-query III con2
-SELECT (SELECT list(snapshot_id - getvariable('head') ORDER BY snapshot_id) FROM meta.ducklake_snapshot
-        WHERE branch_id = getvariable('again')),
-    (SELECT list(snapshot_time IS NULL ORDER BY snapshot_id) FROM meta.ducklake_snapshot
-        WHERE branch_id = getvariable('again')),
-    (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = getvariable('again'))
+# no snapshot of the dropped branch is left, its changes rows are those of the commit that landed and of the drop
+query II con2
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('again')),
+    (SELECT list(snapshot_id - getvariable('head') ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = getvariable('again'))
 ----
-[1, 2]	[false, true]	1
+0	[1, 2]
 
 statement ok
 DETACH dl

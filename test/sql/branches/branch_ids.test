@@ -153,11 +153,12 @@ ROLLBACK
 statement ok
 CALL ducklake_drop_branch('dl', 'd')
 
-# the drop left one row of d under the key above the snapshot d continued from, without a time
-query III
-SELECT branch_id, snapshot_id, snapshot_time FROM meta.ducklake_snapshot WHERE branch_id <> 0
+# the drop left one row of d, a changes row with the key above the snapshot d continued from and nothing else
+query IIIIII
+SELECT snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id
+FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
 ----
-7	6	NULL
+6	NULL	NULL	NULL	NULL	7
 
 # the snapshot of a drop is one of main and repeats the schema version and both id counters of the snapshot before it
 query IIIII
@@ -194,9 +195,9 @@ CALL ducklake_create_branch('dl', 'e')
 statement ok
 COMMIT
 
-# every drop left the row that holds the id of its branch
+# every drop left the changes row that holds the id of its branch
 query II
-SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE branch_id <> 0 ORDER BY branch_id
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0 ORDER BY branch_id
 ----
 2	3
 7	6

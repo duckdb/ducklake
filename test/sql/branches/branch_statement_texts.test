@@ -179,16 +179,15 @@ WHERE query LIKE '%ducklake_metadata%' AND query NOT LIKE '%ducklake_metadata WH
 ----
 0
 
-# its batch begins the drop with a row of the branch without a time, under the key above snapshot 6 it continued from
-query II
-SELECT strpos(query, 'next_file_id, branch_id) VALUES (7, ') BETWEEN 1 AND strpos(query, 'DELETE FROM') - 1,
-    query LIKE '%ducklake_snapshot (snapshot_id, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (7, %'
-        AND regexp_matches(query, 'next_file_id, branch_id\) VALUES \(7, \d+, \d+, \d+, 1\);')
+# its batch begins the drop with a changes row of the branch under the key above snapshot 6 it continued from
+query I
+SELECT strpos(query, 'ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (7, 1);')
+        BETWEEN 1 AND strpos(query, 'DELETE FROM') - 1
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-true	true
+true
 
-# it deletes from the inlined table, then from every table with a branch column, then the ends without a tag
+# it deletes from the inlined table, from every table with a branch column but the changes, then the ends without a tag
 query II
 SELECT ordinality, replace(target, '"', '')
 FROM (SELECT regexp_extract_all(query, 'DELETE FROM \S+\.(\S+) ', 1) AS targets
@@ -224,10 +223,9 @@ ORDER BY ordinality
 25	ducklake_snapshot_tag
 26	ducklake_inlined_data_visibility
 27	ducklake_schema_versions
-28	ducklake_snapshot_changes
-29	ducklake_snapshot
-30	ducklake_branch
-31	ducklake_snapshot_tag_visibility
+28	ducklake_snapshot
+29	ducklake_branch
+30	ducklake_snapshot_tag_visibility
 
 # every delete compares with the id of the dropped branch, the sweep of the tag ends stands behind the last of them
 query III
@@ -236,11 +234,11 @@ SELECT len(regexp_extract_all(query, 'branch_id"? = 1\b')),
     regexp_matches(query, 'INSERT INTO \S+ducklake_branch\b')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-43	true	false
+42	true	false
 
-# the snapshots of the branch go below the key, the row under the key stays
+# every snapshot of the branch goes, the delete names the branch alone
 query I
-SELECT query LIKE '%ducklake_snapshot WHERE branch_id = 1 AND snapshot_id < 7;%'
+SELECT regexp_matches(query, 'DELETE FROM \S+ducklake_snapshot WHERE branch_id = 1;')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
 true
