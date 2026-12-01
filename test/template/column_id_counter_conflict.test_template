@@ -391,7 +391,7 @@ SELECT sleep_ms(CASE WHEN (SELECT count(*)
 
 endloop
 
-# it meets the open batch at its move or at the lock of the catalog and ends once dev has committed
+# it meets the open batch or, where dev only pauses, comes behind its commit, and ends once dev has committed
 onlyif threadid=1
 statement error
 COMMIT
