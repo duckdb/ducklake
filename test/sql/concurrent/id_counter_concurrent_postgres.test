@@ -72,7 +72,7 @@ onlyif threadid>1
 statement ok
 SET VARIABLE row_counter = (SELECT next_row_id FROM meta.ducklake_table_stats WHERE table_id IN (1))
 
-# its batch is one text the server evaluates, {0} to {7} are its snapshot, the ids read and the counters behind them
+# one text the server evaluates, {0} to {7} are its snapshot, the ids read, the counters behind, nothing reads its file
 onlyif threadid>1
 statement maybe
 CALL postgres_execute('meta', format($batch$
