@@ -1,0 +1,145 @@
+# name: test/sql/branches/branch_name_map_reload_main.test
+# description: two loads of main fetch a name map of a branch at the file counter main recorded, the second skips it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t(i INTEGER, j INTEGER)
+
+# three files of main without field ids, the last holds the column j alone, and a file of dev with the column i alone
+statement ok
+COPY (SELECT 1::INTEGER AS i, 10::INTEGER AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_main_1.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT 2::INTEGER AS i, 20::INTEGER AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_main_2.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT 30::INTEGER AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_main_3.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT 5::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev.parquet' (FORMAT PARQUET)
+
+# main adds its first file, its name map takes the file id 0 and the file the id 1
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_main_1.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+# dev commits by hand, the head of its lineage is its fork, the head of main, which records the file counter 2
+statement ok
+BEGIN
+
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+WHERE branch_id = 0 AND snapshot_id = 2
+----
+2	1	2	2
+
+query II
+SELECT table_id, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+1	1
+
+# its snapshot records the counters behind the file ids 2 and 3 it takes, main gets no snapshot and no changes row
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (3, NOW(), 1, 2, 4, 1)
+
+# the row counter of t behind the row id 1 it takes
+statement ok
+UPDATE meta.ducklake_table_stats SET next_row_id = CAST(CASE WHEN next_row_id = 1 THEN '2' ELSE
+    'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id = 1
+
+# the name map 2 for i alone and the file 3 that names it
+statement ok
+INSERT INTO meta.ducklake_column_mapping VALUES (2, 1, 'map_by_name')
+
+statement ok
+INSERT INTO meta.ducklake_name_mapping VALUES (2, 0, 'i', 1, NULL, false)
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start, mapping_id) SELECT 3, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev.parquet', false,
+    'parquet', 1, file_size_bytes, 1, 2 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 3, 3, false)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (3, 'inserted_into_table:1', NULL, NULL, NULL, 1)
+
+statement ok
+COMMIT
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# main adds its second file at the file counter 2, its load fetches its own name map and the one of dev
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_main_2.parquet')
+
+# with that file main recorded the file counter 3, above the 2 of its last load, so it loads again from 2 on
+query I
+SELECT next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 3
+----
+3
+
+# the type of the loaded name map of dev is made unreadable by hand, a load that converted its row again would fail
+statement ok
+UPDATE meta.ducklake_column_mapping SET type = 'unreadable' WHERE mapping_id = 2
+
+# main adds its third file, its load fetches the name map of dev again and skips it, no name map fits the file
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_main_3.parquet', allow_missing => true)
+
+statement ok
+UPDATE meta.ducklake_column_mapping SET type = 'map_by_name' WHERE mapping_id = 2
+
+statement ok
+CALL disable_logging()
+
+# the two loads ask for the name maps from 0 and from 2 on, the file counter main recorded at the load before
+query TI
+SELECT regexp_extract(query, 'WHERE mapping_id >= \d+') AS load, count(*)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_name_mapping USING (mapping_id)%'
+GROUP BY ALL ORDER BY ALL
+----
+WHERE mapping_id >= 0	1
+WHERE mapping_id >= 2	1
+
+# main reads its three files and no row of dev
+query II
+SELECT i, j FROM lake.t ORDER BY j
+----
+1	10
+2	20
+NULL	30
+
+# dev reads the file it inherits and its own file through its name map
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT i, j FROM dev.t ORDER BY i
+----
+1	10
+5	NULL
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
