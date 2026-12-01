@@ -149,7 +149,9 @@
         "test/sql/retry/branch_shared_ids_recompute_row_counter_postgres.test",
         "test/sql/retry/id_counter_conflict_postgres.test",
         "test/sql/retry/id_counter_row_ids_postgres.test",
-        "test/sql/retry/id_counter_batch_order_postgres.test"
+        "test/sql/retry/id_counter_batch_order_postgres.test",
+        "test/sql/branches/id_counter_hand_commit_read_postgres.test",
+        "test/sql/concurrent/id_counter_concurrent_postgres.test"
       ]
     },
     {
@@ -170,6 +172,12 @@
       "reason": "The concurrent INSERT commit fails with \"database is locked\" while the reader transaction is open, which skip_error_messages turns into a silent skip; the partial-file scenario needs a catalog that does not pin reads (quack)",
       "paths": [
         "test/sql/quack/partial_file_count.test"
+      ]
+    },
+    {
+      "reason": "Under the rollback journal mode of a SQLite catalog as few as one of the commits written by hand in threads that take ids lands beside main, too few to assert on, test/sql/concurrent/id_counter_concurrent_sqlite.test runs the threads in WAL mode",
+      "paths": [
+        "test/sql/concurrent/id_counter_concurrent.test"
       ]
     }
   ]

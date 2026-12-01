@@ -626,7 +626,8 @@
         "test/sql/catalog/id_counter_table.test",
         "test/sql/branches/id_counter_main_ids.test",
         "test/sql/retry/id_counter_conflict.test",
-        "test/sql/retry/id_counter_row_ids.test"
+        "test/sql/retry/id_counter_row_ids.test",
+        "test/sql/concurrent/id_counter_concurrent.test"
       ]
     },
     {
@@ -774,7 +775,12 @@
         "test/sql/retry/id_counter_row_ids_sqlite.test",
         "test/sql/retry/id_counter_sqlite_native_cast.test",
         "test/sql/retry/id_counter_row_ids_postgres.test",
-        "test/sql/retry/id_counter_batch_order_postgres.test"
+        "test/sql/retry/id_counter_batch_order_postgres.test",
+        "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
+        "test/sql/branches/id_counter_hand_commit_read_postgres.test",
+        "test/sql/concurrent/id_counter_concurrent_sqlite.test",
+        "test/sql/concurrent/id_counter_concurrent_postgres.test",
+        "test/sql/quack/id_counter_concurrent.test"
       ]
     },
     {
@@ -860,7 +866,8 @@
         "test/sql/branches/branch_version_space.test",
         "test/sql/compaction/compaction_candidates_beside_branch_events.test",
         "test/sql/migration/v20_id_counter_migration.test",
-        "test/sql/retry/retry_conflict_read_branch_events.test"
+        "test/sql/retry/retry_conflict_read_branch_events.test",
+        "test/sql/branches/id_counter_hand_commit_read.test"
       ]
     },
     {

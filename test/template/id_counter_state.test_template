@@ -1,0 +1,27 @@
+# Sets {id_counter_state}, the check of the ids of a lake on meta with inlining limit 0
+
+# the pair of the row, the ids held twice, the ids and counters that are off, the snapshots and the changes of main
+# an id is off at or above its counter, a counter is off when it is not its seed plus the ids taken
+statement ok
+SET VARIABLE id_counter_state = $state$WITH catalog_ids AS (SELECT schema_id AS id FROM meta.ducklake_schema
+        UNION ALL SELECT table_id FROM meta.ducklake_table UNION ALL SELECT view_id FROM meta.ducklake_view),
+    file_ids AS (SELECT data_file_id AS id FROM meta.ducklake_data_file
+        UNION ALL SELECT delete_file_id FROM meta.ducklake_delete_file),
+    row_ids AS (SELECT table_id, unnest(range(row_id_start, row_id_start + record_count)) AS id
+        FROM meta.ducklake_data_file),
+    row_counters AS (SELECT table_id, count(*) AS numbered, max(id) AS last_id FROM row_ids GROUP BY table_id)
+SELECT next_catalog_id, next_file_id,
+    (SELECT count(*) FROM (SELECT id FROM catalog_ids GROUP BY id HAVING count(*) > 1))
+        + (SELECT count(*) FROM (SELECT id FROM file_ids GROUP BY id HAVING count(*) > 1))
+        + (SELECT count(*) FROM (SELECT id FROM row_ids GROUP BY table_id, id HAVING count(*) > 1)) AS twice,
+    (SELECT count(*) FROM catalog_ids WHERE id >= next_catalog_id)
+        + (SELECT count(*) FROM file_ids WHERE id >= next_file_id)
+        + (next_catalog_id <> (SELECT count(*) FROM catalog_ids))::INTEGER
+        + (next_file_id <> (SELECT count(*) FROM file_ids))::INTEGER
+        + (SELECT count(*) FROM row_counters r LEFT JOIN meta.ducklake_table_stats s USING (table_id)
+            WHERE s.next_row_id IS NULL OR s.next_row_id <> r.numbered OR s.next_row_id <= r.last_id) AS off,
+    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0) AS main_snapshots,
+    (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 0) AS main_changes
+FROM meta.ducklake_id_counter$state$
+
+set variable id_counter_state <variable:id_counter_state>
