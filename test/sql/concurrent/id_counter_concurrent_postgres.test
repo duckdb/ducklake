@@ -1,5 +1,5 @@
 # name: test/sql/concurrent/id_counter_concurrent_postgres.test
-# description: under READ COMMITTED threads of commits of main and threads of commits of two branches sent by hand as batches take every id from the id counter row once, in the second stage main and the branches take ids behind each other and in each stage a commit by hand loses, the row ends at its seed plus the ids and main holds its own snapshots alone
+# description: under READ COMMITTED threads of commits of main and threads of commits of two branches sent by hand as batches take every id from the id counter row once, in the second stage the branches take ids between the first and the last of main and in each stage a commit by hand loses, the row ends at its seed plus the ids and main holds its own snapshots alone
 # group: [concurrent]
 
 require notwindows

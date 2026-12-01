@@ -35,17 +35,17 @@ SELECT twice, off, main_snapshots, main_changes FROM ({id_counter_state})
 ----
 0	0	35	35
 
-# in the second stage neither main nor the branches took all their catalog ids or all their file ids before the other
+# in the second stage a table and a file of the branches took their ids between the first and the last of main
 query II
 WITH hand AS (SELECT t.table_id, v.data_file_id FROM meta.ducklake_table t JOIN meta.ducklake_file_visibility v
         ON v.branch_id = t.branch_id AND v.snapshot_id = t.begin_snapshot
         WHERE t.branch_id <> 0 AND starts_with(t.table_name, 'h_1_')),
     main_tables AS (SELECT table_id FROM meta.ducklake_table WHERE branch_id = 0 AND table_id > 1),
     main_files AS (SELECT data_file_id FROM meta.ducklake_file_visibility WHERE branch_id = 0 AND data_file_id > 0)
-SELECT (SELECT min(table_id) FROM hand) < (SELECT max(table_id) FROM main_tables)
-        AND (SELECT min(table_id) FROM main_tables) < (SELECT max(table_id) FROM hand),
-    (SELECT min(data_file_id) FROM hand) < (SELECT max(data_file_id) FROM main_files)
-        AND (SELECT min(data_file_id) FROM main_files) < (SELECT max(data_file_id) FROM hand)
+SELECT (SELECT count(*) FROM hand WHERE table_id > (SELECT min(table_id) FROM main_tables)
+        AND table_id < (SELECT max(table_id) FROM main_tables)) > 0,
+    (SELECT count(*) FROM hand WHERE data_file_id > (SELECT min(data_file_id) FROM main_files)
+        AND data_file_id < (SELECT max(data_file_id) FROM main_files)) > 0
 ----
 true	true
 
