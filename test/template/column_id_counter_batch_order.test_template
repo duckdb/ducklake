@@ -147,7 +147,7 @@ CALL postgres_execute('meta', 'UPDATE ducklake_id_counter SET next_catalog_id = 
 
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(2500)
+{hold}
 
 onlyif threadid=0
 statement ok
