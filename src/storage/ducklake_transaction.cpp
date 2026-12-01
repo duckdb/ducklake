@@ -1052,7 +1052,7 @@ bool DuckLakeTransaction::ChangesMade() const {
 }
 
 bool DuckLakeTransaction::SupportsBranchWrites() const {
-	// such a transaction runs the statements of one read at a state each
+	// a transaction that shows concurrent commits runs the statements of one read at a state each
 	return !metadata_manager->ShowsConcurrentCommits() || metadata_manager->CommitsEachStatement();
 }
 
