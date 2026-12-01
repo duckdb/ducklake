@@ -754,7 +754,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 		}
 	}
 	if (!written_since) {
-		throw TransactionException("Transaction conflict - concurrent commits kept writing files while table %s "
+		throw TransactionException("Transaction conflict - concurrent commits kept writing data while table %s "
 		                           "was read, run the transaction again",
 		                           read_info.table.name);
 	}
