@@ -82,6 +82,12 @@ true	1
 statement ok con_main
 COMMIT
 
+# an event of main or of dev ends each of the five files
+query I
+SELECT count(DISTINCT data_file_id) FROM meta.ducklake_file_visibility WHERE is_delete AND branch_id IN (0, 1)
+----
+5
+
 # every file main added at or below the fork keeps its row
 query II
 SELECT count(*), sum(f.record_count) FROM meta.ducklake_data_file f
