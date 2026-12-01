@@ -778,12 +778,12 @@
         "test/sql/branches/branch_inlined_relist_segment_counter_postgres.test",
         "test/sql/branches/branch_write_delete_scans_postgres.test",
         "test/sql/branches/branch_write_flush_race_postgres.test",
-        "test/sql/branches/branch_write_statements_postgres.test",
         "test/sql/branches/branch_write_scan_attempts_postgres.test",
         "test/sql/branches/branch_write_scan_held_child_postgres.test",
         "test/sql/branches/branch_write_scan_held_listing_postgres.test",
         "test/sql/branches/branch_write_scan_held_reads_postgres.test",
         "test/sql/branches/branch_write_scan_held_rows_postgres.test",
+        "test/sql/branches/branch_write_statements_postgres.test",
         "test/sql/quack/branch_scan_late_materialization.test",
         "test/sql/quack/quack_branch_commit_client_loop.test"
       ]
