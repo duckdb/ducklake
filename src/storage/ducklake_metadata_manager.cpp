@@ -1204,12 +1204,18 @@ DuckLakeIdCounter DuckLakeMetadataManager::ParseIdCounter(QueryResult &result) {
 	result.ThrowIfError("Failed to read the id counter from DuckLake: ");
 	DuckLakeIdCounter id_counter;
 	idx_t row_count = 0;
+	bool has_counters = true;
 	for (auto &row : result) {
+		row_count++;
+		if (row.IsNull(0) || row.IsNull(1)) {
+			// a row without a counter is no row of the id counter
+			has_counters = false;
+			continue;
+		}
 		id_counter.next_catalog_id = row.GetValue<idx_t>(0);
 		id_counter.next_file_id = row.GetValue<idx_t>(1);
-		row_count++;
 	}
-	if (row_count != 1) {
+	if (row_count != 1 || !has_counters) {
 		throw InvalidInputException("Corrupt DuckLake - the id counter does not hold one row");
 	}
 	return id_counter;

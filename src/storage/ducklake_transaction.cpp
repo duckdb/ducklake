@@ -63,6 +63,10 @@ bool LocalTableDataChanges::IsEmpty() const {
 	return true;
 }
 
+bool LocalTableDataChanges::HasNewData() const {
+	return !new_data_files.empty() || new_inlined_data;
+}
+
 template <class TABLE_CHANGES, class FUNC>
 static void ForEachDeleteFile(TABLE_CHANGES &table_changes, FUNC &&callback) {
 	for (auto &file_entry : table_changes.new_delete_files) {
@@ -145,7 +149,7 @@ void LocalTableChanges::GetWrittenFiles(vector<string> &result) const {
 bool LocalTableChanges::HasTransactionLocalInserts(TableIndex table_id) const {
 	lock_guard<mutex> guard(lock);
 	auto table_changes = Find(table_id);
-	return table_changes && (!table_changes->new_data_files.empty() || table_changes->new_inlined_data);
+	return table_changes && table_changes->HasNewData();
 }
 
 bool LocalTableChanges::HasTransactionInlinedData(TableIndex table_id) const {

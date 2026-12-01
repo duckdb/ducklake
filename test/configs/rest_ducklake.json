@@ -628,7 +628,8 @@
         "test/sql/branches/id_counter_main_ids.test",
         "test/sql/retry/id_counter_conflict.test",
         "test/sql/retry/id_counter_row_ids.test",
-        "test/sql/concurrent/id_counter_concurrent.test"
+        "test/sql/concurrent/id_counter_concurrent.test",
+        "test/sql/retry/id_counter_failed_reads.test"
       ]
     },
     {
@@ -781,7 +782,9 @@
         "test/sql/branches/id_counter_hand_commit_read_postgres.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_postgres.test",
-        "test/sql/quack/id_counter_concurrent.test"
+        "test/sql/quack/id_counter_concurrent.test",
+        "test/sql/retry/branch_shared_ids_recompute_row_counter_sqlite.test",
+        "test/sql/branches/branchless_commit_texts_sqlite.test"
       ]
     },
     {
