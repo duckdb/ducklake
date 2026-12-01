@@ -207,7 +207,7 @@ SELECT i FROM dl.t ORDER BY i
 2
 3
 
-# the row the drop left keeps the id of the dropped branch, the next branch gets the id above it
+# the changes rows of the dropped branch keep its id, the next branch gets the id above it
 statement ok
 CALL ducklake_create_branch('dl', 'again')
 

@@ -164,8 +164,7 @@ FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
 query IIIII
 SELECT c.snapshot_id, c.branch_id, c.schema_version = p.schema_version, c.next_catalog_id = p.next_catalog_id,
     c.next_file_id = p.next_file_id
-FROM meta.ducklake_snapshot c JOIN meta.ducklake_snapshot p
-    ON p.snapshot_id = c.snapshot_id - 1 AND p.branch_id = c.branch_id
+FROM meta.ducklake_snapshot c JOIN meta.ducklake_snapshot p ON p.snapshot_id = c.snapshot_id - 1
 WHERE c.snapshot_id = 7
 ----
 7	0	true	true	true
