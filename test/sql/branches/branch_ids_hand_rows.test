@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_ids_hand_rows.test
-# description: a branch or snapshot row written by hand counts for the next id while it exists, a deleted one does not
+# description: a branch or changes row written by hand counts for the next id while it exists, a deleted one does not
 # group: [branches]
 
 require ducklake
@@ -113,10 +113,9 @@ SELECT branch_id, branch_name FROM ducklake_branches('dl')
 1	again
 2	after
 
-# a snapshot row written by hand under an id that no branch row holds counts as the row of a drop does
+# a changes row written by hand under an id that no branch row holds counts as the changes rows of a drop do
 statement ok
-INSERT INTO meta.ducklake_snapshot (snapshot_id, schema_version, next_catalog_id, next_file_id, branch_id)
-VALUES (1, 0, 1, 0, 70)
+INSERT INTO meta.ducklake_snapshot_changes VALUES (1, NULL, NULL, NULL, NULL, 70)
 
 statement ok
 CALL ducklake_create_branch('dl', 'seeded')

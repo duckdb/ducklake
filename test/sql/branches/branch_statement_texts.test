@@ -78,16 +78,17 @@ CALL ducklake_create_branch('dl', 'dev')
 statement ok
 CALL disable_logging()
 
-# the statement and the attempt list the branches, the attempt reads the branch ids of the snapshots and checks its head
-query III
+# the statement and the attempt list the branches, the attempt checks its head and reads one branch id, of the changes
+query IIII
 SELECT count(*) FILTER (WHERE query LIKE
         '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
-    count(*) FILTER (WHERE query LIKE '%SELECT MAX(branch_id) FROM %ducklake_snapshot;%'),
+    count(*) FILTER (WHERE query LIKE '%SELECT MAX(branch_id) FROM %ducklake_snapshot_changes;%'),
+    count(*) FILTER (WHERE query LIKE '%SELECT MAX(branch_id) FROM %'),
     count(*) FILTER (WHERE query LIKE
         '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 6)%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2	1	1
+2	1	1	1
 
 # besides the head read, which reads the version of the catalog, no statement of the creation names ducklake_metadata
 query I
@@ -125,15 +126,16 @@ statement ok
 CALL disable_logging()
 
 # a creation at an older snapshot checks that snapshot
-query III
+query IIII
 SELECT count(*) FILTER (WHERE query LIKE
         '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
-    count(*) FILTER (WHERE query LIKE '%SELECT MAX(branch_id) FROM %ducklake_snapshot;%'),
+    count(*) FILTER (WHERE query LIKE '%SELECT MAX(branch_id) FROM %ducklake_snapshot_changes;%'),
+    count(*) FILTER (WHERE query LIKE '%SELECT MAX(branch_id) FROM %'),
     count(*) FILTER (WHERE query LIKE
         '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 3)%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2	1	1
+2	1	1	1
 
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
@@ -167,7 +169,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 # the attempt reads the newest snapshot of the dropped branch once and no branch id, a drop alone takes no id
 query II
 SELECT count(*) FILTER (WHERE query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE branch_id = 1;%'),
-    count(*) FILTER (WHERE query LIKE '%SELECT MAX(branch_id) FROM %ducklake_snapshot;%')
+    count(*) FILTER (WHERE query LIKE '%SELECT MAX(branch_id) FROM %')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	0
