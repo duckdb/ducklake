@@ -885,7 +885,7 @@ ORDER BY f.data_file_id
 1	22	3	0	2
 0	23	3	2	1
 
-# a snapshot records the pair of its commit or, when it took no id, the record of its head, main holds its own snapshots
+# a snapshot records the pair of its commit or, when it took no id, the record of its head, main holds only its own
 query IIII
 SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
 WHERE snapshot_id > 5 ORDER BY branch_id, snapshot_id
