@@ -171,6 +171,14 @@ SELECT list(i ORDER BY i) FROM dev.a
 ----
 [2, 4, 91]
 
+# b holds its four inlined deletions and no delete file of main before its flush
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_2), count(*), count(*) FILTER (WHERE v.snapshot_id <= 12)
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id = 0 AND d.table_id = 2
+----
+4	0	0
+
 # the transactions of dev and of kid delete on the two files of b and stay open, main flushes, they commit
 statement ok con_dev
 BEGIN
@@ -311,6 +319,11 @@ foreach lake dl dev kid
 
 query T
 SELECT count(DISTINCT rowid) = count(*) FROM {lake}.a
+----
+true
+
+query T
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.b
 ----
 true
 
