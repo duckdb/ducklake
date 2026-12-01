@@ -230,9 +230,25 @@ SELECT sleep_ms(CASE WHEN (SELECT count(*)
 
 endloop
 
-# the batch of dev lands, that of qa ends at the cast of its move, or at the open move of dev when its wait ran out
-onlyif threadid>0
-statement maybe
+# the batch of dev lands
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', format($batch$BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES ({0}, NOW(), {1}, {2}, {3}, {threadid});
+UPDATE main.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = {4} THEN '{5}' ELSE 'Transaction conflict - another commit moved the column id counter of table 4' END AS BIGINT) WHERE table_id = 4;
+INSERT INTO main.ducklake_column VALUES ({4}, {0}, 4, {4}, 'race_{round}_{threadid}', 'int32', NULL, 'NULL', true,
+    NULL, 'literal', 'duckdb', {threadid});
+INSERT INTO main.ducklake_schema_versions VALUES ({0}, {1}, 4, {threadid});
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES ({0}, 'altered_table:4', NULL, NULL, NULL, {threadid});
+COMMIT;$batch$,
+    getvariable('head').s + 1, getvariable('head').v + 1, getvariable('head').c, getvariable('head').f,
+    getvariable('counter'), getvariable('counter') + 1))
+
+# the batch of qa names the number dev took and ends at the cast of its move
+onlyif threadid=2
+statement error
 CALL quack_query('{DUCKLAKE_CONNECTION}', format($batch$BEGIN TRANSACTION;
 INSERT INTO main.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
     branch_id) VALUES ({0}, NOW(), {1}, {2}, {3}, {threadid});
@@ -246,7 +262,7 @@ COMMIT;$batch$,
     getvariable('head').s + 1, getvariable('head').v + 1, getvariable('head').c, getvariable('head').f,
     getvariable('counter'), getvariable('counter') + 1))
 ----
-<REGEX>:.*(Could not convert string 'Transaction conflict - another commit moved the column id counter of table 4' to INT64|Conflict on update!).*
+Could not convert string 'Transaction conflict - another commit moved the column id counter of table 4' to INT64
 
 onlyif threadid>0
 statement ok
