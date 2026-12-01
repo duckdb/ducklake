@@ -50,7 +50,7 @@ COMMIT
 statement ok con1
 ALTER TABLE dl.t ADD COLUMN n INTEGER
 
-# its attempt reads that number once more, its batch fails at the move and the retry reads the row dev moved
+# its attempt reads that number once more, its batch fails and the retry reads the row dev moved
 statement error con1
 COMMIT
 ----

@@ -484,7 +484,7 @@ SELECT next_column_id FROM meta.ducklake_column_id_counter WHERE table_id = 1
 ----
 10
 
-# main creates a table, dev takes the catalog id main read for it and moves the id counter row
+# main creates a table, dev takes the next catalog id beside it and moves the id counter row
 statement ok con1
 BEGIN
 
