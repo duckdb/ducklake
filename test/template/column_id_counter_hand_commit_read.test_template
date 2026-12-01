@@ -439,6 +439,50 @@ WHERE branch_id <> 0 ORDER BY branch_id, snapshot_id
 1	6	5	4	3
 2	4	3	3	3
 
+# each commit of a branch wrote its schema version for every table it altered or created
+query IIII
+SELECT branch_id, begin_snapshot, schema_version, table_id FROM meta.ducklake_schema_versions WHERE branch_id <> 0
+ORDER BY branch_id, begin_snapshot, table_id
+----
+1	4	3	1
+1	5	4	3
+1	6	5	3
+2	4	3	1
+2	4	3	2
+
+# each commit of a branch wrote one changes row that names what it did
+query III
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
+ORDER BY branch_id, snapshot_id
+----
+1	4	altered_table:1
+1	5	created_table:"main"."n"
+1	6	altered_table:3
+2	4	inserted_into_table:1,altered_table:1,altered_table:2
+
+# each branch attach reads its own snapshots behind the fork with their changes
+query III
+SELECT snapshot_id, schema_version, changes FROM dev.snapshots() WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	3	{tables_altered=[1]}
+5	4	{tables_created=[main.n]}
+6	5	{tables_altered=[3]}
+
+query III
+SELECT snapshot_id, schema_version, changes FROM qa.snapshots() WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	3	{tables_altered=[1, 2], tables_inserted_into=[1]}
+
+# the file of qa holds the file id the id counter row gave and the row ids the row counter gave, between files of main
+query IIII
+SELECT f.data_file_id, v.branch_id, f.row_id_start, f.record_count
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id) ORDER BY f.data_file_id
+----
+0	0	0	2
+1	0	2	1
+2	2	3	2
+3	0	5	1
+
 # the snapshots of main have no hole and each names a change of main
 query II
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 ORDER BY snapshot_id
