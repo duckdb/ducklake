@@ -1,5 +1,5 @@
 # name: test/sql/retry/id_counter_conflict_sqlite.test
-# description: on a SQLite catalog in WAL mode a commit of main that reads the id counter row before a commit of a branch moves it meets the lock and takes other ids in its retry
+# description: on a SQLite catalog in WAL mode a commit of main behind a commit of a branch meets the lock and retries
 # group: [retry]
 
 require ducklake

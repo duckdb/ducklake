@@ -1,5 +1,4 @@
-# Commits of main that recompute table stats beside commits of a branch by hand on the lake dl, whose metadata
-# catalog is meta
+# Commits of main that recompute table stats beside commits of a branch by hand on dl and meta with inlining limit 0
 
 # file 0 of t holds the row ids 0 and 1, file 1 the row ids 2 and 3
 statement ok

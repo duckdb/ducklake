@@ -1,5 +1,5 @@
 # name: test/sql/migration/v20_column_id_counter_migration.test
-# description: the 2.0-dev1 migration creates the column id counter with a row for every table from the column ids the catalog holds and starts over behind a stop, a 1.0 and a 1.1 catalog end with the rows
+# description: the 2.0-dev1 migration creates the column id counter with a row per table and starts over behind a stop
 # group: [migration]
 
 require ducklake
@@ -160,8 +160,7 @@ SELECT value FROM dl.options() WHERE option_name = 'version'
 ----
 2.0-dev1
 
-# the sequence from 1.0 ends with a row for every table, the number behind the highest column id it ever held
-# the dropped column of d, the column of e a file statistic names and the dropped table f count
+# from 1.0 each table ends behind the highest column id it ever held, the dropped column of d, e and the dropped f count
 query II
 SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
 ----

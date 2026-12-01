@@ -1,5 +1,4 @@
-# Threads of the concurrent commits test on dl and meta with inlining limit 0 where DuckDB plans the statements by
-# hand, each commit by hand that takes ids writes a row to the table attempts of the setup
+# Threads of the concurrent commits test, DuckDB plans the commits by hand, needs the setup and {id_counter_state}
 
 # two threads commit by hand as the branches dev and qa, alone in the first stage and beside main in the second
 loop stage 0 2

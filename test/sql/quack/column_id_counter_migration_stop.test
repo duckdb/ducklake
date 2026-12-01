@@ -1,5 +1,5 @@
 # name: test/sql/quack/column_id_counter_migration_stop.test
-# description: A Quack server keeps what a stopped column id counter step wrote and the step starts over from the column ids of the moment
+# description: A Quack server keeps what a stopped column id counter step wrote and the next attach starts the step over
 # group: [quack]
 
 require ducklake

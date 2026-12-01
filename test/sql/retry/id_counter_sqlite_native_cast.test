@@ -1,5 +1,5 @@
 # name: test/sql/retry/id_counter_sqlite_native_cast.test
-# description: SQLite itself casts the conflict text of a guarded counter to 0 and raises nothing, the guards hold on a SQLite catalog because DuckDB evaluates the statements of a commit batch
+# description: SQLite casts the conflict text of a guarded counter to 0, the guards hold as DuckDB evaluates the batch
 # group: [retry]
 
 require ducklake

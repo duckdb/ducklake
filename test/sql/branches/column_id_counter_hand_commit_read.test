@@ -1,5 +1,5 @@
 # name: test/sql/branches/column_id_counter_hand_commit_read.test
-# description: commits of two branches written by hand in the form of the column id counter number columns between commits of main, a batch that names a number main has moved fails by its cast, no column id stands twice in a table and main and both branch attaches read their own columns
+# description: commits of two branches by hand number columns from the column id counter between commits of main
 # group: [branches]
 
 require ducklake

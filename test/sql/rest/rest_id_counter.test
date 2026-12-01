@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_id_counter.test
-# description: a REST server takes the ids of the commits of its clients from the id counter row a commit of a branch moved on its catalog, and the snapshot of its answer carries the pair the commit ended at
+# description: a REST server takes the ids of the commits of its clients from the id counter row a branch moved
 # group: [rest]
 
 require json
@@ -107,7 +107,7 @@ WHERE s.branch_id = 0 ORDER BY s.snapshot_id DESC LIMIT 1
 ----
 3	3	3	true
 
-# a commit request sent on its own, the table takes the catalog id behind the view of dev
+# a commit request on its own, its table takes the id behind the view of dev, its answer carries the pair it ended at
 query IIII
 SELECT response->>'$.entry_ids[0].id', response->>'$.snapshot.snapshot_id', response->>'$.snapshot.next_catalog_id',
     response->>'$.snapshot.next_file_id'

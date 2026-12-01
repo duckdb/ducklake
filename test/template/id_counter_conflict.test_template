@@ -1,5 +1,4 @@
-# Commits of a branch by hand land between BEGIN and COMMIT of main on the lake dl, whose metadata catalog is meta
-# {conflict_text} is what the move of main meets, {file_conflict_text} what main meets when its file id is taken
+# Commits of a branch by hand inside transactions of main on dl and meta, needs {conflict_text} and {file_conflict_text}
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)

@@ -1,5 +1,5 @@
 # name: test/sql/catalog/column_id_counter_table.test
-# description: a new 2.0-dev1 catalog holds the column id counter table and no row, every CREATE TABLE writes the row of its table with the number behind its last field and every ALTER of main that numbers moves it, a 1.1 or 1.0 catalog has no such table
+# description: CREATE TABLE writes the row of a table in the column id counter, an ALTER of main that numbers moves it
 # group: [catalog]
 
 require ducklake
@@ -199,8 +199,7 @@ SELECT table_id, max(column_id) + 1 FROM meta.ducklake_column GROUP BY table_id 
 statement ok
 CALL disable_logging()
 
-# the five commits that create a table are the statements that name the counter, the renames and the drop are not
-# each names it in one plain insert directly behind the column rows of its new tables, a tuple per table
+# only the five commits that create a table name the counter, in one insert behind their column rows, a tuple per table
 query II
 SELECT regexp_matches(query, 'INSERT INTO \S+ducklake_column \([^;]*;\s*INSERT INTO \S+ducklake_column_id_counter \('),
     regexp_extract(query, 'ducklake_column_id_counter \(table_id, next_column_id\) VALUES ([^;]*);', 1)

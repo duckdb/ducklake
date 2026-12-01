@@ -1,5 +1,5 @@
 # name: test/sql/branches/id_counter_hand_commit_read.test
-# description: commits of two branches written by hand in the form of the id counter row land between commits of main, no id stands twice and main and both branch attaches read their rows
+# description: commits of two branches by hand take ids from the id counter row between commits of main
 # group: [branches]
 
 require ducklake

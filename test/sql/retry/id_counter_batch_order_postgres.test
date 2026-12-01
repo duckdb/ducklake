@@ -1,5 +1,5 @@
 # name: test/sql/retry/id_counter_batch_order_postgres.test
-# description: on Postgres a batch that writes a stats row in front of its move deadlocks with one that moves first, a commit of main moves first and so waits at the id counter row behind an open commit and fails or goes through there, under repeatable read and under READ COMMITTED
+# description: on Postgres a commit of main moves the id counter row first and so waits there behind an open commit
 # group: [retry]
 
 require ducklake

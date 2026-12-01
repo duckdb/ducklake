@@ -1,5 +1,5 @@
 # name: test/sql/add_files/add_files_next_column_id.test
-# description: ducklake_add_data_files reads the row of the column id counter once in every transaction and moves nothing, and the row tells a file of another writer from a file that names a column id the table gave out, also to a branch
+# description: ducklake_add_data_files reads the row of the column id counter once per transaction and moves nothing
 # group: [add_files]
 
 require ducklake

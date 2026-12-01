@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_recompute_beside_branch_commit.test
-# description: a REST server that recomputes table stats leaves the row counter where a commit of a branch moved it after its client read the table
+# description: a REST server that recomputes table stats leaves the row counter where a commit of a branch moved it
 # group: [rest]
 
 include test/template/rest_setup.test_template
@@ -91,8 +91,7 @@ COMMIT
 statement ok
 COMMIT
 
-# the commit of the client lands, the recompute forced a file id behind the file of dev and dev wrote no snapshot
-# of main
+# the commit of the client lands, its recompute forced a file id behind the file of dev, dev wrote no snapshot of main
 query IIII rest_db:rest_server_con
 SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM __ducklake_metadata_rest_lake.ducklake_snapshot
 WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1

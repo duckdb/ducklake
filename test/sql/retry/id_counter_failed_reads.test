@@ -1,5 +1,5 @@
 # name: test/sql/retry/id_counter_failed_reads.test
-# description: a commit whose read of the id counter row or of the row counters fails ends with the text of that read, is not retried and moves nothing
+# description: a commit whose read of the id counter row or of the row counters fails ends with the text of that read
 # group: [retry]
 
 require ducklake

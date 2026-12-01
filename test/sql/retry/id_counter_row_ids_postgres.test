@@ -1,5 +1,5 @@
 # name: test/sql/retry/id_counter_row_ids_postgres.test
-# description: under READ COMMITTED main numbers its rows from the row counter of the stats row, which a commit of a branch moved, and the server fails a stats statement that names a row counter the row no longer holds
+# description: under READ COMMITTED main numbers its rows from the row counter of the stats row, which a branch moved
 # group: [retry]
 
 require ducklake

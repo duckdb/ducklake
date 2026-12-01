@@ -1,5 +1,4 @@
-# Checks of the concurrent commits test on dl and meta with inlining limit 0, the ids with {id_counter_state} and the
-# commits by hand that took ids against the table attempts of the setup
+# Checks of the concurrent commits test on dl and meta, needs {id_counter_state} and the table attempts of the setup
 
 # commits by hand of both kinds landed in each stage and each branch landed one that takes ids
 query IIIII

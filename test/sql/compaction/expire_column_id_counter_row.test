@@ -1,5 +1,5 @@
 # name: test/sql/compaction/expire_column_id_counter_row.test
-# description: the cleanup of an expiry removes the row of the column id counter with the other rows of a dropped table and keeps the row of a table a branch still reads
+# description: an expiry removes the column id counter row of a dropped table and keeps that of a table a branch reads
 # group: [compaction]
 
 require ducklake

@@ -24,8 +24,7 @@ statement ok
 COPY (SELECT i::INTEGER AS i FROM (VALUES (10), (11)) v(i)) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev.parquet'
     (FORMAT PARQUET, FIELD_IDS {i: 1})
 
-# the statements of the logged commits that read a counter, move the id counter row or write a stats row,
-# in the order they ran, without the schema and with the sizes masked
+# the logged statements that read a counter, move the id counter row or write stats, in order, schema and sizes masked
 statement ok
 CREATE MACRO counter_statements() AS TABLE
 SELECT regexp_replace(regexp_replace(regexp_replace(replace(statement, '''''', ''''),
@@ -46,8 +45,7 @@ BEGIN
 statement ok con1
 INSERT INTO dl.t VALUES (5), (6)
 
-# dev commits a file of t beside it, it reads the id counter row and then the row counter of t and takes the
-# file id 2 and the row ids 4 and 5. Its snapshot, the move, the guarded row counter, its file and its changes
+# dev commits a file of t beside it, it reads the id counter row and then the row counter of t
 statement ok
 BEGIN
 
@@ -61,6 +59,7 @@ SELECT table_id, next_row_id FROM meta.ducklake_table_stats WHERE table_id IN (1
 ----
 1	4
 
+# its snapshot, the move, the guarded row counter, its file under the file id 2 with the row ids 4 and 5 and its changes
 statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
     branch_id) VALUES (6, NOW(), 3, 4, 3, 1)
@@ -130,8 +129,7 @@ SELECT rowid, i FROM dl.t ORDER BY rowid
 6	5
 7	6
 
-# dev commits again while no transaction of main is open, the attach of main holds the stats of t as its last
-# commit left them
+# dev commits again while no transaction of main is open, the attach of main holds the stats of t of its last commit
 statement ok
 BEGIN
 
@@ -196,8 +194,7 @@ SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER 
 ----
 1	8	12
 
-# dev moves the row counter of t, then main drops its first file whole and recomputes the stats from the files
-# that stay
+# dev moves the row counter of t, then main drops its first file whole and recomputes the stats from the files that stay
 statement ok
 BEGIN
 
@@ -672,8 +669,7 @@ SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER 
 statement ok
 CALL dl.set_option('data_inlining_row_limit', 0)
 
-# u has no stats row. dev inserts the first one with the guard that fails beside another, the attach of main holds
-# no stats of u yet
+# u has no stats row, dev inserts the first with the guard that fails beside another, main holds no stats of u yet
 statement ok
 BEGIN
 
@@ -812,8 +808,7 @@ SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER 
 2	1	3
 3	1	3
 
-# main inserted the column statistics of v, which it held no stats of, and none for u, whose row it had loaded.
-# Those of t went with the whole file main dropped beside a deleted row
+# main inserted column statistics for v, which it held no stats of, none for u, and those of t went with a dropped file
 query II
 SELECT table_id, count(*) FROM meta.ducklake_table_column_stats GROUP BY table_id ORDER BY table_id
 ----
@@ -829,8 +824,7 @@ SELECT rowid, i FROM dl.v ORDER BY rowid
 ----
 2	8
 
-# the three forms of the stats statement by hand. The first names the row counter its commit read and fails when the
-# row holds another
+# three forms of the stats statement by hand, the first names the row counter read and fails when the row holds another
 statement error
 UPDATE meta.ducklake_table_stats SET record_count=5, file_size_bytes=0, next_row_id=CAST(CASE WHEN next_row_id = 26 THEN '28' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1
 ----
@@ -891,8 +885,7 @@ ORDER BY f.data_file_id
 1	22	3	0	2
 0	23	3	2	1
 
-# a snapshot records the pair its commit ended at, or the record of its head when it took no id, and main holds
-# its own snapshots only
+# a snapshot records the pair of its commit or, when it took no id, the record of its head, main holds its own snapshots
 query IIII
 SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
 WHERE snapshot_id > 5 ORDER BY branch_id, snapshot_id

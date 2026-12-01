@@ -1,5 +1,5 @@
 # name: test/sql/retry/branch_shared_ids_recompute_row_counter_postgres.test
-# description: under READ COMMITTED a first attempt of main that recomputes table stats keeps the row counter a branch moved meanwhile
+# description: under READ COMMITTED a first attempt of main that recomputes stats keeps the row counter a branch moved
 # group: [retry]
 
 require ducklake

@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_shared_ids_recompute_row_counter.test
-# description: a commit of a Quack client and a retried commit of the server recompute table stats and leave the row counter where a commit of a branch moved it
+# description: commits of a Quack client and its server that recompute table stats keep the row counter a branch moved
 # group: [quack]
 
 require ducklake
@@ -54,8 +54,7 @@ DELETE FROM dl.t WHERE i <= 2
 statement ok con1
 CALL ducklake_create_tag('dl', 'first', version => 3)
 
-# dev commits beside it in one call of the server, it read the pair 2 and 2 and the row counter 4 of t
-# its snapshot, the move, the guarded row counter, its file with the row ids 4 and 5 and its changes
+# dev commits a file with the row ids 4 and 5 in one call of the server, it read the pair 2 and 2 and the row counter 4
 statement ok
 CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
 INSERT INTO main.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (4, NOW(), 1, 2, 3, 1);

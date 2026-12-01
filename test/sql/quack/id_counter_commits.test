@@ -1,5 +1,5 @@
 # name: test/sql/quack/id_counter_commits.test
-# description: on a Quack catalog a staged commit of main and a commit on the client loop read the id counter row a commit of a branch moved when they commit, take their ids behind it and move it in their first attempt
+# description: on a Quack catalog staged commits and commits of the client loop take ids behind the row a branch moved
 # group: [quack]
 
 require ducklake

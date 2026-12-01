@@ -1,11 +1,6 @@
-# Sets {id_counter_state}, the check of the ids of a lake on meta with inlining limit 0 in which a commit takes ids
-# for schemas, tables, views and added data files alone, no id is burned, main only adds files to its tables and
-# every column is an integer
+# Sets {id_counter_state}, the check of a lake on meta at inlining limit 0, no id is burned and main only adds files
 
 # the pair of the row, the ids held twice, what is off of ids, counters and counts, the snapshots and changes of main
-# an id is off at or above its counter, a counter is off when it is not its seed plus the ids taken
-# a stats row is off when its counts are not those of the files main added to the table
-# a column statistics row is off when its bounds are not those of the files main added, and so is a missing one
 statement ok
 SET VARIABLE id_counter_state = $state$WITH catalog_ids AS (SELECT schema_id AS id FROM meta.ducklake_schema
         UNION ALL SELECT table_id FROM meta.ducklake_table UNION ALL SELECT view_id FROM meta.ducklake_view),
@@ -40,4 +35,5 @@ SELECT next_catalog_id, next_file_id,
     (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 0) AS main_changes
 FROM meta.ducklake_id_counter$state$
 
+# off counts an id at or above its counter, a counter that is not its seed plus its ids and stats that are not of main
 set variable id_counter_state <variable:id_counter_state>

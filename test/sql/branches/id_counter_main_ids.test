@@ -1,5 +1,5 @@
 # name: test/sql/branches/id_counter_main_ids.test
-# description: main takes every kind of id from the id counter row a branch moved and its snapshot rows record the pair each commit ended at, a table that does not hold one row with both counters refuses a commit that takes an id
+# description: main takes every kind of id from the id counter row a branch moved and records the pair of each commit
 # group: [branches]
 
 require ducklake

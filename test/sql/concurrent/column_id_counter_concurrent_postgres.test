@@ -1,5 +1,5 @@
 # name: test/sql/concurrent/column_id_counter_concurrent_postgres.test
-# description: under READ COMMITTED threads of ALTERs and CREATE TABLEs of main number columns beside threads of commits of two branches sent by hand as batches, on other tables no commit fails, on one table a commit of main behind a commit by hand ends as the later of two alters and is run again, a commit by hand that lost ends with a text of its catalog, no column id stands twice and main holds its own snapshots alone
+# description: under READ COMMITTED threads of main and of two branches number columns and no column id stands twice
 # group: [concurrent]
 
 require notwindows

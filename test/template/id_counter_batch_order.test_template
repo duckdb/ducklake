@@ -1,5 +1,4 @@
-# Batches by hand and commits of main in flight on the lake dl of a Postgres catalog, whose metadata catalog is meta
-# {wait_text} is what a commit that waited at the id counter row meets when the other commit lands
+# Batches by hand beside commits of main on dl and meta of a Postgres catalog, a commit that waited meets {wait_text}
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -15,8 +14,7 @@ SELECT c.next_catalog_id, c.next_file_id, s.next_row_id FROM meta.ducklake_id_co
 ----
 2	1	2
 
-# a control with both batches by hand. The first moves the id counter row and then writes the row counter of t, the
-# second writes the row counter first. Each waits for the row the other holds and the server ends one of them
+# a control, two batches by hand take the id counter row and the stats row of t in opposite orders, the server ends one
 concurrentloop threadid 0 2
 
 onlyif threadid=0
@@ -69,8 +67,7 @@ SELECT c.next_catalog_id, c.next_file_id, s.next_row_id FROM meta.ducklake_id_co
 ----
 2	2	4
 
-# dev commits in the order of a commit batch, its snapshot, the move, the guarded row counter and its changes, the rows
-# of its file are left out as no statement reads them. Its batch stays open while main inserts without a retry
+# dev commits in the order of a commit batch without its file rows and stays open while main inserts without a retry
 concurrentloop threadid 0 2
 
 onlyif threadid=0

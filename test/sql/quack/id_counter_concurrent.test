@@ -1,5 +1,5 @@
 # name: test/sql/quack/id_counter_concurrent.test
-# description: on a Quack catalog threads of commits of main and threads of commits of two branches sent by hand as batches take every id from the id counter row once, in the second stage the branches take ids between the first and the last of main and in each stage a commit by hand loses, the row ends at its seed plus the ids and main holds its own snapshots alone
+# description: on a Quack catalog threads of main and of two branches take ids from one row and no id stands twice
 # group: [quack]
 
 require notwindows
@@ -50,8 +50,7 @@ onlyif threadid>1
 statement ok
 INSERT INTO attempts VALUES ({stage}, {threadid} - 1)
 
-# it reads the head of its lineage, the row and the row counter of t
-# every call of a thread by hand is a session of the server of its own
+# it reads the head of its lineage, the row and the row counter of t, each call in a session of the server of its own
 onlyif threadid>1
 statement ok
 SET VARIABLE head = (SELECT {'s': snapshot_id, 'v': schema_version, 'c': next_catalog_id, 'f': next_file_id}
@@ -69,9 +68,7 @@ statement ok
 SET VARIABLE row_counter = (SELECT next_row_id FROM quack_query('{DUCKLAKE_CONNECTION}',
     'SELECT table_id, next_row_id FROM main.ducklake_table_stats WHERE table_id IN (1)'))
 
-# its batch is one call from BEGIN TRANSACTION to COMMIT
-# the snapshot {0} with the schema version {1}, the ids {2}, {3} and {4} it read and the counters {5} to {7} behind them
-# nothing reads the file its data file row names
+# its batch is one call from BEGIN TRANSACTION to COMMIT, {0} to {7} are its snapshot, the ids read and the counters
 onlyif threadid>1
 statement maybe
 CALL quack_query('{DUCKLAKE_CONNECTION}', format($batch$BEGIN TRANSACTION;

@@ -1,5 +1,5 @@
 # name: test/sql/retry/id_counter_row_ids.test
-# description: main numbers its rows from the row counter of the stats row, which a commit of a branch moved, and a commit of main that numbers no row leaves the counter out of its statement
+# description: main numbers its rows from the row counter of the stats row, which a commit of a branch moved
 # group: [retry]
 
 require ducklake

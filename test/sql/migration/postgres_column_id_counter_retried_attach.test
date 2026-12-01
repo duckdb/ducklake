@@ -1,5 +1,5 @@
 # name: test/sql/migration/postgres_column_id_counter_retried_attach.test
-# description: an attach that runs the column id counter step again behind its rolled back attempts leaves one row for every table on Postgres
+# description: a Postgres attach that runs the column id counter step behind rolled back attempts leaves a row per table
 # group: [migration]
 
 require ducklake

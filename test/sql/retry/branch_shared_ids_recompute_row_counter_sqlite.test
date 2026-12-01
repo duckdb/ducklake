@@ -1,5 +1,5 @@
 # name: test/sql/retry/branch_shared_ids_recompute_row_counter_sqlite.test
-# description: on a SQLite catalog in WAL mode a retried commit of main that recomputes table stats keeps the row counter a branch moved
+# description: on SQLite in WAL mode a retried commit of main that recomputes stats keeps the row counter a branch moved
 # group: [retry]
 
 require ducklake

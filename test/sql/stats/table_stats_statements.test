@@ -1,5 +1,5 @@
 # name: test/sql/stats/table_stats_statements.test
-# description: the statements of main that read and write the table stats, on 2.0 an insert reads the row counter of its table and guards it, 1.1 and 1.0 catalogs keep their texts
+# description: an insert of main on 2.0 reads the row counter of its table and guards it, 1.1 and 1.0 keep their texts
 # group: [stats]
 
 require ducklake
@@ -347,8 +347,7 @@ SELECT statement FROM stats_statements('1.0', 'expiry')
 DELETE FROM "meta"."main".ducklake_table_stats WHERE table_id IN (3)
 DELETE FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (3)
 
-# on 2.0 five inserts read a row counter and ten commits read the id counter row and move it in their batch
-# a catalog before 2.0 reads no row counter and names the id counter in no statement
+# on 2.0 five inserts read a row counter and ten commits read and move the id counter row, before 2.0 no statement does
 query IIII
 SELECT version, count(*) FILTER (WHERE query LIKE '%SELECT table^_id, next^_row^_id%' ESCAPE '^'),
     count(*) FILTER (WHERE query LIKE 'SELECT next^_catalog^_id, next^_file^_id FROM %ducklake^_id^_counter;' ESCAPE '^'),

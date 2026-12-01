@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_column_id_counter.test
-# description: a REST server sends the rows of the column id counter of its catalog as the next column id of its tables, writes the row of a table a client creates and moves the row for an ALTER of a client, a client and its server number the same column behind a statement that numbered a field and did not commit, and a table that does not hold one row with a number ends the catalog the server sends with the corrupt text
+# description: a REST server sends the column id counter rows, writes that of a new table and moves it for an ALTER
 # group: [rest]
 
 require json

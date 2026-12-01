@@ -1,5 +1,5 @@
 # name: test/sql/stats/table_stats_statements_postgres.test
-# description: a Postgres server receives the table stats writes of main with the texts a DuckDB catalog runs and each read of a counter as one statement
+# description: a Postgres server receives the table stats writes of main with the texts a DuckDB catalog runs
 # group: [stats]
 
 require ducklake

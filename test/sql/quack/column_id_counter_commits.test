@@ -1,5 +1,5 @@
 # name: test/sql/quack/column_id_counter_commits.test
-# description: on a Quack catalog an ALTER of main on the client loop reads the row of the column id counter a commit of a branch moved and moves it, a commit whose row moved behind its ALTER ends before a batch, and an added file reads the row through the client while its staged commit names the counter in no statement
+# description: on a Quack catalog an ALTER of main reads the column id counter row a branch moved and moves it
 # group: [quack]
 
 require ducklake

@@ -1,5 +1,5 @@
 # name: test/sql/retry/id_counter_conflict_postgres.test
-# description: under READ COMMITTED a commit of main reads the id counter row a commit of a branch moved, and one that waits at the row for an open commit fails on the cast of its move and takes other ids in its retry
+# description: under READ COMMITTED a commit of main that waits at the id counter row fails on its cast and retries
 # group: [retry]
 
 require ducklake

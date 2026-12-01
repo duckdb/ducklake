@@ -1,5 +1,5 @@
 # name: test/sql/retry/branch_shared_ids_recompute_row_counter.test
-# description: a commit of main that recomputes table stats keeps the row counter a commit of a branch moved while its transaction was open
+# description: a commit of main that recomputes table stats keeps the row counter a branch moved while it was open
 # group: [retry]
 
 require ducklake

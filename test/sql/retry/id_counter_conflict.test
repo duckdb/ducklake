@@ -1,5 +1,5 @@
 # name: test/sql/retry/id_counter_conflict.test
-# description: a commit of main that reads the id counter row before a commit of a branch moves it fails at its move and takes other ids in its retry
+# description: a commit of main that read the id counter row before a branch moved it fails at its move and retries
 # group: [retry]
 
 require ducklake

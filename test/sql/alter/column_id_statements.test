@@ -1,5 +1,5 @@
 # name: test/sql/alter/column_id_statements.test
-# description: on a 2.0-dev1 catalog main reads its next column id from the row of the table in the column id counter, once in a transaction that needs it and once more in a commit attempt that numbered, and moves the row in its batch, a 1.1 catalog reads it over every column id of the table with one read per schema version
+# description: main reads its next column id from the column id counter row on 2.0-dev1 and over the column ids on 1.1
 # group: [alter]
 
 require ducklake
@@ -232,13 +232,13 @@ SELECT logged_reads()
 12
 
 # a field that exists is found behind the read and a nested type change that adds no field reads as well
-# neither numbers, so their commits read nothing and move nothing
 statement ok
 ALTER TABLE dl.t ADD COLUMN IF NOT EXISTS s.b INTEGER
 
 statement ok
 ALTER TABLE dl.t ALTER s TYPE STRUCT(a BIGINT, b INTEGER, c INTEGER)
 
+# neither numbers, so their commits read nothing and move nothing
 query I
 SELECT logged_reads()
 ----
@@ -281,8 +281,7 @@ SELECT move FROM logged_moves()
 7 THEN '9'
 9 THEN '10'
 
-# every statement that names the counter is a read of the row of t, a batch with one of the five moves or one of the
-# two batches that hold the row of a created table
+# the statements that name the counter are the reads of the row of t, the five moves and the rows of two created tables
 query III
 SELECT count(*), count(*) FILTER (WHERE contains(query, 'ducklake_column_id_counter SET')),
     count(*) FILTER (WHERE contains(query, 'ducklake_column_id_counter (table_id, next_column_id) VALUES '))

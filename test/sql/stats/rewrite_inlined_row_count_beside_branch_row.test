@@ -1,5 +1,5 @@
 # name: test/sql/stats/rewrite_inlined_row_count_beside_branch_row.test
-# description: a rewrite of main that leaves a deleted inlined row counts the inlined rows born on main, not a row of a branch in the same payload
+# description: a rewrite of main that leaves a deleted inlined row counts the inlined rows born on main alone
 # group: [stats]
 
 require ducklake

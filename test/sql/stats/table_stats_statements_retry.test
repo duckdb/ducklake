@@ -1,5 +1,5 @@
 # name: test/sql/stats/table_stats_statements_retry.test
-# description: a retried commit of main that drops a whole file reads the stats of its table again, on 2.0, 1.1 and 1.0 catalogs
+# description: a retried commit of main that drops a whole file reads the stats of its table again on 2.0, 1.1 and 1.0
 # group: [stats]
 
 require ducklake
@@ -84,8 +84,7 @@ endloop
 statement ok
 CALL disable_logging()
 
-# every version sent thirteen statements in two attempts, a batch counts as one statement
-# on 2.0 each attempt also reads the id counter row for the file id its recompute forces
+# each version sent thirteen statements in two attempts, on 2.0 both also read the id counter row for a forced file id
 query IIII
 SELECT version, count(*), count(*) FILTER (WHERE query LIKE 'INSERT INTO%'),
     count(*) FILTER (WHERE contains(query, 'ducklake_id_counter;')) FROM logged GROUP BY version
@@ -95,8 +94,7 @@ ORDER BY version DESC
 1.1	13	2	0
 1.0	13	2	0
 
-# the batches of both attempts, between them the stats arm of the conflict read and the read of the stats of t
-# on 2.0 the recompute numbers no row, so both attempts leave the row counter out of their statement
+# on 2.0 both batches leave the row counter out, between them the stats arm of the conflict read and the read of stats
 query I
 SELECT regexp_replace(statement, '^.* UNION ALL ', 'UNION ALL ') FROM stats_statements('2.0-dev1')
 ----
