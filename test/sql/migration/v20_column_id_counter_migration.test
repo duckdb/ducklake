@@ -160,7 +160,7 @@ SELECT value FROM dl.options() WHERE option_name = 'version'
 ----
 2.0-dev1
 
-# from 1.0 each table ends behind the highest column id it ever held, the dropped column of d, e and the dropped f count
+# from 1.0 a table ends behind the highest column id it held, d dropped it, e holds it in a file statistic, f is dropped
 query II
 SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
 ----
