@@ -87,6 +87,14 @@ onlyif threadid=0
 statement ok
 {hold}
 
+# a batch that waits holds the tuple lock of the row it waits for, the batch of main waits at the id counter row
+onlyif threadid=0
+query I
+SELECT relname FROM postgres_query('meta', 'SELECT c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+    WHERE l.locktype = ''tuple'' AND l.granted AND pg_backend_pid() = ANY (pg_blocking_pids(l.pid))')
+----
+ducklake_id_counter
+
 onlyif threadid=0
 statement ok
 COMMIT
@@ -153,6 +161,14 @@ onlyif threadid=0
 statement ok
 {hold}
 
+# the first attempt of main waits at the id counter row
+onlyif threadid=0
+query I
+SELECT relname FROM postgres_query('meta', 'SELECT c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+    WHERE l.locktype = ''tuple'' AND l.granted AND pg_backend_pid() = ANY (pg_blocking_pids(l.pid))')
+----
+ducklake_id_counter
+
 onlyif threadid=0
 statement ok
 COMMIT
@@ -214,6 +230,14 @@ onlyif threadid=0
 statement ok
 {hold}
 
+# the batch of main waits at the id counter row
+onlyif threadid=0
+query I
+SELECT relname FROM postgres_query('meta', 'SELECT c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+    WHERE l.locktype = ''tuple'' AND l.granted AND pg_backend_pid() = ANY (pg_blocking_pids(l.pid))')
+----
+ducklake_id_counter
+
 onlyif threadid=0
 statement ok
 ROLLBACK
@@ -273,6 +297,14 @@ COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_delet
 onlyif threadid=0
 statement ok
 {hold}
+
+# the batch of main holds no move and waits at the stats row of t
+onlyif threadid=0
+query I
+SELECT relname FROM postgres_query('meta', 'SELECT c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+    WHERE l.locktype = ''tuple'' AND l.granted AND pg_backend_pid() = ANY (pg_blocking_pids(l.pid))')
+----
+ducklake_table_stats
 
 onlyif threadid=0
 statement ok
