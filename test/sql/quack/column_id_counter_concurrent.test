@@ -22,6 +22,8 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 # every commit by hand on a table of its own lands
 set variable own_tables_minimum 144
 
+set variable own_tables_maximum 144
+
 # so many of the 12 commits of main of the first stage landed while a branch thread committed in their round
 set variable beside_minimum 6
 

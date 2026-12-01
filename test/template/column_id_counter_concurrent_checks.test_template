@@ -1,10 +1,11 @@
 # Checks of the concurrent column id counter test behind its setup, needs the state check and the counts its file sets
 
-# on tables of their own the commits by hand landed
-query I
-SELECT count(*) >= {own_tables_minimum} FROM meta.ducklake_column WHERE branch_id <> 0 AND table_id IN (1, 2)
+# on tables of their own the commits by hand landed, fewer than were started where the lock of the catalog ended some
+query II
+SELECT count(*) >= {own_tables_minimum}, count(*) <= {own_tables_maximum}
+FROM meta.ducklake_column WHERE branch_id <> 0 AND table_id IN (1, 2)
 ----
-true
+true	true
 
 # commits of main of the first stage landed while a branch thread committed in their round
 query I

@@ -28,6 +28,9 @@ set variable unshared_retry_count 200
 
 set variable own_tables_minimum 24
 
+# the lock also ends commits by hand on tables of their own, so at most 160 of the 192 land
+set variable own_tables_maximum 160
+
 # the lock lets a commit of main land beside the commits by hand of a round only by chance
 set variable beside_minimum 0
 

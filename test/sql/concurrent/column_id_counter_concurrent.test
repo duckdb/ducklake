@@ -21,6 +21,8 @@ set variable unshared_retry_count 0
 
 set variable own_tables_minimum 192
 
+set variable own_tables_maximum 192
+
 # so many of the 12 commits of main of the first stage landed while a branch thread committed in their round
 set variable beside_minimum 6
 
