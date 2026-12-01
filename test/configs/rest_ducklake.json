@@ -863,7 +863,6 @@
         "test/sql/branches/branch_drop_flush_concurrent.test",
         "test/sql/branches/branch_drop_flush_same_transaction.test",
         "test/sql/branches/branch_drop_inlined_rows.test",
-        "test/sql/branches/branch_drop_merge_bounds.test",
         "test/sql/branches/branch_drop_releases.test",
         "test/sql/branches/branch_dropped_attach.test",
         "test/sql/branches/branch_fork_expiry.test",
