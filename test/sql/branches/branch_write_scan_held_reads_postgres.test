@@ -1,0 +1,322 @@
+# name: test/sql/branches/branch_write_scan_held_reads_postgres.test
+# description: a scan of a branch under READ COMMITTED reads again when a file is written inside any of its reads
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+test-env METADATA_SCHEMA branch_scan_held_reads
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS {METADATA_SCHEMA} CASCADE')
+
+statement ok
+DETACH pg
+
+# one thread runs the scans of a statement in the order of its plan
+statement ok
+SET threads = 1
+
+# a view has no row locations to scan by
+statement ok
+SET GLOBAL pg_use_ctid_scan = false
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    METADATA_SCHEMA '{METADATA_SCHEMA}', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+# flushed holds a data file whose row 1 a delete file of main deletes and whose row 2 an inlined deletion of main
+statement ok
+CREATE TABLE dl.flushed (i INTEGER)
+
+statement ok
+INSERT INTO dl.flushed SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.flushed WHERE i = 1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'flushed')
+
+statement ok
+DELETE FROM dl.flushed WHERE i = 2
+
+# ended and counted hold a data file, two inlined rows and a third inlined row that main deleted
+foreach tbl ended counted
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{tbl} SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (-1), (-2), (-3)
+
+statement ok
+DELETE FROM dl.{tbl} WHERE i = -3
+
+endloop
+
+# replaced holds a data file
+statement ok
+CREATE TABLE dl.replaced (i INTEGER)
+
+statement ok
+INSERT INTO dl.replaced SELECT range FROM range(100)
+
+query IIII
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM meta.{METADATA_SCHEMA}.ducklake_delete_file),
+       (SELECT count(*) FROM meta.{METADATA_SCHEMA}.ducklake_inlined_delete_1),
+       (SELECT count(*) FROM meta.{METADATA_SCHEMA}.ducklake_inlined_data_visibility)
+----
+15	1	1	2
+
+# dev forks from main behind them, a second attach of dev writes beside the reader
+statement ok
+INSERT INTO meta.{METADATA_SCHEMA}.ducklake_branch VALUES (1, 'dev', 0, 15)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_writer (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', METADATA_SCHEMA '{METADATA_SCHEMA}', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# dev deletes row 3 of the file of replaced, which writes the first snapshot and the first delete file of dev
+statement ok
+DELETE FROM dev_writer.replaced WHERE i = 3
+
+include test/template/branch_scan_hold_postgres.test_template
+
+# a scan of the inlined rows marks its session, the hold on the counter waits for the mark
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION {METADATA_SCHEMA}.mark_rows() RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $mark$
+BEGIN
+    PERFORM set_config(''ducklake_test.rows_read'', ''true'', false);
+    RETURN true;
+END $mark$')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION {METADATA_SCHEMA}.hold_behind_rows(held TEXT) RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $behind$
+BEGIN
+    IF current_setting(''ducklake_test.rows_read'', true) = ''true'' THEN
+        RETURN {METADATA_SCHEMA}.hold(held);
+    END IF;
+    RETURN true;
+END $behind$')
+
+# the reader is dev on connections of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} application_name={METADATA_SCHEMA}_reader' AS dev (
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta_reader',
+    METADATA_SCHEMA '{METADATA_SCHEMA}', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query IIII
+SELECT (SELECT count(*) FROM dev.flushed), (SELECT count(*) FROM dev.ended), (SELECT count(*) FROM dev.counted),
+       (SELECT count(*) FROM dev.replaced)
+----
+98	102	102	99
+
+# the ends of the inlined rows are held while main flushes the inlined rows of ended
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE {METADATA_SCHEMA}.ducklake_inlined_data_visibility RENAME TO held_ends')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW {METADATA_SCHEMA}.ducklake_inlined_data_visibility AS
+    SELECT * FROM {METADATA_SCHEMA}.held_ends WHERE {METADATA_SCHEMA}.hold(''ended'')')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CREATE TABLE ended_rows AS SELECT i FROM dev.ended
+
+# the mover waits until the reader waits
+onlyif threadid=1
+query T
+SELECT * FROM postgres_query('meta', 'SELECT {METADATA_SCHEMA}.await_reader()')
+----
+true
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'ended')
+
+onlyif threadid=1
+statement ok
+INSERT INTO meta.{METADATA_SCHEMA}.hold_released VALUES ('ended')
+
+endloop
+
+# the file counter of dev is held behind the scan of the inlined rows while main flushes the inlined rows of counted
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE {METADATA_SCHEMA}.ducklake_inlined_data_3_3 RENAME TO marked_rows')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW {METADATA_SCHEMA}.ducklake_inlined_data_3_3 AS
+    SELECT * FROM {METADATA_SCHEMA}.marked_rows WHERE {METADATA_SCHEMA}.mark_rows()')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE {METADATA_SCHEMA}.ducklake_snapshot RENAME TO held_snapshot')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW {METADATA_SCHEMA}.ducklake_snapshot AS
+    SELECT * FROM {METADATA_SCHEMA}.held_snapshot
+    WHERE branch_id <> 1 OR {METADATA_SCHEMA}.hold_behind_rows(''counted'')')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CREATE TABLE counted_rows AS SELECT i FROM dev.counted
+
+onlyif threadid=1
+query T
+SELECT * FROM postgres_query('meta', 'SELECT {METADATA_SCHEMA}.await_reader()')
+----
+true
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'counted')
+
+onlyif threadid=1
+statement ok
+INSERT INTO meta.{METADATA_SCHEMA}.hold_released VALUES ('counted')
+
+endloop
+
+# the file listing is held while main flushes its inlined deletion on the file of flushed into a delete file
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE {METADATA_SCHEMA}.ducklake_data_file RENAME TO held_data_file')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW {METADATA_SCHEMA}.ducklake_data_file AS
+    SELECT * FROM {METADATA_SCHEMA}.held_data_file WHERE {METADATA_SCHEMA}.hold(''flushed'')')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CREATE TABLE flushed_rows AS SELECT i FROM dev.flushed
+
+onlyif threadid=1
+query T
+SELECT * FROM postgres_query('meta', 'SELECT {METADATA_SCHEMA}.await_reader()')
+----
+true
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'flushed')
+
+onlyif threadid=1
+statement ok
+INSERT INTO meta.{METADATA_SCHEMA}.hold_released VALUES ('flushed')
+
+endloop
+
+# the file listing is held while the second attach of dev deletes row 4, which replaces the delete file of dev
+statement ok
+CALL postgres_execute('meta', 'CREATE OR REPLACE VIEW {METADATA_SCHEMA}.ducklake_data_file AS
+    SELECT * FROM {METADATA_SCHEMA}.held_data_file WHERE {METADATA_SCHEMA}.hold(''replaced'')')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CREATE TABLE replaced_rows AS SELECT i FROM dev.replaced
+
+onlyif threadid=1
+query T
+SELECT * FROM postgres_query('meta', 'SELECT {METADATA_SCHEMA}.await_reader()')
+----
+true
+
+onlyif threadid=1
+statement ok
+DELETE FROM dev_writer.replaced WHERE i = 4
+
+onlyif threadid=1
+statement ok
+INSERT INTO meta.{METADATA_SCHEMA}.hold_released VALUES ('replaced')
+
+endloop
+
+# both reads beside a flush of inlined rows returned every row of dev once and not the row main deleted
+foreach tbl ended counted
+
+query IIII
+SELECT count(*), count(DISTINCT i), min(i), max(i) FROM {tbl}_rows
+----
+102	102	-2	99
+
+endloop
+
+# the rows 1 and 2 that main deleted before the fork stay deleted, the scan listed the files a second time
+query IIT
+SELECT count(*), count(DISTINCT i), list(i ORDER BY i) FILTER (WHERE i < 5) FROM flushed_rows
+----
+98	98	[0, 3, 4]
+
+# the scan began before row 4 was deleted and reads it, row 3 stays deleted, the scan listed the files a second time
+query IIT
+SELECT count(*), count(DISTINCT i), list(i ORDER BY i) FILTER (WHERE i < 6) FROM replaced_rows
+----
+99	99	[0, 1, 2, 4, 5]
+
+query TI
+SELECT hold_name, count(*) FROM meta.{METADATA_SCHEMA}.hold_scans WHERE hold_name IN ('flushed', 'replaced')
+GROUP BY ALL ORDER BY ALL
+----
+flushed	2
+replaced	2
+
+# main moved its inlined rows with their ends and its inlined deletion, dev replaced its delete file
+query IIIII
+SELECT (SELECT count(*) FROM meta.{METADATA_SCHEMA}.ducklake_inlined_data_2_2)
+       + (SELECT count(*) FROM meta.{METADATA_SCHEMA}.marked_rows),
+       (SELECT count(*) FROM meta.{METADATA_SCHEMA}.held_ends),
+       (SELECT count(*) FROM meta.{METADATA_SCHEMA}.ducklake_inlined_delete_1),
+       (SELECT count(*) FROM meta.{METADATA_SCHEMA}.ducklake_delete_file_visibility WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.{METADATA_SCHEMA}.ducklake_files_scheduled_for_deletion)
+----
+0	0	0	1	2
+
+query IIIT
+SELECT (SELECT count(*) FROM dev.flushed), (SELECT count(*) FROM dev.ended), (SELECT count(*) FROM dev.counted),
+       (SELECT list(i ORDER BY i) FROM dev.replaced WHERE i < 6)
+----
+98	102	102	[0, 1, 2, 5]
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dev_writer
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA {METADATA_SCHEMA} CASCADE')
+
+statement ok
+DETACH pg
