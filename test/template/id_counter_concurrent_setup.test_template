@@ -1,4 +1,4 @@
-# Setup of the concurrent commits test on dl and meta with inlining limit 0
+# Setup of the concurrent commits test on dl and meta with inlining limit 0, creates the table attempts
 
 # a commit of main can lose against every other commit, it retries at a short constant wait until it lands
 statement ok
@@ -20,3 +20,7 @@ INSERT INTO dl.t VALUES (0)
 # dev and qa fork main at its head
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2), (2, 'qa', 0, 2)
+
+# a branch thread writes a row here in front of each commit that takes ids
+statement ok
+CREATE TABLE attempts (stage INTEGER, branch_id INTEGER)

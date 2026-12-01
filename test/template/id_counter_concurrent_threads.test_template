@@ -1,4 +1,5 @@
-# Threads of the concurrent commits test on dl and meta with inlining limit 0 where DuckDB plans the statements by hand
+# Threads of the concurrent commits test on dl and meta with inlining limit 0 where DuckDB plans the statements by
+# hand, each commit by hand that takes ids writes a row to the table attempts of the setup
 
 # two threads commit by hand as the branches dev and qa, alone in the first stage and beside main in the second
 loop stage 0 2
@@ -22,7 +23,12 @@ INSERT INTO dl.t VALUES ({threadid} * 100 + {round} + 1)
 # a statement by hand may fail only with a text of a lost commit, the last is the Postgres scanner behind a cache clear
 loop i 0 4
 
-# a commit of a branch that takes ids, it reads the head of its lineage, the row and the row counter of t
+# a commit of a branch that takes ids counts as an attempt before it starts
+onlyif threadid>1
+statement ok
+INSERT INTO attempts VALUES ({stage}, {threadid} - 1)
+
+# it reads the head of its lineage, the row and the row counter of t
 onlyif threadid>1
 statement ok
 BEGIN

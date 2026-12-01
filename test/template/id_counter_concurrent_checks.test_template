@@ -1,19 +1,30 @@
-# Checks of the concurrent commits test on dl and meta with inlining limit 0, the ids with {id_counter_state}
+# Checks of the concurrent commits test on dl and meta with inlining limit 0, the ids with {id_counter_state} and the
+# commits by hand that took ids against the table attempts of the setup
 
-# commits by hand of both kinds landed in each stage
-query IIII
+# commits by hand of both kinds landed in each stage and each branch landed one that takes ids
+query IIIII
 SELECT count(*) FILTER (WHERE contains(changes_made, '"h_0_')) > 0,
     count(*) FILTER (WHERE commit_message = 'stage 0') > 0,
     count(*) FILTER (WHERE contains(changes_made, '"h_1_')) > 0,
-    count(*) FILTER (WHERE commit_message = 'stage 1') > 0
+    count(*) FILTER (WHERE commit_message = 'stage 1') > 0,
+    count(DISTINCT branch_id) FILTER (WHERE changes_made IS NOT NULL)
 FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
 ----
-true	true	true	true
+true	true	true	true	2
 
-# in each stage one of the 64 commits by hand that take ids lost against another commit
+# each branch started 32 commits that take ids in each stage
+query III
+SELECT stage, branch_id, count(*) FROM attempts GROUP BY ALL ORDER BY ALL
+----
+0	1	32
+0	2	32
+1	1	32
+1	2	32
+
+# and in each stage one of them lost against another commit
 query II
-SELECT count(*) FILTER (WHERE contains(changes_made, '"h_0_')) < 64,
-    count(*) FILTER (WHERE contains(changes_made, '"h_1_')) < 64
+SELECT count(*) FILTER (WHERE contains(changes_made, '"h_0_')) < (SELECT count(*) FROM attempts WHERE stage = 0),
+    count(*) FILTER (WHERE contains(changes_made, '"h_1_')) < (SELECT count(*) FROM attempts WHERE stage = 1)
 FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
 ----
 true	true
