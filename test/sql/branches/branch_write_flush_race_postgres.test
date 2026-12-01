@@ -126,6 +126,21 @@ dev_late	0	false
 dev_repeatable	0	false
 dev_shared	1	true
 
+# there it also reads the file counters alone, once in front of the inlined rows and once behind the listing
+query TIT
+SELECT catalog, count(*) FILTER (WHERE query LIKE 'SELECT (SELECT MAX(next_file_id)%'),
+       min(timestamp) FILTER (WHERE query LIKE 'SELECT (SELECT MAX(next_file_id)%')
+       < min(timestamp) FILTER (WHERE query LIKE '%" inlined_data%')
+       AND max(timestamp) FILTER (WHERE query LIKE 'SELECT (SELECT MAX(next_file_id)%')
+           > max(timestamp) FILTER (WHERE query LIKE '%del.begin_segment%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog LIKE 'dev%' GROUP BY ALL ORDER BY ALL
+----
+dev	2	true
+dev_first	0	NULL
+dev_late	0	NULL
+dev_repeatable	0	NULL
+dev_shared	2	true
+
 statement ok
 SET VARIABLE fork_time = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 9)
 
@@ -236,21 +251,28 @@ CALL ducklake_flush_inlined_data('dl')
 
 endloop
 
-# the update was refused or changed the five rows it matches
-query II
-SELECT count(*), count(DISTINCT s) FROM dev.updated WHERE abs(i) < 3
+# the update was refused or changed the five rows it matches, updated holds every row once
+query IIII
+SELECT count(*), count(DISTINCT i), min(i), max(i) FROM dev.updated
 ----
-5	1
+102	102	-2	99
 
-# the delete was refused or removed the five rows it matches
-query I
-SELECT count(*) IN (0, 5) FROM dev.deleted WHERE abs(i) < 3
+query TI
+SELECT list(s ORDER BY i) FILTER (WHERE abs(i) < 3) IN (['a', 'a', 'a', 'a', 'a'], ['u', 'u', 'u', 'u', 'u']),
+       count(*) FILTER (WHERE abs(i) >= 3 AND s = 'a')
+FROM dev.updated
 ----
-true
+true	97
 
-# the read met each of its five rows, a flush among the statements that read the inlined rows returns a moved row twice
+# the delete was refused or removed the five rows it matches, deleted holds every other row once
+query TI
+SELECT list(i ORDER BY i) IN (range(-2, 100), range(3, 100)), count(DISTINCT s) FROM dev.deleted
+----
+true	1
+
+# the read met each of its five rows once
 query I
-SELECT list(DISTINCT i ORDER BY i) FROM scanned_rows
+SELECT list(i ORDER BY i) FROM scanned_rows
 ----
 [-2, -1, 0, 1, 2]
 
