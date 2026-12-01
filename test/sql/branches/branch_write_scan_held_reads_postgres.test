@@ -268,16 +268,16 @@ SELECT count(*), count(DISTINCT i), min(i), max(i) FROM {tbl}_rows
 endloop
 
 # the rows 1 and 2 that main deleted before the fork stay deleted, the scan listed the files a second time
-query IIT
-SELECT count(*), count(DISTINCT i), list(i ORDER BY i) FILTER (WHERE i < 5) FROM flushed_rows
+query IIIIT
+SELECT count(*), count(DISTINCT i), min(i), max(i), list(i ORDER BY i) FILTER (WHERE i < 5) FROM flushed_rows
 ----
-98	98	[0, 3, 4]
+98	98	0	99	[0, 3, 4]
 
 # the scan began before row 4 was deleted and reads it, row 3 stays deleted, the scan listed the files a second time
-query IIT
-SELECT count(*), count(DISTINCT i), list(i ORDER BY i) FILTER (WHERE i < 6) FROM replaced_rows
+query IIIIT
+SELECT count(*), count(DISTINCT i), min(i), max(i), list(i ORDER BY i) FILTER (WHERE i < 6) FROM replaced_rows
 ----
-99	99	[0, 1, 2, 4, 5]
+99	99	0	99	[0, 1, 2, 4, 5]
 
 query TI
 SELECT hold_name, count(*) FROM meta.{METADATA_SCHEMA}.hold_scans WHERE hold_name IN ('flushed', 'replaced')

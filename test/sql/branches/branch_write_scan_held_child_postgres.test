@@ -164,10 +164,10 @@ SELECT count(*), count(DISTINCT i), min(i), max(i) FROM flushed_rows
 102	102	-2	99
 
 # kid reads the delete of dev before its fork and not the one behind it, the scan listed the files a second time
-query IIT
-SELECT count(*), count(DISTINCT i), list(i ORDER BY i) FILTER (WHERE i < 6) FROM replaced_rows
+query IIIIT
+SELECT count(*), count(DISTINCT i), min(i), max(i), list(i ORDER BY i) FILTER (WHERE i < 6) FROM replaced_rows
 ----
-99	99	[0, 1, 2, 4, 5]
+99	99	0	99	[0, 1, 2, 4, 5]
 
 query I
 SELECT count(*) FROM meta.{METADATA_SCHEMA}.hold_scans WHERE hold_name = 'replaced'
