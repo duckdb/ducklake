@@ -181,7 +181,7 @@ onlyif threadid=0
 statement ok
 COPY (SELECT {round} AS round) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_ended_0.csv'
 
-# dev and qa add a column to t at once when main has read the row
+# dev and qa read the row of t when main has read it, qa sends its batch behind the batch of dev
 loop wait 0 60
 
 onlyif threadid>0
