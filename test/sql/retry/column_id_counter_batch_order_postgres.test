@@ -24,6 +24,11 @@ SET VARIABLE wait_text = 'could not serialize access due to concurrent update'
 
 set variable wait_text <variable:wait_text>
 
+# the threads of an include tell each other where they are with files that carry the name of its level
+set variable level repeatable_read
+
+include test/template/column_id_counter_hold.test_template
+
 include test/template/column_id_counter_batch_order.test_template
 
 statement ok
@@ -51,6 +56,8 @@ statement ok
 SET VARIABLE wait_text = 'invalid input syntax for type bigint: "Transaction conflict - another commit moved the id counter"'
 
 set variable wait_text <variable:wait_text>
+
+set variable level read_committed
 
 include test/template/column_id_counter_batch_order.test_template
 

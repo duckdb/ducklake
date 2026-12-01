@@ -3,6 +3,7 @@
 # {attempt_reads} is how often a commit of main reads a row dev moved behind its ALTER, {attempt_moves} how many
 # batches with the move of that row it sends, {unshared_retry_count} the retry count with which it lands beside a
 # commit of dev that shares no row with it
+# {hold} is the statement of the hold template with which dev keeps a batch open beside a commit of main
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -317,7 +318,7 @@ SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY ta
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# the batch of dev is open and holds the row of t while main adds a column to t, then dev commits
+# the batch of dev is open and holds the row of t while main commits a column of t, then dev commits
 concurrentloop threadid 0 2
 
 onlyif threadid=0
@@ -362,22 +363,43 @@ statement ok
 INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
     branch_id) VALUES (8, 'altered_table:1', NULL, NULL, NULL, 1)
 
+# dev tells main with a file that its batch is open
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(2500)
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_commit.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
 
 onlyif threadid=0
 statement ok
 COMMIT
 
-# main meets the open batch at its move or at the lock of the catalog and ends once dev has committed
+# main reads the row for its ALTER in front of the commit of dev
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(500)
+BEGIN
 
 onlyif threadid=1
-statement error
+statement ok
 ALTER TABLE dl.t ADD COLUMN m INTEGER
+
+# its commit comes once the batch of dev is open, the wait polls for ten seconds at most
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(CASE WHEN (SELECT count(*)
+    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_commit.csv')) = 1 THEN 0
+    ELSE least(10 * ({wait} + 1), 200) END)
+
+endloop
+
+# it meets the open batch at its move or at the lock of the catalog and ends once dev has committed
+onlyif threadid=1
+statement error
+COMMIT
 ----
 Transaction conflict - attempting to alter table with index "1" - but another transaction has altered it
 
@@ -455,7 +477,11 @@ INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, c
 
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(2500)
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_rollback.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
 
 onlyif threadid=0
 statement ok
@@ -463,11 +489,25 @@ ROLLBACK
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(500)
+BEGIN
 
 onlyif threadid=1
 statement ok
 ALTER TABLE dl.t ADD COLUMN m INTEGER
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(CASE WHEN (SELECT count(*)
+    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_rollback.csv')) = 1 THEN 0
+    ELSE least(10 * ({wait} + 1), 200) END)
+
+endloop
+
+onlyif threadid=1
+statement ok
+COMMIT
 
 endloop
 

@@ -1,5 +1,5 @@
 # name: test/sql/retry/column_id_counter_conflict_postgres.test
-# description: under READ COMMITTED the first attempt of a commit of main reads the row of the column id counter a commit of a branch moved behind its ALTER and ends before a batch, and an ALTER behind such a commit reads the moved row
+# description: under READ COMMITTED a commit of main ends at its read of a moved counter row or waits at an open batch
 # group: [retry]
 
 require ducklake
@@ -24,6 +24,8 @@ set variable attempt_reads 1
 set variable attempt_moves 0
 
 set variable unshared_retry_count 0
+
+include test/template/column_id_counter_hold.test_template
 
 include test/template/column_id_counter_conflict.test_template
 
