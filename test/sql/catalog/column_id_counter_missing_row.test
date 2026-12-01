@@ -1,5 +1,5 @@
 # name: test/sql/catalog/column_id_counter_missing_row.test
-# description: a table without a row of the column id counter refuses the statements that need its next column id with one text and serves every other statement, a table with two rows refuses them as corrupt
+# description: a table without a row of the column id counter refuses the statements that need its next column id with one text and serves every other statement, a table with two rows or with a row that holds no number refuses them as corrupt
 # group: [catalog]
 
 require ducklake
@@ -136,12 +136,40 @@ SELECT k, s.a FROM dl.t2
 ----
 5	6
 
-# with its one row the table numbers again
+# one row that holds no number by hand is no row to number from, the same statements end with the corrupt text
 statement ok
 DELETE FROM meta.ducklake_column_id_counter WHERE table_id = 1
 
 statement ok
-INSERT INTO meta.ducklake_column_id_counter VALUES (1, 4)
+INSERT INTO meta.ducklake_column_id_counter VALUES (1, NULL)
+
+statement error
+ALTER TABLE dl.t2 ADD COLUMN j INTEGER
+----
+Corrupt DuckLake - the column id counter does not hold one row for table 1
+
+statement error
+ALTER TABLE dl.t2 ALTER s TYPE STRUCT(a INTEGER, b INTEGER)
+----
+Corrupt DuckLake - the column id counter does not hold one row for table 1
+
+statement error
+CALL ducklake_add_data_files('dl', 't2', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet')
+----
+Corrupt DuckLake - the column id counter does not hold one row for table 1
+
+# the session goes on, the table is read and another table numbers from its row
+query II
+SELECT k, s.a FROM dl.t2
+----
+5	6
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN k INTEGER
+
+# with its number back the table numbers again
+statement ok
+UPDATE meta.ducklake_column_id_counter SET next_column_id = 4 WHERE table_id = 1
 
 statement ok
 ALTER TABLE dl.t2 ADD COLUMN j INTEGER
@@ -160,5 +188,5 @@ query II
 SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
 ----
 1	6
-2	3
+2	4
 3	3

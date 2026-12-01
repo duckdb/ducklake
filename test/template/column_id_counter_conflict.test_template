@@ -587,3 +587,33 @@ SELECT (SELECT count(*) FROM meta.ducklake_column WHERE table_id = 2 AND column_
 
 statement ok
 INSERT INTO meta.ducklake_column_id_counter VALUES (2, 3)
+
+# the row of u loses its number by hand between an ALTER of main that read it and its commit, and main commits beside it
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE dl.u ADD COLUMN k INTEGER
+
+statement ok
+UPDATE meta.ducklake_column_id_counter SET next_column_id = NULL WHERE table_id = 2
+
+statement ok
+INSERT INTO dl.a VALUES (1, 2)
+
+# an attempt that finds a row without a number ends with the corrupt text of its table
+statement error con1
+COMMIT
+----
+Corrupt DuckLake - the column id counter does not hold one row for table 2
+
+# nothing of the refused commit stays and its session goes on
+query III con1
+SELECT (SELECT count(*) FROM meta.ducklake_column WHERE table_id = 2 AND column_name = 'k'),
+    (SELECT count(*) FROM meta.ducklake_column_id_counter WHERE table_id = 2),
+    (SELECT count(*) FROM meta.ducklake_column_id_counter WHERE table_id = 2 AND next_column_id IS NULL)
+----
+0	1	1
+
+statement ok
+UPDATE meta.ducklake_column_id_counter SET next_column_id = 3 WHERE table_id = 2

@@ -1238,8 +1238,13 @@ map<TableIndex, idx_t> DuckLakeMetadataManager::ParseColumnCounters(QueryResult 
 	result.ThrowIfError("Failed to read the column id counter from DuckLake: ");
 	map<TableIndex, idx_t> counters;
 	for (auto &row : result) {
+		if (row.IsNull(0)) {
+			// a row without a table id is the row of no table
+			continue;
+		}
 		auto table_id = TableIndex(row.GetValue<idx_t>(0));
-		if (!counters.emplace(table_id, row.GetValue<idx_t>(1)).second) {
+		// a row without a number is no row to number from
+		if (row.IsNull(1) || !counters.emplace(table_id, row.GetValue<idx_t>(1)).second) {
 			throw InvalidInputException("Corrupt DuckLake - the column id counter does not hold one row for table %d",
 			                            table_id.index);
 		}
@@ -8756,8 +8761,17 @@ idx_t DuckLakeMetadataManager::GetNextColumnId(TableIndex table_id) {
 }
 
 unordered_map<idx_t, idx_t> DuckLakeMetadataManager::GetNextColumnIds() {
+	unordered_map<idx_t, idx_t> next_column_ids;
+	if (transaction.GetCatalog().SupportsBranching()) {
+		// a 2.0 catalog holds the number of every table in its row of the column id counter
+		auto result = Query("SELECT table_id, next_column_id FROM {METADATA_CATALOG}.ducklake_column_id_counter;");
+		for (auto &counter : ParseColumnCounters(*result)) {
+			next_column_ids.emplace(counter.first.index, counter.second);
+		}
+		return next_column_ids;
+	}
 	// the ids of the data files count as well, as in GetNextColumnId
-	string query = R"(
+	auto result = Query(R"(
 	SELECT table_id, MAX(column_id) + 1
 	FROM (
 		SELECT table_id, column_id FROM {METADATA_CATALOG}.ducklake_column
@@ -8765,14 +8779,8 @@ unordered_map<idx_t, idx_t> DuckLakeMetadataManager::GetNextColumnIds() {
 		SELECT table_id, column_id FROM {METADATA_CATALOG}.ducklake_file_column_stats
 	) AS column_ids
 	GROUP BY table_id
-)";
-	if (transaction.GetCatalog().SupportsBranching()) {
-		// a 2.0 catalog holds the number of every table in its row of the column id counter
-		query = "SELECT table_id, next_column_id FROM {METADATA_CATALOG}.ducklake_column_id_counter;";
-	}
-	auto result = Query(query);
+)");
 	result->ThrowIfError("Failed to get the next column ids in DuckLake: ");
-	unordered_map<idx_t, idx_t> next_column_ids;
 	for (auto &row : *result) {
 		next_column_ids[row.GetValue<idx_t>(0)] = row.GetValue<idx_t>(1);
 	}

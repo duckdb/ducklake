@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_column_id_counter.test
-# description: a REST server sends the rows of the column id counter of its catalog as the next column id of its tables, writes the row of a table a client creates and moves the row for an ALTER of a client, and a client and its server number the same column behind a statement that numbered a field and did not commit
+# description: a REST server sends the rows of the column id counter of its catalog as the next column id of its tables, writes the row of a table a client creates and moves the row for an ALTER of a client, a client and its server number the same column behind a statement that numbered a field and did not commit, and a table that does not hold one row with a number ends the catalog the server sends with the corrupt text
 # group: [rest]
 
 require json
@@ -392,6 +392,73 @@ SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_colu
 5	5
 6	5
 7	4
+
+statement ok
+DETACH dl2
+
+# a row that holds no number by hand ends the catalog a server sends with the corrupt text of its table
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = NULL WHERE table_id = 3
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl2
+
+statement error
+SELECT count(*) FROM dl2.a
+----
+Invalid Input Error: Corrupt DuckLake - the column id counter does not hold one row for table 3
+
+statement ok
+DETACH dl2
+
+# and so do two rows of one table
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = 5 WHERE table_id = 3
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column_id_counter VALUES (3, 5)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl2
+
+statement error
+SELECT count(*) FROM dl2.a
+----
+Invalid Input Error: Corrupt DuckLake - the column id counter does not hold one row for table 3
+
+statement ok
+DETACH dl2
+
+# the server reads its tables meanwhile
+query I rest_db:rest_server_con
+SELECT count(*) FROM rest_lake.a
+----
+2
+
+# with one row that holds a number it sends the catalog again, a row without a table id is the row of no table
+statement ok rest_db:rest_server_con
+DELETE FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter WHERE table_id = 3
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column_id_counter VALUES (3, 5), (NULL, 9)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl2
+
+query I
+SELECT count(*) FROM dl2.a
+----
+2
+
+statement ok
+ALTER TABLE dl2.c ADD COLUMN z INTEGER
+
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter
+WHERE table_id = 3 OR table_id IS NULL ORDER BY table_id
+----
+3	6
+NULL	9
 
 statement ok
 DETACH dl2

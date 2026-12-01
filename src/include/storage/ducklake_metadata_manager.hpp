@@ -934,7 +934,7 @@ public:
 	static string GetColumnIdCounterTableStatement();
 	//! Reads the rows of the column id counter of the tables
 	static string ReadColumnCountersSql(const vector<TableIndex> &table_ids);
-	//! The next column id of every table the read returned, a table with several rows is corrupt
+	//! The next column id of every table the read returned, several rows or a row without a number are corrupt
 	static map<TableIndex, idx_t> ParseColumnCounters(QueryResult &result);
 	//! Moves the row of a table to the number a commit ended at and fails unless it holds the number the commit read
 	static string MoveColumnCounterSql(TableIndex table_id, const DuckLakeColumnCounterMove &move);
