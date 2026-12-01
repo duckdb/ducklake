@@ -1,6 +1,4 @@
-# A commit of main that is not retried beside a batch of the branch dev by hand that stays open, on the lake own,
-# whose metadata catalog is own_meta
-# {open_batch_text} is what the catalog answers the batch of main with while the batch of dev is open
+# A commit of main without a retry beside an open batch of dev by hand on own and own_meta, needs {open_batch_text}
 
 statement ok
 CREATE TABLE own.t (i INTEGER)

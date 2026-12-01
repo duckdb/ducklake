@@ -219,7 +219,18 @@ SELECT sleep_ms(CASE WHEN (SELECT count(*)
 
 endloop
 
-# the batch that comes second to the row ends at the cast of its move or at the open move of the other
+# qa waits until the batch of dev has ended, so its own batch begins behind that commit
+loop wait 0 60
+
+onlyif threadid=2
+statement ok
+SELECT sleep_ms(CASE WHEN (SELECT count(*)
+    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_ended_1.csv')) = 1 THEN 0
+    ELSE least(10 * ({wait} + 1), 200) END)
+
+endloop
+
+# the batch of dev lands, that of qa ends at the cast of its move, or at the open move of dev when its wait ran out
 onlyif threadid>0
 statement maybe
 CALL quack_query('{DUCKLAKE_CONNECTION}', format($batch$BEGIN TRANSACTION;

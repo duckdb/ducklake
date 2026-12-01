@@ -1,9 +1,4 @@
-# Commits of the branch dev by hand that number a column land beside the ALTERs of main on the lake dl, whose metadata
-# catalog is meta
-# {attempt_reads} is how often a commit of main reads a row dev moved behind its ALTER, {attempt_moves} how many
-# batches with the move of that row it sends, {unshared_retry_count} the retry count with which it lands beside a
-# commit of dev that shares no row with it
-# {hold} is the statement of the hold template with which dev keeps a batch open beside a commit of main
+# Hand commits of dev beside main on dl and meta, needs {attempt_reads}, {attempt_moves}, {unshared_retry_count}, {hold}
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -45,8 +40,6 @@ statement ok con1
 ALTER TABLE dl.t ADD COLUMN j INTEGER
 
 # dev adds a column to t beside it, it reads the head of its lineage and the row of t
-# its batch is its snapshot with the record of the snapshot it continues, the move, its column, its schema version
-# and its changes
 statement ok
 BEGIN
 
@@ -60,6 +53,7 @@ SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter WHERE table
 ----
 1	2
 
+# its snapshot with the record of the snapshot it continues, the move, its column, its schema version and its changes
 statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
     branch_id) SELECT 4, NOW(), 3, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
@@ -96,6 +90,7 @@ Transaction conflict - attempting to alter table with index "1" - but another tr
 statement ok
 CALL disable_logging()
 
+# its commit read the row and sent a batch with the move as often as its catalog has it
 query II
 SELECT logged_reads(), logged_moves()
 ----
@@ -396,7 +391,7 @@ SELECT sleep_ms(CASE WHEN (SELECT count(*)
 
 endloop
 
-# it meets the open batch at its move or at the lock of the catalog and ends once dev has committed
+# it meets the open batch or, where dev only pauses, comes behind its commit, and ends once dev has committed
 onlyif threadid=1
 statement error
 COMMIT

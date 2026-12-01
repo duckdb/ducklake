@@ -1,4 +1,4 @@
-# Batches by hand beside commits of main on dl and meta of a Postgres catalog, a commit that waited meets {wait_text}
+# Batches by hand beside commits of main on dl and meta of a Postgres catalog, needs {wait_text}, {hold} and {level}
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -78,9 +78,14 @@ onlyif threadid=0
 statement ok
 CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (3, NOW(), 1, 2, 3, 1); UPDATE ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 2 AND next_file_id = 2 THEN ''2'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT), next_file_id = 3; UPDATE ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 4 THEN ''6'' ELSE ''Transaction conflict - another commit moved the row id counter of table 1'' END AS BIGINT) WHERE table_id=1; INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (3, ''inserted_into_table:1'', NULL, NULL, NULL, 1)', prepare=FALSE)
 
+# dev tells main with a file that its batch is open and holds it until the batch of main waits for a row of it
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(2500)
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_no_retry.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
 
 onlyif threadid=0
 statement ok
@@ -90,14 +95,30 @@ onlyif threadid=1
 statement ok
 SET ducklake_max_retry_count = 0
 
+# main runs its statement in a transaction at the start of its thread
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(500)
+BEGIN
+
+onlyif threadid=1
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+# its commit comes once the batch of dev is open, the wait polls for ten seconds at most
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(CASE WHEN (SELECT count(*)
+    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_no_retry.csv')) = 1 THEN 0
+    ELSE least(10 * ({wait} + 1), 200) END)
+
+endloop
 
 # the batch of main moves the row in front of its stats statement, so it waits at the id counter row and fails there
 onlyif threadid=1
 statement error
-INSERT INTO dl.t VALUES (3)
+COMMIT
 ----
 {wait_text}
 
@@ -126,7 +147,11 @@ CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snaps
 
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(2500)
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_retry.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
 
 onlyif threadid=0
 statement ok
@@ -134,11 +159,25 @@ COMMIT
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(500)
+BEGIN
 
 onlyif threadid=1
 statement ok
 INSERT INTO dl.t VALUES (3)
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(CASE WHEN (SELECT count(*)
+    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_retry.csv')) = 1 THEN 0
+    ELSE least(10 * ({wait} + 1), 200) END)
+
+endloop
+
+onlyif threadid=1
+statement ok
+COMMIT
 
 endloop
 
@@ -169,7 +208,11 @@ CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snaps
 
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(2500)
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_rollback.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
 
 onlyif threadid=0
 statement ok
@@ -181,11 +224,25 @@ SET ducklake_max_retry_count = 0
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(500)
+BEGIN
 
 onlyif threadid=1
 statement ok
 INSERT INTO dl.t VALUES (4)
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(CASE WHEN (SELECT count(*)
+    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_rollback.csv')) = 1 THEN 0
+    ELSE least(10 * ({wait} + 1), 200) END)
+
+endloop
+
+onlyif threadid=1
+statement ok
+COMMIT
 
 endloop
 
@@ -211,7 +268,11 @@ CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snaps
 
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(2500)
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_delete.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
 
 onlyif threadid=0
 statement ok
@@ -219,13 +280,27 @@ COMMIT
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(500)
+BEGIN
 
 onlyif threadid=1
 query I
 DELETE FROM dl.t
 ----
 4
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(CASE WHEN (SELECT count(*)
+    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_delete.csv')) = 1 THEN 0
+    ELSE least(10 * ({wait} + 1), 200) END)
+
+endloop
+
+onlyif threadid=1
+statement ok
+COMMIT
 
 endloop
 

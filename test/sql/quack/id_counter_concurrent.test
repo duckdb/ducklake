@@ -68,7 +68,7 @@ statement ok
 SET VARIABLE row_counter = (SELECT next_row_id FROM quack_query('{DUCKLAKE_CONNECTION}',
     'SELECT table_id, next_row_id FROM main.ducklake_table_stats WHERE table_id IN (1)'))
 
-# its batch is one call from BEGIN TRANSACTION to COMMIT, {0} to {7} are its snapshot, the ids read and the counters
+# its batch is one call, {0} to {7} are its snapshot, the ids read and the counters behind, nothing reads its file
 onlyif threadid>1
 statement maybe
 CALL quack_query('{DUCKLAKE_CONNECTION}', format($batch$BEGIN TRANSACTION;

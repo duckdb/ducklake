@@ -1,5 +1,4 @@
-# The part of the column id counter conflict test for a catalog whose transactions read one snapshot
-# It runs behind the conflict template on the lake dl, whose metadata catalog is meta
+# The part of the column id counter conflict test for one snapshot per transaction, behind its template on dl and meta
 
 # a transaction of main that read the catalog before dev commits keeps reading the number of before in its ALTER
 statement ok con1
