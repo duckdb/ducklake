@@ -881,8 +881,8 @@
         "test/sql/branches/id_counter_hand_commit_read.test",
         "test/sql/compaction/compaction_candidates_beside_branch_events.test",
         "test/sql/compaction/expire_column_id_counter_row.test",
-        "test/sql/migration/v20_id_counter_migration.test",
         "test/sql/migration/v20_column_id_counter_migration.test",
+        "test/sql/migration/v20_id_counter_migration.test",
         "test/sql/retry/retry_conflict_read_branch_events.test"
       ]
     },
