@@ -82,7 +82,7 @@ SELECT count(*) FROM ducklake_expire_snapshots('dl', older_than => now())
 statement ok con_main
 COMMIT
 
-# the snapshots of main below the fork, at the fork and all of them
+# the snapshots of main below the fork, at the fork and all of them, the expiry wrote the third
 query III
 SELECT count(*) FILTER (WHERE snapshot_id < 7), count(*) FILTER (WHERE snapshot_id = 7), count(*)
 FROM meta.ducklake_snapshot WHERE branch_id = 0
@@ -144,7 +144,7 @@ SELECT list(i ORDER BY i) FROM kid.t
 statement ok
 DELETE FROM dev.t WHERE i = 3
 
-# the files scheduled for deletion are the one main ended and the delete file dev replaced
+# the files scheduled for deletion are the file main added and ended and the delete file dev replaced
 query I
 SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 ----

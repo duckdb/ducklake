@@ -118,7 +118,7 @@ WHERE v.branch_id <> 0 GROUP BY ALL ORDER BY ALL
 1	5	6	1
 2	1	1	0
 
-# main reads every row, dev and kid read theirs at their head and all rows of the six files at their fork
+# main reads every row, dev and kid read theirs at their head and the rows of the six files their fork holds
 query III
 SELECT count(*), sum(i), count(*) FILTER (WHERE i < 60) FROM dl.t
 ----
