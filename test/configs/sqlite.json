@@ -173,12 +173,6 @@
       "paths": [
         "test/sql/quack/partial_file_count.test"
       ]
-    },
-    {
-      "reason": "Under the rollback journal mode of a SQLite catalog as few as one of the commits written by hand in threads that take ids lands beside main, too few to assert on, test/sql/concurrent/id_counter_concurrent_sqlite.test runs the threads in WAL mode",
-      "paths": [
-        "test/sql/concurrent/id_counter_concurrent.test"
-      ]
     }
   ]
 }

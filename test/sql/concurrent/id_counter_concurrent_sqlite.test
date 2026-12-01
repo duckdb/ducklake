@@ -1,5 +1,5 @@
 # name: test/sql/concurrent/id_counter_concurrent_sqlite.test
-# description: on a SQLite catalog in WAL mode commits of main and commits of two branches written by hand at once take every id from the id counter row once, the row ends at its seed plus the ids and main holds its own snapshots alone
+# description: on a SQLite catalog in WAL mode threads of commits of main and threads of commits of two branches written by hand take every id from the id counter row once, in the second stage the branches take ids between the first and the last of main and in each stage a commit by hand loses, the row ends at its seed plus the ids and main holds its own snapshots alone
 # group: [concurrent]
 
 require notwindows
@@ -17,6 +17,11 @@ set ignore_error_messages
 statement ok
 ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal')
+
+query I
+SELECT * FROM sqlite_query('meta', 'PRAGMA journal_mode')
+----
+wal
 
 include test/template/id_counter_state.test_template
 

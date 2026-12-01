@@ -1,26 +1,34 @@
 # Threads of the concurrent commits test on dl and meta with inlining limit 0 where DuckDB plans the statements by
-# hand, the file of a commit by hand has the size {branch_file_size} of the setup
+# hand, each commit by hand that takes ids writes a row to the table attempts of the setup
 
 # two threads commit by hand as the branches dev and qa, alone in the first stage and beside main in the second
 loop stage 0 2
 
+# the threads of a round end before the next round starts, so its ids lie behind those of the round before
+loop round 0 8
+
 concurrentloop threadid 0 4
 
+# two threads commit on main, a table takes a catalog id and an insert a file id and a row id
+onlyif threadid<2
+onlyif stage=1
+statement ok
+CREATE TABLE dl.m_{threadid}_{round} (i INTEGER)
+
+onlyif threadid<2
+onlyif stage=1
+statement ok
+INSERT INTO dl.t VALUES ({threadid} * 100 + {round} + 1)
+
 # a statement by hand may fail only with a text of a lost commit, the last is the Postgres scanner behind a cache clear
-loop i 0 8
+loop i 0 4
 
-# two threads commit on main, a commit that takes a catalog id and one that takes a file id and a row id
-onlyif threadid<2
-onlyif stage=1
+# a commit of a branch that takes ids counts as an attempt before it starts
+onlyif threadid>1
 statement ok
-CREATE TABLE dl.m_{threadid}_{i} (i INTEGER)
+INSERT INTO attempts VALUES ({stage}, {threadid} - 1)
 
-onlyif threadid<2
-onlyif stage=1
-statement ok
-INSERT INTO dl.t VALUES ({threadid} * 100 + {i} + 1)
-
-# a commit of a branch that takes ids, it reads the head of its lineage, the row and the row counter of t
+# it reads the head of its lineage, the row and the row counter of t
 onlyif threadid>1
 statement ok
 BEGIN
@@ -64,7 +72,7 @@ UPDATE meta.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalo
 onlyif threadid>1
 statement maybe
 INSERT INTO meta.ducklake_table VALUES (getvariable('pair').c, uuid(), getvariable('head').s + 1, 0,
-    'h_{stage}_{threadid}_{i}', 'h_{stage}_{threadid}_{i}/', true, {threadid} - 1)
+    'h_{stage}_{threadid}_{round}_{i}', 'h_{stage}_{threadid}_{round}_{i}/', true, {threadid} - 1)
 ----
 <REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
 
@@ -82,7 +90,7 @@ INSERT INTO meta.ducklake_schema_versions VALUES (getvariable('head').s + 1, get
 ----
 <REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
 
-# the guarded row counter and a file of t under the file id and the row id it read
+# the guarded row counter and the row of a file of t under the file id and the row id it read, nothing reads the file
 onlyif threadid>1
 statement maybe
 UPDATE meta.ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = getvariable('row_counter') THEN CAST(getvariable('row_counter') + 1 AS VARCHAR) ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1
@@ -92,8 +100,8 @@ UPDATE meta.ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = ge
 onlyif threadid>1
 statement maybe
 INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
-    file_size_bytes, row_id_start) VALUES (getvariable('pair').f, 1, '{TEST_DIR}/{BASE_TEST_NAME}_branch.parquet',
-    false, 'parquet', 1, {branch_file_size}, getvariable('row_counter'))
+    file_size_bytes, row_id_start) VALUES (getvariable('pair').f, 1, 'h_{stage}_{threadid}_{round}_{i}.parquet', true,
+    'parquet', 1, 1, getvariable('row_counter'))
 ----
 <REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
 
@@ -108,7 +116,7 @@ onlyif threadid>1
 statement maybe
 INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
     branch_id) VALUES (getvariable('head').s + 1,
-    'created_table:"main"."h_{stage}_{threadid}_{i}",inserted_into_table:1', NULL, NULL, NULL, {threadid} - 1)
+    'created_table:"main"."h_{stage}_{threadid}_{round}_{i}",inserted_into_table:1', NULL, NULL, NULL, {threadid} - 1)
 ----
 <REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
 
@@ -168,5 +176,13 @@ ROLLBACK
 endloop
 
 endloop
+
+endloop
+
+# no id is held twice and nothing is off behind each stage, the first is the work of the branches alone
+query II
+SELECT twice, off FROM ({id_counter_state})
+----
+0	0
 
 endloop

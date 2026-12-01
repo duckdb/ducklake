@@ -1,14 +1,33 @@
-# Checks of the concurrent commits test on dl and meta with inlining limit 0, the ids with {id_counter_state}
+# Checks of the concurrent commits test on dl and meta with inlining limit 0, the ids with {id_counter_state} and the
+# commits by hand that took ids against the table attempts of the setup
 
-# commits by hand of both kinds landed in each stage, alone and beside the two threads of main
-query IIII
+# commits by hand of both kinds landed in each stage and each branch landed one that takes ids
+query IIIII
 SELECT count(*) FILTER (WHERE contains(changes_made, '"h_0_')) > 0,
     count(*) FILTER (WHERE commit_message = 'stage 0') > 0,
     count(*) FILTER (WHERE contains(changes_made, '"h_1_')) > 0,
-    count(*) FILTER (WHERE commit_message = 'stage 1') > 0
+    count(*) FILTER (WHERE commit_message = 'stage 1') > 0,
+    count(DISTINCT branch_id) FILTER (WHERE changes_made IS NOT NULL)
 FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
 ----
-true	true	true	true
+true	true	true	true	2
+
+# each branch started 32 commits that take ids in each stage
+query III
+SELECT stage, branch_id, count(*) FROM attempts GROUP BY ALL ORDER BY ALL
+----
+0	1	32
+0	2	32
+1	1	32
+1	2	32
+
+# and in each stage one of them lost against another commit
+query II
+SELECT count(*) FILTER (WHERE contains(changes_made, '"h_0_')) < (SELECT count(*) FROM attempts WHERE stage = 0),
+    count(*) FILTER (WHERE contains(changes_made, '"h_1_')) < (SELECT count(*) FROM attempts WHERE stage = 1)
+FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
+----
+true	true
 
 # every commit of main landed
 query II
@@ -26,6 +45,20 @@ query IIII
 SELECT twice, off, main_snapshots, main_changes FROM ({id_counter_state})
 ----
 0	0	35	35
+
+# in the second stage a table and a file of the branches took their ids between the first and the last of main
+query II
+WITH hand AS (SELECT t.table_id, v.data_file_id FROM meta.ducklake_table t JOIN meta.ducklake_file_visibility v
+        ON v.branch_id = t.branch_id AND v.snapshot_id = t.begin_snapshot
+        WHERE t.branch_id <> 0 AND starts_with(t.table_name, 'h_1_')),
+    main_tables AS (SELECT table_id FROM meta.ducklake_table WHERE branch_id = 0 AND table_id > 1),
+    main_files AS (SELECT data_file_id FROM meta.ducklake_file_visibility WHERE branch_id = 0 AND data_file_id > 0)
+SELECT (SELECT count(*) FROM hand WHERE table_id > (SELECT min(table_id) FROM main_tables)
+        AND table_id < (SELECT max(table_id) FROM main_tables)) > 0,
+    (SELECT count(*) FROM hand WHERE data_file_id > (SELECT min(data_file_id) FROM main_files)
+        AND data_file_id < (SELECT max(data_file_id) FROM main_files)) > 0
+----
+true	true
 
 # the snapshots of main have no hole and each names its change
 query II

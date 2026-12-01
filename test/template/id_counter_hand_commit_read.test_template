@@ -15,11 +15,18 @@ statement ok
 SET VARIABLE batch_end = (SELECT CASE type WHEN 'postgres' THEN '$batch$, prepare=FALSE)'
     WHEN 'quack' THEN 'COMMIT;$batch$)' ELSE 'COMMIT;' END FROM duckdb_databases() WHERE database_name = 'meta')
 
+# a failed batch is rolled back in this connection, on Quack in the session of the attach
+statement ok
+SET VARIABLE batch_rollback = (SELECT CASE type WHEN 'quack' THEN 'CALL quack_query_by_name(''meta'', ''ROLLBACK'')'
+    ELSE 'ROLLBACK' END FROM duckdb_databases() WHERE database_name = 'meta')
+
 set variable batch_begin <variable:batch_begin>
 
 set variable batch_tables <variable:batch_tables>
 
 set variable batch_end <variable:batch_end>
+
+set variable batch_rollback <variable:batch_rollback>
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -123,6 +130,41 @@ SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.duck
 ORDER BY snapshot_id DESC LIMIT 1
 ----
 3	2	4	1
+
+# a batch of dev that read the row before that commit of main names the pair (3, 1) and takes the catalog id of u
+# it begins behind the commit, so its move fails by its cast
+statement error
+{batch_begin}
+INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
+    next_file_id, branch_id) VALUES (4, NOW(), 3, 4, 1, 1);
+UPDATE {batch_tables}ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 3 AND next_file_id = 1 THEN '4' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 1;
+INSERT INTO {batch_tables}ducklake_table VALUES (3, '00000000-0000-0000-0000-000000000002', 4, 0, 'e', 'e/', true, 1);
+INSERT INTO {batch_tables}ducklake_column VALUES (1, 4, 3, 1, 'i', 'int32', NULL, 'NULL', true, NULL, 'literal',
+    'duckdb', 1);
+INSERT INTO {batch_tables}ducklake_schema_versions VALUES (4, 3, 3, 1);
+INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (4, 'created_table:"main"."e"', NULL, NULL, NULL, 1);
+{batch_end}
+----
+<REGEX>:.*(Could not convert string 'Transaction conflict - another commit moved the id counter' to INT64|invalid input syntax for type bigint: "Transaction conflict - another commit moved the id counter").*
+
+# the failed batch is rolled back, one through postgres_execute ended with its call
+statement maybe
+{batch_rollback}
+----
+no transaction is active
+
+# nothing of the batch stays, the row and the head of dev are where they were
+query IIIIII
+{id_counter_state}
+----
+4	1	0	0	4	4
+
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1
+ORDER BY snapshot_id DESC LIMIT 1
+----
+3	2	3	1
 
 # qa comments on t, its first commit takes no id and continues the fork row of main
 query IIII
@@ -445,6 +487,13 @@ ORDER BY branch_id, snapshot_id
 1	6	2	4	6
 2	3	2	2	1
 2	4	2	4	2
+
+# the column statistics hold the bounds of the files of main alone, d has none
+query IIII
+SELECT table_id, column_id, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY ALL
+----
+1	1	1	4
+3	1	7	7
 
 # main reads its own rows, tables and snapshots alone
 query II
