@@ -625,7 +625,8 @@
         "test/sql/catalog/id_counter_table.test",
         "test/sql/branches/id_counter_main_ids.test",
         "test/sql/retry/id_counter_conflict.test",
-        "test/sql/retry/id_counter_row_ids.test"
+        "test/sql/retry/id_counter_row_ids.test",
+        "test/sql/retry/id_counter_failed_reads.test"
       ]
     },
     {
