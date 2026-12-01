@@ -559,9 +559,9 @@ shared_ptr<DuckLakeTableStats> DuckLakeServerSideCommit::GetExistingTableStats(T
 		}
 	}
 	read_tables.push_back(table_id);
-	string sql =
-	    StringUtil::Replace(DuckLakeMetadataManager::GlobalTableStatsQuery(supports_v1_1_metadata, read_tables),
-	                        "{METADATA_CATALOG}", schema_id);
+	string sql = StringUtil::Replace(
+	    DuckLakeMetadataManager::GlobalTableStatsQuery(supports_v1_1_metadata, supports_row_visibility, read_tables),
+	    "{METADATA_CATALOG}", schema_id);
 	auto result = RunQuery(sql, "read existing table stats");
 	auto global_stats = DuckLakeMetadataManager::ParseGlobalTableStats(*result);
 	DuckLakeMetadataManager::FillMissingTableSizes(

@@ -2844,7 +2844,7 @@ bool DuckLakeMetadataManager::ResultHasColumn(QueryResult &result, const string 
 	return false;
 }
 
-static string TableStatsQuery(const string &select_list, bool include_column_stats,
+static string TableStatsQuery(const string &select_list, bool include_column_stats, bool row_visibility,
                               const vector<TableIndex> &table_ids = {}) {
 	string table_filter;
 	if (!table_ids.empty()) {
@@ -2853,11 +2853,16 @@ static string TableStatsQuery(const string &select_list, bool include_column_sta
 			ids.push_back(to_string(table_id.index));
 		}
 		table_filter = "WHERE table_id IN (" + StringUtil::Join(ids, ", ") + ")\n";
+	} else {
+		// the tables of the snapshot, as GetCatalogForSnapshot selects them
+		table_filter = StringUtil::Format(
+		    "WHERE table_id IN (SELECT table_id FROM {METADATA_CATALOG}.ducklake_table tbl WHERE %s)\n",
+		    LiveRowFilter(row_visibility, "tbl", "table",
+		                  "{SNAPSHOT_ID} >= tbl.begin_snapshot AND ({SNAPSHOT_ID} < tbl.end_snapshot OR "
+		                  "tbl.end_snapshot IS NULL)"));
 	}
 	auto query = "\nSELECT " + select_list + "\nFROM {METADATA_CATALOG}.ducklake_table_stats\n";
-	if (include_column_stats && table_filter.empty()) {
-		query += "LEFT JOIN {METADATA_CATALOG}.ducklake_table_column_stats USING (table_id)\n";
-	} else if (include_column_stats) {
+	if (include_column_stats) {
 		// the join does not pass the filter on to the column stats, so a scan of them filters on its own
 		query += "LEFT JOIN (SELECT * FROM {METADATA_CATALOG}.ducklake_table_column_stats " + table_filter +
 		         ") ducklake_table_column_stats USING (table_id)\n";
@@ -2869,14 +2874,15 @@ static string TableStatsQuery(const string &select_list, bool include_column_sta
 	return query + ";\n";
 }
 
-string DuckLakeMetadataManager::GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids) {
+string DuckLakeMetadataManager::GlobalTableStatsQuery(bool include_exactness, bool row_visibility,
+                                                      const vector<TableIndex> &table_ids) {
 	string select_list =
 	    "table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, "
 	    "max_value, extra_stats";
 	if (include_exactness) {
 		select_list += ", min_is_exact, max_is_exact";
 	}
-	return TableStatsQuery(select_list, true, table_ids);
+	return TableStatsQuery(select_list, true, row_visibility, table_ids);
 }
 
 vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::ParseGlobalTableStats(QueryResult &result) {
@@ -2923,7 +2929,9 @@ GROUP BY table_id;)",
 
 vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(DuckLakeSnapshot snapshot,
                                                                              const vector<TableIndex> &table_ids) {
-	auto result = Query(snapshot, GlobalTableStatsQuery(transaction.GetCatalog().SupportsV1_1Metadata(), table_ids));
+	auto &catalog = transaction.GetCatalog();
+	auto result = Query(
+	    snapshot, GlobalTableStatsQuery(catalog.SupportsV1_1Metadata(), catalog.SupportsRowVisibility(), table_ids));
 	auto global_stats = ParseGlobalTableStats(*result);
 	FillMissingTableSizes(
 	    global_stats, [&](string query) { return Query(snapshot, query); }, WritesFileVisibilityEvents());
@@ -2931,7 +2939,8 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(Duc
 }
 
 map<TableIndex, idx_t> DuckLakeMetadataManager::GetTableRecordCounts(DuckLakeSnapshot snapshot) {
-	auto result = Query(snapshot, TableStatsQuery("table_id, record_count", false));
+	auto result = Query(
+	    snapshot, TableStatsQuery("table_id, record_count", false, transaction.GetCatalog().SupportsRowVisibility()));
 	result->ThrowIfError("Failed to get table record counts from DuckLake: ");
 	map<TableIndex, idx_t> record_counts;
 	for (auto &row : *result) {
