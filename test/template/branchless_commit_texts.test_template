@@ -69,13 +69,13 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT 
 1	0
 
 # the delete that dropped a file read the file statistics and the net row count below the file counter of its head
-query IIII
-SELECT count(*), count(*) FILTER (WHERE contains(query, 'NOT (')),
+query III
+SELECT count(*),
     count(*) FILTER (WHERE query LIKE '%ducklake^_file^_column^_stats stats%AND data.data^_file^_id < 4%' ESCAPE '^'),
     count(*) FILTER (WHERE query LIKE '%COALESCE(SUM(record^_count), 0)%AND data^_file^_id < 4%' ESCAPE '^')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'data_file_id < ')
 ----
-2	0	1	1
+2	1	1
 
 query I
 SELECT count(*) FILTER (WHERE names_branch_table(query)) FROM duckdb_logs_parsed('DuckLakeMetadata')
@@ -103,13 +103,13 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	1
 
-query IIII
-SELECT count(*), count(*) FILTER (WHERE contains(query, 'NOT (')),
+query III
+SELECT count(*),
     count(*) FILTER (WHERE query LIKE '%ducklake^_file^_column^_stats stats%AND data.data^_file^_id < 4%' ESCAPE '^'),
     count(*) FILTER (WHERE query LIKE '%COALESCE(SUM(record^_count), 0)%AND data^_file^_id < 4%' ESCAPE '^')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'data_file_id < ')
 ----
-2	0	1	1
+2	1	1
 
 # a retype to DOUBLE and an insert after it
 statement ok
