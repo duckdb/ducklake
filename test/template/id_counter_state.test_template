@@ -1,4 +1,5 @@
-# Sets {id_counter_state}, the check of the ids of a lake on meta with inlining limit 0
+# Sets {id_counter_state}, the check of the ids of a lake on meta with inlining limit 0 in which a commit takes ids
+# for schemas, tables, views and added data files alone, no id is burned and main only adds files to its tables
 
 # the pair of the row, the ids held twice, what is off of ids, counters and counts, the snapshots and changes of main
 # an id is off at or above its counter, a counter is off when it is not its seed plus the ids taken
