@@ -27,9 +27,10 @@ onlyif threadid=0
 statement ok
 CALL postgres_execute('meta', 'UPDATE ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 2 AND next_file_id = 1 THEN ''2'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT), next_file_id = 2', prepare=FALSE)
 
+# the second batch starts to wait inside this sleep, so its deadlock check runs first and ends it
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(600)
+SELECT sleep_ms(800)
 
 onlyif threadid=0
 statement ok

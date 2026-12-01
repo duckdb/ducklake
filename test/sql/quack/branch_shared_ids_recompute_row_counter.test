@@ -112,9 +112,9 @@ INSERT INTO main.ducklake_snapshot_changes (snapshot_id, changes_made, author, c
 statement ok
 CALL quack_query_by_name('meta', 'CALL enable_logging(''QueryLog'', storage => ''memory'')')
 
-# the first retry of a commit waits 1500 to 3000 ms
+# the first retry of a commit waits 4000 to 8000 ms
 statement ok
-SET ducklake_retry_wait_ms = 3000
+SET ducklake_retry_wait_ms = 8000
 
 concurrentloop threadid 0 2
 
@@ -128,7 +128,7 @@ DELETE FROM dl.t WHERE i <= 4
 # dev commits while the server waits for its retry
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(500)
+SELECT sleep_ms(2000)
 
 onlyif threadid=1
 statement ok
