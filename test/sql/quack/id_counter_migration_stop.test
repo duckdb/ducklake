@@ -88,15 +88,12 @@ CALL quack_query_by_name('srv0', 'SELECT count(*), min(next_catalog_id), min(nex
 ----
 1	2	1
 
+# the head of main moves behind the stop as a commit of a build without the row moves it, it records 3 and 2
 statement ok
-CALL quack_query_by_name('srv0', 'DROP TABLE ducklake_id_counter')
-
-# main commits behind the stop through the attach that stood before, its head records 3 and 2
-statement ok
-CREATE VIEW dl.w AS SELECT 42 AS a
-
-statement ok
-INSERT INTO dl.t VALUES (3)
+CALL quack_query_by_name('srv0', 'DROP TABLE ducklake_id_counter; INSERT INTO ducklake_snapshot (snapshot_id,
+    snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (3, NOW(), 1, 3, 2, 0);
+    INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (3, NULL, NULL, NULL, NULL, 0)')
 
 statement ok
 DETACH dl
@@ -252,7 +249,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
     DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-INSERT INTO dl.t VALUES (4)
+INSERT INTO dl.t VALUES (3)
 
 query I
 SELECT i FROM dl.t ORDER BY i
@@ -260,4 +257,3 @@ SELECT i FROM dl.t ORDER BY i
 1
 2
 3
-4
