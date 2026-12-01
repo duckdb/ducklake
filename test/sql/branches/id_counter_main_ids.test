@@ -1,5 +1,5 @@
 # name: test/sql/branches/id_counter_main_ids.test
-# description: main takes every kind of id from the id counter row a branch moved and its snapshot rows record the pair each commit ended at, a table that does not hold one row refuses a commit that takes an id
+# description: main takes every kind of id from the id counter row a branch moved and its snapshot rows record the pair each commit ended at, a table that does not hold one row with both counters refuses a commit that takes an id
 # group: [branches]
 
 require ducklake
@@ -313,10 +313,45 @@ CREATE TABLE dl.x (i INTEGER)
 ----
 Corrupt DuckLake - the id counter does not hold one row
 
+# and a table whose row lacks the catalog id counter or the file id counter
+statement ok
+INSERT INTO meta.ducklake_id_counter VALUES (NULL, 601)
+
+statement error
+CREATE TABLE dl.x (i INTEGER)
+----
+Corrupt DuckLake - the id counter does not hold one row
+
+statement ok
+UPDATE meta.ducklake_id_counter SET next_catalog_id = 501, next_file_id = NULL
+
+statement error
+INSERT INTO dl.f VALUES (0.5, 5, NULL, NULL)
+----
+Corrupt DuckLake - the id counter does not hold one row
+
+# none of the refused commits left a snapshot
 query III
 SELECT snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1
 ----
 19	501	601
+
+# with its row back the table gives out the next ids
+statement ok
+UPDATE meta.ducklake_id_counter SET next_file_id = 601
+
+statement ok
+CREATE TABLE dl.x (i INTEGER)
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+502	601
+
+query II
+SELECT table_id, table_name FROM meta.ducklake_table WHERE table_name = 'x'
+----
+501	x
 
 statement ok
 DETACH dl
