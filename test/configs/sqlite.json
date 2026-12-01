@@ -168,7 +168,7 @@
       ]
     },
     {
-      "reason": "The lock of a SQLite catalog file answers a commit of main beside commits written by hand on other tables, which the test asks to land at its first attempt, test/sql/concurrent/column_id_counter_concurrent_sqlite.test runs the threads in WAL mode and lets main retry",
+      "reason": "In the rollback journal mode the lock of a SQLite catalog file answers a commit of main at retry count 0 in the first stage, and no commit by hand can land inside an open transaction of main, which the second stage needs, test/sql/concurrent/column_id_counter_concurrent_sqlite.test runs the threads in WAL mode and lets main retry",
       "paths": [
         "test/sql/concurrent/column_id_counter_concurrent.test"
       ]
