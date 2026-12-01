@@ -41,3 +41,16 @@ query II
 EXPLAIN DELETE FROM dl.t WHERE i IN (SELECT i FROM dl.t ORDER BY s DESC LIMIT 3)
 ----
 physical_plan	<REGEX>:.*file_row_number = file_row_number.*
+
+# a scan the optimizer copies for a common table expression that is read twice is planned the same way
+query II
+EXPLAIN WITH c AS (SELECT * FROM dev.t)
+SELECT x.i FROM (SELECT i FROM c ORDER BY s DESC LIMIT 3) x JOIN c y ON x.i = y.i LIMIT 100
+----
+physical_plan	<!REGEX>:.*file_row_number = file_row_number.*
+
+query II
+EXPLAIN WITH c AS (SELECT * FROM dl.t)
+SELECT x.i FROM (SELECT i FROM c ORDER BY s DESC LIMIT 3) x JOIN c y ON x.i = y.i LIMIT 100
+----
+physical_plan	<REGEX>:.*file_row_number = file_row_number.*
