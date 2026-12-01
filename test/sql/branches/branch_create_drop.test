@@ -301,6 +301,17 @@ SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariabl
 ----
 0	[4, 5]	0	0
 
+# a commit of the branch finds both numbers taken, the one above the head the drop read and the one of its snapshot
+statement error
+INSERT INTO meta.ducklake_snapshot_changes VALUES (5, NULL, NULL, NULL, NULL, getvariable('dev'))
+----
+<REGEX>:.*(constraint|UNIQUE|duplicate).*
+
+statement error
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, getvariable('dev'))
+----
+<REGEX>:.*(constraint|UNIQUE|duplicate).*
+
 # the drop is a commit of main that records the name of the branch
 query I
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 10 AND branch_id = 0
