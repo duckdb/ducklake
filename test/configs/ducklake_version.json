@@ -300,6 +300,7 @@
         "test/sql/stats/rewrite_inlined_row_count_beside_branch_row.test",
         "test/sql/branches/column_id_counter_hand_commit_read.test",
         "test/sql/branches/id_counter_hand_commit_read.test",
+        "test/sql/concurrent/column_id_counter_concurrent.test",
         "test/sql/concurrent/id_counter_concurrent.test"
       ]
     },

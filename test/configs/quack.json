@@ -57,6 +57,7 @@
         "test/sql/retry/id_counter_sqlite_native_cast.test",
         "test/sql/branches/column_id_counter_hand_commit_read_sqlite.test",
         "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
+        "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test"
       ]
     },
@@ -106,6 +107,7 @@
         "test/sql/retry/column_id_counter_batch_order_postgres.test",
         "test/sql/branches/column_id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/id_counter_hand_commit_read_postgres.test",
+        "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
         "test/sql/concurrent/id_counter_concurrent_postgres.test"
       ]
     },
@@ -313,8 +315,9 @@
       ]
     },
     {
-      "reason": "Connections that write through the metadata catalog of one quack attach share its server session, so commits written by hand in threads supersede each other, test/sql/quack/id_counter_concurrent.test sends each of them through a session of its own",
+      "reason": "Connections that write through the metadata catalog of one quack attach share its server session, so commits written by hand in threads supersede each other, test/sql/quack/id_counter_concurrent.test and test/sql/quack/column_id_counter_concurrent.test send each of them through a session of its own",
       "paths": [
+        "test/sql/concurrent/column_id_counter_concurrent.test",
         "test/sql/concurrent/id_counter_concurrent.test"
       ]
     }
