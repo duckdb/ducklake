@@ -1831,8 +1831,7 @@ static map<TableIndex, idx_t> ReadRowCounters(const LocalTableChanges &local_cha
 	map<TableIndex, idx_t> row_counters;
 	vector<TableIndex> table_ids;
 	for (auto &entry : local_changes.Changes()) {
-		auto &table_changes = entry.second;
-		if (!table_changes.new_data_files.empty() || table_changes.new_inlined_data) {
+		if (entry.second.HasNewData()) {
 			table_ids.push_back(commit_state.GetTableId(entry.first));
 		}
 	}
@@ -1867,7 +1866,7 @@ NewDataInfo DuckLakeTransactionState::GetNewDataFiles(
 			throw InternalException("Cannot commit transaction local files - these should have been cleaned up before");
 		}
 		auto &table_changes = entry.second;
-		if (table_changes.new_data_files.empty() && !table_changes.new_inlined_data) {
+		if (!table_changes.HasNewData()) {
 			// no new data - skip this entry
 			continue;
 		}
@@ -3220,7 +3219,7 @@ static void CommitMetadata(const DuckLakeCommitContext &context, ErrorData &erro
 }
 
 //! Moves the id counter row from the counters the attempt read to the counters its ids ended at
-static string MoveIdCounterSql(const DuckLakeCommitState &commit_state) {
+static string AttemptIdCounterMoveSql(const DuckLakeCommitState &commit_state) {
 	auto &read = commit_state.id_counter_read;
 	DuckLakeIdCounter ended;
 	ended.next_catalog_id = commit_state.commit_snapshot.next_catalog_id;
@@ -3301,7 +3300,7 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 				batch_queries = DuckLakeMetadataManager::InsertSnapshotSql(context.supports_v2_0_metadata);
 				if (commit_state.read_id_counter) {
 					// the move leads the batch behind the snapshot, so commits take the rows they share in one order
-					batch_queries += MoveIdCounterSql(commit_state);
+					batch_queries += AttemptIdCounterMoveSql(commit_state);
 				}
 				if (!expired_snapshots.empty()) {
 					batch_queries +=
