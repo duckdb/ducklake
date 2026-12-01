@@ -31,6 +31,9 @@ set variable own_tables_minimum 24
 # the lock lets a commit of main land beside the commits by hand of a round only by chance
 set variable beside_minimum 0
 
+# the commits by hand of the third stage
+set variable third_stage_commits 48
+
 include test/template/column_id_counter_state.test_template
 
 include test/template/column_id_counter_concurrent_setup.test_template

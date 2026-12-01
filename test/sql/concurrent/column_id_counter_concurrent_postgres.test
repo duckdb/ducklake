@@ -32,6 +32,9 @@ set variable own_tables_minimum 384
 # so many of the 12 commits of main of the first stage landed while a branch thread committed in their round
 set variable beside_minimum 6
 
+# the commits by hand of the third stage
+set variable third_stage_commits 96
+
 include test/template/column_id_counter_state.test_template
 
 include test/template/column_id_counter_concurrent_setup.test_template
@@ -267,5 +270,56 @@ endloop
 
 endloop
 
+# the third stage, the three threads number the columns of t in three rounds and no thread waits for another
+loop round 0 3
+
+concurrentloop threadid 0 3
+
+# an ALTER of main that lost against a commit by hand is run again under the next name
+loop attempt 0 3
+
+onlyif threadid=0
+statement maybe
+ALTER TABLE dl.t ADD COLUMN f_{round}_{attempt} INTEGER
+----
+Transaction conflict - attempting to alter table with index "4" - but another transaction has altered it
+
+endloop
+
+# dev and qa add sixteen columns each
+loop i 0 16
+
+onlyif threadid>0
+statement ok
+SET VARIABLE head = (SELECT {'s': snapshot_id, 'v': schema_version, 'c': next_catalog_id, 'f': next_file_id}
+    FROM meta.ducklake_snapshot WHERE branch_id = {threadid} OR (branch_id = 0 AND snapshot_id = 4)
+    ORDER BY branch_id DESC, snapshot_id DESC LIMIT 1)
+
+onlyif threadid>0
+statement ok
+SET VARIABLE counter = (SELECT next_column_id FROM meta.ducklake_column_id_counter WHERE table_id IN (4))
+
+# a batch that lost ends at the cast of its move
+onlyif threadid>0
+statement maybe
+CALL postgres_execute('meta', format($batch$
+INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES ({0}, NOW(), {1}, {2}, {3}, {threadid});
+UPDATE ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = {4} THEN '{5}' ELSE 'Transaction conflict - another commit moved the column id counter of table 4' END AS BIGINT) WHERE table_id = 4;
+INSERT INTO ducklake_column VALUES ({4}, {0}, 4, {4}, 'free_{round}_{i}_{threadid}', 'int32', NULL, 'NULL', true,
+    NULL, 'literal', 'duckdb', {threadid});
+INSERT INTO ducklake_schema_versions VALUES ({0}, {1}, 4, {threadid});
+INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES ({0}, 'altered_table:4', NULL, NULL, NULL, {threadid})$batch$,
+    getvariable('head').s + 1, getvariable('head').v + 1, getvariable('head').c, getvariable('head').f,
+    getvariable('counter'), getvariable('counter') + 1), prepare=FALSE)
+----
+invalid input syntax for type bigint: "Transaction conflict - another commit moved the column id counter of table 4"
+
+endloop
+
+endloop
+
+endloop
 
 include test/template/column_id_counter_concurrent_checks.test_template

@@ -24,6 +24,9 @@ set variable own_tables_minimum 192
 # so many of the 12 commits of main of the first stage landed while a branch thread committed in their round
 set variable beside_minimum 6
 
+# the commits by hand of the third stage
+set variable third_stage_commits 48
+
 include test/template/column_id_counter_state.test_template
 
 include test/template/column_id_counter_concurrent_setup.test_template
