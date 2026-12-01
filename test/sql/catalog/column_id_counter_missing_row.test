@@ -1,5 +1,5 @@
 # name: test/sql/catalog/column_id_counter_missing_row.test
-# description: a table without a row of the column id counter refuses the statements that need its next column id with one text and serves every other statement, a table with two rows or with a row that holds no number refuses them as corrupt
+# description: a table without a row of the column id counter refuses the statements that need its next column id with one text and serves every other statement, a table with two rows or with a row that holds no number refuses them as corrupt, and a read of the counter that fails ends them with the text of that read
 # group: [catalog]
 
 require ducklake
@@ -190,3 +190,54 @@ SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY ta
 1	6
 2	4
 3	3
+
+# the table of the counter is away, a statement that needs a number ends with the text of the read that failed
+statement ok
+ALTER TABLE meta.ducklake_column_id_counter RENAME TO ducklake_column_id_counter_away
+
+statement error
+ALTER TABLE dl.t2 ADD COLUMN l INTEGER
+----
+Failed to read the column id counter from DuckLake
+
+statement error
+CALL ducklake_add_data_files('dl', 't2', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet')
+----
+Failed to read the column id counter from DuckLake
+
+# a new table finds no place for its row, the statements that need no number land
+statement error
+CREATE TABLE dl.w (i INTEGER)
+----
+<REGEX>:.*Failed to flush changes into DuckLake.*ducklake_column_id_counter"? does not exist.*
+
+statement ok
+INSERT INTO dl.u VALUES (1, 2, 3)
+
+statement ok
+ALTER TABLE dl.u RENAME COLUMN k TO k2
+
+statement ok
+ALTER TABLE meta.ducklake_column_id_counter_away RENAME TO ducklake_column_id_counter
+
+# with the table back a column takes the number of the row as it stood, nothing of the refused statements stayed
+statement ok
+ALTER TABLE dl.t2 ADD COLUMN l INTEGER
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	7
+2	4
+3	3
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_table WHERE table_name = 'w'),
+    (SELECT max(column_id) FROM meta.ducklake_column WHERE table_id = 1)
+----
+0	6
+
+query III
+SELECT i, j, k2 FROM dl.u
+----
+1	2	3
