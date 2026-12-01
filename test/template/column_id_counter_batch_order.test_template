@@ -372,7 +372,7 @@ FROM meta.ducklake_id_counter c, meta.ducklake_column_id_counter t ORDER BY t.ta
 6	0	1	7
 6	0	2	5
 
-# dev rolls back a batch in the order of a commit batch, main waited at the id counter row and lands with what it read
+# dev rolls back a batch in the order of a commit batch, main waited for a row of it and lands with what it read
 concurrentloop threadid 0 2
 
 onlyif threadid=0
