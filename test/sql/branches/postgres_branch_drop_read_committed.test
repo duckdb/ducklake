@@ -143,7 +143,7 @@ FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_i
 # its changes row has the key the drop took
 statement error con2
 INSERT INTO meta.ducklake_snapshot_changes
-VALUES (getvariable('head') + 1, NULL, NULL, NULL, NULL, getvariable('again'))
+VALUES (getvariable('head') + 1, NULL, 'behind', NULL, NULL, getvariable('again'))
 ----
 duplicate key value violates unique constraint
 
@@ -151,12 +151,13 @@ statement ok con2
 ROLLBACK
 
 # the changes row of the drop is the one row of the branch
-query II con2
+query III con2
 SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('again')),
     (SELECT list(snapshot_id - getvariable('head')) FROM meta.ducklake_snapshot_changes
-        WHERE branch_id = getvariable('again'))
+        WHERE branch_id = getvariable('again')),
+    (SELECT list(author) FROM meta.ducklake_snapshot_changes WHERE branch_id = getvariable('again'))
 ----
-0	[1]
+0	[1]	[NULL]
 
 # the other order, the commit of the branch lands while the drop is open
 statement ok
@@ -185,7 +186,7 @@ FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_i
 
 statement ok con2
 INSERT INTO meta.ducklake_snapshot_changes
-VALUES (getvariable('head') + 1, NULL, NULL, NULL, NULL, getvariable('again'))
+VALUES (getvariable('head') + 1, NULL, 'ahead', NULL, NULL, getvariable('again'))
 
 statement ok con2
 COMMIT
@@ -202,20 +203,24 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# the first attempt of the drop sees that commit and reads the head it moved
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+# the first attempt of the drop sees that commit and takes the key above the head it moved
+query I con2
+SELECT list(regexp_extract(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \((\d+), ', 1)::BIGINT
+        - getvariable('head') ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (%'
 ----
-1
+[2]
 
 # the snapshot of that commit is gone, its changes row stays below the one of the drop
-query II con2
+query III con2
 SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('again')),
     (SELECT list(snapshot_id - getvariable('head') ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = getvariable('again')),
+    (SELECT list(author ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
         WHERE branch_id = getvariable('again'))
 ----
-0	[1, 2]
+0	[1, 2]	[ahead, NULL]
 
 query I
 SELECT branch_name FROM ducklake_branches('dl')
@@ -258,7 +263,7 @@ FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_i
 
 statement ok con3
 INSERT INTO meta.ducklake_snapshot_changes
-VALUES (getvariable('head') + 1, NULL, NULL, NULL, NULL, getvariable('again'))
+VALUES (getvariable('head') + 1, NULL, 'ahead', NULL, NULL, getvariable('again'))
 
 statement ok con3
 COMMIT
@@ -277,7 +282,7 @@ FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_i
 # its changes row fails on the changes row of the other commit, which the drop kept
 statement error con2
 INSERT INTO meta.ducklake_snapshot_changes
-VALUES (getvariable('head') + 1, NULL, NULL, NULL, NULL, getvariable('again'))
+VALUES (getvariable('head') + 1, NULL, 'stale', NULL, NULL, getvariable('again'))
 ----
 duplicate key value violates unique constraint
 
@@ -285,12 +290,14 @@ statement ok con2
 ROLLBACK
 
 # no snapshot of the dropped branch is left, its changes rows are those of the commit that landed and of the drop
-query II con2
+query III con2
 SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('again')),
     (SELECT list(snapshot_id - getvariable('head') ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = getvariable('again')),
+    (SELECT list(author ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
         WHERE branch_id = getvariable('again'))
 ----
-0	[1, 2]
+0	[1, 2]	[ahead, NULL]
 
 statement ok
 DETACH dl
