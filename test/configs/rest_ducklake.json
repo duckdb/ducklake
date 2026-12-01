@@ -282,6 +282,7 @@
         "test/sql/add_files/add_files_hive_transform_name_collision.test",
         "test/sql/add_files/add_files_map_child_names.test",
         "test/sql/add_files/add_files_nested_list_struct_nulls.test",
+        "test/sql/add_files/add_files_next_column_id.test",
         "test/sql/add_files/add_files_null_type.test",
         "test/sql/add_files/add_files_stats_exactness.test",
         "test/sql/alter/add_column_default_stats.test",
