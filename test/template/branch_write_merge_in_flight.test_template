@@ -5,6 +5,9 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
     DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
 CREATE TABLE dl.t(i INTEGER)
 
 statement ok
