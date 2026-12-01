@@ -1042,13 +1042,12 @@ public:
 	V2_0LineageColumns ProbeV2_0LineageColumns();
 	//! Adds the branch columns the catalog lacks and fills the branch of the existing rows
 	static string V2_0LineageColumnsSql(const V2_0LineageColumns &lineage);
-	//! The id counter table under its name and under its pending name, probed so an interrupted step resumes
+	//! Whether the catalog holds the id counter table under its name, the one probe of the step
 	struct V2_0IdCounter {
 		bool has_table = false;
-		bool has_pending = false;
 	};
 	V2_0IdCounter ProbeV2_0IdCounter();
-	//! Creates the id counter table a catalog lacks with the counters of the head of main as its row
+	//! Builds the id counter table a catalog lacks from the head of main, an interrupted step starts over
 	static string V2_0IdCounterSql(const V2_0IdCounter &id_counter);
 	//! The shape of the catalog against the steps of 2.0, one probe of the metadata schema
 	struct V2_0Layout {

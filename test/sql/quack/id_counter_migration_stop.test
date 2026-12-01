@@ -1,5 +1,5 @@
 # name: test/sql/quack/id_counter_migration_stop.test
-# description: A Quack server keeps the statements of a stopped id counter step and the next attach finishes the step
+# description: A Quack server keeps what a stopped id counter step wrote and the step starts over from the head of main
 # group: [quack]
 
 require ducklake
@@ -22,70 +22,25 @@ CREATE TABLE dl.t (i INTEGER)
 statement ok
 INSERT INTO dl.t VALUES (1), (2)
 
-statement ok
-DETACH dl
+# four sessions of the server beside the DuckLake, the head of main records 2 and 1
+loop i 0 4
 
-# a session of the server beside the DuckLake, the head of main records 2 and 1
 statement ok
-ATTACH '{DUCKLAKE_CONNECTION}' AS srv
+ATTACH '{DUCKLAKE_CONNECTION}' AS srv{i}
+
+endloop
 
 query IIII
-CALL quack_query_by_name('srv', 'SELECT snapshot_id, next_catalog_id, next_file_id, branch_id FROM ducklake_snapshot
+CALL quack_query_by_name('srv0', 'SELECT snapshot_id, next_catalog_id, next_file_id, branch_id FROM ducklake_snapshot
     ORDER BY snapshot_id')
 ----
 0	1	0	0
 1	2	0	0
 2	2	1	0
 
-# the catalog as a 2.0-dev1 build without the id counter leaves it
+# the catalog as a 2.0-dev1 build without the id counter leaves it, and a table that stops the step at its rename
 statement ok
-CALL quack_query_by_name('srv', 'DROP TABLE ducklake_id_counter')
-
-# a call of several statements is no transaction, the first statement of the step stays when the next one fails
-statement error
-CALL quack_query_by_name('srv', 'CREATE TABLE ducklake_id_counter_pending AS SELECT next_catalog_id, next_file_id
-    FROM ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = (SELECT MAX(snapshot_id) FROM ducklake_snapshot
-    WHERE branch_id = 0); SELECT error(''stop behind the first statement'')')
-----
-stop behind the first statement
-
-# the statement created the pending table with its row
-query III
-CALL quack_query_by_name('srv', 'SELECT count(*), min(next_catalog_id), min(next_file_id)
-    FROM ducklake_id_counter_pending')
-----
-1	2	1
-
-statement error
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    DATA_INLINING_ROW_LIMIT 0)
-----
-DuckLake catalog version is 2.0-dev1, but the catalog lacks the id counter. To automatically migrate
-
-# the next attach seeds no second row and renames the table into place
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
-
-query III
-CALL quack_query_by_name('srv', 'SELECT count(*), min(next_catalog_id), min(next_file_id) FROM ducklake_id_counter')
-----
-1	2	1
-
-statement error
-CALL quack_query_by_name('srv', 'SELECT count(*) FROM ducklake_id_counter_pending')
-----
-does not exist
-
-statement ok
-DETACH dl
-
-# a table of the final name without the counters stops the step of an attach behind its seed
-statement ok
-CALL quack_query_by_name('srv', 'DROP TABLE ducklake_id_counter')
-
-statement ok
-CALL quack_query_by_name('srv', 'CREATE TABLE ducklake_id_counter(stopper INTEGER)')
+CALL quack_query_by_name('srv0', 'DROP TABLE ducklake_id_counter; CREATE TABLE ducklake_id_counter(stopper INTEGER)')
 
 statement ok
 SET ducklake_max_retry_count = 2
@@ -96,8 +51,9 @@ SET ducklake_retry_wait_ms = 10
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage = 'memory')
 
+# a second attach of the catalog runs the step, a call of several statements is no transaction on the server
 statement error
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS stopped (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
 ----
 Could not rename "ducklake_id_counter_pending" to "ducklake_id_counter"
@@ -105,23 +61,45 @@ Could not rename "ducklake_id_counter_pending" to "ducklake_id_counter"
 statement ok
 CALL disable_logging()
 
-# the attach created the pending table with its row once, its two retries found the table and sent the rest
-query II
-SELECT count(*) FILTER (WHERE query LIKE '%ducklake_id_counter_pending AS SELECT next_catalog_id%'),
-    count(*) FILTER (WHERE query LIKE '%RENAME TO ducklake_id_counter;%')
-FROM duckdb_logs_parsed('DuckLakeMetadata')
-----
-1	3
-
-# the server kept the pending table, the first statement and the three seeds left one row
+# the attach and its two retries sent one text, which starts over with the drop of the pending table
 query III
-CALL quack_query_by_name('srv', 'SELECT count(*), min(next_catalog_id), min(next_file_id)
+SELECT count(*), count(DISTINCT query), count(*) FILTER (WHERE regexp_matches(query,
+    'DROP TABLE IF EXISTS \S+ducklake_id_counter_pending;\s+CREATE TABLE \S+ducklake_id_counter_pending AS SELECT '))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%RENAME TO ducklake_id_counter;%'
+----
+3	1	3
+
+# the four statements of the step as the attach sent them, which the sessions below send by hand
+statement ok
+CREATE TABLE step AS SELECT DISTINCT string_split(regexp_extract(query,
+    '(DROP TABLE IF EXISTS \S+ducklake_id_counter_pending;.*RENAME TO ducklake_id_counter;)', 1, 's'), chr(10))
+    AS statements
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%RENAME TO ducklake_id_counter;%'
+
+query I
+SELECT len(statements) FROM step
+----
+4
+
+# the stop behind the third statement left the pending table with the pair of the head of main
+query III
+CALL quack_query_by_name('srv0', 'SELECT count(*), min(next_catalog_id), min(next_file_id)
     FROM ducklake_id_counter_pending')
 ----
 1	2	1
 
 statement ok
-CALL quack_query_by_name('srv', 'DROP TABLE ducklake_id_counter')
+CALL quack_query_by_name('srv0', 'DROP TABLE ducklake_id_counter')
+
+# main commits behind the stop through the attach that stood before, its head records 3 and 2
+statement ok
+CREATE VIEW dl.w AS SELECT 42 AS a
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+DETACH dl
 
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -129,24 +107,152 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 ----
 DuckLake catalog version is 2.0-dev1, but the catalog lacks the id counter. To automatically migrate
 
-# the next attach finishes the step of the attach that stopped
+# the next attach starts over, so the row is the pair of the head of the moment and not the pair of the stop
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
 
 query III
-CALL quack_query_by_name('srv', 'SELECT count(*), min(next_catalog_id), min(next_file_id) FROM ducklake_id_counter')
+CALL quack_query_by_name('srv0', 'SELECT count(*), min(next_catalog_id), min(next_file_id) FROM ducklake_id_counter')
 ----
-1	2	1
+1	3	2
 
 statement error
-CALL quack_query_by_name('srv', 'SELECT count(*) FROM ducklake_id_counter_pending')
+CALL quack_query_by_name('srv0', 'SELECT count(*) FROM ducklake_id_counter_pending')
 ----
 does not exist
 
-# the migrated catalog commits on main
 statement ok
-INSERT INTO dl.t VALUES (3)
+DETACH dl
+
+statement ok
+SET VARIABLE statements = (SELECT statements FROM step)
+
+# a stop behind the first statement, sent by hand, drops the pending table of an older stop and leaves neither table
+statement ok
+CALL quack_query_by_name('srv0', 'DROP TABLE ducklake_id_counter; CREATE TABLE ducklake_id_counter_pending AS
+    SELECT 0::BIGINT AS next_catalog_id, 0::BIGINT AS next_file_id')
+
+statement error
+CALL quack_query_by_name('srv0', getvariable('statements')[1] || ' SELECT error(''stop behind the first statement'')')
+----
+stop behind the first statement
+
+query I
+CALL quack_query_by_name('srv0', 'SELECT count(*) FROM duckdb_tables() WHERE table_name LIKE ''ducklake_id_counter%''')
+----
+0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
+
+query III
+CALL quack_query_by_name('srv0', 'SELECT count(*), min(next_catalog_id), min(next_file_id) FROM ducklake_id_counter')
+----
+1	3	2
+
+statement ok
+DETACH dl
+
+# a stop behind the second statement leaves the pending table with its row
+statement ok
+CALL quack_query_by_name('srv0', 'DROP TABLE ducklake_id_counter')
+
+statement error
+CALL quack_query_by_name('srv0', array_to_string(getvariable('statements')[1:2], ' ') ||
+    ' SELECT error(''stop behind the second statement'')')
+----
+stop behind the second statement
+
+query III
+CALL quack_query_by_name('srv0', 'SELECT count(*), min(next_catalog_id), min(next_file_id)
+    FROM ducklake_id_counter_pending')
+----
+1	3	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
+
+query III
+CALL quack_query_by_name('srv0', 'SELECT count(*), min(next_catalog_id), min(next_file_id) FROM ducklake_id_counter')
+----
+1	3	2
+
+statement error
+CALL quack_query_by_name('srv0', 'SELECT count(*) FROM ducklake_id_counter_pending')
+----
+does not exist
+
+statement ok
+DETACH dl
+
+# what a round starts from, neither table, a pending table without a row or one with a stale row
+statement ok
+CREATE MACRO round_start(state) AS 'DROP TABLE IF EXISTS ducklake_id_counter; DROP TABLE IF EXISTS
+    ducklake_id_counter_pending; ' || ['SELECT 1',
+    'CREATE TABLE ducklake_id_counter_pending(next_catalog_id BIGINT, next_file_id BIGINT)',
+    'CREATE TABLE ducklake_id_counter_pending AS SELECT 0::BIGINT AS next_catalog_id, 0::BIGINT AS next_file_id'][state]
+
+# two sessions send the step at the same moment, each state starts two rounds
+loop round 0 6
+
+statement ok
+CALL quack_query_by_name('srv0', round_start({round} % 3 + 1))
+
+concurrentloop i 0 2
+
+statement ok
+SET VARIABLE step = (SELECT array_to_string(statements, ' ') FROM step)
+
+statement maybe
+CALL quack_query_by_name('srv{i}', getvariable('step'))
+----
+<REGEX>:.*
+
+endloop
+
+# one of them renamed the table into place, it holds one row, the pair of the head of main
+query III
+CALL quack_query_by_name('srv0', 'SELECT count(*), min(next_catalog_id), min(next_file_id) FROM ducklake_id_counter')
+----
+1	3	2
+
+endloop
+
+# the same with four sessions
+loop round 0 6
+
+statement ok
+CALL quack_query_by_name('srv0', round_start({round} % 3 + 1))
+
+concurrentloop i 0 4
+
+statement ok
+SET VARIABLE step = (SELECT array_to_string(statements, ' ') FROM step)
+
+statement maybe
+CALL quack_query_by_name('srv{i}', getvariable('step'))
+----
+<REGEX>:.*
+
+endloop
+
+query III
+CALL quack_query_by_name('srv0', 'SELECT count(*), min(next_catalog_id), min(next_file_id) FROM ducklake_id_counter')
+----
+1	3	2
+
+endloop
+
+# the table a session renamed into place is the id counter, the catalog attaches as it is and commits on main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dl.t VALUES (4)
 
 query I
 SELECT i FROM dl.t ORDER BY i
@@ -154,3 +260,4 @@ SELECT i FROM dl.t ORDER BY i
 1
 2
 3
+4
