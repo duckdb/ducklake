@@ -434,6 +434,19 @@ ALTER TABLE old.t ADD COLUMN s.back INTEGER
 statement ok
 ROLLBACK
 
+# a file that names the id of the rolled back field is a file of another writer and is added by name
+statement ok
+COPY (SELECT 1 AS i, {'p': 1, 'q': 2} AS s, 3 AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_{version}_field6.parquet'
+    (FIELD_IDS {i: 1, s: {__duckdb_field_id: 2, p: 3, q: 6}, j: 4})
+
+statement ok
+CALL ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_{version}_field6.parquet')
+
+query III
+SELECT i, s, j FROM old.t
+----
+1	{'p': 1, 'q': 2}	3
+
 statement error
 ALTER TABLE old.t ALTER s TYPE STRUCT(p INTEGER, fresh INTEGER, q SMALLINT)
 ----
