@@ -259,3 +259,18 @@ query II
 SELECT count(*), (SELECT count(*) FROM meta.branch_flush_race.ducklake_inlined_data_3_3) FROM dl.scanned
 ----
 102	0
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_flush_race CASCADE')
+
+statement ok
+DETACH pg

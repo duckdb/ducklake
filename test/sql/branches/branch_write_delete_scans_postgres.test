@@ -180,3 +180,18 @@ SELECT snapshot_id, change_type, list(i ORDER BY i) FROM dev.table_changes('sing
 ----
 6	delete	[5]
 8	delete	[999]
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_delete_scans CASCADE')
+
+statement ok
+DETACH pg

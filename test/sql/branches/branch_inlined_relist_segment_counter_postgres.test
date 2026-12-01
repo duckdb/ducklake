@@ -157,3 +157,12 @@ DETACH dev
 
 statement ok
 DETACH dl
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_relist CASCADE')
+
+statement ok
+DETACH pg
