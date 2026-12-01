@@ -352,6 +352,7 @@
         "test/sql/branches/branch_attach_inlined.test",
         "test/sql/branches/branch_concurrent_commits.test",
         "test/sql/branches/branch_conflict.test",
+        "test/sql/branches/branch_create_beside_expiry.test",
         "test/sql/branches/branch_create_drop.test",
         "test/sql/branches/branch_create_fork.test",
         "test/sql/branches/branch_drop_all_tables.test",
