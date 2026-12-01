@@ -183,6 +183,19 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 ----
 SNAPSHOT_VERSION / SNAPSHOT_TIME can only be used in read-only mode
 
+# a metadata manager is found by its exact name, a branch attach that spells its type in another case is refused
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', META_TYPE 'QUACK',
+    BRANCH 'dev')
+----
+A DuckLake attached at a branch does not support the metadata type "QUACK" yet: spell it "quack"
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', META_TYPE 'Rest',
+    BRANCH 'dev', READ_ONLY)
+----
+A DuckLake attached at a branch does not support the metadata type "Rest" yet: spell it "rest"
+
 # a branch attach of a lake that does not exist creates none
 statement error
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_missing.db' AS missing (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_missing',

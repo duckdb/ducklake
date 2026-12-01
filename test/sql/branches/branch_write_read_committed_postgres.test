@@ -124,6 +124,78 @@ false
 statement ok
 DETACH dev_write
 
+# the path of the lake without the prefix that names its type
+statement ok
+SET VARIABLE lake = replace('{DUCKLAKE_CONNECTION}', 'postgres:', '')
+
+# the manager of a type is found by its exact name, an attach of dev that spells the type otherwise is refused
+statement error
+ATTACH 'ducklake:' || getvariable('lake') AS dev_type (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_type', META_TYPE 'POSTGRES', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev')
+----
+A DuckLake attached at a branch does not support the metadata type "POSTGRES" yet: spell it "postgres"
+
+statement error
+ATTACH 'ducklake:' || getvariable('lake') AS dev_type (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_type', META_TYPE 'Postgres', BRANCH 'dev', READ_ONLY)
+----
+A DuckLake attached at a branch does not support the metadata type "Postgres" yet: spell it "postgres"
+
+statement error
+ATTACH 'ducklake:' || getvariable('lake') AS dev_type (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_type', META_TYPE 'Postgres_Scanner', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev',
+    READ_WRITE)
+----
+A DuckLake attached at a branch does not support the metadata type "Postgres_Scanner" yet: spell it "postgres_scanner"
+
+statement error
+ATTACH 'ducklake:' || getvariable('lake') AS dev_type (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_type', METADATA_PARAMETERS MAP {'type': 'POSTGRES', 'isolation_level': 'READ COMMITTED'},
+    BRANCH 'dev')
+----
+A DuckLake attached at a branch does not support the metadata type "POSTGRES" yet: spell it "postgres"
+
+# so is one that names a metadata catalog attached by hand
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta_hand (ISOLATION_LEVEL 'READ COMMITTED')
+
+statement error
+ATTACH 'ducklake:' || getvariable('lake') AS dev_type (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_hand', META_TYPE 'POSTGRES', BRANCH 'dev')
+----
+A DuckLake attached at a branch does not support the metadata type "POSTGRES" yet: spell it "postgres"
+
+# the refused attaches left nothing but the catalog attached by hand
+query T
+SELECT list(database_name ORDER BY database_name) FROM duckdb_databases()
+WHERE database_name SIMILAR TO '(dev|meta)_(type|hand)'
+----
+[meta_hand]
+
+statement ok
+DETACH meta_hand
+
+# the type in lower case attaches, and so does the prefix of the path in upper case, which DuckDB lowers
+statement ok
+ATTACH 'ducklake:' || getvariable('lake') AS dev_type (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_type', META_TYPE 'postgres', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev')
+
+statement ok
+ATTACH 'ducklake:POSTGRES:' || getvariable('lake') AS dev_prefix (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_prefix', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev')
+
+query TT
+SELECT database_name, readonly FROM duckdb_databases() WHERE database_name IN ('dev_type', 'dev_prefix') ORDER BY ALL
+----
+dev_prefix	true
+dev_type	true
+
+statement ok
+DETACH dev_type
+
+statement ok
+DETACH dev_prefix
+
 statement ok
 CREATE MACRO dev_statements() AS TABLE
 SELECT catalog, timestamp, regexp_replace(query, '["'']meta[a-z_]*["'']', 'META', 'g') AS query

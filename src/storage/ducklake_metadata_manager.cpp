@@ -74,15 +74,19 @@ void DuckLakeMetadataManager::Register(const string &name, DuckLakeMetadataManag
 }
 // LCOV_EXCL_STOP
 
-bool DuckLakeMetadataManager::HasBuiltInManager(const string &name) {
+string DuckLakeMetadataManager::BuiltInManagerName(const string &name) {
 	lock_guard<mutex> lock(metadata_managers_lock);
-	// profiles are looked up case-insensitively, so a profile must not shadow a manager in another case
 	for (const auto &entry : metadata_managers) {
 		if (StringUtil::CIEquals(entry.first, name)) {
-			return true;
+			return entry.first;
 		}
 	}
-	return false;
+	return string();
+}
+
+bool DuckLakeMetadataManager::HasBuiltInManager(const string &name) {
+	// profiles are looked up case-insensitively, so a profile must not shadow a manager in another case
+	return !BuiltInManagerName(name).empty();
 }
 
 unique_ptr<DuckLakeMetadataManager> DuckLakeMetadataManager::Create(DuckLakeTransaction &transaction) {
