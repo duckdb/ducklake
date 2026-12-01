@@ -113,9 +113,10 @@ SELECT getvariable('own'), NOW(), schema_version, next_catalog_id, next_file_id,
 FROM meta.ducklake_snapshot, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
 WHERE snapshot_id = getvariable('fork') AND branch_id = 0
 
+# the changes row of the snapshot of a branch names the branch as its author
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes
-SELECT getvariable('own'), NULL, NULL, NULL, NULL, b
+SELECT getvariable('own'), NULL, name, NULL, NULL, b
 FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
 
 statement ok
@@ -532,13 +533,13 @@ SELECT table_name, total - others FROM branch_rows WHERE stage = 'after' AND tot
 ----
 ducklake_snapshot_changes	2
 
-# they are the changes row of the snapshot of dev and the row the drop added under the key above it
+# the changes row of the snapshot of dev stays as it was written, the drop added the row under the key above it
 query IIIIII
 SELECT snapshot_id - getvariable('own'), changes_made, author, commit_message, commit_extra_info,
     branch_id = getvariable('dev')
 FROM meta.ducklake_snapshot_changes WHERE branch_id = getvariable('dev') ORDER BY snapshot_id
 ----
-0	NULL	NULL	NULL	NULL	true
+0	NULL	dev	NULL	NULL	true
 1	NULL	NULL	NULL	NULL	true
 
 # the other rows are all there but for one end of the tag of main, the commit of the drop adds its two rows

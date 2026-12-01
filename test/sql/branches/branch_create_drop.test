@@ -396,7 +396,7 @@ SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'counted'
 ----
 0
 
-# a drop beside a new table of its transaction
+# a drop beside a new table of its transaction, with an author and a message for the commit
 statement ok
 BEGIN
 
@@ -407,6 +407,9 @@ statement ok
 CALL ducklake_drop_branch('dl', 'past')
 
 statement ok
+CALL ducklake_set_commit_message('dl', 'an author', 'a message')
+
+statement ok
 COMMIT
 
 # the row the drop left is a changes row that holds the key above snapshot 2 and nothing else
@@ -415,3 +418,17 @@ SELECT snapshot_id, changes_made, author, commit_message, commit_extra_info, bra
 FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
 ----
 3	NULL	NULL	NULL	NULL	2
+
+# what the commit did stands in the changes row of main, with its author and message
+query IIII
+SELECT changes_made LIKE 'created_table:%dropped_branch:"past"', author, commit_message, branch_id
+FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id = (SELECT MAX(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+----
+true	an author	a message	0
+
+# no snapshot of the branch is left
+query I
+SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = 2
+----
+0

@@ -118,11 +118,12 @@ SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
 ----
 6
 
-# it leaves no row either, the snapshot table holds snapshots of main alone
-query I
-SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0
+# it leaves no row either, neither a snapshot nor a changes row names a branch other than main
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0),
+    (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0)
 ----
-0
+0	0
 
 # among the branches a transaction creates a drop takes the one of the name alone, in another case of it too
 statement ok
@@ -159,6 +160,12 @@ SELECT snapshot_id, changes_made, author, commit_message, commit_extra_info, bra
 FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
 ----
 6	NULL	NULL	NULL	NULL	7
+
+# no snapshot names a branch other than main
+query I
+SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0
+----
+0
 
 # the snapshot of a drop is one of main and repeats the schema version and both id counters of the snapshot before it
 query IIIII

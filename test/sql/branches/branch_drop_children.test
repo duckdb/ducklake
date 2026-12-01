@@ -109,6 +109,15 @@ SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_i
 1	2
 50	2
 
+# each row holds its key and nothing else, neither branch left a snapshot
+query III
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0),
+    (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0 AND changes_made IS NULL
+        AND author IS NULL AND commit_message IS NULL AND commit_extra_info IS NULL),
+    (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0)
+----
+2	2	0
+
 # one snapshot of main holds both drops
 query II
 SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 3
