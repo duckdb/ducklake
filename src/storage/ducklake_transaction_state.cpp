@@ -1844,7 +1844,6 @@ static map<TableIndex, idx_t> ReadRowCounters(const LocalTableChanges &local_cha
 	for (auto &row : *result) {
 		auto table_id = row.GetValue<idx_t>(0);
 		if (row.IsNull(1)) {
-			// a stats row without a counter gives no row id to number from
 			throw InvalidInputException("Corrupt DuckLake - the stats row of table %llu holds no row id counter",
 			                            table_id);
 		}

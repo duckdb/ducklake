@@ -1208,7 +1208,6 @@ DuckLakeIdCounter DuckLakeMetadataManager::ParseIdCounter(QueryResult &result) {
 	for (auto &row : result) {
 		row_count++;
 		if (row.IsNull(0) || row.IsNull(1)) {
-			// a row without a counter is no row of the id counter
 			has_counters = false;
 			continue;
 		}
@@ -1249,7 +1248,6 @@ map<TableIndex, idx_t> DuckLakeMetadataManager::ParseColumnCounters(QueryResult 
 			continue;
 		}
 		auto table_id = TableIndex(row.GetValue<idx_t>(0));
-		// a row without a number is no row to number from
 		if (row.IsNull(1) || !counters.emplace(table_id, row.GetValue<idx_t>(1)).second) {
 			throw InvalidInputException("Corrupt DuckLake - the column id counter does not hold one row for table %d",
 			                            table_id.index);
@@ -1660,6 +1658,20 @@ DuckLakeMetadataManager::V2_0IdCounter DuckLakeMetadataManager::ProbeV2_0IdCount
 	return id_counter;
 }
 
+//! Builds a counter table under its pending name from a select and renames it into place, a stopped step starts over
+static string PendingCounterTableSql(const string &table_name, const string &rows, const string &guard_keyword,
+                                     const string &grouping) {
+	const string pending = "{METADATA_CATALOG}." + table_name + "_pending";
+	// a pending table of an earlier attempt goes, the step starts over from the rows of the moment
+	string query = "DROP TABLE IF EXISTS " + pending + ";\n";
+	query += "CREATE TABLE " + pending + " AS " + rows + grouping + ";\n";
+	// the seed writes the rows a Postgres catalog can lose behind a rolled back attempt of the same process
+	query += "INSERT INTO " + pending + " " + rows + " " + guard_keyword + " NOT EXISTS (SELECT 1 FROM " + pending +
+	         ")" + grouping + ";\n";
+	query += "ALTER TABLE " + pending + " RENAME TO " + table_name + ";\n";
+	return query;
+}
+
 string DuckLakeMetadataManager::V2_0IdCounterSql(const V2_0IdCounter &id_counter) {
 	if (id_counter.has_table) {
 		return string();
@@ -1668,15 +1680,7 @@ string DuckLakeMetadataManager::V2_0IdCounterSql(const V2_0IdCounter &id_counter
 	const string main_branch = "branch_id = 0";
 	auto head_of_main = "SELECT next_catalog_id, next_file_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE " +
 	                    main_branch + " AND " + HeadSnapshotFilter(main_branch);
-	// a pending table of an earlier attempt goes, the step starts over from the head of the moment
-	string query = "DROP TABLE IF EXISTS {METADATA_CATALOG}.ducklake_id_counter_pending;\n";
-	// the table is created with its row under its pending name, the rename into place closes the step
-	query += "CREATE TABLE {METADATA_CATALOG}.ducklake_id_counter_pending AS " + head_of_main + ";\n";
-	// the seed writes the row a Postgres catalog can lose behind a rolled back attempt of the same process
-	query += "INSERT INTO {METADATA_CATALOG}.ducklake_id_counter_pending " + head_of_main +
-	         " AND NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_id_counter_pending);\n";
-	query += "ALTER TABLE {METADATA_CATALOG}.ducklake_id_counter_pending RENAME TO ducklake_id_counter;\n";
-	return query;
+	return PendingCounterTableSql("ducklake_id_counter", head_of_main, "AND", string());
 }
 
 DuckLakeMetadataManager::V2_0ColumnIdCounter DuckLakeMetadataManager::ProbeV2_0ColumnIdCounter() {
@@ -1694,16 +1698,7 @@ string DuckLakeMetadataManager::V2_0ColumnIdCounterSql(const V2_0ColumnIdCounter
 	    "SELECT table_id, MAX(column_id) + 1 AS next_column_id FROM (SELECT table_id, column_id FROM "
 	    "{METADATA_CATALOG}.ducklake_column UNION ALL SELECT table_id, column_id FROM "
 	    "{METADATA_CATALOG}.ducklake_file_column_stats) AS column_ids";
-	const string pending = "{METADATA_CATALOG}.ducklake_column_id_counter_pending";
-	// a pending table of an earlier attempt goes, the step starts over from the column ids of the moment
-	string query = "DROP TABLE IF EXISTS " + pending + ";\n";
-	// the table is created with its rows under its pending name, the rename into place closes the step
-	query += "CREATE TABLE " + pending + " AS " + next_column_ids + " GROUP BY table_id;\n";
-	// the seed writes the rows a Postgres catalog can lose behind a rolled back attempt of the same process
-	query += "INSERT INTO " + pending + " " + next_column_ids + " WHERE NOT EXISTS (SELECT 1 FROM " + pending +
-	         ") GROUP BY table_id;\n";
-	query += "ALTER TABLE " + pending + " RENAME TO ducklake_column_id_counter;\n";
-	return query;
+	return PendingCounterTableSql("ducklake_column_id_counter", next_column_ids, "WHERE", " GROUP BY table_id");
 }
 
 bool DuckLakeMetadataManager::V2_0InlinedPayload::Incomplete() const {
