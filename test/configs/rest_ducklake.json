@@ -910,6 +910,7 @@
         "test/sql/branches/branch_write_id_ranges.test",
         "test/sql/branches/branch_write_inlining_rerouted.test",
         "test/sql/branches/branch_write_main_maintenance.test",
+        "test/sql/branches/branch_write_merge_in_flight.test",
         "test/sql/branches/branch_write_nested.test",
         "test/sql/branches/branch_write_partitioned.test",
         "test/sql/branches/branch_write_refusals.test",
