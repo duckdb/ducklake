@@ -4,7 +4,7 @@
 statement ok
 CALL postgres_execute('meta', 'CREATE TABLE {METADATA_SCHEMA}.hold_released (hold_name TEXT)')
 
-# one row for every statement of the reader that scanned a held or a counted table
+# one row for every statement of the reader that scanned a held or a counted table, and for every commit at a gate
 statement ok
 CALL postgres_execute('meta', 'CREATE TABLE {METADATA_SCHEMA}.hold_scans (hold_name TEXT, scanned_at TIMESTAMPTZ,
     PRIMARY KEY (hold_name, scanned_at))')
@@ -67,6 +67,7 @@ BEGIN
                    AND waiting.relation = ''{METADATA_SCHEMA}.ducklake_file_visibility''::regclass
                    AND reader.datname = current_database()
                    AND reader.application_name = ''{METADATA_SCHEMA}_reader'') THEN
+            INSERT INTO {METADATA_SCHEMA}.hold_scans VALUES (TG_ARGV[0], clock_timestamp());
             RETURN NULL;
         END IF;
         PERFORM pg_sleep(0.01);

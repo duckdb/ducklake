@@ -138,7 +138,7 @@ CALL postgres_execute('meta', 'CREATE VIEW {METADATA_SCHEMA}.ducklake_data_file 
 # the commit of dev waits at the gate until the scan of kid waits for its file list
 statement ok
 CALL postgres_execute('meta', 'CREATE TRIGGER gate BEFORE INSERT ON {METADATA_SCHEMA}.ducklake_snapshot
-    FOR EACH STATEMENT EXECUTE FUNCTION {METADATA_SCHEMA}.gate()')
+    FOR EACH STATEMENT EXECUTE FUNCTION {METADATA_SCHEMA}.gate(''replaced gate'')')
 
 concurrentloop threadid 0 2
 
@@ -175,11 +175,13 @@ SELECT count(*), count(DISTINCT i), min(i), max(i), list(i ORDER BY i) FILTER (W
 ----
 99	99	0	99	[0, 1, 2, 4, 5]
 
-# the scan listed its files once
-query I
-SELECT count(*) FROM meta.{METADATA_SCHEMA}.hold_scans WHERE hold_name = 'replaced'
+# the scan listed its files once, in a statement that began behind the wait of the commit of dev at the gate
+query IT
+SELECT count(*), bool_and(listing.scanned_at > gate.scanned_at)
+FROM meta.{METADATA_SCHEMA}.hold_scans listing, meta.{METADATA_SCHEMA}.hold_scans gate
+WHERE listing.hold_name = 'replaced' AND gate.hold_name = 'replaced gate'
 ----
-1
+1	true
 
 # main moved its inlined rows, dev replaced its delete file
 query IIT

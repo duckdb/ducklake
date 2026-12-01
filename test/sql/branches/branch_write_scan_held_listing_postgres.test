@@ -105,7 +105,7 @@ CALL postgres_execute('meta', 'CREATE OR REPLACE VIEW {METADATA_SCHEMA}.ducklake
 
 statement ok
 CALL postgres_execute('meta', 'CREATE TRIGGER gate BEFORE INSERT ON {METADATA_SCHEMA}.ducklake_snapshot
-    FOR EACH STATEMENT EXECUTE FUNCTION {METADATA_SCHEMA}.gate()')
+    FOR EACH STATEMENT EXECUTE FUNCTION {METADATA_SCHEMA}.gate(''{tbl} gate'')')
 
 concurrentloop threadid 0 2
 
@@ -174,15 +174,18 @@ SELECT count(*), count(DISTINCT i), min(i), max(i) FROM {tbl}_rows
 
 endloop
 
-# every scan listed its files once
-query TI
-SELECT hold_name, count(*) FROM meta.{METADATA_SCHEMA}.hold_scans GROUP BY ALL ORDER BY ALL
+# every scan listed its files once, in a statement that began behind the wait of its commit at the gate
+query TIT
+SELECT listing.hold_name, count(*), bool_and(listing.scanned_at > gate.scanned_at)
+FROM meta.{METADATA_SCHEMA}.hold_scans listing
+JOIN meta.{METADATA_SCHEMA}.hold_scans gate ON gate.hold_name = listing.hold_name || ' gate'
+GROUP BY ALL ORDER BY ALL
 ----
-flushed	1
-idle	1
-inlined	1
-inserted	1
-replaced	1
+flushed	1	true
+idle	1	true
+inlined	1	true
+inserted	1	true
+replaced	1	true
 
 # the movers committed what they were to commit
 query IIIII
