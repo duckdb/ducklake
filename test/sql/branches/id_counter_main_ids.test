@@ -156,6 +156,10 @@ delete file	202
 name map	203
 data file	204
 
+# the row moves on behind main, above the pair its head records
+statement ok
+UPDATE meta.ducklake_id_counter SET next_catalog_id = 300, next_file_id = 400
+
 # a transaction creates a table and drops the second file of f whole, the stats of f are recomputed from the first
 statement ok
 BEGIN
@@ -171,25 +175,25 @@ DELETE FROM dl.f WHERE k = 3
 statement ok
 COMMIT
 
-# the table took its id from the row and the recompute forced a file id behind it
+# the table took its id from the row. The commit took no file id, so the recompute forced the one the row held
 query II
 SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 ----
-108	207
+301	401
 
 query II
 SELECT table_id, table_name FROM meta.ducklake_table WHERE table_name = 'g'
 ----
-107	g
+300	g
 
 query II
 SELECT table_id, record_count FROM meta.ducklake_table_stats WHERE table_id = 1
 ----
 1	2
 
-# the row moves on behind main
+# the row moves on once more
 statement ok
-UPDATE meta.ducklake_id_counter SET next_catalog_id = 300, next_file_id = 400
+UPDATE meta.ducklake_id_counter SET next_catalog_id = 500, next_file_id = 600
 
 # a transaction creates a table and retypes the column of f, it bounds the files it rewrites by the file counter
 statement ok
@@ -208,12 +212,12 @@ COMMIT
 query II
 SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 ----
-301	400
+501	600
 
 query II
 SELECT table_id, table_name FROM meta.ducklake_table WHERE table_name = 'h'
 ----
-300	h
+500	h
 
 # the bounds of the file of f are the FLOAT values widened to DOUBLE, a catalog chooses the digits of the text
 query IIII
@@ -241,12 +245,12 @@ INSERT INTO dl.f VALUES (0.25, 4, NULL)
 query II
 SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 ----
-301	401
+501	601
 
 query I
 SELECT max(data_file_id) FROM meta.ducklake_data_file
 ----
-400
+600
 
 # no id stands twice
 query I
@@ -284,9 +288,9 @@ SELECT snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WH
 13	107	203
 14	107	205
 15	107	206
-16	108	207
-17	301	400
-18	301	401
+16	301	401
+17	501	600
+18	501	601
 
 # a table with a second row is corrupt, a commit that takes an id is refused and one that takes none lands
 statement ok
@@ -312,7 +316,7 @@ Corrupt DuckLake - the id counter does not hold one row
 query III
 SELECT snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1
 ----
-19	301	401
+19	501	601
 
 statement ok
 DETACH dl
