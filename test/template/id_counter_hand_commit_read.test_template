@@ -446,6 +446,13 @@ ORDER BY branch_id, snapshot_id
 2	3	2	2	1
 2	4	2	4	2
 
+# the column statistics hold the bounds of the files of main alone, d has none
+query IIII
+SELECT table_id, column_id, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY ALL
+----
+1	1	1	4
+3	1	7	7
+
 # main reads its own rows, tables and snapshots alone
 query II
 SELECT rowid, i FROM dl.t ORDER BY rowid

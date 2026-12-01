@@ -122,6 +122,12 @@ endloop
 
 endloop
 
+# no id is held twice and nothing is off behind each stage, the first is the work of the branches alone
+query II
+SELECT twice, off FROM ({id_counter_state})
+----
+0	0
+
 endloop
 
 include test/template/id_counter_concurrent_checks.test_template
