@@ -776,6 +776,7 @@
         "test/sql/branches/branchless_id_range_texts_postgres.test",
         "test/sql/branches/branch_table_stats_concurrent_commit_postgres.test",
         "test/sql/branches/branch_write_read_committed_postgres.test",
+        "test/sql/branches/branch_write_read_committed_retry_postgres.test",
         "test/sql/branches/branch_write_statements_postgres.test",
         "test/sql/quack/branch_scan_late_materialization.test",
         "test/sql/quack/branch_write_delete_scans.test",

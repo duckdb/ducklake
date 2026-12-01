@@ -202,6 +202,9 @@ struct DuckLakeCommitContext {
 	bool supports_row_visibility = false;
 	//! The lineage the commit continues, main for a server side commit
 	DuckLakeBranchChain commit_chain = DuckLakeBranchChain::Main();
+	//! Fails where the metadata transaction of the attempt does not support the writes of a branch
+	std::function<void()> verify_branch_writes = []() {
+	};
 	//! Fails when the branch of the commit changed since it was attached
 	std::function<void()> verify_commit_chain = []() {
 	};

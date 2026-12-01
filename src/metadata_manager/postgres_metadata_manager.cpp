@@ -2,7 +2,6 @@
 #include "common/ducklake_util.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/database_manager.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_metadata_info.hpp"
@@ -239,9 +238,9 @@ static bool IsReadCommitted(const Value &isolation_level) {
 bool PostgresMetadataManager::ShowsConcurrentCommits() const {
 	// READ COMMITTED metadata reads see the commits of other transactions
 	auto &catalog = transaction.GetCatalog();
-	shared_ptr<AttachedDatabase> metadata_database;
+	optional_ptr<AttachedDatabase> metadata_database;
 	if (catalog.OnBranch()) {
-		metadata_database = DatabaseManager::Get(catalog.GetDatabase()).GetDatabase(catalog.MetadataDatabaseName());
+		metadata_database = transaction.GetMetadataDatabase();
 	}
 	if (!metadata_database) {
 		auto &parameters = catalog.MetadataParameters();
