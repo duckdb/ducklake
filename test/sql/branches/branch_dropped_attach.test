@@ -70,7 +70,18 @@ SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 3)),
 [1, 2]	[1, 2]	[1, 2]
 
 statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
 CALL ducklake_drop_branch('dl', 'dev')
+
+# no snapshot of the dropped branch is left, the newest one its attach can read is the one of main it continued from
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot
+WHERE (branch_id = 0 AND snapshot_id <= 3) OR branch_id = getvariable('dev')
+ORDER BY snapshot_id DESC LIMIT 1
+----
+0	3
 
 # the next transaction on the attach of the dropped branch is refused
 statement error
@@ -284,6 +295,9 @@ SELECT id FROM at_early.current_snapshot()
 1
 
 statement ok
+SET VARIABLE early = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'early')
+
+statement ok
 CALL ducklake_drop_branch('dl', 'early')
 
 query I
@@ -291,6 +305,13 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [0, 1]) ORDE
 ----
 0
 1
+
+# the head read of the attach finds no snapshot at all, neither one of main nor one of the dropped branch
+query I
+SELECT COUNT(*) FROM meta.ducklake_snapshot
+WHERE (branch_id = 0 AND snapshot_id <= 1) OR branch_id = getvariable('early')
+----
+0
 
 statement error
 SELECT id FROM at_early.current_snapshot()
