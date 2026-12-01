@@ -83,10 +83,18 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 		types.push_back(std::move(type));
 	}
 	// a flush since the read writes files at or above the file counter of its branch
+	auto &catalog = transaction->GetCatalog();
 	vector<idx_t> counter_branches;
-	for (auto &counter : metadata_manager.FileCounterColumns()) {
-		counter_branches.push_back(counter.first);
-		result->columns.push_back(std::move(counter.second));
+	if (catalog.SupportsBranching()) {
+		for (auto &segment : catalog.AttachedChain().Segments()) {
+			result->columns.push_back(StringUtil::Format(
+			    "(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu)",
+			    segment.branch_id));
+			counter_branches.push_back(segment.branch_id);
+		}
+	} else {
+		result->columns.push_back("(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot)");
+		counter_branches.push_back(0);
 	}
 	types.insert(types.end(), counter_branches.size(), LogicalType::BIGINT);
 	auto query_result = metadata_manager.ReadInlinedData(read_info.snapshot, table_name, result->columns);

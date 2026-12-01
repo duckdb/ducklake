@@ -1051,6 +1051,17 @@ bool DuckLakeTransaction::ChangesMade() const {
 	return ChangesMadeBesidesExpiry() || ExpiresSnapshotsOnCommit();
 }
 
+bool DuckLakeTransaction::SupportsBranchWrites() const {
+	// such a transaction runs the statements of one read at a state each
+	return !metadata_manager->ShowsConcurrentCommits() || metadata_manager->CommitsEachStatement();
+}
+
+void DuckLakeTransaction::ThrowUnsupportedBranchWrites() const {
+	ducklake_catalog.ThrowUnsupportedOnBranch(
+	    "writes while its metadata catalog reads at READ COMMITTED",
+	    "attach the branch with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to write it");
+}
+
 bool DuckLakeTransaction::ChangesMadeBesidesExpiry() const {
 	return state->SchemaChangesMade() || state->local_changes.HasChanges() || !state->dropped_files.empty() ||
 	       !new_name_maps.name_maps.empty() || !state->new_snapshot_tags.empty() ||
@@ -1588,6 +1599,11 @@ void DuckLakeTransaction::FlushChanges() {
 			CleanupFiles();
 			ducklake_catalog.ThrowUnsupportedOnBranch("this change");
 			// LCOV_EXCL_STOP
+		}
+		if (!SupportsBranchWrites()) {
+			// the metadata catalog can be attached again under the attach of the branch
+			CleanupFiles();
+			ThrowUnsupportedBranchWrites();
 		}
 	}
 	// deleted rows may be the values a commit found, also a concurrent one

@@ -69,7 +69,7 @@ protected:
 private:
 	void ApplyLocalChanges(DuckLakeTransaction &transaction) const;
 	void GetFilesForTable() const;
-	//! Read the committed files, and the committed inlined rows before them when metadata reads show the latest commits
+	//! Read the committed files, and the committed inlined rows before them when each metadata query commits
 	vector<DuckLakeFileListEntry>
 	ReadCommittedFiles(DuckLakeTransaction &transaction,
 	                   identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const;

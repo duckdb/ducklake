@@ -147,6 +147,13 @@ void DuckLakeInitializer::Initialize() {
 			throw InvalidInputException("No branch with the name \"%s\" exists", options.branch_name);
 		}
 		catalog.SetAttachedChain(DuckLakeBranchChain::Resolve(branches, branch_id.GetIndex()));
+		if (!transaction.SupportsBranchWrites()) {
+			// an attach that names no access mode has the mode of the process and is read only here
+			if (options.names_access_mode && options.access_mode == AccessMode::READ_WRITE) {
+				transaction.ThrowUnsupportedBranchWrites();
+			}
+			catalog.GetAttached().SetReadOnlyDatabase();
+		}
 	}
 	if (options.at_clause) {
 		// if the user specified a snapshot try to load it to trigger an error if it does not exist

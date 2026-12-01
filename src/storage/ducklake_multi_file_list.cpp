@@ -4,7 +4,6 @@
 #include "storage/ducklake_multi_file_reader.hpp"
 #include "storage/ducklake_inlined_data_reader.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
-#include "storage/ducklake_catalog.hpp"
 
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/local_file_system.hpp"
@@ -696,11 +695,8 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 	static constexpr idx_t MAX_ATTEMPTS = 10;
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto scan_projection = has_projection ? optional_ptr<const vector<DuckLakeProjectedColumn>>(projection) : nullptr;
-	// a commit of main conflicts with a flush between its reads, a commit of a branch does not
-	bool reads_latest_commits = metadata_manager.CommitsEachStatement() ||
-	                            (transaction.GetCatalog().OnBranch() && metadata_manager.ShowsConcurrentCommits());
 	// a remote metadata manager reads the files and the inlined rows of the same snapshot
-	if (!reads_latest_commits || metadata_manager.IsRemote() || inlined_data_tables.empty()) {
+	if (!metadata_manager.CommitsEachStatement() || metadata_manager.IsRemote() || inlined_data_tables.empty()) {
 		return metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
 		                                         read_info.include_local_changes, scan_projection);
 	}
@@ -708,10 +704,6 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 	for (idx_t attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
 		map<idx_t, idx_t> next_file_ids;
 		inlined_rows.clear();
-		if (!metadata_manager.CommitsEachStatement()) {
-			// such a catalog reads each table of a statement at a state of its own, so the file counters come first
-			next_file_ids = metadata_manager.ReadFileCounters();
-		}
 		if (attempt > 0) {
 			// the flush can have dropped an inlined table it emptied
 			inlined_data_tables =

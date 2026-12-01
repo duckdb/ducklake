@@ -129,6 +129,13 @@ static unique_ptr<Catalog> DuckLakeAttach(optional_ptr<StorageExtensionInfo> sto
 		}
 	}
 	options.access_mode = attach_options.access_mode;
+	// the spellings of the access mode are one setting
+	auto access_mode_setting = AttachOptions::OptionSetting("read_write");
+	for (auto &entry : info.options) {
+		if (AttachOptions::OptionSetting(entry.first) == access_mode_setting) {
+			options.names_access_mode = true;
+		}
+	}
 	options.on_conflict = info.on_conflict;
 	bool is_create_if_not_exists_set = false;
 	for (auto &entry : attach_options.options) {
