@@ -1228,6 +1228,41 @@ string DuckLakeMetadataManager::GetColumnIdCounterTableStatement() {
 	return "CREATE TABLE {METADATA_CATALOG}.ducklake_column_id_counter(table_id BIGINT, next_column_id BIGINT);";
 }
 
+string DuckLakeMetadataManager::ReadColumnCountersSql(const vector<TableIndex> &table_ids) {
+	return StringUtil::Format("SELECT table_id, next_column_id FROM {METADATA_CATALOG}.ducklake_column_id_counter "
+	                          "WHERE table_id IN (%s);",
+	                          GenerateIDList(table_ids));
+}
+
+map<TableIndex, idx_t> DuckLakeMetadataManager::ParseColumnCounters(QueryResult &result) {
+	result.ThrowIfError("Failed to read the column id counter from DuckLake: ");
+	map<TableIndex, idx_t> counters;
+	for (auto &row : result) {
+		auto table_id = TableIndex(row.GetValue<idx_t>(0));
+		if (!counters.emplace(table_id, row.GetValue<idx_t>(1)).second) {
+			throw InvalidInputException("Corrupt DuckLake - the column id counter does not hold one row for table %d",
+			                            table_id.index);
+		}
+	}
+	return counters;
+}
+
+string DuckLakeMetadataManager::MoveColumnCounterSql(TableIndex table_id, const DuckLakeColumnCounterMove &move) {
+	// the cast of the conflict text fails the statement on a row another commit moved
+	return StringUtil::Format(
+	    "UPDATE {METADATA_CATALOG}.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = %d "
+	    "THEN '%d' ELSE 'Transaction conflict - another commit moved the column id counter of table %d' END AS "
+	    "BIGINT) WHERE table_id = %d;",
+	    move.read, move.ended, table_id.index, table_id.index);
+}
+
+string DuckLakeMetadataManager::MissingColumnCounterRowText(TableIndex table_id) {
+	return StringUtil::Format("The column id counter holds no row for the table with index \"%d\" - another "
+	                          "transaction has dropped the table, or a DuckLake build without the column id counter "
+	                          "created it",
+	                          table_id.index);
+}
+
 vector<DuckLakeBranchInfo> DuckLakeMetadataManager::LoadBranches() {
 	auto result = Query(R"(
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot
@@ -8688,6 +8723,16 @@ WHERE data_file_id IN (%s);
 }
 
 idx_t DuckLakeMetadataManager::GetNextColumnId(TableIndex table_id) {
+	if (transaction.GetCatalog().SupportsBranching()) {
+		// every lineage of a 2.0 catalog numbers the columns of a table from its row of the column id counter
+		auto result = Query(ReadColumnCountersSql({table_id}));
+		auto counters = ParseColumnCounters(*result);
+		auto counter = counters.find(table_id);
+		if (counter == counters.end()) {
+			throw TransactionException(MissingColumnCounterRowText(table_id));
+		}
+		return counter->second;
+	}
 	// before 1.1, a column added and dropped in one transaction left no column row, only its id in the data files
 	auto result = Query(StringUtil::Format(R"(
 	SELECT MAX(column_id)
@@ -8712,7 +8757,7 @@ idx_t DuckLakeMetadataManager::GetNextColumnId(TableIndex table_id) {
 
 unordered_map<idx_t, idx_t> DuckLakeMetadataManager::GetNextColumnIds() {
 	// the ids of the data files count as well, as in GetNextColumnId
-	auto result = Query(R"(
+	string query = R"(
 	SELECT table_id, MAX(column_id) + 1
 	FROM (
 		SELECT table_id, column_id FROM {METADATA_CATALOG}.ducklake_column
@@ -8720,7 +8765,12 @@ unordered_map<idx_t, idx_t> DuckLakeMetadataManager::GetNextColumnIds() {
 		SELECT table_id, column_id FROM {METADATA_CATALOG}.ducklake_file_column_stats
 	) AS column_ids
 	GROUP BY table_id
-)");
+)";
+	if (transaction.GetCatalog().SupportsBranching()) {
+		// a 2.0 catalog holds the number of every table in its row of the column id counter
+		query = "SELECT table_id, next_column_id FROM {METADATA_CATALOG}.ducklake_column_id_counter;";
+	}
+	auto result = Query(query);
 	result->ThrowIfError("Failed to get the next column ids in DuckLake: ");
 	unordered_map<idx_t, idx_t> next_column_ids;
 	for (auto &row : *result) {

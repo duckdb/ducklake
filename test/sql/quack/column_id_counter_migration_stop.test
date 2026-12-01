@@ -113,6 +113,17 @@ CALL quack_query_by_name('srv0', 'SELECT count(*) FROM ducklake_table WHERE tabl
 ----
 0
 
+# an ALTER that numbers a column ends at its read of the counter
+statement error
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+----
+ducklake_column_id_counter does not exist
+
+query I
+CALL quack_query_by_name('srv0', 'SELECT count(*) FROM ducklake_column WHERE column_name = ''j''')
+----
+0
+
 query I
 SELECT i FROM dl.t ORDER BY i
 ----

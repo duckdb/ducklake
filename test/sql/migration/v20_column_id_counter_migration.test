@@ -243,6 +243,19 @@ SELECT i, probe FROM dl.e
 ----
 1	NULL
 
+# and moved it
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	4
+2	11
+3	4
+4	5
+5	4
+6	3
+7	6
+8	8
+
 # the catalog as a 2.0-dev1 build without the column id counter leaves it
 statement ok
 DROP TABLE meta.ducklake_column_id_counter
@@ -518,9 +531,13 @@ SELECT i, probe FROM dl.e ORDER BY i
 statement ok
 CREATE TABLE dl.n (i INTEGER, j INTEGER)
 
+statement ok
+ALTER TABLE dl.h ADD COLUMN s.d INTEGER
+
 query II
-SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter WHERE table_id > 8
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter WHERE table_id > 7 ORDER BY table_id
 ----
+8	9
 9	3
 
 statement ok
@@ -594,3 +611,10 @@ query II
 SELECT table_id, column_id FROM old_meta.ducklake_column WHERE column_name = 'probe'
 ----
 2	3
+
+query II
+SELECT table_id, next_column_id FROM old_meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	5
+2	4
+3	2

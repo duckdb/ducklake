@@ -932,6 +932,14 @@ public:
 	static string MoveIdCounterSql(const DuckLakeIdCounter &read, const DuckLakeIdCounter &ended);
 	//! The table whose row of a table holds the id of its next column
 	static string GetColumnIdCounterTableStatement();
+	//! Reads the rows of the column id counter of the tables
+	static string ReadColumnCountersSql(const vector<TableIndex> &table_ids);
+	//! The next column id of every table the read returned, a table with several rows is corrupt
+	static map<TableIndex, idx_t> ParseColumnCounters(QueryResult &result);
+	//! Moves the row of a table to the number a commit ended at and fails unless it holds the number the commit read
+	static string MoveColumnCounterSql(TableIndex table_id, const DuckLakeColumnCounterMove &move);
+	//! The error text of a statement that needs the next column id of a table whose row is missing
+	static string MissingColumnCounterRowText(TableIndex table_id);
 	//! Every branch of the catalog
 	vector<DuckLakeBranchInfo> LoadBranches();
 	//! Whether the catalog holds any branch besides main, false before 2.0

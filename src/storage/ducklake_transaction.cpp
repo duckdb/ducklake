@@ -2587,6 +2587,14 @@ idx_t DuckLakeTransaction::GetLocalCatalogId() {
 	return local_catalog_id++;
 }
 
+idx_t DuckLakeTransaction::ReadNextColumnId(TableIndex table_id) {
+	auto entry = state->next_column_ids.find(table_id);
+	if (entry == state->next_column_ids.end()) {
+		entry = state->next_column_ids.emplace(table_id, metadata_manager->GetNextColumnId(table_id)).first;
+	}
+	return entry->second;
+}
+
 bool DuckLakeTransaction::HasTransactionLocalInserts(TableIndex table_id) const {
 	return state->local_changes.HasTransactionLocalInserts(table_id);
 }
