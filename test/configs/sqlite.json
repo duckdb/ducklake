@@ -168,6 +168,14 @@
       "paths": [
         "test/sql/quack/partial_file_count.test"
       ]
+    },
+    {
+      "reason": "SQLite cannot commit the creation of a branch while the transaction of an expiry or a cleanup is open",
+      "paths": [
+        "test/sql/branches/branch_create_beside_cleanup.test",
+        "test/sql/branches/branch_create_beside_expiry.test",
+        "test/sql/branches/branch_create_beside_refused_cleanup.test"
+      ]
     }
   ]
 }
