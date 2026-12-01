@@ -101,3 +101,70 @@ query I
 SELECT count(*) FROM meta.ducklake_table_column_stats
 ----
 0
+
+# one transaction creates a in a schema of its own and then b in main, the commit numbers the table of main first
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.s.a (i INTEGER)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+COMMIT
+
+query III
+SELECT table_id, schema_id, table_name FROM meta.ducklake_table ORDER BY table_id
+----
+1	0	t
+3	0	b
+4	2	a
+
+# a gets a stats row, b has none
+statement ok
+INSERT INTO dl.s.a VALUES (1)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('PostgresQueryLog', storage => 'memory')
+
+# a transaction inserts into both, the table created first and with the higher id first
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.s.a VALUES (2)
+
+statement ok
+INSERT INTO dl.b VALUES (3)
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the server receives one read of both row counters
+query I
+SELECT regexp_replace(regexp_replace(query, '"[^"]+"\."ducklake_', '"ducklake_', 'g'), '\s+', ' ', 'g')
+FROM duckdb_logs_parsed('PostgresQueryLog')
+WHERE query LIKE 'COPY (SELECT "table^_id", "next^_row^_id" FROM %' ESCAPE '^'
+ORDER BY timestamp
+----
+COPY (SELECT "table_id", "next_row_id" FROM "ducklake_table_stats" WHERE ("table_id" >= 3 AND "table_id" <= 4)) TO STDOUT (FORMAT "binary");
+
+# and the stats rows in ascending table id, the first row of b in front of the row of a
+query I
+SELECT statement FROM server_stats_writes()
+----
+INSERT INTO ducklake_table_stats VALUES (3, 1, CAST(CASE WHEN EXISTS (SELECT 1 FROM ducklake_table_stats WHERE table_id = 3) THEN 'Transaction conflict - another commit moved the row id counter of table 3' ELSE '1' END AS BIGINT), N)
+INSERT INTO ducklake_table_column_stats VALUES (3, 1, false, NULL, '3', '3', NULL, true, true)
+UPDATE ducklake_table_stats SET record_count=2, file_size_bytes=N, next_row_id=CAST(CASE WHEN next_row_id = 1 THEN '2' ELSE 'Transaction conflict - another commit moved the row id counter of table 4' END AS BIGINT) WHERE table_id=4
+WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '1', '2', NULL, CAST(true AS BOOLEAN), CAST(true AS BOOLEAN))) UPDATE ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=4 AND column_id=cid

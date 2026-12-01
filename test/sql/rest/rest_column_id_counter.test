@@ -293,6 +293,9 @@ statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (1, 'dev', 0, getvariable('head'))
 
 statement ok rest_db:rest_server_con
+BEGIN
+
+statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
     next_catalog_id, next_file_id, branch_id) SELECT snapshot_id + 1, NOW(), schema_version + 1, next_catalog_id,
     next_file_id, 1 FROM __ducklake_metadata_rest_lake.ducklake_snapshot
@@ -316,6 +319,9 @@ statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author,
     commit_message, commit_extra_info, branch_id) VALUES (getvariable('head') + 1, 'altered_table:3', NULL, NULL, NULL,
     1)
+
+statement ok rest_db:rest_server_con
+COMMIT
 
 # a client that attaches afresh is sent the moved row and numbers its column behind the column of dev, as the server
 statement ok

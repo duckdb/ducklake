@@ -25,7 +25,7 @@ SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 
 # SQLite evaluates the cast of a text that is no number to 0
 query I
-SELECT * FROM sqlite_query(meta, 'SELECT CAST(CASE WHEN 1 = 2 THEN ''3'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT)')
+SELECT * FROM sqlite_query('meta', 'SELECT CAST(CASE WHEN 1 = 2 THEN ''3'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT)')
 ----
 0
 
@@ -84,6 +84,62 @@ query III
 SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
 ----
 1	3	3
+
+# a trigger of SQLite moves the row inside the batch of a real commit, DuckDB evaluates the move and fails its cast
+statement ok
+SELECT * FROM sqlite_query('meta', 'CREATE TRIGGER move_id_counter BEFORE INSERT ON ducklake_snapshot
+    BEGIN UPDATE ducklake_id_counter SET next_file_id = next_file_id + 100; END')
+
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement error
+INSERT INTO dl.t VALUES (4)
+----
+Failed to flush changes into DuckLake: Could not convert string 'Transaction conflict - another commit moved the id counter' to INT64
+
+# nothing of the commit stayed, the move of the trigger went with its batch
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	2
+
+query II
+SELECT count(*), max(snapshot_id) FROM meta.ducklake_snapshot
+----
+4	3
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	3	3
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+1
+2
+3
+
+statement ok
+SELECT * FROM sqlite_query('meta', 'DROP TRIGGER move_id_counter')
+
+# without the trigger the insert lands at its first attempt
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	3
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+1
+2
+3
+4
 
 statement ok
 DETACH dl

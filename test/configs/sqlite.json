@@ -168,9 +168,14 @@
       ]
     },
     {
-      "reason": "In the rollback journal mode the lock of a SQLite catalog file answers a commit of main at retry count 0 in the first stage, and no commit by hand can land inside an open transaction of main, which the second stage needs, test/sql/concurrent/column_id_counter_concurrent_sqlite.test runs the threads in WAL mode and lets main retry",
+      "reason": "In its rollback journal mode a SQLite catalog cannot commit while another transaction is open on it, which these tests need, their _sqlite twins run in WAL mode",
       "paths": [
-        "test/sql/concurrent/column_id_counter_concurrent.test"
+        "test/sql/concurrent/column_id_counter_concurrent.test",
+        "test/sql/retry/branch_shared_ids_recompute_row_counter.test",
+        "test/sql/retry/column_id_counter_conflict.test",
+        "test/sql/retry/id_counter_conflict.test",
+        "test/sql/retry/id_counter_row_ids.test",
+        "test/sql/retry/retry_conflict_read_branch_events.test"
       ]
     },
     {
