@@ -123,6 +123,50 @@ SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(DISTINCT rowid) = c
 ----
 [1, 2, 3, 20]	true
 
+# dev_read_committed opens a metadata catalog of its own under READ COMMITTED
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_read_committed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_read_committed', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SELECT sum(i) FROM dev_read_committed.t
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT sum(i) FROM dev_read_committed.t
+----
+26
+
+statement ok
+CALL disable_logging()
+
+# its scan reads the file counters of main and of dev alone, in front of its other reads and again behind them
+query IT
+SELECT row_number() OVER (ORDER BY timestamp),
+       CASE WHEN query LIKE 'SELECT (SELECT MAX(next_file_id) FROM %ducklake_snapshot WHERE branch_id = 0), %'
+                 AND query LIKE '%, (SELECT MAX(next_file_id) FROM %ducklake_snapshot WHERE branch_id = 1)'
+            THEN 'file counters'
+            WHEN query LIKE '%(SELECT MAX(value) FROM %ducklake_metadata WHERE key = %' THEN 'chain head'
+            WHEN query LIKE '%FROM pg_catalog.pg_tables WHERE %' THEN 'deletion tables'
+            WHEN query LIKE '%del.begin_segment%' THEN 'file listing'
+            ELSE query END
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev_read_committed' ORDER BY ALL
+----
+1	chain head
+2	file counters
+3	deletion tables
+4	file listing
+5	file counters
+
+statement ok
+DETACH dev_read_committed
+
 statement ok
 CALL truncate_duckdb_logs()
 
