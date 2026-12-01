@@ -1,5 +1,5 @@
 # name: test/sql/catalog/column_id_counter_missing_row.test
-# description: a table without one readable row of the column id counter refuses only what needs its next column id
+# description: a table without one readable row of the column id counter refuses only what reads its next column id
 # group: [catalog]
 
 require ducklake
@@ -36,7 +36,7 @@ SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY ta
 statement ok
 DELETE FROM meta.ducklake_column_id_counter WHERE table_id = 1
 
-# an added column, an added field, a nested type change and an added file need the number and end with one text
+# an added column, an added field of a struct, a type change to a nested type and an added file read the number
 statement error
 ALTER TABLE dl.t ADD COLUMN j INTEGER
 ----
@@ -65,7 +65,7 @@ SELECT column_id, column_name FROM meta.ducklake_column WHERE table_id = 1 ORDER
 2	s
 3	a
 
-# reads, inserts, deletes and the alters that number nothing go on
+# reads, inserts, deletes and the alters that read no number go on
 query II
 SELECT i, s.a FROM dl.t
 ----
@@ -112,7 +112,7 @@ SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY ta
 2	3
 3	3
 
-# with two rows by hand the statements that need the number end with the corrupt text
+# with two rows by hand the statements that read the number end with the corrupt text
 statement ok
 INSERT INTO meta.ducklake_column_id_counter VALUES (1, 4), (1, 4)
 
@@ -191,7 +191,35 @@ SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY ta
 2	4
 3	3
 
-# the table of the counter is away, a statement that needs a number ends with the text of the read that failed
+# the row goes by hand again, a type change that adds no field and a field that exists read the number all the same
+statement ok
+DELETE FROM meta.ducklake_column_id_counter WHERE table_id = 1
+
+statement error
+ALTER TABLE dl.t2 ALTER s TYPE STRUCT(a BIGINT, b INTEGER)
+----
+TransactionContext Error: The column id counter holds no row for the table with index "1" - another transaction has dropped the table, or a DuckLake build without the column id counter created it
+
+statement error
+ALTER TABLE dl.t2 ALTER s TYPE STRUCT(a INTEGER)
+----
+TransactionContext Error: The column id counter holds no row for the table with index "1" - another transaction has dropped the table, or a DuckLake build without the column id counter created it
+
+statement error
+ALTER TABLE dl.t2 ADD COLUMN IF NOT EXISTS s.b INTEGER
+----
+TransactionContext Error: The column id counter holds no row for the table with index "1" - another transaction has dropped the table, or a DuckLake build without the column id counter created it
+
+# the struct is as it was, the row comes back by hand with its number
+query II
+SELECT s, typeof(s) FROM dl.t2
+----
+{'a': 6, 'b': NULL}	STRUCT(a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO meta.ducklake_column_id_counter VALUES (1, 6)
+
+# the table of the counter is away, a statement that reads the number ends with the text of the read that failed
 statement ok
 ALTER TABLE meta.ducklake_column_id_counter RENAME TO ducklake_column_id_counter_away
 
@@ -205,7 +233,7 @@ CALL ducklake_add_data_files('dl', 't2', '{TEST_DIR}/{BASE_TEST_NAME}_added.parq
 ----
 Failed to read the column id counter from DuckLake
 
-# a new table finds no place for its row, the statements that need no number land
+# a new table finds no place for its row, the statements that read no number land
 statement error
 CREATE TABLE dl.w (i INTEGER)
 ----
