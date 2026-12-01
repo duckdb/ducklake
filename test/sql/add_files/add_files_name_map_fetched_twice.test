@@ -69,6 +69,10 @@ SELECT data_file_id, mapping_id FROM meta.ducklake_data_file ORDER BY data_file_
 2	1000
 4	3
 
+# the type of the loaded name map 1000 is made unreadable by hand, a load that converted its row again would fail
+statement ok
+UPDATE meta.ducklake_column_mapping SET type = 'unreadable' WHERE mapping_id = 1000
+
 # the read loads the new name map and fetches the name map 1000 a third time
 query II
 SELECT i, j FROM lake.t ORDER BY i
@@ -76,6 +80,9 @@ SELECT i, j FROM lake.t ORDER BY i
 1	10
 2	20
 3	30
+
+statement ok
+UPDATE meta.ducklake_column_mapping SET type = 'map_by_name' WHERE mapping_id = 1000
 
 statement ok
 CALL disable_logging()
