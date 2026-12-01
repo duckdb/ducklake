@@ -262,12 +262,16 @@ SELECT list(i ORDER BY i) FROM dev.b
 ----
 [2, 4, 91]
 
-# an expiry and a cleanup of main keep every file dev and kid read, both tables read alike
-statement ok
-CALL ducklake_expire_snapshots('dl', older_than => now())
+# an expiry of main keeps every file dev and kid read and a cleanup finds none scheduled, both tables read alike
+query T
+SELECT count(*) > 0 FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+true
 
-statement ok
-CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+0
 
 foreach tbl a b
 
