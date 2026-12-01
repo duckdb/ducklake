@@ -1,5 +1,5 @@
 # name: test/sql/catalog/column_id_counter_missing_row.test
-# description: a table without a row of the column id counter refuses the statements that need its next column id with one text and serves every other statement, a table with two rows or with a row that holds no number refuses them as corrupt, and a read of the counter that fails ends them and a commit attempt with the text of that read
+# description: a table without one readable row of the column id counter refuses only what needs its next column id
 # group: [catalog]
 
 require ducklake
