@@ -1,4 +1,4 @@
-# Setup of the concurrent commits test on dl and meta with inlining limit 0, sets {branch_file_size}
+# Setup of the concurrent commits test on dl and meta with inlining limit 0
 
 # a commit of main can lose against every other commit, it retries at a short constant wait until it lands
 statement ok
@@ -20,13 +20,3 @@ INSERT INTO dl.t VALUES (0)
 # dev and qa fork main at its head
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2), (2, 'qa', 0, 2)
-
-# the file of one row that every commit of a branch adds to t
-statement ok
-COPY (SELECT 100::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_branch.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
-
-statement ok
-SET VARIABLE branch_file_size = (SELECT file_size_bytes
-    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_branch.parquet'))
-
-set variable branch_file_size <variable:branch_file_size>

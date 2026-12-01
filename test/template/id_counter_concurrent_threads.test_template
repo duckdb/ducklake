@@ -1,5 +1,4 @@
-# Threads of the concurrent commits test on dl and meta with inlining limit 0 where DuckDB plans the statements by
-# hand, the file of a commit by hand has the size {branch_file_size} of the setup
+# Threads of the concurrent commits test on dl and meta with inlining limit 0 where DuckDB plans the statements by hand
 
 # two threads commit by hand as the branches dev and qa, alone in the first stage and beside main in the second
 loop stage 0 2
@@ -85,7 +84,7 @@ INSERT INTO meta.ducklake_schema_versions VALUES (getvariable('head').s + 1, get
 ----
 <REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
 
-# the guarded row counter and a file of t under the file id and the row id it read
+# the guarded row counter and the row of a file of t under the file id and the row id it read, nothing reads the file
 onlyif threadid>1
 statement maybe
 UPDATE meta.ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = getvariable('row_counter') THEN CAST(getvariable('row_counter') + 1 AS VARCHAR) ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1
@@ -95,8 +94,8 @@ UPDATE meta.ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = ge
 onlyif threadid>1
 statement maybe
 INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
-    file_size_bytes, row_id_start) VALUES (getvariable('pair').f, 1, '{TEST_DIR}/{BASE_TEST_NAME}_branch.parquet',
-    false, 'parquet', 1, {branch_file_size}, getvariable('row_counter'))
+    file_size_bytes, row_id_start) VALUES (getvariable('pair').f, 1, 'h_{stage}_{threadid}_{round}_{i}.parquet', true,
+    'parquet', 1, 1, getvariable('row_counter'))
 ----
 <REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
 
