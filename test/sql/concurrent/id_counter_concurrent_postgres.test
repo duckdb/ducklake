@@ -33,23 +33,24 @@ include test/template/id_counter_concurrent_setup.test_template
 # two threads commit by hand as the branches dev and qa, alone in the first stage and beside main in the second
 loop stage 0 2
 
+# the threads of a round end before the next round starts, so its ids lie behind those of the round before
+loop round 0 8
+
 concurrentloop threadid 0 4
 
+# two threads commit on main, a table takes a catalog id and an insert a file id and a row id
+onlyif threadid<2
+onlyif stage=1
+statement ok
+CREATE TABLE dl.m_{threadid}_{round} (i INTEGER)
+
+onlyif threadid<2
+onlyif stage=1
+statement ok
+INSERT INTO dl.t VALUES ({threadid} * 100 + {round} + 1)
+
 # a batch that takes ids may fail only with the text of a lost commit, the cast of its move
-loop i 0 32
-
-# two threads commit on main in their first 8 turns, a table takes a catalog id and an insert a file id and a row id
-onlyif threadid<2
-onlyif stage=1
-onlyif i<8
-statement ok
-CREATE TABLE dl.m_{threadid}_{i} (i INTEGER)
-
-onlyif threadid<2
-onlyif stage=1
-onlyif i<8
-statement ok
-INSERT INTO dl.t VALUES ({threadid} * 100 + {i} + 1)
+loop i 0 4
 
 # a commit of a branch that takes ids reads the head of its lineage, the row and the row counter of t
 onlyif threadid>1
@@ -74,8 +75,8 @@ CALL postgres_execute('meta', format($batch$
 INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
     VALUES ({0}, NOW(), {1}, {5}, {6}, {threadid} - 1);
 UPDATE ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = {2} AND next_file_id = {3} THEN '{5}' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = {6};
-INSERT INTO ducklake_table VALUES ({2}, gen_random_uuid(), {0}, 0, 'h_{stage}_{threadid}_{i}',
-    'h_{stage}_{threadid}_{i}/', true, {threadid} - 1);
+INSERT INTO ducklake_table VALUES ({2}, gen_random_uuid(), {0}, 0, 'h_{stage}_{threadid}_{round}_{i}',
+    'h_{stage}_{threadid}_{round}_{i}/', true, {threadid} - 1);
 INSERT INTO ducklake_column VALUES (1, {0}, {2}, 1, 'k', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb',
     {threadid} - 1);
 INSERT INTO ducklake_schema_versions VALUES ({0}, {1}, {2}, {threadid} - 1);
@@ -85,7 +86,7 @@ INSERT INTO ducklake_data_file (data_file_id, table_id, path, path_is_relative, 
     {branch_file_size}, {4});
 INSERT INTO ducklake_file_visibility VALUES ({threadid} - 1, 1, {3}, {0}, false);
 INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id)
-    VALUES ({0}, 'created_table:"main"."h_{stage}_{threadid}_{i}",inserted_into_table:1', NULL, NULL, NULL,
+    VALUES ({0}, 'created_table:"main"."h_{stage}_{threadid}_{round}_{i}",inserted_into_table:1', NULL, NULL, NULL,
     {threadid} - 1)$batch$,
     getvariable('head').s + 1, getvariable('head').v + 1, getvariable('pair').c, getvariable('pair').f,
     getvariable('row_counter'), getvariable('pair').c + 1, getvariable('pair').f + 1, getvariable('row_counter') + 1),
@@ -109,11 +110,7 @@ INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit
     VALUES ({0}, NULL, NULL, 'stage {stage}', NULL, {threadid} - 1)$batch$,
     getvariable('head').s + 1, getvariable('head').v, getvariable('head').c, getvariable('head').f), prepare=FALSE)
 
-# beside main a branch thread pauses behind its two commits, which leaves room for a commit of main to land
-onlyif threadid>1
-onlyif stage=1
-statement ok
-SELECT sleep_ms(50)
+endloop
 
 endloop
 
