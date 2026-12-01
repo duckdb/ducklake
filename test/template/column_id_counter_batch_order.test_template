@@ -1,6 +1,7 @@
 # Batches by hand and commits of main in flight on the lake dl of a Postgres catalog, whose metadata catalog is meta
 # {wait_text} is what a batch that waited at the id counter row meets when the other commit lands
 # {hold} is the statement of the hold template with which a batch stays open until another batch waits for a row of it
+# {level} names the files of the include, with which a batch tells the other thread that it is open
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -145,6 +146,11 @@ onlyif threadid=0
 statement ok
 CALL postgres_execute('meta', 'UPDATE ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 4 AND next_file_id = 0 THEN ''5'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT), next_file_id = 0; UPDATE ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 4 THEN ''5'' ELSE ''Transaction conflict - another commit moved the column id counter of table 1'' END AS BIGINT) WHERE table_id = 1; UPDATE ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 3 THEN ''4'' ELSE ''Transaction conflict - another commit moved the column id counter of table 2'' END AS BIGINT) WHERE table_id = 2', prepare=FALSE)
 
+# the first tells the second with a file that it holds its rows and stays open until the second waits for one
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_hand.csv'
+
 onlyif threadid=0
 statement ok
 {hold}
@@ -153,9 +159,16 @@ onlyif threadid=0
 statement ok
 COMMIT
 
+# the second comes once the first holds its rows, the wait polls for ten seconds at most
+loop wait 0 60
+
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(500)
+SELECT sleep_ms(CASE WHEN (SELECT count(*)
+    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_hand.csv')) = 1 THEN 0
+    ELSE least(10 * ({wait} + 1), 200) END)
+
+endloop
 
 onlyif threadid=1
 statement ok
@@ -198,6 +211,10 @@ CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snaps
 
 onlyif threadid=0
 statement ok
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_tables.csv'
+
+onlyif threadid=0
+statement ok
 {hold}
 
 onlyif threadid=0
@@ -225,9 +242,15 @@ statement ok
 ALTER TABLE dl.t ADD COLUMN j INTEGER
 
 # main read its rows, its commit comes once the batch of dev is open
+loop wait 0 60
+
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(500)
+SELECT sleep_ms(CASE WHEN (SELECT count(*)
+    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_tables.csv')) = 1 THEN 0
+    ELSE least(10 * ({wait} + 1), 200) END)
+
+endloop
 
 onlyif threadid=1
 statement error
@@ -286,6 +309,10 @@ CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snaps
 
 onlyif threadid=0
 statement ok
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_ids.csv'
+
+onlyif threadid=0
+statement ok
 {hold}
 
 onlyif threadid=0
@@ -312,9 +339,15 @@ onlyif threadid=1
 statement ok
 CREATE TABLE dl.a (i INTEGER)
 
+loop wait 0 60
+
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(500)
+SELECT sleep_ms(CASE WHEN (SELECT count(*)
+    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_ids.csv')) = 1 THEN 0
+    ELSE least(10 * ({wait} + 1), 200) END)
+
+endloop
 
 onlyif threadid=1
 statement error
@@ -358,6 +391,10 @@ CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snaps
 
 onlyif threadid=0
 statement ok
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_rollback.csv'
+
+onlyif threadid=0
+statement ok
 {hold}
 
 onlyif threadid=0
@@ -384,9 +421,15 @@ onlyif threadid=1
 statement ok
 CREATE TABLE dl.a (i INTEGER)
 
+loop wait 0 60
+
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(500)
+SELECT sleep_ms(CASE WHEN (SELECT count(*)
+    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_rollback.csv')) = 1 THEN 0
+    ELSE least(10 * ({wait} + 1), 200) END)
+
+endloop
 
 onlyif threadid=1
 statement ok
