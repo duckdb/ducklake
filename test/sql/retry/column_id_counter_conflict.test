@@ -22,6 +22,12 @@ set variable attempt_moves 1
 
 set variable unshared_retry_count 0
 
+# a DuckDB file answers a batch beside an open batch at once
+statement ok
+SET VARIABLE open_batch_text = 'Conflict on update!'
+
+set variable open_batch_text <variable:open_batch_text>
+
 # so a pause keeps a batch of dev open, a commit of main ends the same way beside it and behind it
 statement ok
 SET VARIABLE hold = 'SELECT sleep_ms(2500)'
@@ -31,3 +37,10 @@ set variable hold <variable:hold>
 include test/template/column_id_counter_conflict.test_template
 
 include test/template/column_id_counter_conflict_snapshot.test_template
+
+# a lake on a DuckDB file of its own, where a batch stays open on a connection while main commits
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS own (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_file_files',
+    METADATA_CATALOG 'own_meta', DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/column_id_counter_conflict_open_batch.test_template
