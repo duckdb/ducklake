@@ -1,5 +1,5 @@
 # name: test/sql/retry/column_id_counter_batch_order_postgres.test
-# description: on Postgres two batches that take two rows of the column id counter or the id counter row and such a row in opposite orders deadlock, a commit of main takes them in one order and so waits at the first row it shares with an open commit and ends or goes through there, under repeatable read and under READ COMMITTED
+# description: on Postgres a commit of main moves its counter rows in one order and so waits behind an open commit
 # group: [retry]
 
 require ducklake

@@ -1,6 +1,6 @@
 # Sets {hold}, the statement with which a batch by hand stays open beside another batch on the metadata catalog meta
-# On Postgres it returns once a batch waits for a row of its session and fails when none comes, elsewhere it pauses
 
+# on Postgres it returns once a batch waits for a row of its session and fails when none comes, elsewhere it pauses
 statement ok
 SET VARIABLE hold = (SELECT CASE WHEN type = 'postgres' THEN 'CALL postgres_execute(''meta'', ''DO $$
 BEGIN
