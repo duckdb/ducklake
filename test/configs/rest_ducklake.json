@@ -774,7 +774,9 @@
         "test/sql/retry/id_counter_row_ids_sqlite.test",
         "test/sql/retry/id_counter_sqlite_native_cast.test",
         "test/sql/retry/id_counter_row_ids_postgres.test",
-        "test/sql/retry/id_counter_batch_order_postgres.test"
+        "test/sql/retry/id_counter_batch_order_postgres.test",
+        "test/sql/retry/branch_shared_ids_recompute_row_counter_sqlite.test",
+        "test/sql/branches/branchless_commit_texts_sqlite.test"
       ]
     },
     {
