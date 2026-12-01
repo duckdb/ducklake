@@ -1,4 +1,4 @@
-# Checks of the concurrent column id counter test, needs {own_tables_minimum}, {beside_minimum}, {third_stage_commits}
+# Checks of the concurrent column id counter test behind its setup, needs the state check and the counts its file sets
 
 # on tables of their own the commits by hand landed
 query I

@@ -1,4 +1,4 @@
-# Threads of the concurrent column id counter test, DuckDB plans the commits by hand, needs {unshared_retry_count}
+# Threads of the concurrent column id counter test behind its setup, needs {unshared_retry_count} and the state check
 
 # the text a commit by hand that lost ends with, a conflict, a lock or a serialization failure
 statement ok
