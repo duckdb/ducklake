@@ -126,6 +126,46 @@ dev_late	0	false
 dev_repeatable	0	false
 dev_shared	1	true
 
+statement ok
+SET VARIABLE fork_time = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 9)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a transaction of each attach reads the table twice at the time of the fork
+foreach branch dev dev_shared dev_repeatable dev_first dev_late
+
+statement ok
+BEGIN
+
+statement ok
+SELECT count(*) FROM {branch}.scanned AT (TIMESTAMP => getvariable('fork_time'))
+
+statement ok
+SELECT count(*) FROM {branch}.scanned AT (TIMESTAMP => getvariable('fork_time'))
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the second read checks the cached timestamp for an expiry again where its catalog reads READ COMMITTED
+query TT
+SELECT catalog, count(*) FILTER (WHERE query LIKE '%expired_snapshot:%') > 1
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog LIKE 'dev%' GROUP BY ALL ORDER BY ALL
+----
+dev	true
+dev_first	false
+dev_late	false
+dev_repeatable	false
+dev_shared	true
+
 # late materialization joins two listings of a table on the row numbers of its files, dev plans no such join
 foreach branch dev dev_shared
 
