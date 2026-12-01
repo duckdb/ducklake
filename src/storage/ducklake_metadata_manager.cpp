@@ -7759,34 +7759,36 @@ string DuckLakeMetadataManager::RefreshTableFileTotalsSql(const set<TableIndex> 
 	}
 	auto data_files = DataFileSource(file_events, "{METADATA_CATALOG}", table_ids);
 	auto delete_files = DeleteFileSource(file_events, "{METADATA_CATALOG}", table_ids);
-	auto delete_filter = file_events ? string() : " AND del.table_id IN (" + GenerateIDList(table_ids) + ")";
-	auto totals = StringUtil::Format(R"(SELECT stats.table_id,
+	auto ids = GenerateIDList(table_ids);
+	auto totals = StringUtil::Format(R"(SELECT stats.table_id, stats.record_count AS previous_record_count,
     CASE WHEN COUNT(data.record_count) = COUNT(data.data_file_id)
          THEN COALESCE(SUM(data.record_count), 0) ELSE NULL END AS record_count,
-    COALESCE(SUM(data.file_size_bytes), 0) AS file_size_bytes,
-    COALESCE(SUM(deleted.delete_count), 0) AS delete_count
+    COALESCE(SUM(data.file_size_bytes), 0) AS file_size_bytes
 FROM {METADATA_CATALOG}.ducklake_table_stats stats
 LEFT JOIN %s data
     ON data.table_id = stats.table_id AND data.end_snapshot IS NULL
-LEFT JOIN (SELECT data_file_id, SUM(delete_count) AS delete_count
-           FROM %s del WHERE end_snapshot IS NULL%s GROUP BY data_file_id) deleted
-    ON deleted.data_file_id = data.data_file_id
 WHERE stats.table_id IN (%s)
-GROUP BY stats.table_id
+GROUP BY stats.table_id, stats.record_count
 )",
-	                                 data_files, delete_files, delete_filter, GenerateIDList(table_ids));
+	                                 data_files, ids);
 	auto exactness = include_exactness ? ", min_is_exact=NULL, max_is_exact=NULL" : "";
 	auto totals_table = supports_data_modifying_cte ? "file_totals" : "temp.main.__ducklake_file_totals";
-	auto invalidate_bounds = StringUtil::Format(R"(
+	auto changed = "totals.previous_record_count IS NULL OR totals.previous_record_count <> totals.record_count";
+	auto check_bounds = supports_data_modifying_cte ? "" : " AND getvariable('__ducklake_check_file_bounds')";
+	auto invalidate_bounds =
+	    StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_table_column_stats AS column_stats
 SET min_value=NULL, max_value=NULL%s
 FROM %s totals
-JOIN {METADATA_CATALOG}.ducklake_table_stats stats ON stats.table_id = totals.table_id
-WHERE column_stats.table_id = totals.table_id
-  AND (stats.record_count IS NULL OR stats.record_count <> totals.record_count)
-  AND totals.delete_count = 0
+WHERE column_stats.table_id = totals.table_id%s
+  AND CASE WHEN %s THEN totals.table_id NOT IN (
+      SELECT data.table_id FROM %s del JOIN %s data ON data.data_file_id = del.data_file_id
+      WHERE del.table_id IN (%s) AND data.table_id IN (%s)
+        AND del.end_snapshot IS NULL AND data.end_snapshot IS NULL
+      GROUP BY data.table_id HAVING SUM(del.delete_count) <> 0
+  ) ELSE FALSE END
 )",
-	                                            exactness, totals_table);
+	                       exactness, totals_table, check_bounds, changed, delete_files, data_files, ids, ids);
 	auto refresh_totals = StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_table_stats AS stats
 SET record_count = totals.record_count, file_size_bytes = totals.file_size_bytes
@@ -7797,9 +7799,13 @@ FROM %s totals WHERE stats.table_id = totals.table_id;
 		return "WITH file_totals AS (" + totals + "), invalidated_bounds AS (" + invalidate_bounds +
 		       " RETURNING column_stats.table_id) " + refresh_totals;
 	}
-	// Reuse totals across both updates on backends without data-modifying CTEs.
-	return "CREATE TEMP TABLE __ducklake_file_totals AS " + totals + ";\n" + invalidate_bounds + ";\n" +
-	       refresh_totals + "DROP TABLE temp.main.__ducklake_file_totals;\n";
+	// A constant false at bind time avoids opening the file scans when every table kept its row count.
+	auto check_changed =
+	    StringUtil::Format("SET VARIABLE __ducklake_check_file_bounds = EXISTS (SELECT 1 FROM %s totals WHERE %s);\n",
+	                       totals_table, changed);
+	return "CREATE TEMP TABLE __ducklake_file_totals AS " + totals + ";\n" + check_changed + invalidate_bounds + ";\n" +
+	       refresh_totals +
+	       "RESET VARIABLE __ducklake_check_file_bounds;\nDROP TABLE temp.main.__ducklake_file_totals;\n";
 }
 
 string DuckLakeMetadataManager::RefreshTableSizesSql(const set<TableIndex> &table_ids, bool file_events) {
