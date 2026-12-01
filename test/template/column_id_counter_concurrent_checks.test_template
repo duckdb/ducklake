@@ -13,13 +13,14 @@ FROM (SELECT max(commits_of_main) AS commits_of_main FROM beside GROUP BY round)
 ----
 true
 
-# a commit by hand landed in each round inside the open transaction of main, no batch behind an ALTER of main landed
-query II
+# in each round one of the two racing commits landed inside the open transaction of main, no batch behind its ALTERs did
+query III
 SELECT count(DISTINCT split_part(column_name, '_', 2)) FILTER (WHERE starts_with(column_name, 'race_')),
+    count(*) FILTER (WHERE starts_with(column_name, 'race_')),
     count(*) FILTER (WHERE starts_with(column_name, 'older_') OR starts_with(column_name, 'stale_'))
 FROM meta.ducklake_column WHERE table_id = 4 AND branch_id <> 0
 ----
-3	0
+3	3	0
 
 # four columns of main took their numbers between the columns of the racing commits
 query I

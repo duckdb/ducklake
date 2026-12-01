@@ -202,6 +202,21 @@ statement ok
 SET VARIABLE counter = (SELECT next_column_id FROM quack_query('{DUCKLAKE_CONNECTION}',
     'SELECT table_id, next_column_id FROM main.ducklake_column_id_counter WHERE table_id IN (4)'))
 
+# each waits until the other has read the row as well, so both batches name one number and one of them lands
+onlyif threadid>0
+statement ok
+COPY (SELECT {round} AS round) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_raced_{threadid}.csv'
+
+loop wait 0 60
+
+onlyif threadid>0
+statement ok
+SELECT sleep_ms(CASE WHEN (SELECT count(*)
+    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_raced_[12].csv')) = 2 THEN 0
+    ELSE least(10 * ({wait} + 1), 200) END)
+
+endloop
+
 # the batch that comes second to the row ends at the cast of its move or at the open move of the other
 onlyif threadid>0
 statement maybe
