@@ -290,11 +290,13 @@
         "test/sql/rest/rest_conflict_read_branch_events.test",
         "test/sql/rest/rest_flush_rehomes_branch_end.test",
         "test/sql/rest/rest_id_counter.test",
+        "test/sql/rest/rest_column_id_counter.test",
         "test/sql/rest/rest_recompute_beside_branch_commit.test",
         "test/sql/rest/rest_serve_branch_refused.test",
         "test/sql/rest/rest_snapshots_main_lineage.test",
         "test/sql/retry/branch_shared_ids_recompute_row_counter.test",
         "test/sql/retry/id_counter_conflict.test",
+        "test/sql/retry/column_id_counter_conflict.test",
         "test/sql/retry/id_counter_row_ids.test",
         "test/sql/retry/retry_conflict_read_branch_events.test",
         "test/sql/stats/rewrite_inlined_row_count_beside_branch_row.test"

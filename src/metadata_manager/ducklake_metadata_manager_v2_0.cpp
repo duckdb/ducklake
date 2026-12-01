@@ -12,6 +12,7 @@ string DuckLakeMetadataManagerV2_0<Base>::GetCreateTableStatements() {
 	result += DuckLakeMetadataManager::GetBranchTableStatement() + "\n";
 	result += DuckLakeMetadataManager::GetMainBranchRowStatement() + "\n";
 	result += DuckLakeMetadataManager::GetIdCounterTableStatement() + "\n";
+	result += DuckLakeMetadataManager::GetColumnIdCounterTableStatement() + "\n";
 	result += DuckLakeMetadataManager::GetFileVisibilityTableStatement() + "\n";
 	result += DuckLakeMetadataManager::GetDeleteFileVisibilityTableStatement() + "\n";
 	for (auto &kind : DuckLakeMetadataManager::RowVisibilityKinds()) {

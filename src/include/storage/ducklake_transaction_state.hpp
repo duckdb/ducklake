@@ -231,6 +231,10 @@ public:
 	bool FindConflictWithOtherCommits(DuckLakeSnapshot transaction_snapshot,
 	                                  const TransactionChangeInformation &changes, const DuckLakeCommitContext &context,
 	                                  ErrorData &error);
+	//! The tables that existed before the transaction and whose columns it numbered, with the move of their counter
+	map<TableIndex, DuckLakeColumnCounterMove> GetNumberedTables() const;
+	//! Fails as an alter beside an alter or a drop when the counter of a numbered table no longer holds what was read
+	void CheckColumnCounters(const DuckLakeCommitContext &context) const;
 	void CheckForConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
 	                       DuckLakeSnapshot transaction_snapshot, const DuckLakeCommitContext &context) const;
 	//! Fails when a snapshot tagged by this transaction was expired meanwhile
@@ -368,6 +372,10 @@ public:
 	set<TableIndex> refreshed_table_sizes;
 	//! The tables other transactions changed after the snapshot of a retried commit
 	set<TableIndex> tables_changed_by_others;
+	//! The next column id the statements of the transaction read for a table that existed before it
+	map<TableIndex, idx_t> next_column_ids;
+	//! The tables whose column id counter the commit moves, set when the commit starts
+	map<TableIndex, DuckLakeColumnCounterMove> numbered_tables;
 	//! The snapshot tags this transaction creates, by name
 	case_insensitive_map_t<DuckLakeSnapshotTagInfo> new_snapshot_tags;
 	//! The committed snapshot tags this transaction drops, by their stored name

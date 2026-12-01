@@ -52,6 +52,7 @@
         "test/sql/data_inlining/sqlite_system_column_names.test",
         "test/sql/data_inlining/data_inlining_variant_sql_rollback.test",
         "test/sql/retry/id_counter_conflict_sqlite.test",
+        "test/sql/retry/column_id_counter_conflict_sqlite.test",
         "test/sql/retry/id_counter_row_ids_sqlite.test",
         "test/sql/retry/id_counter_sqlite_native_cast.test",
         "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
@@ -76,6 +77,7 @@
         "test/sql/concurrent/postgres_concurrent_attach_new_migrate.test",
         "test/sql/migration/postgres_dev_migration_failure.test",
         "test/sql/migration/postgres_id_counter_retried_attach.test",
+        "test/sql/migration/postgres_column_id_counter_retried_attach.test",
         "test/sql/migration/postgres_dev1_migration_skips_present_ddl.test",
         "test/sql/migration/postgres_row_companions_index_names.test",
         "test/sql/benchmark/postgres_catalog.test",
@@ -99,8 +101,10 @@
         "test/sql/branches/branchless_commit_texts_postgres.test",
         "test/sql/retry/branch_shared_ids_recompute_row_counter_postgres.test",
         "test/sql/retry/id_counter_conflict_postgres.test",
+        "test/sql/retry/column_id_counter_conflict_postgres.test",
         "test/sql/retry/id_counter_row_ids_postgres.test",
         "test/sql/retry/id_counter_batch_order_postgres.test",
+        "test/sql/retry/column_id_counter_batch_order_postgres.test",
         "test/sql/branches/id_counter_hand_commit_read_postgres.test",
         "test/sql/concurrent/id_counter_concurrent_postgres.test"
       ]
@@ -301,6 +305,12 @@
       "reason": "A call of a Quack client reads what is committed when it runs, so a commit of main reads the id counter row a commit of a branch moved while its transaction was open and no attempt of it fails, test/sql/quack/id_counter_commits.test covers the catalog",
       "paths": [
         "test/sql/retry/id_counter_conflict.test"
+      ]
+    },
+    {
+      "reason": "A call of a Quack client reads what is committed when it runs, so the first attempt of a commit of main reads the column id counter row a commit of a branch moved behind its ALTER and sends no batch, test/sql/quack/column_id_counter_commits.test covers the catalog",
+      "paths": [
+        "test/sql/retry/column_id_counter_conflict.test"
       ]
     },
     {

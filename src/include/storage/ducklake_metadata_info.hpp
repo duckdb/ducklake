@@ -357,6 +357,12 @@ struct DuckLakeIdCounter {
 	idx_t next_file_id = 0;
 };
 
+//! The move of the column id counter of a table, from the number a transaction read to the one its alters ended at
+struct DuckLakeColumnCounterMove {
+	idx_t read = 0;
+	idx_t ended = 0;
+};
+
 struct DuckLakeBranchInfo {
 	idx_t branch_id = 0;
 	string name;

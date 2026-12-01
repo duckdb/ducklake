@@ -341,6 +341,8 @@ public:
 	}
 	bool SchemaChangesMade() const;
 	idx_t GetLocalCatalogId();
+	//! The next column id of a table that existed before the transaction, read once and kept until it ends
+	idx_t ReadNextColumnId(TableIndex table_id);
 	static bool IsTransactionLocal(idx_t id) {
 		return id >= DuckLakeConstants::TRANSACTION_LOCAL_ID_START;
 	}

@@ -96,14 +96,14 @@ ORDER BY column_index
 next_catalog_id	BIGINT
 next_file_id	BIGINT
 
-# the four statements of the step stand between the lineage columns and the version update, the last of the batch
+# the four statements of the step stand between the lineage columns and the step of the column id counter
 query I
 SELECT regexp_matches(query, 'ducklake_schema_versions SET branch_id = 0 WHERE branch_id IS NULL;\s+' ||
     'DROP TABLE IF EXISTS \S+ducklake_id_counter_pending;\s+' ||
     'CREATE TABLE \S+ducklake_id_counter_pending AS SELECT next_catalog_id, next_file_id FROM .+;\s+' ||
     'INSERT INTO \S+ducklake_id_counter_pending SELECT .+ AND NOT EXISTS \(SELECT 1 FROM \S+\);\s+' ||
     'ALTER TABLE \S+ducklake_id_counter_pending RENAME TO ducklake_id_counter;\s+' ||
-    'UPDATE \S+ducklake_metadata SET value = ''+2.0-dev1')
+    'DROP TABLE IF EXISTS \S+ducklake_column_id_counter_pending;')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%RENAME TO ducklake_id_counter;%'
 ----
 true

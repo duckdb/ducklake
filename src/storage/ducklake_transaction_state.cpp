@@ -2248,6 +2248,10 @@ void DuckLakeTransactionState::GetNewTableInfo(DuckLakeCommitState &commit_state
 			}
 			auto new_table = DuckLakeTransaction::GetNewTable(commit_state, table);
 			auto new_table_id = new_table.id;
+			if (local_change.type == LocalChangeType::CREATED) {
+				// the column id counter of a created table starts behind the fields of its newest entry
+				new_table.next_column_id = tables.front().get().LocalNextColumnId();
+			}
 			result.new_tables.push_back(std::move(new_table));
 			// a 2.0 row has one version per birth, so later changes of this transaction rewrite the created table's
 			// fields, while a 1.x catalog keeps a version row per change
@@ -3158,6 +3162,56 @@ SnapshotAndStats DuckLakeTransactionState::CheckForConflicts(DuckLakeSnapshot tr
 	return snapshot_and_stats;
 }
 
+map<TableIndex, DuckLakeColumnCounterMove> DuckLakeTransactionState::GetNumberedTables() const {
+	map<TableIndex, DuckLakeColumnCounterMove> result;
+	for (auto &schema_entry : new_tables) {
+		for (auto &entry : schema_entry.second->GetEntries()) {
+			if (entry.second->type != CatalogType::TABLE_ENTRY) {
+				continue;
+			}
+			// the newest entry of a table holds the number its alters ended at, a created table read none
+			auto &table = entry.second->Cast<DuckLakeTableEntry>();
+			auto read = next_column_ids.find(table.GetTableId());
+			auto ended = table.LocalNextColumnId();
+			if (read == next_column_ids.end() || !ended.IsValid() || ended.GetIndex() <= read->second) {
+				continue;
+			}
+			DuckLakeColumnCounterMove move;
+			move.read = read->second;
+			move.ended = ended.GetIndex();
+			result.emplace(table.GetTableId(), move);
+		}
+	}
+	return result;
+}
+
+void DuckLakeTransactionState::CheckColumnCounters(const DuckLakeCommitContext &context) const {
+	if (numbered_tables.empty()) {
+		return;
+	}
+	vector<TableIndex> table_ids;
+	for (auto &entry : numbered_tables) {
+		table_ids.push_back(entry.first);
+	}
+	auto result = context.query_metadata(DuckLakeMetadataManager::ReadColumnCountersSql(table_ids));
+	auto counters = DuckLakeMetadataManager::ParseColumnCounters(*result);
+	// a row leaves with its dropped table, a row that holds another number was moved by a commit that numbered
+	set<TableIndex> tables_dropped_by_others;
+	set<TableIndex> tables_altered_by_others;
+	for (auto &entry : numbered_tables) {
+		auto counter = counters.find(entry.first);
+		if (counter == counters.end()) {
+			tables_dropped_by_others.insert(entry.first);
+		} else if (counter->second != entry.second.read) {
+			tables_altered_by_others.insert(entry.first);
+		}
+	}
+	for (auto &entry : numbered_tables) {
+		ConflictCheck(entry.first, tables_dropped_by_others, "alter table", "dropped it");
+		ConflictCheck(entry.first, tables_altered_by_others, "alter table", "altered it");
+	}
+}
+
 static void RollbackKeepingError(const DuckLakeCommitContext &context) {
 	try {
 		context.try_rollback();
@@ -3177,6 +3231,7 @@ bool DuckLakeTransactionState::FindConflictWithOtherCommits(DuckLakeSnapshot tra
 	bool found_conflict = false;
 	try {
 		CheckForConflicts(transaction_snapshot, changes, context);
+		CheckColumnCounters(context);
 	} catch (std::exception &ex) {
 		ErrorData conflict(ex);
 		if (conflict.Type() == ExceptionType::TRANSACTION &&
@@ -3247,6 +3302,10 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 	optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats;
 	bool flushed_inlined = false;
 	bool wrote_snapshot = true;
+	if (context.supports_v2_0_metadata) {
+		// the entries of the transaction do not change between the attempts
+		numbered_tables = GetNumberedTables();
+	}
 	for (idx_t i = 0;; i++) {
 		bool can_retry;
 		bool retryable_metadata_error = false;
@@ -3270,6 +3329,8 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 				// we changed the schema - need to get a new schema version
 				commit_snapshot.schema_version++;
 			}
+			// a counter another commit moved is a conflict of the alter, which no retry resolves
+			CheckColumnCounters(context);
 			can_retry = true;
 			if (i > 0) {
 				// the rollback of the failed attempt also undid what the transaction wrote before its commit
@@ -3307,6 +3368,10 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 				if (commit_state.read_id_counter) {
 					// the move leads the batch behind the snapshot, so commits take the rows they share in one order
 					batch_queries += AttemptIdCounterMoveSql(commit_state);
+				}
+				for (auto &entry : numbered_tables) {
+					// the column id counters follow in ascending table id
+					batch_queries += DuckLakeMetadataManager::MoveColumnCounterSql(entry.first, entry.second);
 				}
 				if (!expired_snapshots.empty()) {
 					batch_queries +=
