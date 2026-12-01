@@ -12,7 +12,7 @@ test-env DATA_PATH {TEST_DIR}
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG 'meta')
 
 statement ok
 CREATE TABLE lake.t(i INTEGER, j INTEGER)
