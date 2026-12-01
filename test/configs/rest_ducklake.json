@@ -850,7 +850,7 @@
       ]
     },
     {
-      "reason": "Creates, drops or lists branches, which a REST client cannot: the functions refuse a REST catalog",
+      "reason": "Creates, drops or lists branches, which a REST client cannot",
       "paths": [
         "test/sql/branches/branch_concurrent_commits.test",
         "test/sql/branches/branch_conflict.test",

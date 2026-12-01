@@ -2636,7 +2636,7 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 	// a live tag answers first, what this transaction dropped under the name gives way to the other kind
 	optional_idx resolved;
 	if (!tag_gone) {
-		// the answer of the committed rows is kept, a second answer can differ where concurrent commits show
+		// the committed answer is kept, a concurrent commit can change it
 		auto tag = committed_tag_names.find(name);
 		if (tag == committed_tag_names.end()) {
 			tag = committed_tag_names.emplace(name, metadata_manager->ResolveSnapshotTagName(name)).first;
