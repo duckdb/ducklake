@@ -553,5 +553,49 @@ No snapshot found at version kept
 statement ok con1
 ROLLBACK
 
+# a name read ahead of a branch the transaction creates under it asks the tags again once the branch is dropped
+statement ok
+CALL ducklake_create_tag('dl', 'reread', version => 2)
+
+statement ok
+CALL ducklake_create_tag('dl', 'stays', version => 2)
+
+statement ok con1
+BEGIN
+
+query III con1
+SELECT (SELECT COUNT(*) FROM dl.t AT (VERSION => 'reread')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 'REREAD')),
+    (SELECT COUNT(*) FROM dl.t AT (VERSION => 'stays'))
+----
+1	1	1
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'reread', version => 9)
+
+statement ok con2
+CALL ducklake_replace_tag('dl', 'reread', version => 3)
+
+statement ok con2
+CALL ducklake_replace_tag('dl', 'stays', version => 3)
+
+# the tag answers ahead of the branch of the transaction, as the other connection moved it
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'reread')
+----
+2
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'reread')
+
+# nothing of the transaction is under the name, both spellings read the moved tag, the other name what it read first
+query III con1
+SELECT (SELECT COUNT(*) FROM dl.t AT (VERSION => 'reread')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 'REREAD')),
+    (SELECT COUNT(*) FROM dl.t AT (VERSION => 'stays'))
+----
+2	2	1
+
+statement ok con1
+ROLLBACK
+
 statement ok
 DETACH dl

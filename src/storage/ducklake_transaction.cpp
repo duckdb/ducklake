@@ -2229,6 +2229,20 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 		// what the committed rows answered under its name goes with it
 		committed_tag_names.erase(name);
 		committed_branch_names.erase(name);
+		{
+			// a spelling of the name read ahead of the branch is forgotten as well
+			lock_guard<mutex> cache_guard(snapshot_lock);
+			for (auto entry = snapshot_cache.begin(); entry != snapshot_cache.end();) {
+				auto &unit = StructType::GetChildName(entry->first.type(), 0);
+				auto &version = StructValue::GetChildren(entry->first)[0];
+				if (unit == "version" && version.type().id() == LogicalTypeId::VARCHAR &&
+				    StringUtil::CIEquals(StringValue::Get(version), name)) {
+					entry = snapshot_cache.erase(entry);
+				} else {
+					entry++;
+				}
+			}
+		}
 		ExpireReleasedSnapshots();
 		return;
 	}

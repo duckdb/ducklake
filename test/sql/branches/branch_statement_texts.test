@@ -669,6 +669,61 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 true	0
 
+# a tag name in two spellings, another tag name, a number and a time, read ahead of two branches of the transaction
+statement ok
+SET VARIABLE head_time = (SELECT max(snapshot_time)::VARCHAR FROM ducklake_snapshots('dl'))
+
+statement ok
+BEGIN
+
+query IIIII
+SELECT (SELECT COUNT(*) FROM dl.t AT (VERSION => 'rel')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 'REL')),
+    (SELECT COUNT(*) FROM dl.t AT (VERSION => 'second')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 5)),
+    (SELECT COUNT(*) FROM dl.t AT (TIMESTAMP => getvariable('head_time')))
+----
+3	3	3	4	5
+
+# one branch under the name of the tag and one named like the time, both dropped again
+statement ok
+CALL ducklake_create_branch('dl', 'rel', version => 5)
+
+statement ok
+CALL ducklake_create_branch('dl', getvariable('head_time'), version => 5)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'rel')
+
+statement ok
+CALL ducklake_drop_branch('dl', getvariable('head_time'))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query IIIII
+SELECT (SELECT COUNT(*) FROM dl.t AT (VERSION => 'rel')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 'REL')),
+    (SELECT COUNT(*) FROM dl.t AT (VERSION => 'second')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 5)),
+    (SELECT COUNT(*) FROM dl.t AT (TIMESTAMP => getvariable('head_time')))
+----
+3	3	3	4	5
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+# the drop forgets both spellings of the name alone, each lists the tags and reads its snapshot once more
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
+    count(*) FILTER (WHERE regexp_matches(query, 'WHERE snapshot_id = \d+ AND snapshot_id <= \d+')),
+    count(*) FILTER (WHERE query LIKE '%ORDER BY snapshot_time::TIMESTAMPTZ%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	2	0
+
 statement ok
 DETACH dl
 
