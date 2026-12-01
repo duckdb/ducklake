@@ -862,10 +862,10 @@
         "test/sql/branches/branch_tag_rows.test",
         "test/sql/branches/branch_version_gate.test",
         "test/sql/branches/branch_version_space.test",
+        "test/sql/branches/id_counter_hand_commit_read.test",
         "test/sql/compaction/compaction_candidates_beside_branch_events.test",
         "test/sql/migration/v20_id_counter_migration.test",
-        "test/sql/retry/retry_conflict_read_branch_events.test",
-        "test/sql/branches/id_counter_hand_commit_read.test"
+        "test/sql/retry/retry_conflict_read_branch_events.test"
       ]
     },
     {
