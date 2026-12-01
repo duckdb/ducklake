@@ -59,3 +59,11 @@ UNION ALL
 (SELECT * FROM deleted_by EXCEPT SELECT * FROM branch_columns)
 ----
 ducklake_snapshot_changes	branch_id
+
+# the drop keeps the rows of that table and writes its snapshot key into it
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+    AND query LIKE '%ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (%'
+----
+1

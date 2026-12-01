@@ -75,6 +75,13 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE 
 ----
 42	42	true
 
+# the one column without a delete is that of the snapshot changes, whose rows a drop keeps
+query I
+SELECT regexp_matches(query, 'DELETE FROM \S+ducklake_snapshot_changes\b')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+false
+
 # one delete of the branch row for each id, then once the sweep
 query III
 SELECT len(regexp_extract_all(query, 'DELETE FROM \S+ducklake_branch WHERE branch_id = ')),

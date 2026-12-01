@@ -189,6 +189,15 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE 
 ----
 true
 
+# the batch writes one snapshot, the one of main, and no statement of the drop deletes a changes row
+query II
+SELECT list(len(regexp_extract_all(query, 'INSERT INTO \S+ducklake_snapshot \(')))
+        FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
+    count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_snapshot_changes\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+[1]	0
+
 # it deletes from the inlined table, from every table with a branch column but the changes, then the ends without a tag
 query II
 SELECT ordinality, replace(target, '"', '')
