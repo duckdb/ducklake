@@ -153,7 +153,9 @@
         "test/sql/retry/id_counter_row_ids_postgres.test",
         "test/sql/retry/id_counter_batch_order_postgres.test",
         "test/sql/retry/column_id_counter_batch_order_postgres.test",
+        "test/sql/branches/column_id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/id_counter_hand_commit_read_postgres.test",
+        "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
         "test/sql/concurrent/id_counter_concurrent_postgres.test"
       ]
     },
@@ -163,6 +165,12 @@
         "test/sql/autoloading/autoload_data_path.test",
         "test/sql/general/metadata_parameters.test",
         "test/sql/metadata/ducklake_settings.test"
+      ]
+    },
+    {
+      "reason": "The lock of a SQLite catalog file answers a commit of main beside commits written by hand on other tables, which the test asks to land at its first attempt, test/sql/concurrent/column_id_counter_concurrent_sqlite.test runs the threads in WAL mode and lets main retry",
+      "paths": [
+        "test/sql/concurrent/column_id_counter_concurrent.test"
       ]
     },
     {
