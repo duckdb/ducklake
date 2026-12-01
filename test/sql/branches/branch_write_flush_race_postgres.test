@@ -128,9 +128,9 @@ dev_shared	1	true
 
 # a statement that reads the file counter of main and of dev and nothing else
 statement ok
-CREATE MACRO reads_file_counters(query) AS
-    query LIKE 'SELECT (SELECT MAX(next_file_id) FROM %ducklake_snapshot WHERE branch_id = 0), %'
-    AND query LIKE '%, (SELECT MAX(next_file_id) FROM %ducklake_snapshot WHERE branch_id = 1)'
+CREATE MACRO reads_file_counters(query) AS regexp_full_match(query,
+    'SELECT \(SELECT MAX\(next_file_id\) FROM "[a-z_]+"\."branch_flush_race"\.ducklake_snapshot WHERE branch_id = 0\), '
+    || '\(SELECT MAX\(next_file_id\) FROM "[a-z_]+"\."branch_flush_race"\.ducklake_snapshot WHERE branch_id = 1\)')
 
 # there the scan issues it once, in front of its read of the inlined rows
 query TIT
