@@ -1,39 +1,37 @@
-# Checks of the concurrent column id counter test on dl and meta with inlining limit 0, the column ids with
-# {column_id_counter_state}, {own_tables_minimum} or more of the 24 commits by hand on tables of their own landed
+# Checks of the concurrent column id counter test on dl and meta, needs {own_tables_minimum} and {beside_minimum}
 
-# each branch started 12 commits on its own table, dev 6 and qa 3 on the one table
-query III
-SELECT stage, branch_id, count(*) FROM started GROUP BY ALL ORDER BY ALL
-----
-1	1	12
-1	2	12
-2	1	6
-2	2	3
-
-# on tables of their own the commits by hand landed beside main
+# on tables of their own the commits by hand landed
 query I
 SELECT count(*) >= {own_tables_minimum} FROM meta.ducklake_column WHERE branch_id <> 0 AND table_id IN (1, 2)
 ----
 true
 
-# in each round a commit by hand landed on the one table inside the open transaction of main
-# no commit of dev landed that had read the row before an ALTER of main
+# commits of main of the first stage landed while a branch thread committed in their round
+query I
+SELECT sum(commits_of_main) >= {beside_minimum}
+FROM (SELECT max(commits_of_main) AS commits_of_main FROM beside GROUP BY round)
+----
+true
+
+# a commit by hand landed in each round inside the open transaction of main, no batch behind an ALTER of main landed
 query II
 SELECT count(DISTINCT split_part(column_name, '_', 2)) FILTER (WHERE starts_with(column_name, 'race_')),
-    count(*) FILTER (WHERE starts_with(column_name, 'stale_'))
+    count(*) FILTER (WHERE starts_with(column_name, 'older_') OR starts_with(column_name, 'stale_'))
 FROM meta.ducklake_column WHERE table_id = 4 AND branch_id <> 0
 ----
 3	0
 
-# four columns of main took their numbers between columns of the branches
+# four columns of main took their numbers between the columns of the racing commits
 query I
 SELECT count(*) FROM meta.ducklake_column WHERE table_id = 4 AND branch_id = 0
-    AND column_id > (SELECT min(column_id) FROM meta.ducklake_column WHERE table_id = 4 AND branch_id <> 0)
-    AND column_id < (SELECT max(column_id) FROM meta.ducklake_column WHERE table_id = 4 AND branch_id <> 0)
+    AND column_id > (SELECT min(column_id) FROM meta.ducklake_column WHERE table_id = 4
+        AND starts_with(column_name, 'race_'))
+    AND column_id < (SELECT max(column_id) FROM meta.ducklake_column WHERE table_id = 4
+        AND starts_with(column_name, 'race_'))
 ----
 4
 
-# main holds its 10 tables, its 6 columns of x and each of its 6 columns of the one table once
+# main holds its 10 tables, its 6 columns of x and each of its 7 columns of the one table once
 query IIII
 SELECT (SELECT count(*) FROM meta.ducklake_table WHERE branch_id = 0),
     (SELECT next_column_id FROM meta.ducklake_column_id_counter WHERE table_id = 3),

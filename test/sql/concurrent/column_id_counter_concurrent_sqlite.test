@@ -1,5 +1,5 @@
 # name: test/sql/concurrent/column_id_counter_concurrent_sqlite.test
-# description: on a SQLite catalog in WAL mode threads of ALTERs and CREATE TABLEs of main number columns beside threads of commits of two branches written by hand, the lock of the catalog file orders the writers, on one table a commit of main behind a commit by hand ends as the later of two alters and a batch by hand behind an ALTER of main fails by the cast of its move, no column id stands twice and main holds its own snapshots alone
+# description: on a SQLite catalog in WAL mode threads of ALTERs and CREATE TABLEs of main number columns beside threads of commits of two branches written by hand, the lock of the catalog file orders the writers, on one table a commit of main behind a commit by hand ends as the later of two alters and is run again, a commit by hand that lost ends with a text of its catalog, no column id stands twice and main holds its own snapshots alone
 # group: [concurrent]
 
 require notwindows
@@ -26,7 +26,10 @@ wal
 # the lock of the catalog file answers every writer, so main is retried also beside commits on other tables
 set variable unshared_retry_count 200
 
-set variable own_tables_minimum 6
+set variable own_tables_minimum 24
+
+# the lock lets a commit of main land beside the commits by hand of a round only by chance
+set variable beside_minimum 0
 
 include test/template/column_id_counter_state.test_template
 

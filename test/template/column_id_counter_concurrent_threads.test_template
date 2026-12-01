@@ -1,8 +1,6 @@
-# Threads of the concurrent column id counter test on dl and meta with inlining limit 0 where DuckDB plans the
-# statements by hand, main commits beside commits on other tables with the retry count {unshared_retry_count} and
-# the column ids behind the first stage are checked with {column_id_counter_state}
+# Threads of the concurrent column id counter test, DuckDB plans the commits by hand, needs {unshared_retry_count}
 
-# the text the batch of a commit by hand ends with when it lost, a conflict, a lock or a serialization failure
+# the text a commit by hand that lost ends with, a conflict, a lock or a serialization failure
 statement ok
 SET VARIABLE lost_text = (SELECT CASE type WHEN 'postgres' THEN 'could not serialize access due to concurrent update'
     WHEN 'sqlite' THEN 'database is locked' ELSE 'Conflict on update!' END
@@ -13,13 +11,12 @@ set variable lost_text <variable:lost_text>
 statement ok
 SET ducklake_max_retry_count = {unshared_retry_count}
 
-# the first stage, every thread numbers the columns of a table of its own
-# the threads of a round end before the next round starts, so commits of main and commits by hand alternate
+# the first stage, every thread numbers the columns of a table of its own, a round ends before the next starts
 loop round 0 6
 
 concurrentloop threadid 0 3
 
-# main adds a column to x and creates a table, the ALTER starts beside the commits by hand in the first three rounds
+# main adds a column to x and creates a table, the ALTER comes first in the first three rounds
 onlyif threadid=0
 onlyif round<3
 statement ok
@@ -34,12 +31,13 @@ onlyif round>2
 statement ok
 ALTER TABLE dl.x ADD COLUMN c_{round} INTEGER
 
-# dev adds two columns to a and qa to b
-loop i 0 2
-
+# a branch thread notes the head of main in front of its commits of a round and behind them
 onlyif threadid>0
 statement ok
-INSERT INTO started VALUES (1, {threadid})
+SET VARIABLE main_head = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+# dev adds sixteen columns to a and qa to b
+loop i 0 16
 
 # a commit reads the head of its lineage and the row of its table
 onlyif threadid>0
@@ -83,6 +81,14 @@ cannot rollback - no transaction is active
 
 endloop
 
+onlyif threadid>0
+statement ok
+SET VARIABLE main_head_behind = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+onlyif threadid>0
+statement ok
+INSERT INTO beside VALUES ({round}, {threadid}, getvariable('main_head_behind') - getvariable('main_head'))
+
 endloop
 
 endloop
@@ -97,8 +103,7 @@ SELECT twice, off, main_snapshots, main_changes FROM ({column_id_counter_state})
 statement ok
 SET ducklake_max_retry_count = 200
 
-# the second stage, all three threads number the columns of t in three rounds
-# a thread tells the others where it is with a file, inside its open transaction it can write no table for them
+# the second stage, three rounds on the table t, a thread tells the others where it is with a file
 loop round 0 3
 
 concurrentloop threadid 0 3
@@ -116,7 +121,7 @@ onlyif threadid=0
 statement ok
 COPY (SELECT {round} AS round) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_read_0.csv'
 
-# it waits until both branches have ended their first commit, a thread polls for ten seconds at most, slower each time
+# it waits until both branches have ended their first commit, a wait polls for ten seconds at most
 loop wait 0 60
 
 onlyif threadid=0
@@ -139,7 +144,7 @@ onlyif threadid=0
 statement ok
 ALTER TABLE dl.t ADD COLUMN m_{round} INTEGER
 
-# then main waits until dev has read the row of t for a second commit and adds one more column
+# then main waits until dev has read the row of t once more and adds another column
 loop wait 0 60
 
 onlyif threadid=0
@@ -168,10 +173,6 @@ SELECT sleep_ms(CASE WHEN (SELECT count(*)
     ELSE least(10 * ({wait} + 1), 200) END)
 
 endloop
-
-onlyif threadid>0
-statement ok
-INSERT INTO started VALUES (2, {threadid})
 
 onlyif threadid>0
 statement ok
@@ -215,10 +216,10 @@ onlyif threadid>0
 statement ok
 COPY (SELECT {round} AS round) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_ended_{threadid}.csv'
 
-# dev reads the row of t for a second commit and sends its batch when the second ALTER of main has landed
+# dev reads the row of t in a transaction that main then adds a column behind
 onlyif threadid=1
 statement ok
-INSERT INTO started VALUES (2, {threadid})
+BEGIN
 
 onlyif threadid=1
 statement ok
@@ -234,6 +235,7 @@ onlyif threadid=1
 statement ok
 COPY (SELECT {round} AS round) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_read_1.csv'
 
+# dev waits until the second ALTER of main has landed
 loop wait 0 60
 
 onlyif threadid=1
@@ -244,7 +246,29 @@ SELECT sleep_ms(CASE WHEN (SELECT count(*)
 
 endloop
 
-# its batch begins behind that ALTER and names the number of before, so its move fails by its cast
+# the batch of the transaction that is older than that ALTER ends with the text of its catalog
+onlyif threadid=1
+statement error
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (getvariable('head').s + 1, NOW(), getvariable('head').v + 1, getvariable('head').c,
+    getvariable('head').f, {threadid});
+UPDATE meta.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = getvariable('counter') THEN CAST(getvariable('counter') + 1 AS VARCHAR) ELSE 'Transaction conflict - another commit moved the column id counter of table 4' END AS BIGINT) WHERE table_id = 4;
+INSERT INTO meta.ducklake_column VALUES (getvariable('counter'), getvariable('head').s + 1, 4,
+    getvariable('counter'), 'older_{round}', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb',
+    {threadid});
+INSERT INTO meta.ducklake_schema_versions VALUES (getvariable('head').s + 1, getvariable('head').v + 1, 4,
+    {threadid});
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (getvariable('head').s + 1, 'altered_table:4', NULL, NULL, NULL, {threadid});
+COMMIT;
+----
+{lost_text}
+
+onlyif threadid=1
+statement ok
+ROLLBACK
+
+# a batch that begins behind that ALTER and names the number of before fails by the cast of its move
 onlyif threadid=1
 statement error
 BEGIN;
@@ -253,7 +277,7 @@ INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, 
     getvariable('head').f, {threadid});
 UPDATE meta.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = getvariable('counter') THEN CAST(getvariable('counter') + 1 AS VARCHAR) ELSE 'Transaction conflict - another commit moved the column id counter of table 4' END AS BIGINT) WHERE table_id = 4;
 INSERT INTO meta.ducklake_column VALUES (getvariable('counter'), getvariable('head').s + 1, 4,
-    getvariable('counter'), 'stale_{round}_{threadid}', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb',
+    getvariable('counter'), 'stale_{round}', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb',
     {threadid});
 INSERT INTO meta.ducklake_schema_versions VALUES (getvariable('head').s + 1, getvariable('head').v + 1, 4,
     {threadid});
