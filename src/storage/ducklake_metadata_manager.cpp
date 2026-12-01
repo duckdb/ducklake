@@ -7759,6 +7759,7 @@ string DuckLakeMetadataManager::RefreshTableFileTotalsSql(const set<TableIndex> 
 	}
 	auto data_files = DataFileSource(file_events, "{METADATA_CATALOG}", table_ids);
 	auto delete_files = DeleteFileSource(file_events, "{METADATA_CATALOG}", table_ids);
+	auto delete_filter = file_events ? string() : " AND del.table_id IN (" + GenerateIDList(table_ids) + ")";
 	auto totals = StringUtil::Format(R"(SELECT stats.table_id,
     CASE WHEN COUNT(data.record_count) = COUNT(data.data_file_id)
          THEN COALESCE(SUM(data.record_count), 0) ELSE NULL END AS record_count,
@@ -7768,12 +7769,12 @@ FROM {METADATA_CATALOG}.ducklake_table_stats stats
 LEFT JOIN %s data
     ON data.table_id = stats.table_id AND data.end_snapshot IS NULL
 LEFT JOIN (SELECT data_file_id, SUM(delete_count) AS delete_count
-           FROM %s del WHERE end_snapshot IS NULL GROUP BY data_file_id) deleted
+           FROM %s del WHERE end_snapshot IS NULL%s GROUP BY data_file_id) deleted
     ON deleted.data_file_id = data.data_file_id
 WHERE stats.table_id IN (%s)
 GROUP BY stats.table_id
 )",
-	                                 data_files, delete_files, GenerateIDList(table_ids));
+	                                 data_files, delete_files, delete_filter, GenerateIDList(table_ids));
 	auto exactness = include_exactness ? ", min_is_exact=NULL, max_is_exact=NULL" : "";
 	auto totals_table = supports_data_modifying_cte ? "file_totals" : "temp.main.__ducklake_file_totals";
 	auto invalidate_bounds = StringUtil::Format(R"(
