@@ -104,6 +104,9 @@ CALL truncate_duckdb_logs()
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
 
+statement ok
+BEGIN
+
 query II
 SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter WHERE table_id IN (1)
 ----
@@ -128,6 +131,9 @@ INSERT INTO meta.ducklake_schema_versions (begin_snapshot, schema_version, table
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
     branch_id) VALUES (5, 'altered_table:1', NULL, NULL, NULL, 1)
+
+statement ok
+COMMIT
 
 # the table gave the id 3 out, so a file that names it is no file of another writer and 3 is no column of main
 statement error
