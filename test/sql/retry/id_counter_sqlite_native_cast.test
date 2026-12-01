@@ -25,7 +25,7 @@ SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 
 # SQLite evaluates the cast of a text that is no number to 0
 query I
-SELECT * FROM sqlite_query(meta, 'SELECT CAST(CASE WHEN 1 = 2 THEN ''3'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT)')
+SELECT * FROM sqlite_query('meta', 'SELECT CAST(CASE WHEN 1 = 2 THEN ''3'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT)')
 ----
 0
 
@@ -87,7 +87,7 @@ SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
 
 # a trigger of SQLite moves the row inside the batch of a real commit, DuckDB evaluates the move and fails its cast
 statement ok
-SELECT * FROM sqlite_query(meta, 'CREATE TRIGGER move_id_counter BEFORE INSERT ON ducklake_snapshot
+SELECT * FROM sqlite_query('meta', 'CREATE TRIGGER move_id_counter BEFORE INSERT ON ducklake_snapshot
     BEGIN UPDATE ducklake_id_counter SET next_file_id = next_file_id + 100; END')
 
 statement ok
@@ -122,7 +122,7 @@ SELECT i FROM dl.t ORDER BY i
 3
 
 statement ok
-SELECT * FROM sqlite_query(meta, 'DROP TRIGGER move_id_counter')
+SELECT * FROM sqlite_query('meta', 'DROP TRIGGER move_id_counter')
 
 # without the trigger the insert lands at its first attempt
 statement ok
