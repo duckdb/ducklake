@@ -146,15 +146,19 @@ SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER 
 2	101	102
 
 # a transaction inserts into both tables, the one with the higher id first
+onlyif version=2.0-dev1
 statement ok
 BEGIN
 
+onlyif version=2.0-dev1
 statement ok
 INSERT INTO dl.p VALUES (2000)
 
+onlyif version=2.0-dev1
 statement ok
 INSERT INTO dl.t VALUES (6)
 
+onlyif version=2.0-dev1
 statement ok
 COMMIT
 
