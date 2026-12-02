@@ -145,14 +145,50 @@ SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER 
 1	2	5
 2	101	102
 
-# a transaction inserts into both tables, the one with the higher id first
+# one transaction creates a in a schema of its own and then b in main, the commit numbers the table of main first
+onlyif version=2.0-dev1
+statement ok
+CREATE SCHEMA dl.s
+
 onlyif version=2.0-dev1
 statement ok
 BEGIN
 
 onlyif version=2.0-dev1
 statement ok
-INSERT INTO dl.p VALUES (2000)
+CREATE TABLE dl.s.a (i INTEGER)
+
+onlyif version=2.0-dev1
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+onlyif version=2.0-dev1
+statement ok
+COMMIT
+
+onlyif version=2.0-dev1
+query III
+SELECT table_id, schema_id, table_name FROM meta.ducklake_table WHERE table_id > 3 ORDER BY table_id
+----
+5	0	b
+6	4	a
+
+# a gets a stats row, b has none
+onlyif version=2.0-dev1
+statement ok
+INSERT INTO dl.s.a VALUES (1)
+
+statement ok
+INSERT INTO logged SELECT '{version}', 'two schemas', * FROM logged_since_last_step()
+
+# a transaction inserts into a, t and b, an order that is neither that of their ids nor its reverse
+onlyif version=2.0-dev1
+statement ok
+BEGIN
+
+onlyif version=2.0-dev1
+statement ok
+INSERT INTO dl.s.a VALUES (2)
 
 onlyif version=2.0-dev1
 statement ok
@@ -160,10 +196,14 @@ INSERT INTO dl.t VALUES (6)
 
 onlyif version=2.0-dev1
 statement ok
+INSERT INTO dl.b VALUES (3)
+
+onlyif version=2.0-dev1
+statement ok
 COMMIT
 
 statement ok
-INSERT INTO logged SELECT '{version}', 'two tables', * FROM logged_since_last_step()
+INSERT INTO logged SELECT '{version}', 'three tables', * FROM logged_since_last_step()
 
 statement ok
 DETACH dl
@@ -367,25 +407,27 @@ SELECT statement FROM stats_statements('1.0', 'expiry')
 DELETE FROM "meta"."main".ducklake_table_stats WHERE table_id IN (3)
 DELETE FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (3)
 
-# the commit reads both row counters in one statement and writes its stats rows in ascending table id
+# the commit reads the three row counters in one statement and writes its stats rows in ascending table id
 query I
-SELECT statement FROM stats_statements('2.0-dev1', 'two tables')
+SELECT statement FROM stats_statements('2.0-dev1', 'three tables')
 ----
-SELECT table_id, next_row_id FROM "meta"."main".ducklake_table_stats WHERE table_id IN (1, 2)
-SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN (SELECT * FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (1, 2) ) ducklake_table_column_stats USING (table_id) WHERE table_id IN (1, 2) ORDER BY table_id ASC
+SELECT table_id, next_row_id FROM "meta"."main".ducklake_table_stats WHERE table_id IN (1, 5, 6)
+SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN (SELECT * FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (1, 5, 6) ) ducklake_table_column_stats USING (table_id) WHERE table_id IN (1, 5, 6) ORDER BY table_id ASC
 UPDATE "meta"."main".ducklake_table_stats SET record_count=3, file_size_bytes=N, next_row_id=CAST(CASE WHEN next_row_id = 5 THEN '6' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1
 WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '6', '6', NULL, CAST(true AS BOOLEAN), CAST(true AS BOOLEAN))) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=1 AND column_id=cid
-UPDATE "meta"."main".ducklake_table_stats SET record_count=102, file_size_bytes=N, next_row_id=CAST(CASE WHEN next_row_id = 102 THEN '103' ELSE 'Transaction conflict - another commit moved the row id counter of table 2' END AS BIGINT) WHERE table_id=2
-WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '0', '2000', NULL, CAST(true AS BOOLEAN), CAST(true AS BOOLEAN))) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=2 AND column_id=cid
+INSERT INTO "meta"."main".ducklake_table_stats VALUES (5, 1, CAST(CASE WHEN EXISTS (SELECT 1 FROM "meta"."main".ducklake_table_stats WHERE table_id = 5) THEN 'Transaction conflict - another commit moved the row id counter of table 5' ELSE '1' END AS BIGINT), N)
+INSERT INTO "meta"."main".ducklake_table_column_stats VALUES (5, 1, false, NULL, '3', '3', NULL, true, true)
+UPDATE "meta"."main".ducklake_table_stats SET record_count=2, file_size_bytes=N, next_row_id=CAST(CASE WHEN next_row_id = 1 THEN '2' ELSE 'Transaction conflict - another commit moved the row id counter of table 6' END AS BIGINT) WHERE table_id=6
+WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '1', '2', NULL, CAST(true AS BOOLEAN), CAST(true AS BOOLEAN))) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=6 AND column_id=cid
 
-# on 2.0 six commits read their row counters and eleven read and move the id counter row, before 2.0 none does
+# on 2.0 seven commits read their row counters and fourteen read and move the id counter row, before 2.0 none does
 query IIII
 SELECT version, count(*) FILTER (WHERE query LIKE '%SELECT table^_id, next^_row^_id%' ESCAPE '^'),
     count(*) FILTER (WHERE query LIKE 'SELECT next^_catalog^_id, next^_file^_id FROM %ducklake^_id^_counter;' ESCAPE '^'),
     count(*) FILTER (WHERE contains(query, 'ducklake_id_counter'))
 FROM logged GROUP BY version ORDER BY version DESC
 ----
-2.0-dev1	6	11	23
+2.0-dev1	7	14	29
 1.1	0	0	0
 1.0	0	0	0
 
