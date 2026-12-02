@@ -866,8 +866,8 @@ public:
 	idx_t ResolveSnapshotVersion(const Value &version, idx_t newest_snapshot_id);
 	//! The snapshot a live snapshot tag of the name reads, unset when no live tag has the name
 	optional_idx ResolveSnapshotTagName(const string &name);
-	//! The snapshot a branch of the name reads, unset when no branch has the name
-	optional_idx ResolveBranchName(const string &name, idx_t newest_snapshot_id);
+	//! The snapshot a branch of the name reads or a live tag if the tags are asked again, unset when no branch has it
+	optional_idx ResolveBranchName(const string &name, idx_t newest_snapshot_id, bool ask_tags_again);
 	//! Fails for a name that neither a live snapshot tag nor a branch has
 	[[noreturn]] void ThrowUnknownSnapshotName(const string &name);
 	static string WriteSnapshotTagChanges(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &created,

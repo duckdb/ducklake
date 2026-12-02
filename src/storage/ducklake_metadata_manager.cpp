@@ -8994,7 +8994,7 @@ idx_t DuckLakeMetadataManager::ResolveSnapshotVersion(const Value &version, idx_
 	// a live tag answers ahead of a branch of its name
 	auto resolved = ResolveSnapshotTagName(name);
 	if (!resolved.IsValid()) {
-		resolved = ResolveBranchName(name, newest_snapshot_id);
+		resolved = ResolveBranchName(name, newest_snapshot_id, true);
 	}
 	if (!resolved.IsValid()) {
 		ThrowUnknownSnapshotName(name);
@@ -9022,7 +9022,8 @@ optional_idx DuckLakeMetadataManager::ResolveSnapshotTagName(const string &name)
 	return tagged->snapshot_id;
 }
 
-optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_t newest_snapshot_id) {
+optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_t newest_snapshot_id,
+                                                        bool ask_tags_again) {
 	auto &catalog = transaction.GetCatalog();
 	// a branch row without a name reads as an empty name, which names no branch
 	if (!catalog.SupportsBranching() || name.empty()) {
@@ -9056,6 +9057,13 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 		auto result = Query(HeadSnapshotQuery(chain.Predicate("")));
 		result->ThrowIfError("Failed to query the head snapshot of a branch for DuckLake: ");
 		auto head = ParseSnapshot(*result);
+		if (ask_tags_again) {
+			// a live tag listed between the two branch listings answers ahead of the branch
+			auto tagged = ResolveSnapshotTagName(name);
+			if (tagged.IsValid()) {
+				return tagged;
+			}
+		}
 		// the branches are listed again behind the head read, a row found now was there when the head was read
 		branches = LoadBranches();
 		auto branch = DuckLakeBranchChain::FindBranch(branches, branch_id);

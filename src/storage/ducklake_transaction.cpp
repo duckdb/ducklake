@@ -2663,7 +2663,8 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 	if (!resolved.IsValid() && !branch_gone) {
 		auto branch = committed_branch_names.find(name);
 		if (branch == committed_branch_names.end()) {
-			auto head = metadata_manager->ResolveBranchName(name, GetNewestVisibleSnapshotId());
+			// the tags are not asked again, the tag this transaction dropped or expired can still be listed
+			auto head = metadata_manager->ResolveBranchName(name, GetNewestVisibleSnapshotId(), false);
 			branch = committed_branch_names.emplace(name, head).first;
 		}
 		resolved = branch->second;
