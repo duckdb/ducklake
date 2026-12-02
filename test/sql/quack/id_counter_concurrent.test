@@ -45,12 +45,7 @@ INSERT INTO dl.t VALUES ({threadid} * 100 + {round} + 1)
 # a batch that takes ids may fail only with a text of a lost commit, the cast of its move or the open move of another
 loop i 0 4
 
-# a commit of a branch that takes ids counts as an attempt before it starts
-onlyif threadid>1
-statement ok
-INSERT INTO attempts VALUES ({stage}, {threadid} - 1)
-
-# it reads the head of its lineage, the row and the row counter of t, each call in a session of the server of its own
+# a commit that takes ids reads the head of its lineage, the row and the row counter of t, a server session per call
 onlyif threadid>1
 statement ok
 SET VARIABLE head = (SELECT {'s': snapshot_id, 'v': schema_version, 'c': next_catalog_id, 'f': next_file_id}

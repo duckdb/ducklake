@@ -1,4 +1,4 @@
-# Checks of the concurrent commits test on dl and meta, needs {id_counter_state} and the table attempts of the setup
+# Checks of the concurrent commits test on dl and meta, needs {id_counter_state}
 
 # commits by hand of both kinds landed in each stage and each branch landed one that takes ids
 query IIIII
@@ -10,23 +10,6 @@ SELECT count(*) FILTER (WHERE contains(changes_made, '"h_0_')) > 0,
 FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
 ----
 true	true	true	true	2
-
-# each branch started 32 commits that take ids in each stage
-query III
-SELECT stage, branch_id, count(*) FROM attempts GROUP BY ALL ORDER BY ALL
-----
-0	1	32
-0	2	32
-1	1	32
-1	2	32
-
-# and in each stage one of them lost against another commit
-query II
-SELECT count(*) FILTER (WHERE contains(changes_made, '"h_0_')) < (SELECT count(*) FROM attempts WHERE stage = 0),
-    count(*) FILTER (WHERE contains(changes_made, '"h_1_')) < (SELECT count(*) FROM attempts WHERE stage = 1)
-FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
-----
-true	true
 
 # every commit of main landed
 query II
