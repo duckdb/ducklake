@@ -51,12 +51,10 @@ CALL ducklake_delete_orphaned_files('ducklake', cleanup_all => true)
 statement ok
 CALL ducklake_flush_inlined_data('ducklake', table_name => 't')
 
-# no deletion is left, and none of a file that is not in the catalog
-query II
-SELECT count(*), count(*) FILTER (WHERE file_id NOT IN (SELECT data_file_id FROM ducklake_meta.ducklake_data_file))
-FROM ducklake_meta.ducklake_inlined_delete_1
+query I
+SELECT count(*) FROM ducklake_meta.ducklake_inlined_delete_1
 ----
-0	0
+0
 
 query II
 SELECT count(*), sum(v) FROM ducklake.t
