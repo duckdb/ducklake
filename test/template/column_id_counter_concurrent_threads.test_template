@@ -31,7 +31,7 @@ onlyif round>2
 statement ok
 ALTER TABLE dl.x ADD COLUMN c_{round} INTEGER
 
-# dev adds sixteen columns to a and qa to b
+# dev sends sixteen commits by hand on the table a and qa on b
 loop i 0 16
 
 # a commit reads the head of its lineage and the row of its table
@@ -303,7 +303,7 @@ Transaction conflict - attempting to alter table with index "4" - but another tr
 
 endloop
 
-# dev and qa add eight columns each
+# dev and qa send eight commits by hand each
 loop i 0 8
 
 onlyif threadid>0
