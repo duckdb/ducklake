@@ -94,7 +94,7 @@ struct DuckLakeCommitState {
 	DuckLakeIdCounter id_counter_read;
 	bool took_file_id = false;
 
-	//! The first id of an attempt reads the id counter row, the ids of the attempt count from it
+	//! Reads the id counter row at the first id a commit attempt takes
 	void EnsureIdCounter();
 	idx_t TakeCatalogId();
 	idx_t TakeFileId();
