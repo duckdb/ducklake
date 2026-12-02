@@ -420,6 +420,7 @@ void DuckLakeServerSideCommit::ReadStagedDeleteFiles() {
 		if (!row.IsNull(14)) {
 			f.overwritten_delete_file.path = row.GetValue<string>(14);
 		}
+		f.overwritten_delete_file.file_size_bytes = OptIdx(row, 17);
 		grouped[key].push_back(std::move(f));
 	}
 	for (auto &entry : grouped) {
@@ -480,6 +481,7 @@ void DuckLakeServerSideCommit::ReadStagedCompactions() {
 		entry.file.data.path = row.GetValue<string>(3);
 		entry.file.row_count = AsIdx(row, 4);
 		entry.file.begin_snapshot = AsIdx(row, 5);
+		entry.file.data.file_size_bytes = AsIdx(row, 12);
 		entry.max_partial_file_snapshot = OptIdx(row, 6);
 		auto inlined_count = AsIdx(row, 7);
 		for (idx_t i = 0; i < inlined_count; i++) {

@@ -36,6 +36,7 @@ enum class DeleteFileSource : uint8_t {
 struct DuckLakeOverwrittenDeleteFile {
 	DataFileIndex delete_file_id;
 	string path;
+	optional_idx file_size_bytes;
 };
 
 struct DuckLakeDeleteFile {

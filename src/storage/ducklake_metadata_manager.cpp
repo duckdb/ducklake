@@ -344,6 +344,11 @@ string DuckLakeMetadataManager::GetSnapshotTableStatement() {
 	       "snapshot_time TIMESTAMPTZ, schema_version BIGINT, next_catalog_id BIGINT, next_file_id BIGINT);";
 }
 
+string DuckLakeMetadataManager::GetFilesScheduledForDeletionTableStatement() {
+	return "CREATE TABLE {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion(data_file_id BIGINT, path VARCHAR, "
+	       "path_is_relative BOOLEAN, schedule_start TIMESTAMPTZ);";
+}
+
 string DuckLakeMetadataManager::GetSnapshotChangesTableStatement() {
 	return "CREATE TABLE {METADATA_CATALOG}.ducklake_snapshot_changes(snapshot_id BIGINT PRIMARY KEY, "
 	       "changes_made VARCHAR, author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR);";
@@ -751,8 +756,7 @@ string DuckLakeMetadataManager::GetCreateTableStatements() {
 	                     "BIGINT, partition_key_index BIGINT, column_id BIGINT, transform VARCHAR);");
 	statements.push_back("CREATE TABLE {METADATA_CATALOG}.ducklake_file_partition_value(data_file_id BIGINT, table_id "
 	                     "BIGINT, partition_key_index BIGINT, partition_value VARCHAR);");
-	statements.push_back("CREATE TABLE {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion(data_file_id BIGINT, "
-	                     "path VARCHAR, path_is_relative BOOLEAN, schedule_start TIMESTAMPTZ);");
+	statements.push_back(GetFilesScheduledForDeletionTableStatement());
 	statements.push_back("CREATE TABLE {METADATA_CATALOG}.ducklake_inlined_data_tables(table_id BIGINT, table_name "
 	                     "VARCHAR, schema_version BIGINT);");
 	statements.push_back(
@@ -1688,6 +1692,10 @@ string DuckLakeMetadataManager::V2_0SnapshotAdditionsSql(const V2_0SnapshotAddit
 		result += GetBranchTableStatement() + "\n";
 	}
 	result += GetMainBranchRowStatement() + "\n";
+	if (add.scheduled_deletion_file_size) {
+		result += "ALTER TABLE {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion ADD COLUMN file_size_bytes "
+		          "BIGINT;\n";
+	}
 	if (add.rebuild_snapshots) {
 		result += SnapshotTableRebuildSql("ducklake_snapshot", BranchedSnapshotTableColumns(),
 		                                  "snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id",
@@ -1707,6 +1715,8 @@ DuckLakeMetadataManager::V2_0SnapshotAdditions DuckLakeMetadataManager::ProbeV2_
 	V2_0SnapshotAdditions missing;
 	missing.snapshot_tag_table = !HasMetadataColumn("ducklake_snapshot_tag", "tag_name");
 	missing.branch_table = !HasMetadataColumn("ducklake_branch", "branch_id");
+	missing.scheduled_deletion_file_size =
+	    !HasMetadataColumn("ducklake_files_scheduled_for_deletion", "file_size_bytes");
 	missing.has_snapshot_table = HasMetadataColumn("ducklake_snapshot", "snapshot_id");
 	missing.snapshot_has_branch_column = HasMetadataColumn("ducklake_snapshot", "branch_id");
 	missing.has_snapshot_rebuild = HasMetadataColumn("ducklake_snapshot_rebuild", "branch_id");
@@ -1735,11 +1745,15 @@ DuckLakeMetadataManager::V2_0Layout DuckLakeMetadataManager::ProbeV2_0Layout() {
 
 string DuckLakeMetadataManager::MissingV2_0Step() {
 	// one statement binds the tables and columns of a complete layout, the schema scan serves the other layouts
-	vector<std::pair<string, string>> complete_layout {
-	    {"ducklake_snapshot", "branch_id"},        {"ducklake_snapshot_changes", "branch_id"},
-	    {"ducklake_branch", "branch_id"},          {"ducklake_snapshot_tag", "tag_name"},
-	    {"ducklake_file_visibility", "branch_id"}, {"ducklake_delete_file_visibility", "branch_id"},
-	    {"ducklake_data_file", "data_file_id"},    {"ducklake_delete_file", "delete_file_id"}};
+	vector<std::pair<string, string>> complete_layout {{"ducklake_snapshot", "branch_id"},
+	                                                   {"ducklake_snapshot_changes", "branch_id"},
+	                                                   {"ducklake_branch", "branch_id"},
+	                                                   {"ducklake_snapshot_tag", "tag_name"},
+	                                                   {"ducklake_file_visibility", "branch_id"},
+	                                                   {"ducklake_delete_file_visibility", "branch_id"},
+	                                                   {"ducklake_data_file", "data_file_id"},
+	                                                   {"ducklake_delete_file", "delete_file_id"},
+	                                                   {"ducklake_files_scheduled_for_deletion", "file_size_bytes"}};
 	for (auto &kind : RowVisibilityKinds()) {
 		// a companion binds under its final name only once the step renamed it into place
 		complete_layout.emplace_back(RowTableName(kind.kind), "branch_id");
@@ -1752,6 +1766,9 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 	auto layout = ProbeV2_0Layout();
 	if (layout.additions.snapshot_tag_table) {
 		return "the snapshot tag table";
+	}
+	if (layout.additions.scheduled_deletion_file_size) {
+		return "the size of the files scheduled for deletion";
 	}
 	if (layout.additions.branch_table || layout.additions.rebuild_snapshots ||
 	    layout.additions.rebuild_snapshot_changes) {
@@ -5752,7 +5769,9 @@ WHERE del.table_id=%d AND del.data_file_id IN (%s) AND {SNAPSHOT_ID} >= del.begi
 		idx_t col_idx = 2;
 		DuckLakeOverwrittenDeleteFile delete_file;
 		delete_file.delete_file_id = DataFileIndex(row.GetValue<idx_t>(1));
-		delete_file.path = ReadDeleteFile(table, row, col_idx, IsEncrypted()).path;
+		auto data = ReadDeleteFile(table, row, col_idx, IsEncrypted());
+		delete_file.path = std::move(data.path);
+		delete_file.file_size_bytes = data.file_size_bytes;
 		result[row.GetValue<idx_t>(0)] = std::move(delete_file);
 	}
 	return result;
@@ -6073,7 +6092,7 @@ DuckLakeMetadataManager::GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &tab
 SELECT del.file_id, data.path, data.path_is_relative, del.row_id, del.begin_snapshot,
        existing_del.delete_file_id, existing_del.path as del_path, existing_del.path_is_relative as del_path_is_relative,
        existing_del.begin_snapshot as del_begin_snapshot, existing_del.encryption_key as del_encryption_key,
-       existing_del.format as del_format
+       existing_del.format as del_format, existing_del.file_size_bytes as del_file_size_bytes
 FROM {METADATA_CATALOG}.%s del
 JOIN %s data ON del.file_id = data.data_file_id
 LEFT JOIN %s existing_del
@@ -6103,6 +6122,7 @@ WHERE del.begin_snapshot <= {SNAPSHOT_ID}
 			if (!row.IsNull(10)) {
 				entry.delete_file.format = DeleteFileFormatFromString(row.GetValue<string>(10));
 			}
+			entry.delete_file.file_size_bytes = row.GetValue<idx_t>(11);
 		}
 		deletions.push_back(std::move(entry));
 	}
@@ -6789,9 +6809,12 @@ SELECT
 	                          id_list, inlined_deletions);
 }
 
-static string ScheduledDeletionTuple(idx_t file_id, const DuckLakePath &path) {
-	return StringUtil::Format("(%d, %s, %s, NOW())", file_id, SQLString(path.path),
-	                          DuckLakeUtil::BoolLiteral(path.path_is_relative));
+//! The size is left out before 2.0, whose schedule has no size column
+static string ScheduledDeletionTuple(idx_t file_id, const DuckLakePath &path, bool file_size_column,
+                                     optional_idx file_size_bytes) {
+	auto size_value = file_size_column ? ", " + DuckLakeUtil::OptionalIdxOrNull(file_size_bytes) : string();
+	return StringUtil::Format("(%d, %s, %s, NOW()%s)", file_id, SQLString(path.path),
+	                          DuckLakeUtil::BoolLiteral(path.path_is_relative), size_value);
 }
 
 string
@@ -6808,7 +6831,8 @@ DuckLakeMetadataManager::DeleteOverwrittenDeleteFiles(const vector<DuckLakeOverw
 	for (idx_t i = 0; i < overwritten_files.size(); ++i) {
 		auto &file = overwritten_files[i];
 		deleted_file_ids.push_back(file.delete_file_id);
-		scheduled_deletions.push_back(ScheduledDeletionTuple(file.delete_file_id.index, resolved_paths[i]));
+		scheduled_deletions.push_back(
+		    ScheduledDeletionTuple(file.delete_file_id.index, resolved_paths[i], file_events, file.file_size_bytes));
 	}
 	auto id_list = GenerateIDList(deleted_file_ids);
 	auto batch_query = StringUtil::Format(R"(
@@ -7724,10 +7748,12 @@ vector<DuckLakeSnapshotInfo> DuckLakeMetadataManager::GetAllSnapshots(const Duck
 }
 
 vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOldFilesForCleanup(const string &older_than) {
-	string query = R"(
-SELECT data_file_id, path, path_is_relative, schedule_start
+	auto has_file_size = transaction.GetCatalog().SchedulesFileSizes();
+	string query = StringUtil::Format(R"(
+SELECT data_file_id, path, path_is_relative, schedule_start, %s
 FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
-)";
+)",
+	                                  has_file_size ? "file_size_bytes" : "NULL::BIGINT");
 	if (!older_than.empty()) {
 		query += StringUtil::Format("WHERE schedule_start::TIMESTAMPTZ < %s", SQLString::ToString(older_than));
 	}
@@ -7740,6 +7766,9 @@ FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
 		info.id = DataFileIndex(row.GetValue<idx_t>(0));
 		info.path = FromRelativePath(ReadPath(row, 1));
 		info.time = row.GetBaseValue(3).CastAs(*context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
+		if (!row.IsNull(4)) {
+			info.file_size_bytes = row.GetValue<idx_t>(4);
+		}
 		result.push_back(std::move(info));
 	}
 	return result;
@@ -7955,7 +7984,8 @@ string DuckLakeMetadataManager::WriteMergeAdjacent(const vector<DuckLakeCompacte
 		auto &compaction = compactions[i];
 		D_ASSERT(!compaction.path.empty());
 		source_ids.push_back(compaction.source_id);
-		scheduled_deletions.push_back(ScheduledDeletionTuple(compaction.source_id.index, resolved_paths[i]));
+		scheduled_deletions.push_back(ScheduledDeletionTuple(compaction.source_id.index, resolved_paths[i], file_events,
+		                                                     compaction.file_size_bytes));
 	}
 	auto deleted_file_ids = GenerateIDList(source_ids);
 	// for each file that has been compacted - delete it from the list of data files entirely
@@ -8088,7 +8118,7 @@ string DuckLakeMetadataManager::WriteCompactions(const vector<DuckLakeCompactedF
 static string UnusedFilesQuery(const string &file_source, const string &file_id_column, const string &filter) {
 	// only the first remaining snapshot at or after begin_snapshot matters
 	return StringUtil::Format(R"(
-SELECT f.%s, f.table_id, f.path, f.path_is_relative
+SELECT f.%s, f.table_id, f.path, f.path_is_relative, f.file_size_bytes
 FROM %s f
 ASOF LEFT JOIN {METADATA_CATALOG}.ducklake_snapshot s ON f.begin_snapshot <= s.snapshot_id
 WHERE %s(f.end_snapshot IS NOT NULL AND (s.snapshot_id IS NULL OR s.snapshot_id >= f.end_snapshot));)",
@@ -8296,6 +8326,9 @@ AND NOT EXISTS (
 			info.id = DataFileIndex(row.GetValue<idx_t>(0));
 			file_tables.push_back(TableIndex(row.GetValue<idx_t>(1)));
 			file_paths.push_back(ReadPath(row, 2));
+			if (!row.IsNull(4)) {
+				info.file_size_bytes = row.GetValue<idx_t>(4);
+			}
 			cleanup_files.push_back(std::move(info));
 		}
 		LoadTablePaths(file_tables);
@@ -8304,10 +8337,12 @@ AND NOT EXISTS (
 		}
 		return cleanup_files;
 	};
+	auto schedule_file_size = transaction.GetCatalog().SchedulesFileSizes();
 	auto schedule_for_cleanup = [&](const vector<DuckLakeFileForCleanup> &files) {
 		vector<string> scheduled_deletions;
 		for (auto &file : files) {
-			scheduled_deletions.push_back(ScheduledDeletionTuple(file.id.index, GetRelativePath(file.path)));
+			scheduled_deletions.push_back(ScheduledDeletionTuple(file.id.index, GetRelativePath(file.path),
+			                                                     schedule_file_size, file.file_size_bytes));
 		}
 		auto result = Execute(InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions));
 		result->ThrowIfError("Failed to schedule files for clean-up in DuckLake: ");

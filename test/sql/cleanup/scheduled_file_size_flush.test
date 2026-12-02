@@ -1,0 +1,53 @@
+# name: test/sql/cleanup/scheduled_file_size_flush.test
+# description: a delete file replaced by flushing inlined deletes is scheduled with its size
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/scheduled_file_size_flush',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.test AS SELECT i FROM range(100) t(i);
+
+statement ok
+DELETE FROM dl.test WHERE i = 0;
+
+statement ok
+CALL ducklake_flush_inlined_data('dl');
+
+statement ok
+CREATE TABLE replaced AS
+SELECT delete_file_id, file_size_bytes FROM __ducklake_metadata_dl.ducklake_delete_file;
+
+statement ok
+DELETE FROM dl.test WHERE i = 1;
+
+statement ok
+CALL ducklake_flush_inlined_data('dl');
+
+query I
+SELECT COUNT(*) FROM __ducklake_metadata_dl.ducklake_files_scheduled_for_deletion s
+JOIN replaced r ON s.data_file_id = r.delete_file_id
+WHERE s.file_size_bytes = r.file_size_bytes
+----
+1
+
+query I
+SELECT COUNT(*) FROM __ducklake_metadata_dl.ducklake_files_scheduled_for_deletion s
+JOIN read_blob('{DATA_PATH}/scheduled_file_size_flush/**') b ON replace(b.filename, '\', '/') LIKE '%' || s.path
+WHERE b.size = s.file_size_bytes
+----
+1
+
+query II
+SELECT COUNT(*), SUM(i) FROM dl.test
+----
+98	4949
