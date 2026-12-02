@@ -27,6 +27,10 @@ include test/template/id_counter_state.test_template
 
 include test/template/id_counter_concurrent_setup.test_template
 
+# the lock of the catalog file answers every writer, so main waits for it by retries and the count bounds that wait
+statement ok
+SET ducklake_max_retry_count = 2000
+
 include test/template/id_counter_concurrent_threads.test_template
 
 include test/template/id_counter_concurrent_checks.test_template
