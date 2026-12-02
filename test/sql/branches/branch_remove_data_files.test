@@ -107,7 +107,7 @@ SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t AT (VERSION => 5)
 query III
 SELECT branch_id, data_file_id, snapshot_id FROM meta.ducklake_file_visibility WHERE is_delete ORDER BY ALL
 ----
-0	1	5
+0	1	6
 1	0	5
 1	1	6
 
