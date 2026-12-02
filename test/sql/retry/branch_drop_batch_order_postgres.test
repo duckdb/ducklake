@@ -19,7 +19,12 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-# the threads of an include meet through a file that carries its level and a token of the run, so older files match none
+statement ok
+SET VARIABLE wait_text = 'could not serialize access due to concurrent update'
+
+set variable wait_text <variable:wait_text>
+
+# the threads of an include meet through files that carry its level and a token of the run, so older files match none
 statement ok
 SET VARIABLE level = 'repeatable_read_{UUID}'
 
@@ -49,6 +54,11 @@ DETACH pg
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files_committed',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+SET VARIABLE wait_text = 'duplicate key value violates unique constraint "ducklake_snapshot_changes_pkey"'
+
+set variable wait_text <variable:wait_text>
 
 statement ok
 SET VARIABLE level = 'read_committed_{UUID}'
