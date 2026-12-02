@@ -90,18 +90,14 @@ struct DuckLakeCommitState {
 	set<TableIndex> replaced_inlined_tables;
 	//! Runs the read of the id counter row, set on a catalog that has the row
 	std::function<unique_ptr<QueryResult>(string)> id_counter_reader;
-	//! Whether this attempt read the id counter row
 	bool read_id_counter = false;
 	//! The row as this attempt read it, its ids count from there
 	DuckLakeIdCounter id_counter_read;
-	//! Whether this attempt took a file id
 	bool took_file_id = false;
 
-	//! Reads the id counter row unless this attempt read it
+	//! The first id of an attempt reads the id counter row, the ids of the attempt count from it
 	void EnsureIdCounter();
-	//! The next catalog id, the first id of an attempt reads the id counter row
 	idx_t TakeCatalogId();
-	//! The next file id, the first id of an attempt reads the id counter row
 	idx_t TakeFileId();
 
 	void AddNewEntry(const CatalogEntry &entry, idx_t id) {
