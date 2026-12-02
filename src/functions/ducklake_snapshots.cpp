@@ -102,7 +102,7 @@ static void PushNameChangeList(vector<Value> &change_keys, vector<Value> &change
 	change_values.push_back(Value::LIST(LogicalType::VARCHAR, std::move(list_values)));
 }
 
-static Value ChangesMadeToValue(const string &changes_made) {
+Value DuckLakeSnapshotsFunction::ChangesMadeToValue(const string &changes_made) {
 	auto other_changes = SnapshotChangeInformation::ParseChangesMade(changes_made);
 	vector<Value> change_keys;
 	vector<Value> change_values;
@@ -154,6 +154,7 @@ static Value ChangesMadeToValue(const string &changes_made) {
 	PushNameChangeList(change_keys, change_values, other_changes.dropped_snapshot_tags, "tags_dropped");
 	PushNameChangeList(change_keys, change_values, other_changes.created_branches, "branches_created");
 	PushNameChangeList(change_keys, change_values, other_changes.dropped_branches, "branches_dropped");
+	PushNameChangeList(change_keys, change_values, other_changes.merged_branches, "branches_merged");
 	if (!other_changes.expired_snapshots.empty()) {
 		vector<Value> expired;
 		for (auto &snapshot_id : other_changes.expired_snapshots) {
@@ -265,8 +266,8 @@ static void DuckLakeSnapshotsExecute(ClientContext &context, TableFunctionInput 
 		if (state.scan_state.column_ids[col_idx] == CHANGES_COLUMN) {
 			for (idx_t row = 0; row < chunk.size(); row++) {
 				auto changes_made = chunk.GetValue(col_idx, row);
-				output.data[col_idx].Append(
-				    ChangesMadeToValue(changes_made.IsNull() ? string() : changes_made.GetValue<string>()));
+				output.data[col_idx].Append(DuckLakeSnapshotsFunction::ChangesMadeToValue(
+				    changes_made.IsNull() ? string() : changes_made.GetValue<string>()));
 			}
 		} else {
 			VectorOperations::Cast(context, chunk.data[col_idx], output.data[col_idx], chunk.size());

@@ -361,6 +361,39 @@ struct DuckLakeInlinedTables {
 	vector<Identifier> deletion_tables;
 };
 
+//! A branch that a commit merges into the branch it continues from
+struct DuckLakeBranchMerge {
+	DuckLakeBranchInfo branch;
+	//! The newest snapshot the branch holds itself, the snapshot it continues from when it holds none
+	idx_t head = 0;
+	//! The highest schema version and next ids the snapshots of the branch recorded, zero when it holds none
+	idx_t schema_version = 0;
+	idx_t next_catalog_id = 0;
+	idx_t next_file_id = 0;
+};
+
+//! A snapshot of a merged branch and the snapshot of the target it becomes
+struct DuckLakeMergedSnapshot {
+	idx_t source_snapshot = 0;
+	idx_t snapshot = 0;
+	string changes_made;
+};
+
+//! The delete file of a merged branch on a data file, with what the target holds on that data file
+struct DuckLakeMergedDeleteFile {
+	DataFileIndex delete_file_id;
+	TableIndex table_id;
+	DataFileIndex data_file_id;
+	//! The snapshot of the add event of the delete file
+	idx_t begin_snapshot = 0;
+	//! The delete file of the target that the file of the branch stands in for
+	DuckLakeOverwrittenDeleteFile replaced;
+	bool replaced_path_is_relative = false;
+	optional_idx replaced_begin_snapshot;
+	//! The earliest inlined deletion of the target on the data file that the file of the branch carries
+	optional_idx folded_begin_snapshot;
+};
+
 struct DuckLakeSnapshotTagInfo {
 	string name;
 	idx_t snapshot_id;

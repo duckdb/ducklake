@@ -981,6 +981,7 @@ void DuckLakeTransaction::Rollback() {
 	state->expired_snapshot_tags.clear();
 	state->new_branches.clear();
 	state->dropped_branches.clear();
+	state->merged_branches.clear();
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
@@ -1056,10 +1057,19 @@ bool DuckLakeTransaction::ChangesMade() const {
 }
 
 bool DuckLakeTransaction::ChangesMadeBesidesExpiry() const {
+	return CommitChangesMade() || !state->merged_branches.empty();
+}
+
+bool DuckLakeTransaction::CommitChangesMade() const {
 	return state->SchemaChangesMade() || state->local_changes.HasChanges() || !state->dropped_files.empty() ||
 	       !new_name_maps.name_maps.empty() || !state->new_snapshot_tags.empty() ||
 	       !state->dropped_snapshot_tags.empty() || !state->new_branches.empty() || !state->dropped_branches.empty() ||
 	       metadata_manager->HasPendingChanges();
+}
+
+bool DuckLakeTransaction::ChangesMadeBesidesMerges() const {
+	return CommitChangesMade() || ExpiresSnapshotsOnCommit() || !config_option_undo.empty() || metadata_written ||
+	       removed_scheduled_files;
 }
 
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {
@@ -1234,6 +1244,9 @@ TransactionChangeInformation DuckLakeTransaction::GetTransactionChanges() const 
 	}
 	for (auto &branch : state->dropped_branches) {
 		changes.dropped_branches.insert(branch.name);
+	}
+	for (auto &branch : state->merged_branches) {
+		changes.merged_branches.insert(branch.name);
 	}
 	return changes;
 }
@@ -1585,6 +1598,10 @@ void DuckLakeTransaction::FlushChanges() {
 		// LCOV_EXCL_START
 		return;
 		// LCOV_EXCL_STOP
+	}
+	if (!state->merged_branches.empty() && ChangesMadeBesidesMerges()) {
+		throw InvalidInputException("Cannot merge branch \"%s\", a branch is merged in a transaction of its own",
+		                            state->merged_branches[0].name);
 	}
 	state->local_changes.RecomputeOutdatedStats(*context.lock());
 	auto retry_config = DuckLakeRetryConfig::FromContext(*context.lock());
@@ -2263,6 +2280,62 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 	state->dropped_branches.push_back(*committed);
 }
 
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, bool dry_run) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	if (StringUtil::CIEquals(name, "main")) {
+		throw InvalidInputException("The main branch cannot be merged");
+	}
+	if (DuckLakeBranchChain::FindBranch(state->new_branches, name)) {
+		throw InvalidInputException("Cannot merge branch \"%s\", this transaction created it", name);
+	}
+	auto branches = GetMetadataManager().LoadBranches();
+	auto committed = DuckLakeBranchChain::FindBranch(branches, name, state->dropped_branches);
+	if (!committed) {
+		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
+	}
+	if (committed->branch_id == 0) {
+		// the row of main under another name
+		throw InvalidInputException("The main branch cannot be merged");
+	}
+	if (DuckLakeBranchChain::FindBranch(state->merged_branches, committed->branch_id)) {
+		throw InvalidInputException("Cannot merge branch \"%s\", this transaction merges it already", committed->name);
+	}
+	auto child = DuckLakeBranchChain::FindChild(branches, committed->branch_id, state->dropped_branches);
+	if (child) {
+		throw InvalidInputException("Cannot merge branch \"%s\", branch \"%s\" continues from it", committed->name,
+		                            child->name);
+	}
+	if (ducklake_catalog.AttachedChain().OnBranch() || committed->parent_id.GetIndex() != 0) {
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, a branch is merged into main, on a DuckLake "
+		                              "attached at main, and it has to continue from main",
+		                              committed->name);
+	}
+	auto merge = GetMetadataManager().LoadBranchMerge(*committed);
+	auto fork = committed->parent_branch_snapshot.GetIndex();
+	if (GetSnapshot().snapshot_id != fork) {
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, main has committed since snapshot %d, which "
+		                              "the branch continues from",
+		                              committed->name, fork);
+	}
+	if (GetMetadataManager().BranchHoldsInlinedRows(committed->branch_id)) {
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, it holds inlined rows", committed->name);
+	}
+	if (GetMetadataManager().BranchHoldsUnnumberedFiles(committed->branch_id)) {
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, it holds a compacted data file",
+		                              committed->name);
+	}
+	auto snapshots = GetMetadataManager().LoadMergedSnapshots(merge);
+	if (dry_run) {
+		return snapshots;
+	}
+	if (!state->merged_branches.empty() || ChangesMadeBesidesMerges()) {
+		throw InvalidInputException("Cannot merge branch \"%s\", a branch is merged in a transaction of its own",
+		                            committed->name);
+	}
+	state->merged_branches.push_back(*committed);
+	return snapshots;
+}
+
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	vector<DuckLakeBranchInfo> result;
@@ -2502,6 +2575,7 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 void DuckLakeTransaction::RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &files) {
 	auto &metadata_manager = GetMetadataManager();
 	metadata_manager.RemoveFilesScheduledForCleanup(files);
+	removed_scheduled_files = true;
 	MarkMetadataWritten();
 	if (snapshots_expired) {
 		removed_files_after_expiry = true;

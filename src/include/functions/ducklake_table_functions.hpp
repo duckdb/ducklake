@@ -89,6 +89,8 @@ public:
 
 	static void GetSnapshotTypes(vector<LogicalType> &return_types, vector<Identifier> &names);
 	static vector<Value> GetSnapshotValues(const DuckLakeSnapshotInfo &snapshot);
+	//! The change list of a snapshot as the snapshots function shows it
+	static Value ChangesMadeToValue(const string &changes_made);
 };
 
 class DuckLakeTableInfoFunction : public DuckLakeBaseMetadataFunction {
@@ -185,6 +187,11 @@ public:
 class DuckLakeDropBranchFunction : public TableFunction {
 public:
 	DuckLakeDropBranchFunction();
+};
+
+class DuckLakeMergeBranchFunction : public TableFunction {
+public:
+	DuckLakeMergeBranchFunction();
 };
 
 class DuckLakeBranchesFunction : public DuckLakeBaseMetadataFunction {
