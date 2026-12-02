@@ -23,9 +23,6 @@ set variable own_tables_minimum 192
 
 set variable own_tables_maximum 192
 
-# the commits of main of the first stage, each branch thread counts every one between its two notes of a round
-set variable first_stage_main_commits 12
-
 # the commits by hand of the third stage
 set variable third_stage_commits 48
 

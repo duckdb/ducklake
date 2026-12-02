@@ -14,16 +14,11 @@ SET ducklake_max_retry_count = {unshared_retry_count}
 # the first stage, every thread numbers the columns of a table of its own, a round ends before the next starts
 loop round 0 6
 
-concurrentloop threadid 0 3
-
-# main begins a round when both branch threads have noted its head, so its commits land behind their notes
-loop wait 0 60
-
-onlyif threadid=0
+# the head of main in front of a round is noted where no thread runs
 statement ok
-SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_noted_[12].csv', 2, {wait})
+INSERT INTO round_heads VALUES ({round}, (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0))
 
-endloop
+concurrentloop threadid 0 3
 
 # main adds a column to x and creates a table, the ALTER comes first in the first three rounds
 onlyif threadid=0
@@ -44,16 +39,6 @@ ALTER TABLE dl.x ADD COLUMN c_{round} INTEGER
 onlyif threadid=0
 statement ok
 COPY (SELECT {round} AS round) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_landed_0.csv'
-
-# a branch thread notes the head of main in front of its commits of a round and behind them
-onlyif threadid>0
-statement ok
-SET VARIABLE main_head = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
-
-# its file tells main that it has noted the head
-onlyif threadid>0
-statement ok
-COPY (SELECT {round} AS round) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_noted_{threadid}.csv'
 
 # dev adds sixteen columns to a and qa to b
 loop i 0 16
@@ -100,7 +85,7 @@ cannot rollback - no transaction is active
 
 endloop
 
-# a branch thread notes the head again when both commits of main of the round have landed
+# a branch thread notes the head of main when both commits of main of the round have landed
 loop wait 0 60
 
 onlyif threadid>0
@@ -113,9 +98,11 @@ onlyif threadid>0
 statement ok
 SET VARIABLE main_head_behind = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
 
+# it counts the commits of main behind the head in front of the round
 onlyif threadid>0
 statement ok
-INSERT INTO beside VALUES ({round}, {threadid}, getvariable('main_head_behind') - getvariable('main_head'))
+INSERT INTO beside VALUES ({round}, {threadid},
+    getvariable('main_head_behind') - (SELECT main_head FROM round_heads WHERE round = {round}))
 
 endloop
 
