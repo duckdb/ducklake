@@ -1,4 +1,4 @@
-# Batches by hand beside commits of main on dl and meta of a Postgres catalog, needs {wait_text}, {hold} and {level}
+# Batches by hand beside commits of main on dl and meta of Postgres, needs {wait_text}, {hold}, {level}, gate_wait
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -39,13 +39,11 @@ CALL postgres_execute('meta', 'UPDATE ducklake_table_stats SET next_row_id=CAST(
 statement ok
 COPY (SELECT 1 AS row_held) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_control_{threadid}.csv'
 
-# each waits for the file of the other, the wait polls for ten seconds at most
+# each waits for the file of the other
 loop wait 0 60
 
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_control_*.csv')) = 2 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_control_*.csv', 2, {wait})
 
 endloop
 
@@ -132,14 +130,12 @@ onlyif threadid=1
 statement ok
 INSERT INTO dl.t VALUES (3)
 
-# its commit comes once the batch of dev is open, the wait polls for ten seconds at most
+# its commit comes once the batch of dev is open
 loop wait 0 60
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_no_retry.csv')) = 1 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_no_retry.csv', 1, {wait})
 
 endloop
 
@@ -205,9 +201,7 @@ loop wait 0 60
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_retry.csv')) = 1 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_retry.csv', 1, {wait})
 
 endloop
 
@@ -278,9 +272,7 @@ loop wait 0 60
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_rollback.csv')) = 1 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_rollback.csv', 1, {wait})
 
 endloop
 
@@ -344,9 +336,7 @@ loop wait 0 60
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_delete.csv')) = 1 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_delete.csv', 1, {wait})
 
 endloop
 

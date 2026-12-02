@@ -1,4 +1,4 @@
-# Hand commits of dev beside main on dl and meta, needs {attempt_reads}, {attempt_moves}, {unshared_retry_count}, {hold}
+# Hand commits of dev beside main, needs {attempt_reads}, {attempt_moves}, {unshared_retry_count}, {hold}, gate_wait
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -380,14 +380,12 @@ onlyif threadid=1
 statement ok
 ALTER TABLE dl.t ADD COLUMN m INTEGER
 
-# its commit comes once the batch of dev is open, the wait polls for ten seconds at most
+# its commit comes once the batch of dev is open
 loop wait 0 60
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_commit.csv')) = 1 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_commit.csv', 1, {wait})
 
 endloop
 
@@ -494,12 +492,11 @@ loop wait 0 60
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_rollback.csv')) = 1 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_rollback.csv', 1, {wait})
 
 endloop
 
+# it meets the open batch or, where dev only pauses, comes behind its rollback, and lands either way
 onlyif threadid=1
 statement ok
 COMMIT

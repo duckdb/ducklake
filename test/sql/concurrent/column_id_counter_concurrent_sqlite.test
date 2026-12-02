@@ -39,6 +39,8 @@ set variable third_stage_commits 48
 
 include test/template/column_id_counter_state.test_template
 
+include test/template/gate_wait.test_template
+
 include test/template/column_id_counter_concurrent_setup.test_template
 
 include test/template/column_id_counter_concurrent_threads.test_template

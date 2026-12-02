@@ -1,4 +1,4 @@
-# Threads of the concurrent column id counter test behind its setup, needs {unshared_retry_count} and the state check
+# Threads of the concurrent column id counter test, needs the setup, {unshared_retry_count}, the state check, gate_wait
 
 # the text a commit by hand that lost ends with, a conflict, a lock or a serialization failure
 statement ok
@@ -126,9 +126,7 @@ loop wait 0 60
 
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_ended_[12].csv')) = 2 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_ended_[12].csv', 2, {wait})
 
 endloop
 
@@ -149,9 +147,7 @@ loop wait 0 60
 
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_read_1.csv')) = 1 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_read_1.csv', 1, {wait})
 
 endloop
 
@@ -168,9 +164,7 @@ loop wait 0 60
 
 onlyif threadid>0
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_read_0.csv')) = 1 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_read_0.csv', 1, {wait})
 
 endloop
 
@@ -197,9 +191,7 @@ loop wait 0 60
 
 onlyif threadid>0
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_raced_[12].csv')) = 2 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_raced_[12].csv', 2, {wait})
 
 endloop
 
@@ -255,9 +247,7 @@ loop wait 0 60
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_ended_0.csv')) = 1 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_ended_0.csv', 1, {wait})
 
 endloop
 

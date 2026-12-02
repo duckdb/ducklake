@@ -1,4 +1,4 @@
-# Batches by hand and commits of main in flight on dl and meta of Postgres, needs {wait_text}, {hold} and {level}
+# Hand batches and commits of main in flight on dl and meta of Postgres, needs {wait_text}, {hold}, {level}, gate_wait
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -45,13 +45,11 @@ CALL postgres_execute('meta', 'UPDATE ducklake_column_id_counter SET next_column
 statement ok
 COPY (SELECT 1 AS row_held) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_control_tables_{threadid}.csv'
 
-# each waits for the file of the other, the wait polls for ten seconds at most
+# each waits for the file of the other
 loop wait 0 60
 
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_control_tables_*.csv')) = 2 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_control_tables_*.csv', 2, {wait})
 
 endloop
 
@@ -119,13 +117,11 @@ CALL postgres_execute('meta', 'UPDATE ducklake_column_id_counter SET next_column
 statement ok
 COPY (SELECT 1 AS row_held) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_control_ids_{threadid}.csv'
 
-# each waits for the file of the other, the wait polls for ten seconds at most
+# each waits for the file of the other
 loop wait 0 60
 
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_control_ids_*.csv')) = 2 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_control_ids_*.csv', 2, {wait})
 
 endloop
 
@@ -193,14 +189,12 @@ onlyif threadid=0
 statement ok
 COMMIT
 
-# the second comes once the first holds its rows, the wait polls for ten seconds at most
+# the second comes once the first holds its rows
 loop wait 0 60
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_hand.csv')) = 1 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_hand.csv', 1, {wait})
 
 endloop
 
@@ -280,9 +274,7 @@ loop wait 0 60
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_tables.csv')) = 1 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_tables.csv', 1, {wait})
 
 endloop
 
@@ -377,9 +369,7 @@ loop wait 0 60
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_ids.csv')) = 1 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_ids.csv', 1, {wait})
 
 endloop
 
@@ -467,9 +457,7 @@ loop wait 0 60
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_rollback.csv')) = 1 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_rollback.csv', 1, {wait})
 
 endloop
 

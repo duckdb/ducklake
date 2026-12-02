@@ -20,6 +20,8 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 
 include test/template/open_batch_hold.test_template
 
+include test/template/gate_wait.test_template
+
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
@@ -146,14 +148,12 @@ onlyif threadid=1
 statement ok
 CREATE TABLE dl.b (i INTEGER)
 
-# its commit comes once the batch of dev is open, the wait polls for ten seconds at most
+# its commit comes once the batch of dev is open
 loop wait 0 60
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_retry.csv')) = 1 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_retry.csv', 1, {wait})
 
 endloop
 
@@ -225,9 +225,7 @@ loop wait 0 60
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_no_retry.csv')) = 1 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_no_retry.csv', 1, {wait})
 
 endloop
 
