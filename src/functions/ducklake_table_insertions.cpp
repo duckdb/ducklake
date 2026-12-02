@@ -12,17 +12,12 @@
 
 namespace duckdb {
 
-static unique_ptr<FunctionData> DuckLakeTableChangesBind(ClientContext &context, TableFunctionBindInput &input,
-                                                         vector<LogicalType> &return_types, vector<Identifier> &names,
-                                                         DuckLakeScanType scan_type) {
-	auto start_at_clause = DuckLakeTableFunctionUtil::AtClauseFromValue(input.inputs[3]);
-	auto end_at_clause = DuckLakeTableFunctionUtil::AtClauseFromValue(input.inputs[4]);
-
-	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	auto &transaction = DuckLakeTransaction::Get(context, catalog);
-	auto table_name = DuckLakeTableFunctionUtil::GetTableName(input.inputs[2]);
-	// the end of a change feed is the newest snapshot at or before its timestamp, also before expired snapshots
-	auto end_snapshot = transaction.GetSnapshot(end_at_clause, SnapshotBound::UPPER_BOUND);
+//! Binds the scan of the changes of a table up to the end snapshot, the caller sets where they start
+static DuckLakeFunctionInfo &BindChangesScan(ClientContext &context, TableFunctionBindInput &input,
+                                             vector<LogicalType> &return_types, vector<Identifier> &names,
+                                             DuckLakeCatalog &catalog, const string &table_name,
+                                             const DuckLakeSnapshot &end_snapshot, DuckLakeScanType scan_type,
+                                             unique_ptr<FunctionData> &bind_data) {
 	BoundAtClause end_version_clause("version", Value::BIGINT(NumericCast<int64_t>(end_snapshot.snapshot_id)));
 	EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, QualifiedName(Identifier(table_name)), end_version_clause,
 	                       QueryErrorContext());
@@ -33,7 +28,6 @@ static unique_ptr<FunctionData> DuckLakeTableChangesBind(ClientContext &context,
 	    DuckLakeBaseMetadataFunction::GetTableEntry(context, catalog, input.inputs[1].GetValue<string>(), lookup,
 	                                                "Data change feed functions only support tables.");
 
-	unique_ptr<FunctionData> bind_data;
 	input.table_function = BoundTableFunction(table.GetScanFunction(context, bind_data, lookup));
 
 	auto &function_info = input.table_function.function_info->Cast<DuckLakeFunctionInfo>();
@@ -47,13 +41,30 @@ static unique_ptr<FunctionData> DuckLakeTableChangesBind(ClientContext &context,
 	QueryResult::DeduplicateColumns(output_names);
 	names.assign(output_names.begin() + 2, output_names.end());
 	return_types = function_info.column_types;
-	function_info.start_snapshot =
-	    make_uniq<DuckLakeSnapshot>(transaction.GetSnapshot(start_at_clause, SnapshotBound::LOWER_BOUND));
 	function_info.scan_type = scan_type;
 	if (scan_type == DuckLakeScanType::SCAN_DELETIONS) {
 		// Per-row deletion snapshots are populated after the file reader applies pushed filters.
 		input.table_function.filter_pushdown = false;
 	}
+	return function_info;
+}
+
+static unique_ptr<FunctionData> DuckLakeTableChangesBind(ClientContext &context, TableFunctionBindInput &input,
+                                                         vector<LogicalType> &return_types, vector<Identifier> &names,
+                                                         DuckLakeScanType scan_type) {
+	auto start_at_clause = DuckLakeTableFunctionUtil::AtClauseFromValue(input.inputs[3]);
+	auto end_at_clause = DuckLakeTableFunctionUtil::AtClauseFromValue(input.inputs[4]);
+
+	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	auto table_name = DuckLakeTableFunctionUtil::GetTableName(input.inputs[2]);
+	// the end of a change feed is the newest snapshot at or before its timestamp, also before expired snapshots
+	auto end_snapshot = transaction.GetSnapshot(end_at_clause, SnapshotBound::UPPER_BOUND);
+	unique_ptr<FunctionData> bind_data;
+	auto &function_info =
+	    BindChangesScan(context, input, return_types, names, catalog, table_name, end_snapshot, scan_type, bind_data);
+	function_info.start_snapshot =
+	    make_uniq<DuckLakeSnapshot>(transaction.GetSnapshot(start_at_clause, SnapshotBound::LOWER_BOUND));
 	return bind_data;
 }
 
