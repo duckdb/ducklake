@@ -1022,7 +1022,11 @@ static identifier_set_t ReadInlinedTablesBeforeSchemaChange(TableIndex table_id,
 	    snapshot, DuckLakeMetadataManager::GetInlinedTablesBeforeSchemaChangeSql(table_id));
 	tables->ThrowIfError("Failed to read the inlined data tables from DuckLake: ");
 	for (auto &row : *tables) {
-		result.insert(row.GetValue<Identifier>(0));
+		auto inlined_table_name = row.GetValue<Identifier>(0);
+		if (context.supports_row_visibility) {
+			DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id);
+		}
+		result.insert(inlined_table_name);
 	}
 	return result;
 }
@@ -1035,10 +1039,14 @@ ReadInlinedTableColumns(TableIndex table_id, const DuckLakeCommitContext &contex
 	    DuckLakeMetadataManager::GetInlinedTableColumnsSql(table_id.index, context.supports_row_visibility));
 	columns->ThrowIfError("Failed to read the columns of the inlined data tables from DuckLake: ");
 	for (auto &row : *columns) {
+		auto inlined_table_name = row.GetValue<Identifier>(0);
+		if (context.supports_row_visibility) {
+			DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id);
+		}
 		FieldIndex field_index(static_cast<idx_t>(row.GetValue<int64_t>(3)));
 		DuckLakeColumnSchemaEntry column {field_index, row.GetValue<Identifier>(1),
 		                                  DuckLakeTypes::FromString(row.GetValue<string>(2)), true};
-		result[row.GetValue<Identifier>(0)].emplace(field_index, std::move(column));
+		result[inlined_table_name].emplace(field_index, std::move(column));
 	}
 	return result;
 }
@@ -1048,7 +1056,8 @@ static void CountInlinedRows(const vector<Identifier> &inlined_table_names, Duck
 	stored_rows = 0;
 	live_rows = 0;
 	for (auto &inlined_table_name : inlined_table_names) {
-		auto sql = DuckLakeMetadataManager::GetInlinedRowCountsSql(inlined_table_name, context.InlinedColNames());
+		auto sql = DuckLakeMetadataManager::GetInlinedRowCountsSql(inlined_table_name, context.InlinedColNames(),
+		                                                           context.supports_row_visibility);
 		auto result = context.query_metadata_with_snapshot(snapshot, sql);
 		result->ThrowIfError("Failed to read the inlined row counts from DuckLake: ");
 		for (auto &row : *result) {
@@ -1099,8 +1108,8 @@ bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
 			select_list += StringUtil::Format(", MIN(%s)::VARCHAR, MAX(%s)::VARCHAR, COUNT(%s), %s", col_expr, col_expr,
 			                                  col_expr, nan_expr);
 		}
-		auto sql = DuckLakeMetadataManager::ReadInlinedDataAggregatesSql(inlined_table_name, select_list,
-		                                                                 context.InlinedColNames());
+		auto sql = DuckLakeMetadataManager::ReadInlinedDataAggregatesSql(
+		    inlined_table_name, select_list, context.InlinedColNames(), context.supports_row_visibility);
 		auto result = context.query_metadata_with_snapshot(snapshot, sql);
 		result->ThrowIfError("Failed to read inlined-data aggregates from DuckLake: ");
 		for (auto &row : *result) {
@@ -1684,8 +1693,8 @@ static void RemoveColumnsWithInlinedValues(TableIndex table_id, const vector<Flu
 		if (checks.empty()) {
 			continue;
 		}
-		auto values = context.conflict_query_executor(
-		    DuckLakeMetadataManager::GetInlinedValuesSql(checks, context.InlinedColNames()));
+		auto values = context.conflict_query_executor(DuckLakeMetadataManager::GetInlinedValuesSql(
+		    checks, context.InlinedColNames(), context.supports_row_visibility));
 		values->ThrowIfError("Failed to commit DuckLake transaction - failed to check the inlined data of a table:");
 		for (auto &row : *values) {
 			for (idx_t check_idx = 0; check_idx < checks.size(); check_idx++) {
@@ -2663,6 +2672,8 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		}
 	}
 
+	// the payloads this commit deletes from keep the versions it ends when it flushes them
+	identifier_set_t deleted_payloads;
 	if (has_table_data_changes) {
 		// write new delete files
 		vector<DuckLakeOverwrittenDeleteFile> overwritten_delete_files;
@@ -2676,7 +2687,11 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 
 		// write new inlined deletes (for inlined data tables)
 		auto inlined_deletes = GetNewInlinedDeletes(commit_state);
-		batch_queries += DuckLakeMetadataManager::WriteNewInlinedDeletes(inlined_deletes, context.InlinedColNames());
+		for (auto &entry : inlined_deletes) {
+			deleted_payloads.insert(entry.table_name);
+		}
+		batch_queries += DuckLakeMetadataManager::WriteNewInlinedDeletes(inlined_deletes, context.InlinedColNames(),
+		                                                                 context.supports_row_visibility);
 
 		// write new inlined file deletes (for parquet files)
 		auto inlined_file_deletes = GetNewInlinedFileDeletes(commit_state);
@@ -2735,7 +2750,8 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 
 	// delete the flushed inlined rows and inlined file deletions after the deletes of the transaction
 	batch_queries += DuckLakeMetadataManager::GenerateDeleteFlushedInlinedData(
-	    flushed_inlined_tables, flushed_inlined_file_deletions, context.InlinedColNames());
+	    flushed_inlined_tables, flushed_inlined_file_deletions, deleted_payloads, context.InlinedColNames(),
+	    context.supports_row_visibility);
 	// the live files and inlined rows decide the stats that this commit cannot update from memory
 	batch_queries += DuckLakeMetadataManager::RefreshTableSizesSql(refreshed_table_sizes, refreshed_record_counts,
 	                                                               context.supports_file_visibility_events);
@@ -2825,8 +2841,8 @@ static set<DataFileIndex> GetFilesWithInlinedDeletesAfterSnapshot(TableIndex tab
 	return result;
 }
 
-//! The given data files that a merge removed from the metadata
-static set<DataFileIndex> GetMergedDataFiles(const set<DataFileIndex> &files, const DuckLakeCommitContext &context) {
+//! The given data files that are no longer in the metadata
+static set<DataFileIndex> GetRemovedDataFiles(const set<DataFileIndex> &files, const DuckLakeCommitContext &context) {
 	set<DataFileIndex> result = files;
 	if (files.empty()) {
 		// LCOV_EXCL_START
@@ -2834,7 +2850,7 @@ static set<DataFileIndex> GetMergedDataFiles(const set<DataFileIndex> &files, co
 		// LCOV_EXCL_STOP
 	}
 	auto query_result = context.conflict_query_executor(DuckLakeMetadataManager::GetExistingDataFilesSql(files));
-	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get merged files for conflict "
+	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get removed files for conflict "
 	                           "resolution:");
 	for (auto &row : *query_result) {
 		result.erase(DataFileIndex(row.GetValue<idx_t>(0)));
@@ -2913,17 +2929,17 @@ void DuckLakeTransactionState::CheckFileConflicts(const TransactionChangeInforma
 			ConflictCheck(file, other_files.deleted_from_files, "compact file",
 			              compaction_deleted_by_other ? "deleted from it" : "compacted it");
 		}
-	}
-	if (compacted_by_other || compaction_compacted_by_other) {
-		// a merge removes its source files from the metadata
+		// a merge removes its source files from the metadata, and so does the expiry of a dropped file
 		set<DataFileIndex> own_files = deleted_from_files;
 		own_files.insert(compacted_files.begin(), compacted_files.end());
-		auto merged_files = GetMergedDataFiles(own_files, context);
+		auto removed_files = GetRemovedDataFiles(own_files, context);
 		for (auto &file : deleted_from_files) {
-			ConflictCheck(file, merged_files, "delete from file", "compacted it");
+			ConflictCheck(file, removed_files, "delete from file",
+			              compacted_by_other ? "compacted it" : "deleted from it");
 		}
 		for (auto &file : compacted_files) {
-			ConflictCheck(file, merged_files, "compact file", "compacted it");
+			ConflictCheck(file, removed_files, "compact file",
+			              compaction_compacted_by_other ? "compacted it" : "deleted from it");
 		}
 	}
 	if (files_against_inlined_deletes.empty() && compacted_files.empty()) {
