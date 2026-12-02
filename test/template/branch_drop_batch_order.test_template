@@ -182,15 +182,17 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the three attempts write the stats row of t ahead of the key of the drop, the key above the head of dev each read
-query II
-SELECT list(strpos(query, 'ducklake_table_stats SET') BETWEEN 1
+# the three attempts delete the rows of dev, then write the stats row of t, then the key above the head of dev they read
+query III
+SELECT list(strpos(query, 'ducklake_snapshot_tag_visibility AS e') BETWEEN 1
+        AND strpos(query, 'ducklake_table_stats SET') - 1 ORDER BY timestamp),
+    list(strpos(query, 'ducklake_table_stats SET') BETWEEN 1
         AND strpos(query, 'ducklake_snapshot_changes (snapshot_id, branch_id)') - 1 ORDER BY timestamp),
     list(regexp_extract(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \((\d+), 1\);', 1)::BIGINT
         ORDER BY timestamp)
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-[true, true, true]	[3, 4, 5]
+[true, true, true]	[true, true, true]	[3, 4, 5]
 
 # the branch is gone with its snapshots, its changes rows are those of its two commits and the one of the drop
 query III
