@@ -23,7 +23,7 @@ SELECT * FROM sqlite_query('meta', 'PRAGMA journal_mode')
 ----
 wal
 
-# the lock of the catalog file answers every writer, so main may be retried also beside commits on other tables
+# the lock of the catalog file answers every writer, so main waits for it by retries and the count bounds that wait
 set variable unshared_retry_count 200
 
 # the lock ends a commit by hand that meets another writer, so some land and all 192 land when none meet
