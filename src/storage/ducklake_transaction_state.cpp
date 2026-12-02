@@ -179,12 +179,17 @@ bool DuckLakeTransactionState::InlinedTableFlushed(const Identifier &table_name)
 
 namespace {
 
+template <class T>
+[[noreturn]] void ThrowConflict(T index, const char *action, const char *conflict_action) {
+	throw TransactionException("Transaction conflict - attempting to %s with index \"%d\""
+	                           " - but another transaction has %s",
+	                           action, index.index, conflict_action);
+}
+
 template <class T, class MAP>
 void ConflictCheck(T index, const MAP &conflict_map, const char *action, const char *conflict_action) {
 	if (conflict_map.find(index) != conflict_map.end()) {
-		throw TransactionException("Transaction conflict - attempting to %s with index \"%d\""
-		                           " - but another transaction has %s",
-		                           action, index.index, conflict_action);
+		ThrowConflict(index, action, conflict_action);
 	}
 }
 
@@ -400,6 +405,10 @@ void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformat
 	}
 	for (auto &table_id : changes.tables_merge_adjacent) {
 		ConflictCheck(table_id, other_changes.dropped_tables, "compact table", "dropped it");
+		if (!other_changes.created_branches.empty()) {
+			// a merge removes the rows of its sources, which a branch created since it planned can read
+			ThrowConflict(table_id, "compact table", "created a branch");
+		}
 	}
 	for (auto &table_id : changes.tables_rewrite_delete) {
 		ConflictCheck(table_id, other_changes.dropped_tables, "compact table", "dropped it");
