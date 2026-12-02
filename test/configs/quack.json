@@ -52,6 +52,7 @@
         "test/sql/data_inlining/sqlite_system_column_names.test",
         "test/sql/data_inlining/data_inlining_variant_sql_rollback.test",
         "test/sql/retry/id_counter_conflict_sqlite.test",
+        "test/sql/retry/id_counter_conflict_branch_functions_sqlite.test",
         "test/sql/retry/column_id_counter_conflict_sqlite.test",
         "test/sql/retry/id_counter_row_ids_sqlite.test",
         "test/sql/retry/id_counter_sqlite_native_cast.test",
@@ -340,7 +341,8 @@
     {
       "reason": "A call of a Quack client reads what is committed when it runs, so a commit of main reads the id counter row a commit of a branch moved while its transaction was open and no attempt of it fails, test/sql/quack/id_counter_commits.test covers the catalog",
       "paths": [
-        "test/sql/retry/id_counter_conflict.test"
+        "test/sql/retry/id_counter_conflict.test",
+        "test/sql/retry/id_counter_conflict_branch_functions.test"
       ]
     },
     {
