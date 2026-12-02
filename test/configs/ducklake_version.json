@@ -254,7 +254,6 @@
         "test/sql/branches/branch_nested_segment_cap.test",
         "test/sql/branches/branch_only_file_attach.test",
         "test/sql/branches/branch_protection.test",
-        "test/sql/branches/branch_ref_names_hand_rows.test",
         "test/sql/branches/branch_refork_historical.test",
         "test/sql/branches/branch_replacement_segment_cap.test",
         "test/sql/branches/branch_replacement_writes_no_branch_rows.test",
@@ -285,7 +284,8 @@
         "test/sql/retry/id_counter_conflict.test",
         "test/sql/retry/id_counter_row_ids.test",
         "test/sql/retry/retry_conflict_read_branch_events.test",
-        "test/sql/stats/rewrite_inlined_row_count_beside_branch_row.test"
+        "test/sql/stats/rewrite_inlined_row_count_beside_branch_row.test",
+        "test/sql/branches/branch_ref_names_hand_rows.test"
       ]
     },
     {
