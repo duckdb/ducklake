@@ -39,7 +39,7 @@ CALL postgres_execute('meta', 'UPDATE ducklake_table_stats SET next_row_id=CAST(
 statement ok
 COPY (SELECT 1 AS row_held) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_control_{threadid}.csv'
 
-# each waits for the file of the other, the wait polls for ten seconds at most
+# each waits for the file of the other
 loop wait 0 60
 
 statement ok
@@ -130,7 +130,7 @@ onlyif threadid=1
 statement ok
 INSERT INTO dl.t VALUES (3)
 
-# its commit comes once the batch of dev is open, the wait polls for ten seconds at most
+# its commit comes once the batch of dev is open
 loop wait 0 60
 
 onlyif threadid=1

@@ -45,7 +45,7 @@ CALL postgres_execute('meta', 'UPDATE ducklake_column_id_counter SET next_column
 statement ok
 COPY (SELECT 1 AS row_held) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_control_tables_{threadid}.csv'
 
-# each waits for the file of the other, the wait polls for ten seconds at most
+# each waits for the file of the other
 loop wait 0 60
 
 statement ok
@@ -117,7 +117,7 @@ CALL postgres_execute('meta', 'UPDATE ducklake_column_id_counter SET next_column
 statement ok
 COPY (SELECT 1 AS row_held) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_control_ids_{threadid}.csv'
 
-# each waits for the file of the other, the wait polls for ten seconds at most
+# each waits for the file of the other
 loop wait 0 60
 
 statement ok
@@ -189,7 +189,7 @@ onlyif threadid=0
 statement ok
 COMMIT
 
-# the second comes once the first holds its rows, the wait polls for ten seconds at most
+# the second comes once the first holds its rows
 loop wait 0 60
 
 onlyif threadid=1

@@ -148,7 +148,7 @@ onlyif threadid=1
 statement ok
 CREATE TABLE dl.b (i INTEGER)
 
-# its commit comes once the batch of dev is open, the wait polls for ten seconds at most
+# its commit comes once the batch of dev is open
 loop wait 0 60
 
 onlyif threadid=1
