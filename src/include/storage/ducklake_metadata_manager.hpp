@@ -774,11 +774,10 @@ public:
 	//! With the guard a statement that numbered rows fails unless the stats row holds the row counter the commit read
 	static string UpdateGlobalTableStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness,
 	                                        bool guard_row_counter);
-	//! Reads the row counters of the stats rows of the tables
 	static string ReadRowCountersSql(const vector<TableIndex> &table_ids);
-	//! The new row counter of a table as a value that fails unless its stats row holds the base
+	//! A value whose cast fails unless the stats row of the table holds the base
 	static string GuardedRowCounterSql(TableIndex table_id, idx_t base, idx_t next_row_id);
-	//! The row counter of the first stats row of a table as a value that fails when the table has a stats row
+	//! A value whose cast fails when the table has a stats row
 	static string GuardedFirstRowCounterSql(TableIndex table_id, idx_t next_row_id);
 	static string InsertTableColumnStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness);
 	//! Set the stored table sizes to the size of the live data files, and the known record counts of the given tables
@@ -924,21 +923,18 @@ public:
 	static string GetMainBranchRowStatement();
 	//! The table whose one row holds the catalog id and file id counters
 	static string GetIdCounterTableStatement();
-	//! Reads the row of the id counter
 	static string ReadIdCounterSql();
-	//! The row the read returned, a table that does not hold one row with both counters is corrupt
+	//! A table that does not hold one row with both counters is corrupt
 	static DuckLakeIdCounter ParseIdCounter(QueryResult &result);
-	//! Moves the row to the counters a commit ended at and fails unless the row holds the counters the commit read
+	//! Fails unless the row holds the counters the commit read
 	static string MoveIdCounterSql(const DuckLakeIdCounter &read, const DuckLakeIdCounter &ended);
-	//! The table whose row of a table holds the id of its next column
+	//! The table that holds the id of the next column of every table
 	static string GetColumnIdCounterTableStatement();
-	//! Reads the rows of the column id counter of the tables
 	static string ReadColumnCountersSql(const vector<TableIndex> &table_ids);
-	//! The next column id of every table the read returned, several rows or a row without a number are corrupt
+	//! Several rows of a table or a row without a number are corrupt
 	static map<TableIndex, idx_t> ParseColumnCounters(QueryResult &result);
-	//! Moves the row of a table to the number a commit ended at and fails unless it holds the number the commit read
+	//! Fails unless the row of the table holds the number the commit read
 	static string MoveColumnCounterSql(TableIndex table_id, const DuckLakeColumnCounterMove &move);
-	//! The error text of a statement that needs the next column id of a table whose row is missing
 	static string MissingColumnCounterRowText(TableIndex table_id);
 	//! Every branch of the catalog
 	vector<DuckLakeBranchInfo> LoadBranches();
