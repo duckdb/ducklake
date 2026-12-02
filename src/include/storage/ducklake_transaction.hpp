@@ -365,8 +365,6 @@ public:
 	//! The live snapshot tags, with the changes of this transaction
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags();
 
-	//! The attached metadata database, the one the metadata transaction found under its name
-	optional_ptr<AttachedDatabase> GetMetadataDatabase();
 	//! The catalog of the attached metadata database
 	Catalog &GetMetadataCatalog();
 	Identifier GetDefaultSchemaName();

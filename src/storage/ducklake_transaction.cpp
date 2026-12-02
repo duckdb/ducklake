@@ -1965,7 +1965,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 	context.commit_chain = ducklake_catalog.AttachedChain();
 	if (ducklake_catalog.OnBranch()) {
 		context.verify_branch_writes = [&]() {
-			// the metadata catalog can be attached again under the attach of the branch
+			// the metadata catalog can be detached or attached again under the attach of the branch
 			if (!SupportsBranchWrites()) {
 				ThrowUnsupportedBranchWrites();
 			}
@@ -2514,14 +2514,11 @@ void DuckLakeTransaction::ReportMetadataQuery(const string &query, std::chrono::
 	}
 }
 
-optional_ptr<AttachedDatabase> DuckLakeTransaction::GetMetadataDatabase() {
+Catalog &DuckLakeTransaction::GetMetadataCatalog() {
 	auto &metadata_context = *GetConnection().context;
 	auto &db_manager = DatabaseManager::Get(metadata_context);
-	return db_manager.GetDatabase(metadata_context, ducklake_catalog.MetadataDatabaseName());
-}
-
-Catalog &DuckLakeTransaction::GetMetadataCatalog() {
-	return GetMetadataDatabase()->GetCatalog();
+	auto metadb = db_manager.GetDatabase(metadata_context, ducklake_catalog.MetadataDatabaseName());
+	return metadb->GetCatalog();
 }
 
 Identifier DuckLakeTransaction::GetDefaultSchemaName() {
