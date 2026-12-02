@@ -1,6 +1,6 @@
 # Creates the macro gate_wait, a thread polls with it inside loop wait 0 60 for the files other threads write
 
-# a call ends at once when its files are there, else it pauses 30 ms more per round, round 59 fails and names them
+# a call with its files there ends at once, else it pauses 0.8 ms times its round squared, round 59 fails and names them
 statement ok
 CREATE MACRO gate_wait(gate, files, wait) AS sleep_ms(CASE WHEN (SELECT count(*) FROM glob(gate)) = files THEN 0
-    WHEN wait = 59 THEN error('no gate ' || gate) ELSE 30 * (wait + 1) END)
+    WHEN wait = 59 THEN error('no gate ' || gate) ELSE wait * wait * 4 // 5 END)
