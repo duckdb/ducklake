@@ -31,8 +31,8 @@ set variable own_tables_minimum 384
 
 set variable own_tables_maximum 384
 
-# so many of the 12 commits of main of the first stage landed while a branch thread committed in their round
-set variable beside_minimum 6
+# the commits of main of the first stage, each branch thread counts every one between its two notes of a round
+set variable first_stage_main_commits 12
 
 # the commits by hand of the third stage
 set variable third_stage_commits 96
@@ -52,6 +52,15 @@ loop round 0 6
 
 concurrentloop threadid 0 3
 
+# main begins a round when both branch threads have noted its head, so its commits land behind their notes
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_noted_[12].csv', 2, {wait})
+
+endloop
+
 # main adds a column to x and creates a table, the ALTER comes first in the first three rounds
 onlyif threadid=0
 onlyif round<3
@@ -67,10 +76,20 @@ onlyif round>2
 statement ok
 ALTER TABLE dl.x ADD COLUMN c_{round} INTEGER
 
+# main tells the branch threads that both its commits of the round have landed
+onlyif threadid=0
+statement ok
+COPY (SELECT {round} AS round) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_landed_0.csv'
+
 # a branch thread notes the head of main in front of its commits of a round and behind them
 onlyif threadid>0
 statement ok
 SET VARIABLE main_head = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+# its file tells main that it has noted the head
+onlyif threadid>0
+statement ok
+COPY (SELECT {round} AS round) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_noted_{threadid}.csv'
 
 # dev adds thirty two columns to a and qa to b
 loop i 0 32
@@ -100,6 +119,15 @@ INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit
     branch_id) VALUES ({0}, 'altered_table:{threadid}', NULL, NULL, NULL, {threadid})$batch$,
     getvariable('head').s + 1, getvariable('head').v + 1, getvariable('head').c, getvariable('head').f,
     getvariable('counter'), getvariable('counter') + 1), prepare=FALSE)
+
+endloop
+
+# a branch thread notes the head again when both commits of main of the round have landed
+loop wait 0 60
+
+onlyif threadid>0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_landed_0.csv', 1, {wait})
 
 endloop
 

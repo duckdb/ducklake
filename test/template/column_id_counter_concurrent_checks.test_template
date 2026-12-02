@@ -7,12 +7,12 @@ FROM meta.ducklake_column WHERE branch_id <> 0 AND table_id IN (1, 2)
 ----
 true	true
 
-# commits of main of the first stage landed while a branch thread committed in their round
-query I
-SELECT sum(commits_of_main) >= {beside_minimum}
-FROM (SELECT max(commits_of_main) AS commits_of_main FROM beside GROUP BY round)
+# each branch thread counted every commit of main of the first stage between its two notes of a round
+query II
+SELECT branch_id, sum(commits_of_main) FROM beside GROUP BY branch_id ORDER BY branch_id
 ----
-true
+1	{first_stage_main_commits}
+2	{first_stage_main_commits}
 
 # in each round one of the two racing commits landed inside the open transaction of main, no batch behind its ALTERs did
 query III

@@ -31,8 +31,8 @@ set variable own_tables_minimum 24
 # the lock also ends commits by hand on tables of their own, so at most 160 of the 192 land
 set variable own_tables_maximum 160
 
-# the lock lets a commit of main land beside the commits by hand of a round only by chance
-set variable beside_minimum 0
+# the commits of main of the first stage, each branch thread counts every one between its two notes of a round
+set variable first_stage_main_commits 12
 
 # the commits by hand of the third stage
 set variable third_stage_commits 48
