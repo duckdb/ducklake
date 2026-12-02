@@ -412,7 +412,7 @@ FROM meta.ducklake_id_counter c, meta.ducklake_column_id_counter t ORDER BY t.ta
 6	0	1	7
 6	0	2	5
 
-# dev rolls back a batch in the order of a commit batch, main waited for a row of it and lands with what it read
+# dev rolls back a batch in the order of a commit batch, main waited at the id counter row and lands with what it read
 concurrentloop threadid 0 2
 
 onlyif threadid=0
@@ -430,6 +430,14 @@ COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_rollb
 onlyif threadid=0
 statement ok
 {hold}
+
+# a batch that waits holds the tuple lock of the row it waits for, the batch of main waits at the id counter row
+onlyif threadid=0
+query I
+SELECT relname FROM postgres_query('meta', 'SELECT c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+    WHERE l.locktype = ''tuple'' AND l.granted AND pg_backend_pid() = ANY (pg_blocking_pids(l.pid))')
+----
+ducklake_id_counter
 
 onlyif threadid=0
 statement ok
