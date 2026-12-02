@@ -27,6 +27,8 @@ set variable unshared_retry_count 0
 
 include test/template/open_batch_hold.test_template
 
+include test/template/gate_wait.test_template
+
 include test/template/column_id_counter_conflict.test_template
 
 # an ALTER behind an earlier read of its transaction reads the row dev moved since, so its commit lands

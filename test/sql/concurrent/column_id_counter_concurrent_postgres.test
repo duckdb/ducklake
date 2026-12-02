@@ -39,6 +39,8 @@ set variable third_stage_commits 96
 
 include test/template/column_id_counter_state.test_template
 
+include test/template/gate_wait.test_template
+
 include test/template/column_id_counter_concurrent_setup.test_template
 
 # commits that number columns of other tables share no row, so no commit of main may need a second attempt
@@ -146,9 +148,7 @@ loop wait 0 60
 
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_ended_[12].csv')) = 2 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_ended_[12].csv', 2, {wait})
 
 endloop
 
@@ -169,9 +169,7 @@ loop wait 0 60
 
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_read_1.csv')) = 1 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_read_1.csv', 1, {wait})
 
 endloop
 
@@ -188,9 +186,7 @@ loop wait 0 60
 
 onlyif threadid>0
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_read_0.csv')) = 1 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_read_0.csv', 1, {wait})
 
 endloop
 
@@ -213,9 +209,7 @@ loop wait 0 60
 
 onlyif threadid>0
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_raced_[12].csv')) = 2 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_raced_[12].csv', 2, {wait})
 
 endloop
 
@@ -260,9 +254,7 @@ loop wait 0 60
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(CASE WHEN (SELECT count(*)
-    FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_ended_0.csv')) = 1 THEN 0
-    ELSE least(10 * ({wait} + 1), 200) END)
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_ended_0.csv', 1, {wait})
 
 endloop
 
