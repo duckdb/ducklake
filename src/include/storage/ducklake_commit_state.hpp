@@ -88,7 +88,7 @@ struct DuckLakeCommitState {
 	ducklake_entry_oids_t new_entry_oids;
 	//! The existing tables that get a new inlined data table in this commit
 	set<TableIndex> replaced_inlined_tables;
-	//! Runs the read of the id counter row, set on a catalog that has the row
+	//! Set on a catalog that has the id counter row
 	std::function<unique_ptr<QueryResult>(string)> id_counter_reader;
 	bool read_id_counter = false;
 	DuckLakeIdCounter id_counter_read;

@@ -1254,7 +1254,6 @@ map<TableIndex, idx_t> DuckLakeMetadataManager::ParseColumnCounters(QueryResult 
 	map<TableIndex, idx_t> counters;
 	for (auto &row : result) {
 		if (row.IsNull(0)) {
-			// a row without a table id is the row of no table
 			continue;
 		}
 		auto table_id = TableIndex(row.GetValue<idx_t>(0));
