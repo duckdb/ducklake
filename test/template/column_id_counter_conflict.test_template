@@ -1,4 +1,4 @@
-# Hand commits of dev beside main on dl and meta, needs the counts its file sets, {hold} and gate_wait
+# Hand commits of dev beside main, needs {attempt_reads}, {attempt_moves}, {unshared_retry_count}, {hold}, gate_wait
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -496,6 +496,7 @@ SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_rollback.csv', 1, {wait})
 
 endloop
 
+# it meets the open batch or, where dev only pauses, comes behind its rollback, and lands either way
 onlyif threadid=1
 statement ok
 COMMIT
