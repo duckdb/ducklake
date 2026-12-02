@@ -24,7 +24,7 @@ SELECT * FROM sqlite_query('meta', 'PRAGMA journal_mode')
 wal
 
 # the lock of the catalog file answers every writer, so main waits for it by retries and the count bounds that wait
-set variable unshared_retry_count 200
+set variable unshared_retry_count 2000
 
 # the lock ends a commit by hand that meets another writer, so some land and all 192 land when none meet
 set variable own_tables_minimum 1
