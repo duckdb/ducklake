@@ -1658,16 +1658,23 @@ DuckLakeMetadataManager::V2_0IdCounter DuckLakeMetadataManager::ProbeV2_0IdCount
 	return id_counter;
 }
 
+static string PendingCounterTable(const string &table_name) {
+	return "{METADATA_CATALOG}." + table_name + "_pending";
+}
+
+//! Holds while the pending table of a counter step has no row
+static string EmptyPendingCounterTable(const string &table_name) {
+	return "NOT EXISTS (SELECT 1 FROM " + PendingCounterTable(table_name) + ")";
+}
+
 //! Builds a counter table under its pending name from a select and renames it into place, a stopped step starts over
-static string PendingCounterTableSql(const string &table_name, const string &rows, const string &guard_keyword,
-                                     const string &grouping) {
-	const string pending = "{METADATA_CATALOG}." + table_name + "_pending";
+static string PendingCounterTableSql(const string &table_name, const string &rows, const string &seed_rows) {
+	const string pending = PendingCounterTable(table_name);
 	// a pending table of an earlier attempt goes, the step starts over from the rows of the moment
 	string query = "DROP TABLE IF EXISTS " + pending + ";\n";
-	query += "CREATE TABLE " + pending + " AS " + rows + grouping + ";\n";
+	query += "CREATE TABLE " + pending + " AS " + rows + ";\n";
 	// the seed writes the rows a Postgres catalog can lose behind a rolled back attempt of the same process
-	query += "INSERT INTO " + pending + " " + rows + " " + guard_keyword + " NOT EXISTS (SELECT 1 FROM " + pending +
-	         ")" + grouping + ";\n";
+	query += "INSERT INTO " + pending + " " + seed_rows + ";\n";
 	query += "ALTER TABLE " + pending + " RENAME TO " + table_name + ";\n";
 	return query;
 }
@@ -1677,10 +1684,12 @@ string DuckLakeMetadataManager::V2_0IdCounterSql(const V2_0IdCounter &id_counter
 		return string();
 	}
 	// the record of the head of main is the one row of the table
+	const string table_name = "ducklake_id_counter";
 	const string main_branch = "branch_id = 0";
 	auto head_of_main = "SELECT next_catalog_id, next_file_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE " +
 	                    main_branch + " AND " + HeadSnapshotFilter(main_branch);
-	return PendingCounterTableSql("ducklake_id_counter", head_of_main, "AND", string());
+	return PendingCounterTableSql(table_name, head_of_main,
+	                              head_of_main + " AND " + EmptyPendingCounterTable(table_name));
 }
 
 DuckLakeMetadataManager::V2_0ColumnIdCounter DuckLakeMetadataManager::ProbeV2_0ColumnIdCounter() {
@@ -1689,16 +1698,28 @@ DuckLakeMetadataManager::V2_0ColumnIdCounter DuckLakeMetadataManager::ProbeV2_0C
 	return column_id_counter;
 }
 
+//! The id behind the highest column id of every table, over its column rows and its file statistics
+static string NextColumnIdsSql(const string &alias, const string &filter) {
+	return StringUtil::Format(R"(
+	SELECT table_id, MAX(column_id) + 1%s
+	FROM (
+		SELECT table_id, column_id FROM {METADATA_CATALOG}.ducklake_column
+		UNION ALL
+		SELECT table_id, column_id FROM {METADATA_CATALOG}.ducklake_file_column_stats
+	) AS column_ids%s
+	GROUP BY table_id
+)",
+	                          alias, filter);
+}
+
 string DuckLakeMetadataManager::V2_0ColumnIdCounterSql(const V2_0ColumnIdCounter &column_id_counter) {
 	if (column_id_counter.has_table) {
 		return string();
 	}
-	// the row of a table holds the id behind the highest one its columns and its file statistics name
-	const string next_column_ids =
-	    "SELECT table_id, MAX(column_id) + 1 AS next_column_id FROM (SELECT table_id, column_id FROM "
-	    "{METADATA_CATALOG}.ducklake_column UNION ALL SELECT table_id, column_id FROM "
-	    "{METADATA_CATALOG}.ducklake_file_column_stats) AS column_ids";
-	return PendingCounterTableSql("ducklake_column_id_counter", next_column_ids, "WHERE", " GROUP BY table_id");
+	const string table_name = "ducklake_column_id_counter";
+	const string alias = " AS next_column_id";
+	return PendingCounterTableSql(table_name, NextColumnIdsSql(alias, string()),
+	                              NextColumnIdsSql(alias, " WHERE " + EmptyPendingCounterTable(table_name)));
 }
 
 bool DuckLakeMetadataManager::V2_0InlinedPayload::Incomplete() const {
@@ -8772,15 +8793,7 @@ unordered_map<idx_t, idx_t> DuckLakeMetadataManager::GetNextColumnIds() {
 		return next_column_ids;
 	}
 	// the ids of the data files count as well, as in GetNextColumnId
-	auto result = Query(R"(
-	SELECT table_id, MAX(column_id) + 1
-	FROM (
-		SELECT table_id, column_id FROM {METADATA_CATALOG}.ducklake_column
-		UNION ALL
-		SELECT table_id, column_id FROM {METADATA_CATALOG}.ducklake_file_column_stats
-	) AS column_ids
-	GROUP BY table_id
-)");
+	auto result = Query(NextColumnIdsSql(string(), string()));
 	result->ThrowIfError("Failed to get the next column ids in DuckLake: ");
 	for (auto &row : *result) {
 		next_column_ids[row.GetValue<idx_t>(0)] = row.GetValue<idx_t>(1);

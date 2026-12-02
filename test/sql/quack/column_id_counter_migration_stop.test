@@ -67,16 +67,16 @@ CALL disable_logging()
 query III
 SELECT count(*), count(DISTINCT query), count(*) FILTER (WHERE regexp_matches(query,
     'DROP TABLE IF EXISTS \S+ducklake_column_id_counter_pending;\s+' ||
-    'CREATE TABLE \S+ducklake_column_id_counter_pending AS SELECT '))
+    'CREATE TABLE \S+ducklake_column_id_counter_pending AS\s+SELECT '))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%RENAME TO ducklake_column_id_counter;%'
 ----
 3	1	3
 
 # the four statements of the step as the attach sent them, which the sessions below send by hand
 statement ok
-CREATE TABLE step AS SELECT DISTINCT string_split(regexp_extract(query,
+CREATE TABLE step AS SELECT DISTINCT regexp_extract_all(regexp_extract(query,
     '(DROP TABLE IF EXISTS \S+ducklake_column_id_counter_pending;.*RENAME TO ducklake_column_id_counter;)', 1, 's'),
-    chr(10)) AS statements
+    '[^;]+;') AS statements
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%RENAME TO ducklake_column_id_counter;%'
 
 query I

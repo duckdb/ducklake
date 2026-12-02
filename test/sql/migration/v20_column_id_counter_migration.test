@@ -191,13 +191,15 @@ next_column_id	BIGINT
 query I
 SELECT regexp_matches(query, 'ALTER TABLE \S+ducklake_id_counter_pending RENAME TO ducklake_id_counter;\s+' ||
     'DROP TABLE IF EXISTS \S+ducklake_column_id_counter_pending;\s+' ||
-    'CREATE TABLE \S+ducklake_column_id_counter_pending AS SELECT table_id, MAX\(column_id\) \+ 1 AS next_column_id ' ||
-    'FROM \(SELECT table_id, column_id FROM \S+ducklake_column UNION ALL SELECT table_id, column_id FROM ' ||
-    '\S+ducklake_file_column_stats\) AS column_ids GROUP BY table_id;\s+' ||
-    'INSERT INTO \S+ducklake_column_id_counter_pending SELECT table_id, MAX\(column_id\) \+ 1 AS next_column_id ' ||
-    'FROM \(SELECT table_id, column_id FROM \S+ducklake_column UNION ALL SELECT table_id, column_id FROM ' ||
-    '\S+ducklake_file_column_stats\) AS column_ids WHERE NOT EXISTS \(SELECT 1 FROM ' ||
-    '\S+ducklake_column_id_counter_pending\) GROUP BY table_id;\s+' ||
+    'CREATE TABLE \S+ducklake_column_id_counter_pending AS\s+' ||
+    'SELECT table_id, MAX\(column_id\) \+ 1 AS next_column_id\s+' ||
+    'FROM \(\s+SELECT table_id, column_id FROM \S+ducklake_column\s+UNION ALL\s+SELECT table_id, column_id FROM ' ||
+    '\S+ducklake_file_column_stats\s+\) AS column_ids\s+GROUP BY table_id\s+;\s+' ||
+    'INSERT INTO \S+ducklake_column_id_counter_pending\s+' ||
+    'SELECT table_id, MAX\(column_id\) \+ 1 AS next_column_id\s+' ||
+    'FROM \(\s+SELECT table_id, column_id FROM \S+ducklake_column\s+UNION ALL\s+SELECT table_id, column_id FROM ' ||
+    '\S+ducklake_file_column_stats\s+\) AS column_ids WHERE NOT EXISTS \(SELECT 1 FROM ' ||
+    '\S+ducklake_column_id_counter_pending\)\s+GROUP BY table_id\s+;\s+' ||
     'ALTER TABLE \S+ducklake_column_id_counter_pending RENAME TO ducklake_column_id_counter;\s+' ||
     'UPDATE \S+ducklake_metadata SET value = ''+2.0-dev1')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%RENAME TO ducklake_column_id_counter;%'

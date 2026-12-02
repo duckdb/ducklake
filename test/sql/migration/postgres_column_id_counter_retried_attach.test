@@ -76,7 +76,7 @@ CALL disable_logging()
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query,
     'DROP TABLE IF EXISTS \S+ducklake_column_id_counter_pending;\s+' ||
-    'CREATE TABLE \S+ducklake_column_id_counter_pending AS SELECT ')
+    'CREATE TABLE \S+ducklake_column_id_counter_pending AS\s+SELECT ')
 ----
 3
 
@@ -145,7 +145,7 @@ CALL disable_logging()
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query,
     'DROP TABLE IF EXISTS \S+ducklake_column_id_counter_pending;\s+' ||
-    'CREATE TABLE \S+ducklake_column_id_counter_pending AS SELECT ')
+    'CREATE TABLE \S+ducklake_column_id_counter_pending AS\s+SELECT ')
 ----
 3
 
