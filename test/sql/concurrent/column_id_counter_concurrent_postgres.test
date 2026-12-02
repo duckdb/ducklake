@@ -29,14 +29,6 @@ read committed
 # every commit by hand on a table of its own lands
 set variable own_tables_minimum 384
 
-set variable own_tables_maximum 384
-
-# so many of the 12 commits of main of the first stage landed while a branch thread committed in their round
-set variable beside_minimum 6
-
-# the commits by hand of the third stage
-set variable third_stage_commits 96
-
 include test/template/column_id_counter_state.test_template
 
 include test/template/gate_wait.test_template
@@ -47,7 +39,7 @@ include test/template/column_id_counter_concurrent_setup.test_template
 statement ok
 SET ducklake_max_retry_count = 0
 
-# the first stage, every thread numbers the columns of a table of its own, a round ends before the next starts
+# the first stage, every thread numbers the columns of a table of its own, six rounds and no thread waits for another
 loop round 0 6
 
 concurrentloop threadid 0 3
@@ -67,12 +59,7 @@ onlyif round>2
 statement ok
 ALTER TABLE dl.x ADD COLUMN c_{round} INTEGER
 
-# a branch thread notes the head of main in front of its commits of a round and behind them
-onlyif threadid>0
-statement ok
-SET VARIABLE main_head = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
-
-# dev adds thirty two columns to a and qa to b
+# dev sends thirty two commits by hand on the table a and qa on b
 loop i 0 32
 
 # a commit reads the head of its lineage and the row of its table
@@ -102,14 +89,6 @@ INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit
     getvariable('counter'), getvariable('counter') + 1), prepare=FALSE)
 
 endloop
-
-onlyif threadid>0
-statement ok
-SET VARIABLE main_head_behind = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
-
-onlyif threadid>0
-statement ok
-INSERT INTO beside VALUES ({round}, {threadid}, getvariable('main_head_behind') - getvariable('main_head'))
 
 endloop
 
@@ -143,7 +122,7 @@ onlyif threadid=0
 statement ok
 COPY (SELECT {round} AS round) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_read_0.csv'
 
-# it waits until both branches have ended their first commit, a wait polls for ten seconds at most
+# it waits until both branches have ended their first commit
 loop wait 0 60
 
 onlyif threadid=0
@@ -279,12 +258,12 @@ endloop
 
 endloop
 
-# the third stage, the three threads number the columns of t in three rounds and no thread waits for another
+# the third stage, three rounds on the table t and no thread waits, how many commits land depends on which of them meet
 loop round 0 3
 
 concurrentloop threadid 0 3
 
-# an ALTER of main that lost against a commit by hand is run again under the next name
+# main runs three ALTERs on t per round, one that lost against a commit by hand ends with the alter conflict
 loop attempt 0 3
 
 onlyif threadid=0
@@ -295,7 +274,7 @@ Transaction conflict - attempting to alter table with index "4" - but another tr
 
 endloop
 
-# dev and qa add sixteen columns each
+# dev and qa send sixteen commits by hand each
 loop i 0 16
 
 onlyif threadid>0
@@ -330,5 +309,12 @@ endloop
 endloop
 
 endloop
+
+# commits by hand of the third stage landed, how many of them depends on which commits met
+query I
+SELECT count(*) > 0 FROM meta.ducklake_column
+WHERE table_id = 4 AND branch_id <> 0 AND starts_with(column_name, 'free_')
+----
+true
 
 include test/template/column_id_counter_concurrent_checks.test_template

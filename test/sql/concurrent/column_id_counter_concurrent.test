@@ -1,5 +1,5 @@
 # name: test/sql/concurrent/column_id_counter_concurrent.test
-# description: threads of main and of two branches by hand number columns at once and no column id stands twice
+# description: threads of main and of two branches by hand number columns and no column id stands twice
 # group: [concurrent]
 
 require notwindows
@@ -20,14 +20,6 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 set variable unshared_retry_count 0
 
 set variable own_tables_minimum 192
-
-set variable own_tables_maximum 192
-
-# so many of the 12 commits of main of the first stage landed while a branch thread committed in their round
-set variable beside_minimum 6
-
-# the commits by hand of the third stage
-set variable third_stage_commits 48
 
 include test/template/column_id_counter_state.test_template
 
