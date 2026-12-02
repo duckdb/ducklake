@@ -2226,11 +2226,10 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 	if (pending) {
 		// a branch this transaction created leaves no trace, its expiries no longer keep what the branch read
 		new_branches.erase_at(NumericCast<idx_t>(pending.get() - new_branches.data()));
-		// what the committed rows answered under its name goes with it
 		committed_tag_names.erase(name);
 		committed_branch_names.erase(name);
 		{
-			// a spelling of the name read ahead of the branch is forgotten as well
+			// the name asks the committed rows again in every spelling
 			lock_guard<mutex> cache_guard(snapshot_lock);
 			for (auto entry = snapshot_cache.begin(); entry != snapshot_cache.end();) {
 				auto &unit = StructType::GetChildName(entry->first.type(), 0);

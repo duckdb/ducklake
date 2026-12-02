@@ -9073,7 +9073,7 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 		if (!head) {
 			throw InvalidInputException("Branch \"%s\" holds no snapshot", name);
 		}
-		// a head on a parent is the snapshot the branch continues from, an older one is read when that one is gone
+		// a branch whose snapshot to continue from is gone is refused
 		if (head->branch_id != branch_id && branch->parent_branch_snapshot != head->snapshot_id) {
 			throw InvalidInputException("No snapshot found at version %s", name);
 		}
