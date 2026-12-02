@@ -3,4 +3,4 @@
 # a call with its files there ends at once, else it pauses 0.8 ms times its round squared, round 59 fails and names them
 statement ok
 CREATE MACRO gate_wait(gate, files, wait) AS sleep_ms(CASE WHEN (SELECT count(*) FROM glob(gate)) = files THEN 0
-    WHEN wait = 59 THEN error('no gate ' || gate) ELSE wait * wait * 4 // 5 END)
+    WHEN wait = 59 THEN error('no gate ' || parse_filename(gate)) ELSE wait * wait * 4 // 5 END)
