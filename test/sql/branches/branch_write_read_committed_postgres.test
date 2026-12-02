@@ -437,6 +437,30 @@ SELECT count(*), sum(i) FROM dev_repeatable.t
 ----
 104	5545
 
+# a transaction that wrote under the level is bound to that catalog, its commit behind the swap back is refused
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev_repeatable.t VALUES (206, 'b')
+
+statement ok
+DETACH meta_repeatable
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta_repeatable
+
+statement error
+COMMIT
+----
+<REGEX>:.*A DuckLake attached at a branch does not support writes while its metadata catalog reads at READ COMMITTED.*
+
+query II
+SELECT (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+----
+0	5
+
 # a metadata catalog replaced in one statement is found as well, a commit of main on it is not refused
 statement ok
 ATTACH OR REPLACE '{DUCKLAKE_CONNECTION} application_name=replaced' AS meta_first (ISOLATION_LEVEL 'READ COMMITTED')
@@ -456,10 +480,7 @@ INSERT INTO dl_first.t VALUES (-4, 'a')
 
 # with its metadata catalog back at the default level dev_repeatable commits again
 statement ok
-DETACH meta_repeatable
-
-statement ok
-ATTACH '{DUCKLAKE_CONNECTION}' AS meta_repeatable
+ATTACH OR REPLACE '{DUCKLAKE_CONNECTION}' AS meta_repeatable
 
 statement ok
 INSERT INTO dev_repeatable.t VALUES (205, 'b')
