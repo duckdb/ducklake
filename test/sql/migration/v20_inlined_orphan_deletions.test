@@ -27,6 +27,10 @@ CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
 statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())
 
+# an earlier release left the deletion of the removed file behind
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 VALUES (0, 5, 2)
+
 # the flush skips the deletion, its data file is gone
 statement ok
 CALL ducklake_flush_inlined_data('dl')
