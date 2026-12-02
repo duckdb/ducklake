@@ -41,10 +41,11 @@ DELETE FROM meta.ducklake_branch WHERE branch_id = 1
 
 include test/template/branch_lake_state.test_template
 
+# a statement that begins behind it ends at its head read
 statement error
 INSERT INTO dev.t VALUES (10)
 ----
-<REGEX>:.*transaction\.\nBranch "dev" was dropped or changed since it was attached: detach and attach it again.*
+The branch "dev" that DuckLake "dev" is attached at was dropped
 
 # a chain that no longer resolves answers with the text an attach gives for it
 statement error
@@ -212,8 +213,9 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS keyed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'ducklake_dev_pkey', DATA_INLINING_ROW_LIMIT 0)
 
+# its row changes, the text of the chain check names the branch
 statement ok
-DELETE FROM meta.ducklake_branch WHERE branch_id = 7
+UPDATE meta.ducklake_branch SET parent_branch_snapshot = 2 WHERE branch_id = 7
 
 include test/template/branch_lake_state.test_template
 
@@ -288,21 +290,37 @@ statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_ruled.db' AS nightly (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_ruled_files',
     METADATA_CATALOG 'ruled_meta', BRANCH 'nightly', DATA_INLINING_ROW_LIMIT 0)
 
-# an error of the read of the branch rows is an error of the catalog, its rule retries the commit
+# an error of the read of the branch rows in a commit attempt is an error of the catalog, its rule retries the commit
+statement ok con1
+SET ducklake_retry_wait_ms = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO nightly.t VALUES (1)
+
+# the next key of the branch is taken as a drop takes it, so the first attempt fails and the next one lists again
+statement ok
+INSERT INTO ruled_meta.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (2, 1)
+
 statement ok
 ALTER TABLE ruled_meta.ducklake_branch RENAME TO renamed_branch
 
-statement error
-INSERT INTO nightly.t VALUES (1)
+statement error con1
+COMMIT
 ----
 <REGEX>:.*Exceeded the maximum retry count of 10 .*Failed to get branches from DuckLake.*
+
+statement ok
+DELETE FROM ruled_meta.ducklake_snapshot_changes WHERE branch_id = 1
 
 statement ok
 ALTER TABLE ruled_meta.renamed_branch RENAME TO ducklake_branch
 
 # what the check finds in the rows is final, no rule applies to the text that names the branch
 statement ok
-DELETE FROM ruled_meta.ducklake_branch WHERE branch_id = 1
+UPDATE ruled_meta.ducklake_branch SET parent_branch_snapshot = 0 WHERE branch_id = 1
 
 statement error
 INSERT INTO nightly.t VALUES (1)
@@ -314,3 +332,37 @@ SELECT (SELECT count(*) FROM ruled_meta.ducklake_snapshot WHERE branch_id = 1),
        (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_ruled_files/**'))
 ----
 0	0
+
+# the row is as it was, a transaction opens on the attach and then the row goes as a drop removes it
+statement ok
+UPDATE ruled_meta.ducklake_branch SET parent_branch_snapshot = 1 WHERE branch_id = 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO nightly.t VALUES (2)
+
+statement ok
+INSERT INTO ruled_meta.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (2, 1)
+
+statement ok
+DELETE FROM ruled_meta.ducklake_branch WHERE branch_id = 1
+
+# the commit that was open across it answers that the branch was dropped, for good and without a hint of a rule
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "nightly" that DuckLake "nightly" is attached at was dropped.*
+
+query II
+SELECT (SELECT count(*) FROM ruled_meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_ruled_files/**'))
+----
+0	0
+
+# the next statement on the attach ends at its head read with the same text
+statement error
+INSERT INTO nightly.t VALUES (3)
+----
+The branch "nightly" that DuckLake "nightly" is attached at was dropped

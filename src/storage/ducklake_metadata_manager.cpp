@@ -8187,10 +8187,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	if (catalog.OnBranch()) {
 		// the branches are listed behind the head read, a row found now was there when the head was read
 		auto branches = LoadBranches();
-		if (!DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId())) {
-			throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped",
-			                            catalog.AttachedBranchName(), catalog.GetName().GetIdentifierName());
-		}
+		catalog.AttachedBranch(branches);
 	}
 	if (!snapshot) {
 		throw InvalidInputException("No snapshot found in DuckLake");
