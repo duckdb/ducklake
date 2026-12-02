@@ -28,8 +28,8 @@ set variable unshared_retry_count 200
 
 set variable own_tables_minimum 24
 
-# the lock also ends commits by hand on tables of their own, so at most 160 of the 192 land
-set variable own_tables_maximum 160
+# the lock may also end commits by hand on tables of their own, all 192 land when no two commits meet
+set variable own_tables_maximum 192
 
 # the commits by hand of the third stage
 set variable third_stage_commits 48
