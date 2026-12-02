@@ -30,7 +30,7 @@ include test/template/id_counter_state.test_template
 
 include test/template/id_counter_concurrent_setup.test_template
 
-# two threads commit by hand as the branches dev and qa, alone in the first stage and beside main in the second
+# two threads commit by hand as the branches dev and qa, in the second stage two threads of main commit as well
 loop stage 0 2
 
 # the threads of a round end before the next round starts, so its ids lie behind those of the round before
@@ -93,7 +93,7 @@ INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit
 ----
 <REGEX>:.*(invalid input syntax for type bigint: "Transaction conflict - another commit moved the id counter").*
 
-# a commit of the same branch that takes no id meets no other commit, it stores the record of its head and the stage
+# a commit of the same branch that takes no id writes rows of its branch alone, the record of its head and the stage
 onlyif threadid>1
 statement ok
 SET VARIABLE head = (SELECT {'s': snapshot_id, 'v': schema_version, 'c': next_catalog_id, 'f': next_file_id}

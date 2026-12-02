@@ -1,6 +1,6 @@
 # Threads of the concurrent commits test, DuckDB plans the commits by hand, needs the setup and {id_counter_state}
 
-# two threads commit by hand as the branches dev and qa, alone in the first stage and beside main in the second
+# two threads commit by hand as the branches dev and qa, in the second stage two threads of main commit as well
 loop stage 0 2
 
 # the threads of a round end before the next round starts, so its ids lie behind those of the round before
