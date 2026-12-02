@@ -3415,7 +3415,9 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			}
 			context.verify_commit_chain();
 			auto fork_snapshot = context.commit_chain.ForkSnapshot();
-			if (fork_snapshot.IsValid() && commit_snapshot.snapshot_id < fork_snapshot.GetIndex()) {
+			// a lineage without a snapshot leaves the head unset and does not hold the fork
+			bool head_read = commit_snapshot.snapshot_id != DConstants::INVALID_INDEX;
+			if (fork_snapshot.IsValid() && (!head_read || commit_snapshot.snapshot_id < fork_snapshot.GetIndex())) {
 				throw InvalidInputException("Corrupt DuckLake - branch %llu forks at snapshot %llu, which the branch "
 				                            "it continues from does not hold",
 				                            context.commit_chain.BranchId(), fork_snapshot.GetIndex());

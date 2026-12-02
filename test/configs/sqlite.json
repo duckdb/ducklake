@@ -188,6 +188,7 @@
     {
       "reason": "Holds two transactions open on one catalog, which a SQLite catalog in rollback journal mode rejects after its busy timeout and skip_error_messages turns into a silent skip",
       "paths": [
+        "test/sql/branches/branch_drop_writer_expired_fork.test",
         "test/sql/branches/branch_write_beside_checkpoint.test",
         "test/sql/branches/branch_write_beside_expiry.test",
         "test/sql/branches/branch_write_beside_flush.test",

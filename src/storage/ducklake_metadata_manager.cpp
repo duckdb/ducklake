@@ -8073,6 +8073,10 @@ SnapshotChangeInfo DuckLakeMetadataManager::ParseSnapshotAndStatsAndChanges(Quer
 	bool first_row = true;
 	for (auto &row : result) {
 		if (first_row) {
+			if (chain.OnBranch() && !row.IsNull(5)) {
+				// a stats row comes first when the lineage of the branch holds no snapshot, the head stays unset
+				return change_info;
+			}
 			current_snapshot.snapshot.snapshot_id = row.GetValue<idx_t>(0);
 			current_snapshot.snapshot.schema_version = row.GetValue<idx_t>(1);
 			current_snapshot.snapshot.next_catalog_id = row.GetValue<idx_t>(2);
