@@ -52,6 +52,10 @@ public:
 	//! The snapshot of the version or timestamp option, or else the snapshot the transaction reads
 	static idx_t SnapshotFromOptions(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                                 const string &function_name);
+	//! Refuses a REST client, where branches are managed on the server
+	static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog);
+	//! The catalog of a branch function, no REST client and no catalog before 2.0
+	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input);
 };
 
 struct MetadataBindData : public TableFunctionData {

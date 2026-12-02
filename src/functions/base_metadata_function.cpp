@@ -8,6 +8,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "common/ducklake_util.hpp"
+#include "common/ducklake_version.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
@@ -152,6 +153,21 @@ idx_t DuckLakeTableFunctionUtil::SnapshotFromOptions(ClientContext &context, Tab
 	}
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	return transaction.GetSnapshot(at_clause.get()).snapshot_id;
+}
+
+void DuckLakeTableFunctionUtil::RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog) {
+	if (DuckLakeTransaction::Get(context, catalog).GetMetadataManager().IsRemote()) {
+		throw NotImplementedException("DuckLake REST catalogs do not support branches");
+	}
+}
+
+DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input) {
+	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
+	RefuseRemoteCatalog(context, catalog);
+	if (!catalog.SupportsBranching()) {
+		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
+	}
+	return catalog;
 }
 
 DuckLakeCatalog &DuckLakeBaseMetadataFunction::GetCatalog(ClientContext &context, TableFunctionBindInput &input) {
