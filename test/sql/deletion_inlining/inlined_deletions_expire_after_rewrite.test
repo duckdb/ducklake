@@ -1,0 +1,64 @@
+# name: test/sql/deletion_inlining/inlined_deletions_expire_after_rewrite.test
+# description: updates, a rewrite, an expiry, the cleanups and a flush leave no inlined deletion of the replaced file
+# group: [deletion_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (
+	DATA_PATH '{DATA_PATH}/inlined_deletions_expire_after_rewrite_files',
+	METADATA_CATALOG 'ducklake_meta',
+	DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+CREATE TABLE ducklake.t (k INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO ducklake.t SELECT i, 0 FROM range(1000) r(i)
+
+# five updates of three rows each inline 15 deletions of the file
+loop i 0 5
+
+statement ok
+UPDATE ducklake.t SET v = v + 1 WHERE k IN (${i}, ${i} + 100, ${i} + 200)
+
+endloop
+
+query I
+SELECT count(*) FROM ducklake_meta.ducklake_inlined_delete_1
+----
+15
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', 't', delete_threshold => 0)
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true)
+
+statement ok
+CALL ducklake_delete_orphaned_files('ducklake', cleanup_all => true)
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 't')
+
+# no deletion is left, and none of a file that is not in the catalog
+query II
+SELECT count(*), count(*) FILTER (WHERE file_id NOT IN (SELECT data_file_id FROM ducklake_meta.ducklake_data_file))
+FROM ducklake_meta.ducklake_inlined_delete_1
+----
+0	0
+
+query II
+SELECT count(*), sum(v) FROM ducklake.t
+----
+1000	15
