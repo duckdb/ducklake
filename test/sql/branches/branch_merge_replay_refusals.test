@@ -1,0 +1,271 @@
+# name: test/sql/branches/branch_merge_replay_refusals.test
+# description: what a merge refuses once main has committed since the fork, and a branch without its first changes
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+CREATE TEMP TABLE fork_stats AS SELECT * FROM meta.ducklake_table_stats
+
+# the snapshots 3 to 5 become the commits of a branch that forks at 2, the second delete file holds both deletions
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+query II
+SELECT count(*), max(partial_max) FROM meta.ducklake_delete_file
+----
+1	5
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 2
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 2
+
+foreach kind file_visibility delete_file_visibility
+
+statement ok
+UPDATE meta.ducklake_{kind} SET branch_id = 1 WHERE snapshot_id > 2
+
+endloop
+
+statement ok
+DELETE FROM meta.ducklake_table_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_stats SELECT * FROM fork_stats
+
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot)
+WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# while main stands at the fork the branch merges, the dry run says so
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	3
+4	4
+5	5
+
+# main commits its snapshot 3, the delete file of the branch would have to name the snapshots 7 and 8
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot merge branch "dev" yet, main has committed since snapshot 2, which the branch continues from, and the delete file \S+ of the branch holds snapshot ids.*
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+<REGEX>:.*the delete file \S+ of the branch holds snapshot ids.*
+
+# a snapshot of the branch that flushed inlined data wrote files that hold its snapshots
+statement ok
+UPDATE meta.ducklake_delete_file SET partial_max = NULL
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'flushed_inlined:1' WHERE branch_id = 1 AND snapshot_id = 4
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev" yet, main has committed since snapshot 2, which the branch continues from, and snapshot 4 of the branch flushed inlined data or compacted files
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1' WHERE branch_id = 1 AND snapshot_id = 4
+
+# a data file that numbers its rows by snapshot
+statement ok
+UPDATE meta.ducklake_data_file SET partial_max = 3
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*and the data file \S+ of the branch holds snapshot ids.*
+
+statement ok
+UPDATE meta.ducklake_data_file SET partial_max = NULL
+
+# main expires a snapshot it committed since the fork, its change list stays for the snapshots of the branch to meet
+statement ok
+INSERT INTO dl.o VALUES (2)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [3])
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 2
+ORDER BY snapshot_id
+----
+3	inserted_into_table:2
+4	inserted_into_table:2
+5	expired_snapshot:3
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'dropped_table:1' WHERE branch_id = 0 AND snapshot_id = 3
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	snapshot 3 of main - attempting to insert into table with index "1" - but another transaction has dropped it
+4	snapshot 3 of main - attempting to delete from table with index "1" - but another transaction has dropped it
+5	snapshot 3 of main - attempting to delete from table with index "1" - but another transaction has dropped it
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+# snapshot 7 becomes the commit of a branch that forks at 6, main then numbers the rows of the table as the branch did
+statement ok
+CREATE TEMP TABLE head_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+INSERT INTO dl.o VALUES (3)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (3, 'ins', 0, 6)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 3 WHERE branch_id = 0 AND snapshot_id > 6
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 3 WHERE branch_id = 0 AND snapshot_id > 6
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 3 WHERE branch_id = 0 AND snapshot_id > 6
+
+statement ok
+DELETE FROM meta.ducklake_table_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_stats SELECT * FROM head_stats
+
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot)
+WHERE branch_id = 0 AND snapshot_id = 6
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dl.o VALUES (4)
+
+statement error
+CALL ducklake_merge_branch('dl', 'ins')
+----
+Cannot merge branch "ins" yet, main has committed since snapshot 6, which the branch continues from, and both number rows of table 2 from row id 2
+
+# with row ids of its own the file of the branch lands beside the file of main
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 100 WHERE data_file_id = (SELECT data_file_id
+    FROM meta.ducklake_file_visibility WHERE branch_id = 3)
+
+# a snapshot the branch expired is named by the id it would have on main, one main held before the fork keeps its id
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:2,expired_snapshot:3,expired_snapshot:7'
+WHERE branch_id = 3 AND snapshot_id = 7
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'ins')
+----
+7	8
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 6
+ORDER BY snapshot_id
+----
+7	inserted_into_table:2
+8	inserted_into_table:2,expired_snapshot:3,expired_snapshot:8
+9	merged_branch:"ins"
+
+query III
+SELECT count(*), count(DISTINCT rowid), list(i ORDER BY i) FROM dl.o
+----
+4	4	[1, 2, 3, 4]
+
+# the bounds of the table hold the rows of both sides
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.o WHERE i > 2), (SELECT record_count FROM meta.ducklake_table_stats
+    WHERE table_id = 2)
+----
+[3, 4]	4
+
+statement ok
+INSERT INTO dl.o VALUES (5)
+
+query II
+SELECT count(DISTINCT rowid), max(rowid) FROM dl.o
+----
+5	101
+
+# a branch whose changes do not begin behind its fork takes no key a commit of main would take next
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'gap', 0, (SELECT max(snapshot_id) FROM meta.ducklake_snapshot
+    WHERE branch_id = 0))
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT snapshot_id + 2, NOW(), schema_version, next_catalog_id, next_file_id, 2
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
+
+statement error
+CALL ducklake_merge_branch('dl', 'gap')
+----
+<REGEX>:.*Cannot merge branch "gap", its changes do not begin at snapshot \d+, the one behind the snapshot it continues from.*
+
+statement error
+CALL ducklake_merge_branch('dl', 'gap', dry_run => true)
+----
+its changes do not begin at snapshot
+
+statement ok
+DETACH dl

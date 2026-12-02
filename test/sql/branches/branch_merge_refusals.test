@@ -40,19 +40,14 @@ CALL ducklake_merge_branch('dl', 'nowhere', dry_run => NULL)
 ----
 The dry_run option must be a non-null boolean
 
-# a branch the function creates continues from the snapshot before its creation, so main has committed since
+# a branch the function creates continues from the snapshot before its creation and holds no snapshot to replay
 statement ok
 CALL ducklake_create_branch('dl', 'made')
 
-statement error
-CALL ducklake_merge_branch('dl', 'made')
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'made', dry_run => true)
 ----
-Cannot merge branch "made" yet, main has committed since snapshot 2, which the branch continues from
-
-statement error
-CALL ducklake_merge_branch('dl', 'made', dry_run => true)
-----
-Cannot merge branch "made" yet, main has committed since snapshot 2, which the branch continues from
+0
 
 statement ok
 CALL ducklake_drop_branch('dl', 'made')
