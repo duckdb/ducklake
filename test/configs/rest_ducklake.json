@@ -922,7 +922,6 @@
         "test/sql/branches/branch_create_drop.test",
         "test/sql/branches/branch_create_fork.test",
         "test/sql/branches/branch_drop_all_tables.test",
-        "test/sql/branches/branch_drop_alter_same_transaction.test",
         "test/sql/branches/branch_drop_catalog_rows.test",
         "test/sql/branches/branch_drop_children.test",
         "test/sql/branches/branch_drop_commit_concurrent.test",
