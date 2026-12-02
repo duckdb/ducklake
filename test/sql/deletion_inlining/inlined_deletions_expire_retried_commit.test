@@ -29,6 +29,11 @@ CALL ducklake_rewrite_data_files('ducklake', 't', delete_threshold => 0)
 statement ok con1
 BEGIN
 
+query I con1
+SELECT count(*) FROM ducklake.t
+----
+99
+
 statement ok con1
 CALL ducklake_expire_snapshots('ducklake', older_than => TIMESTAMPTZ '2999-01-01')
 
