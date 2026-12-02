@@ -3278,7 +3278,6 @@ static void CommitMetadata(const DuckLakeCommitContext &context, ErrorData &erro
 	context.report_commit_outcome(DuckLakeCommitOutcome::PUBLISHED);
 }
 
-//! Moves the id counter row from the counters the attempt read to the counters its ids ended at
 static string AttemptIdCounterMoveSql(const DuckLakeCommitState &commit_state) {
 	auto &read = commit_state.id_counter_read;
 	DuckLakeIdCounter ended;
@@ -3322,7 +3321,6 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 				commit_stats_snapshot.snapshot = context.get_snapshot();
 			}
 			commit_snapshot.snapshot_id++;
-			// the snapshot continues the committing branch
 			commit_snapshot.branch_id = context.commit_chain.BranchId();
 			if (SchemaChangesMade()) {
 				// we changed the schema - need to get a new schema version

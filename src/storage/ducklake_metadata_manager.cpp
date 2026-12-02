@@ -1672,7 +1672,6 @@ static string PendingCounterTable(const string &table_name) {
 	return "{METADATA_CATALOG}." + table_name + "_pending";
 }
 
-//! Holds while the pending table of a counter step has no row
 static string EmptyPendingCounterTable(const string &table_name) {
 	return "NOT EXISTS (SELECT 1 FROM " + PendingCounterTable(table_name) + ")";
 }
@@ -1680,7 +1679,6 @@ static string EmptyPendingCounterTable(const string &table_name) {
 //! Builds a counter table under its pending name from a select and renames it into place, a stopped step starts over
 static string PendingCounterTableSql(const string &table_name, const string &rows, const string &seed_rows) {
 	const string pending = PendingCounterTable(table_name);
-	// a pending table of an earlier attempt goes, the step starts over from the rows of the moment
 	string query = "DROP TABLE IF EXISTS " + pending + ";\n";
 	query += "CREATE TABLE " + pending + " AS " + rows + ";\n";
 	// the seed writes the rows a Postgres catalog can lose behind a rolled back attempt of the same process
@@ -1693,7 +1691,6 @@ string DuckLakeMetadataManager::V2_0IdCounterSql(const V2_0IdCounter &id_counter
 	if (id_counter.has_table) {
 		return string();
 	}
-	// the record of the head of main is the one row of the table
 	const string table_name = "ducklake_id_counter";
 	const string main_branch = "branch_id = 0";
 	auto head_of_main = "SELECT next_catalog_id, next_file_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE " +
@@ -8793,7 +8790,6 @@ idx_t DuckLakeMetadataManager::GetNextColumnId(TableIndex table_id) {
 unordered_map<idx_t, idx_t> DuckLakeMetadataManager::GetNextColumnIds() {
 	unordered_map<idx_t, idx_t> next_column_ids;
 	if (transaction.GetCatalog().SupportsBranching()) {
-		// a 2.0 catalog holds the number of every table in its row of the column id counter
 		auto result = Query("SELECT table_id, next_column_id FROM {METADATA_CATALOG}.ducklake_column_id_counter;");
 		for (auto &counter : ParseColumnCounters(*result)) {
 			next_column_ids.emplace(counter.first.index, counter.second);

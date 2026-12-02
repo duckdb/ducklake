@@ -233,7 +233,7 @@ public:
 	                                  ErrorData &error);
 	//! The tables that existed before the transaction and whose columns it numbered, with the move of their counter
 	map<TableIndex, DuckLakeColumnCounterMove> GetNumberedTables() const;
-	//! Fails as an alter beside an alter or a drop when the counter of a numbered table no longer holds what was read
+	//! Fails with the conflict of an alter when the counter of a numbered table no longer holds what was read
 	void CheckColumnCounters(const DuckLakeCommitContext &context) const;
 	void CheckForConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
 	                       DuckLakeSnapshot transaction_snapshot, const DuckLakeCommitContext &context) const;
