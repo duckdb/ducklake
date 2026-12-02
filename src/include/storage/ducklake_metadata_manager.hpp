@@ -682,11 +682,11 @@ public:
 	static string WriteNewColumnTags(const vector<DuckLakeColumnTagInfo> &new_tags, bool row_visibility);
 	static string WriteNewViewColumnTags(const vector<DuckLakeViewColumnTagInfo> &new_tags, bool row_visibility);
 	//! SQL that writes new data files, shared with the server-side commit path. Returns SQL with
-	//! {METADATA_CATALOG} / {SNAPSHOT_ID} / {BRANCH_ID} placeholders. Caller supplies resolved paths (one per file,
+	//! {METADATA_CATALOG} / {SNAPSHOT_ID} placeholders. Caller supplies resolved paths (one per file,
 	//! same order) since path policy differs across callers (schema-relative vs. always-absolute).
 	static string WriteNewDataFilesSqlBatch(const vector<DuckLakeFileInfo> &new_files,
 	                                        const vector<DuckLakePath> &resolved_paths, bool supports_v1_1_metadata,
-	                                        bool file_events);
+	                                        bool file_events, const DuckLakeBranchChain &chain);
 	//! Opt-in fast-path: if this backend supports the DuckDB Appender API, write the files directly
 	bool TryAppendDataFiles(DuckLakeSnapshot &commit_snapshot, const vector<DuckLakeFileInfo> &new_files,
 	                        const vector<DuckLakeTableInfo> &new_tables,
@@ -780,7 +780,7 @@ public:
 	//! Caller supplies one resolved path per new delete file, in the same order.
 	static string WriteNewDeleteFiles(const vector<DuckLakeDeleteFileInfo> &new_delete_files,
 	                                  const vector<DuckLakePath> &resolved_paths, bool write_row_group_count,
-	                                  bool file_events);
+	                                  bool file_events, const DuckLakeBranchChain &chain);
 	static string WriteNewMacros(const vector<DuckLakeMacroInfo> &new_macros, bool row_visibility);
 
 	virtual vector<DuckLakeColumnMappingInfo> GetColumnMappings(optional_idx start_from);

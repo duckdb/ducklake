@@ -2779,7 +2779,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		}
 		return DuckLakeMetadataManager::WriteNewDataFilesSqlBatch(
 		    files, table_relative_paths(files, &DuckLakeFileInfo::file_name), context.supports_v1_1_metadata,
-		    context.supports_file_visibility_events);
+		    context.supports_file_visibility_events, context.commit_chain);
 	};
 
 	// write new data / data files
@@ -2821,7 +2821,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		                                                                       context.supports_file_visibility_events);
 		batch_queries += DuckLakeMetadataManager::WriteNewDeleteFiles(
 		    file_list, table_relative_paths(file_list, &DuckLakeDeleteFileInfo::path), context.supports_v1_1_metadata,
-		    context.supports_file_visibility_events);
+		    context.supports_file_visibility_events, context.commit_chain);
 
 		// write new inlined deletes (for inlined data tables)
 		auto inlined_deletes = GetNewInlinedDeletes(commit_state);

@@ -842,8 +842,8 @@ string DuckLakeMetadataManager::DeleteFiles(TableIndex table_id) const {
 }
 
 //! The add event of a file on the branch of the commit as a VALUES tuple
-static string AddEventTuple(idx_t table_id, idx_t file_id, const string &snapshot) {
-	return StringUtil::Format("({BRANCH_ID}, %d, %d, %s, FALSE)", table_id, file_id, snapshot);
+static string AddEventTuple(idx_t branch_id, idx_t table_id, idx_t file_id, const string &snapshot) {
+	return StringUtil::Format("(%d, %d, %d, %s, FALSE)", branch_id, table_id, file_id, snapshot);
 }
 
 string DuckLakeMetadataManager::FileEndEvents(const DuckLakeBranchChain &chain, const string &visibility_table,
@@ -7452,7 +7452,8 @@ bool DuckLakeMetadataManager::TryAppendDataFiles(DuckLakeSnapshot &commit_snapsh
 
 string DuckLakeMetadataManager::WriteNewDataFilesSqlBatch(const vector<DuckLakeFileInfo> &new_files,
                                                           const vector<DuckLakePath> &resolved_paths,
-                                                          bool supports_v1_1_metadata, bool file_events) {
+                                                          bool supports_v1_1_metadata, bool file_events,
+                                                          const DuckLakeBranchChain &chain) {
 	if (new_files.empty()) {
 		// LCOV_EXCL_START
 		return string();
@@ -7481,7 +7482,7 @@ string DuckLakeMetadataManager::WriteNewDataFilesSqlBatch(const vector<DuckLakeF
 		// the range of the file is its add event on the branch of the commit, or the two columns of the row
 		string range_columns = ", " + begin_snapshot + ", NULL";
 		if (file_events) {
-			visibility_values.push_back(AddEventTuple(table_id, data_file_index, begin_snapshot));
+			visibility_values.push_back(AddEventTuple(chain.BranchId(), table_id, data_file_index, begin_snapshot));
 			range_columns = string();
 		}
 		auto data_file_value = StringUtil::Format(
@@ -7708,7 +7709,8 @@ WHERE delete_file_id IN (%s);
 
 string DuckLakeMetadataManager::WriteNewDeleteFiles(const vector<DuckLakeDeleteFileInfo> &new_files,
                                                     const vector<DuckLakePath> &resolved_paths,
-                                                    bool write_row_group_count, bool file_events) {
+                                                    bool write_row_group_count, bool file_events,
+                                                    const DuckLakeBranchChain &chain) {
 	if (new_files.empty()) {
 		return {};
 	}
@@ -7730,7 +7732,8 @@ string DuckLakeMetadataManager::WriteNewDeleteFiles(const vector<DuckLakeDeleteF
 		string partial_max = DuckLakeUtil::OptionalIdxOrNull(file.max_snapshot);
 		string range_columns = ", " + begin_snapshot_str + ", NULL, ";
 		if (file_events) {
-			visibility_values.push_back(AddEventTuple(table_id, delete_file_index, begin_snapshot_str));
+			visibility_values.push_back(
+			    AddEventTuple(chain.BranchId(), table_id, delete_file_index, begin_snapshot_str));
 			range_columns = ",";
 		}
 		auto delete_file_value = StringUtil::Format(
