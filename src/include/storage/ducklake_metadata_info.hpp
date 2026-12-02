@@ -675,6 +675,19 @@ struct DuckLakePath {
 	bool path_is_relative;
 };
 
+//! A data file or delete file with its path as its row stores it
+struct DuckLakeBranchFile {
+	DataFileIndex id;
+	TableIndex table_id;
+	DuckLakePath path;
+};
+
+//! The files a branch drop removes, those no branch but the dropped ones names
+struct DuckLakeBranchFiles {
+	vector<DuckLakeBranchFile> data_files;
+	vector<DuckLakeBranchFile> delete_files;
+};
+
 struct DuckLakeSnapshotCommit {
 	//! Author of the commit
 	Value author;

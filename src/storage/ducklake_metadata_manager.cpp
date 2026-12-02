@@ -6767,6 +6767,49 @@ DuckLakeInlinedTables DuckLakeMetadataManager::ListInlinedTables() {
 	return tables;
 }
 
+//! The rows of a file table whose events all name one of the branches
+static string BranchFilesQuery(const string &file_table, const string &event_table, const string &id_column,
+                               const string &branch_ids) {
+	return StringUtil::Format(R"(
+SELECT f.%s, f.table_id, f.path, f.path_is_relative
+FROM {METADATA_CATALOG}.%s f
+WHERE EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s v
+              WHERE v.%s = f.%s AND v.branch_id IN (%s))
+  AND NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s v
+                  WHERE v.%s = f.%s AND v.branch_id NOT IN (%s));)",
+	                          id_column, file_table, event_table, id_column, id_column, branch_ids, event_table,
+	                          id_column, id_column, branch_ids);
+}
+
+DuckLakeBranchFiles DuckLakeMetadataManager::ListBranchFiles(const vector<idx_t> &branch_ids) {
+	vector<string> ids;
+	for (auto &branch_id : branch_ids) {
+		ids.push_back(to_string(branch_id));
+	}
+	auto id_list = StringUtil::Join(ids, ", ");
+	auto list_files = [&](const string &file_table, const string &event_table, const string &id_column) {
+		auto result = Query(BranchFilesQuery(file_table, event_table, id_column, id_list));
+		result->ThrowIfError("Failed to list the files of dropped branches of DuckLake: ");
+		vector<DuckLakeBranchFile> files;
+		for (auto &row : *result) {
+			DuckLakeBranchFile file;
+			file.id = DataFileIndex(row.GetValue<idx_t>(0));
+			file.table_id = TableIndex(row.GetValue<idx_t>(1));
+			file.path = ReadPath(row, 2);
+			files.push_back(std::move(file));
+		}
+		// the statements of the drop name the files in the order of their ids
+		std::sort(files.begin(), files.end(), [](const DuckLakeBranchFile &left, const DuckLakeBranchFile &right) {
+			return left.id.index < right.id.index;
+		});
+		return files;
+	};
+	DuckLakeBranchFiles files;
+	files.data_files = list_files("ducklake_data_file", "ducklake_file_visibility", "data_file_id");
+	files.delete_files = list_files("ducklake_delete_file", "ducklake_delete_file_visibility", "delete_file_id");
+	return files;
+}
+
 shared_ptr<const unordered_set<string>> DuckLakeMetadataManager::InlinedDeletionTables() {
 	// keyed by the transaction's newest snapshot, which an attach at an older snapshot reads too
 	return transaction.GetCatalog().GetInlinedDeletionTables(transaction.GetNewestVisibleSnapshotId(),
@@ -7827,6 +7870,38 @@ WHERE delete_file_id IN (%s);
 )",
 		                                  id_list);
 	}
+	return batch_query + InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions);
+}
+
+string DuckLakeMetadataManager::DropBranchFiles(const DuckLakeBranchFiles &files,
+                                                const vector<DuckLakePath> &data_file_paths,
+                                                const vector<DuckLakePath> &delete_file_paths) {
+	if (data_file_paths.size() != files.data_files.size() || delete_file_paths.size() != files.delete_files.size()) {
+		throw InternalException("DropBranchFiles: resolved_paths size mismatch");
+	}
+	string batch_query;
+	vector<string> scheduled_deletions;
+	auto delete_rows = [&](const vector<DuckLakeBranchFile> &listed, const vector<DuckLakePath> &paths,
+	                       const string &id_column, const vector<string> &tables) {
+		if (listed.empty()) {
+			return;
+		}
+		vector<DataFileIndex> file_ids;
+		for (idx_t i = 0; i < listed.size(); i++) {
+			file_ids.push_back(listed[i].id);
+			scheduled_deletions.push_back(ScheduledDeletionTuple(listed[i].id.index, paths[i]));
+		}
+		auto id_list = GenerateIDList(file_ids);
+		for (auto &table : tables) {
+			batch_query +=
+			    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s IN (%s);\n", table, id_column, id_list);
+		}
+	};
+	// the events of these files are of dropped branches, the deletes of the drop by branch took them
+	delete_rows(files.data_files, data_file_paths, "data_file_id",
+	            {"ducklake_data_file", "ducklake_file_column_stats", "ducklake_file_variant_stats",
+	             "ducklake_file_partition_value"});
+	delete_rows(files.delete_files, delete_file_paths, "delete_file_id", {"ducklake_delete_file"});
 	return batch_query + InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions);
 }
 

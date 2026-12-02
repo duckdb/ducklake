@@ -522,7 +522,7 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	auto branches = DuckLakeMetadataManager::ReadBranches(*result);
 	CheckBranchConflicts(branches);
 	CheckBranchForksExist(context);
-	dropped_branch_keys = DroppedBranchKeys(context, branches);
+	dropped_branch_keys = DroppedBranchKeys(context, branches, dropped_branch_holds_snapshot);
 	if (!new_branches.empty()) {
 		next_branch_id = AllocateBranchIds(context, branches);
 	}
@@ -582,8 +582,10 @@ idx_t DuckLakeTransactionState::AllocateBranchIds(const DuckLakeCommitContext &c
 }
 
 map<idx_t, idx_t> DuckLakeTransactionState::DroppedBranchKeys(const DuckLakeCommitContext &context,
-                                                              const vector<DuckLakeBranchInfo> &branches) const {
+                                                              const vector<DuckLakeBranchInfo> &branches,
+                                                              bool &holds_snapshot) const {
 	map<idx_t, idx_t> keys;
+	holds_snapshot = false;
 	for (auto &dropped : dropped_branches) {
 		// the newest snapshot the branch holds, or else the snapshot it continues from
 		auto head = DuckLakeBranchChain::FindBranch(branches, dropped.branch_id)->parent_branch_snapshot;
@@ -592,12 +594,48 @@ map<idx_t, idx_t> DuckLakeTransactionState::DroppedBranchKeys(const DuckLakeComm
 		for (auto &row : *result) {
 			if (!row.IsNull(0)) {
 				head = row.GetValue<idx_t>(0);
+				holds_snapshot = true;
 			}
 		}
 		// a branch row without either takes the first key
 		keys[dropped.branch_id] = head.IsValid() ? head.GetIndex() + 1 : 0;
 	}
 	return keys;
+}
+
+string DuckLakeTransactionState::WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const {
+	if (!dropped_branch_holds_snapshot) {
+		// a branch without a snapshot of its own committed no file
+		return string();
+	}
+	vector<idx_t> branch_ids;
+	for (auto &branch : dropped_branches) {
+		branch_ids.push_back(branch.branch_id);
+	}
+	// every attempt lists again, a commit of a dropped branch since the last listing takes the key of the drop
+	auto files = context.list_branch_files(branch_ids);
+	set<TableIndex> tables;
+	for (auto &file : files.data_files) {
+		tables.insert(file.table_id);
+	}
+	for (auto &file : files.delete_files) {
+		tables.insert(file.table_id);
+	}
+	unordered_map<idx_t, string> table_paths;
+	DuckLakeMetadataManager::GetPathsForTables(tables, vector<DuckLakeTableInfo>(), context.get_table_path,
+	                                           context.query_metadata, data_path, separator, table_paths);
+	auto resolved_paths = [&](const vector<DuckLakeBranchFile> &listed) {
+		vector<DuckLakePath> result;
+		result.reserve(listed.size());
+		for (auto &file : listed) {
+			auto path =
+			    DuckLakeMetadataManager::FromRelativePath(file.path, table_paths[file.table_id.index], separator);
+			result.push_back(DuckLakeMetadataManager::GetRelativePath(path, data_path, separator));
+		}
+		return result;
+	};
+	return DuckLakeMetadataManager::DropBranchFiles(files, resolved_paths(files.data_files),
+	                                                resolved_paths(files.delete_files));
 }
 
 namespace {
@@ -2771,6 +2809,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	}
 	batch_queries +=
 	    DuckLakeMetadataManager::WriteBranchChanges(new_branches, next_branch_id, dropped_branch_keys, inlined_tables);
+	batch_queries += WriteDroppedBranchFiles(context);
 	auto relative_paths = [&](const auto &entries) {
 		vector<DuckLakePath> result;
 		result.reserve(entries.size());

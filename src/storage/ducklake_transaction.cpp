@@ -1705,6 +1705,9 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 	context.list_inlined_tables = [&]() {
 		return metadata_manager->ListInlinedTables();
 	};
+	context.list_branch_files = [&](const vector<idx_t> &branch_ids) {
+		return metadata_manager->ListBranchFiles(branch_ids);
+	};
 	context.get_snapshot = [&]() {
 		return GetSnapshot();
 	};

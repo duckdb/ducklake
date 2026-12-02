@@ -735,6 +735,8 @@ public:
 	static string InlinedDataTablesQuery();
 	//! The inlined data tables and inlined deletion tables of the catalog, each sorted by name
 	DuckLakeInlinedTables ListInlinedTables();
+	//! The data files and delete files with an event of one of the branches and no event of another branch
+	DuckLakeBranchFiles ListBranchFiles(const vector<idx_t> &branch_ids);
 	//! The listing of the inlined deletion tables the transaction's snapshot shares
 	shared_ptr<const unordered_set<string>> InlinedDeletionTables();
 	//! Also drops the empty inlined data tables of the replaced tables
@@ -988,6 +990,9 @@ public:
 	static string WriteBranchChanges(const vector<DuckLakeBranchInfo> &created, idx_t first_branch_id,
 	                                 const map<idx_t, idx_t> &dropped_keys,
 	                                 const DuckLakeInlinedTables &inlined_tables);
+	//! Deletes the rows of the files a branch drop listed and schedules the files under their resolved paths
+	static string DropBranchFiles(const DuckLakeBranchFiles &files, const vector<DuckLakePath> &data_file_paths,
+	                              const vector<DuckLakePath> &delete_file_paths);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
 	//! The same through an executor, which fails on a catalog before 2.0
