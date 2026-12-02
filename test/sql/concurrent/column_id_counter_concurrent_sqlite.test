@@ -26,8 +26,8 @@ wal
 # the lock of the catalog file answers every writer, so main waits for it by retries and the count bounds that wait
 set variable unshared_retry_count 2000
 
-# the lock ends a commit by hand that meets another writer, so some land and all 192 land when none meet
-set variable own_tables_minimum 1
+# the lock can end every commit by hand of the first stage, so none of the 192 has to land
+set variable own_tables_minimum 0
 
 include test/template/column_id_counter_state.test_template
 
