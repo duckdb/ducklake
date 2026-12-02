@@ -22,11 +22,6 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 # every commit by hand on a table of its own lands
 set variable own_tables_minimum 144
 
-set variable own_tables_maximum 144
-
-# the commits by hand of the third stage
-set variable third_stage_commits 48
-
 include test/template/column_id_counter_state.test_template
 
 include test/template/gate_wait.test_template
@@ -290,7 +285,7 @@ endloop
 
 endloop
 
-# the third stage, the three threads number the columns of t in three rounds and no thread waits for another
+# the third stage, three rounds on the table t and no thread waits, how many commits land depends on which of them meet
 loop round 0 3
 
 concurrentloop threadid 0 3

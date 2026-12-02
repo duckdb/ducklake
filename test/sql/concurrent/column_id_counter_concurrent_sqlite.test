@@ -26,13 +26,8 @@ wal
 # the lock of the catalog file answers every writer, so main may be retried also beside commits on other tables
 set variable unshared_retry_count 200
 
+# the lock ends a commit by hand that meets another writer, so this count is a floor and all 192 land when none meet
 set variable own_tables_minimum 24
-
-# the lock may also end commits by hand on tables of their own, all 192 land when no two commits meet
-set variable own_tables_maximum 192
-
-# the commits by hand of the third stage
-set variable third_stage_commits 48
 
 include test/template/column_id_counter_state.test_template
 

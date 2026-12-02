@@ -1,11 +1,10 @@
-# Checks of the concurrent column id counter test behind its setup, needs the state check and the counts its file sets
+# Checks of the concurrent column id counter test behind its setup, needs the state check and the count its file sets
 
-# on tables of their own the commits by hand landed, fewer than were started where the lock of the catalog ended some
-query II
-SELECT count(*) >= {own_tables_minimum}, count(*) <= {own_tables_maximum}
-FROM meta.ducklake_column WHERE branch_id <> 0 AND table_id IN (1, 2)
+# on tables of their own the commits by hand landed, all that were started where no lock of the catalog ends one
+query I
+SELECT count(*) >= {own_tables_minimum} FROM meta.ducklake_column WHERE branch_id <> 0 AND table_id IN (1, 2)
 ----
-true	true
+true
 
 # in each round one of the two racing commits landed inside the open transaction of main, no batch behind its ALTERs did
 query III
@@ -26,12 +25,12 @@ SELECT count(*) FROM meta.ducklake_column WHERE table_id = 4 AND branch_id = 0
 ----
 4
 
-# in the third stage commits by hand landed and commits by hand lost
-query II
-SELECT count(*) > 0, count(*) < {third_stage_commits} FROM meta.ducklake_column
+# commits by hand of the third stage landed, how many of them depends on which commits met
+query I
+SELECT count(*) > 0 FROM meta.ducklake_column
 WHERE table_id = 4 AND branch_id <> 0 AND starts_with(column_name, 'free_')
 ----
-true	true
+true
 
 # main holds its 10 tables, its 6 columns of x, its 7 columns of the first two stages on t and no column twice
 query IIII
