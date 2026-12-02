@@ -284,7 +284,6 @@
         "test/sql/retry/id_counter_conflict.test",
         "test/sql/retry/id_counter_row_ids.test",
         "test/sql/retry/retry_conflict_read_branch_events.test",
-        "test/sql/stats/rewrite_inlined_row_count_beside_branch_row.test",
         "test/sql/branches/branch_ref_names_hand_rows.test"
       ]
     },

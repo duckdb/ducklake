@@ -8604,21 +8604,15 @@ string DuckLakeMetadataManager::UpdateGlobalTableStatsSql(const DuckLakeGlobalSt
 }
 
 string DuckLakeMetadataManager::AddInlinedRowCountsSql(TableIndex table_id,
-                                                       const vector<Identifier> &inlined_table_names,
-                                                       const DuckLakeInlinedColNames &col_names) {
-	// the versions born on main, a payload of 2.0 holds those of every branch
-	string born_on_main;
-	if (col_names.has_branch_id) {
-		born_on_main = " WHERE " + col_names.branch_id.GetIdentifierName() + " = 0";
-	}
+                                                       const vector<Identifier> &inlined_table_names) {
 	string batch_query;
 	// deleted inlined rows stay stored until a flush writes them to a file, one statement per table bounds the depth
 	for (auto &inlined_table_name : inlined_table_names) {
 		batch_query += StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_table_stats
-SET record_count = record_count + (SELECT COUNT(*) FROM {METADATA_CATALOG}.%s%s)
+SET record_count = record_count + (SELECT COUNT(*) FROM {METADATA_CATALOG}.%s)
 WHERE table_id = %d AND record_count IS NOT NULL;)",
-		                                  inlined_table_name, born_on_main, table_id.index);
+		                                  inlined_table_name, table_id.index);
 	}
 	return batch_query;
 }

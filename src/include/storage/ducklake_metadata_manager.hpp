@@ -788,9 +788,8 @@ public:
 	//! to the rows of the live data files
 	static string RefreshTableSizesSql(const set<TableIndex> &table_ids, const set<TableIndex> &record_count_tables,
 	                                   bool file_events);
-	//! Add the rows of main stored in the inlined data tables to a known record count
-	static string AddInlinedRowCountsSql(TableIndex table_id, const vector<Identifier> &inlined_table_names,
-	                                     const DuckLakeInlinedColNames &col_names);
+	//! Add the rows stored in the inlined data tables to a known record count
+	static string AddInlinedRowCountsSql(TableIndex table_id, const vector<Identifier> &inlined_table_names);
 	static SnapshotChangeInfo
 	GetSnapshotAndStatsAndChanges(SnapshotAndStats &current_snapshot,
 	                              const std::function<unique_ptr<QueryResult>(string)> &executor, const string &query,

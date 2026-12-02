@@ -3005,8 +3005,8 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	                                                               context.supports_file_visibility_events);
 	for (auto &table_id : refreshed_record_counts) {
 		// no other transaction changed the table, so the inlined tables of the snapshot are the registered ones
-		batch_queries += DuckLakeMetadataManager::AddInlinedRowCountsSql(
-		    table_id, context.get_inlined_table_names(table_id), context.InlinedColNames());
+		batch_queries +=
+		    DuckLakeMetadataManager::AddInlinedRowCountsSql(table_id, context.get_inlined_table_names(table_id));
 	}
 
 	// Tracking for tables that had schema changes
