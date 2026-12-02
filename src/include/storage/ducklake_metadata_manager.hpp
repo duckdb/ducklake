@@ -963,10 +963,12 @@ public:
 	};
 	//! The catalog tables with a branch column, the branch row last, a branch drop clears all but the snapshot changes
 	static vector<BranchKeyedTable> BranchKeyedTables();
-	//! The statements of the branches a commit drops and creates, a drop adds its snapshot key to the changes it keeps
+	//! The statements of the branches a commit drops and creates, but for the snapshot keys of the drops
 	static string WriteBranchChanges(const vector<DuckLakeBranchInfo> &created, idx_t first_branch_id,
 	                                 const map<idx_t, idx_t> &dropped_keys,
 	                                 const DuckLakeInlinedTables &inlined_tables);
+	//! The row a drop adds under the next snapshot key of its branch to the changes it keeps
+	static string WriteDroppedBranchKeys(const map<idx_t, idx_t> &dropped_keys);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
 	//! The resolved chain of every branch other than main

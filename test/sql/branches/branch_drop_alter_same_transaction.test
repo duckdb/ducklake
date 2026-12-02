@@ -1,0 +1,59 @@
+# name: test/sql/branches/branch_drop_alter_same_transaction.test
+# description: a transaction that drops a branch and adds a column to a table whose inlined table is empty lands
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the inlined table of t holds no row, a DuckDB catalog drops it in the commit that registers the next one
+query I
+SELECT table_name FROM meta.ducklake_inlined_data_tables
+----
+ducklake_inlined_data_1_1
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN x INTEGER
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+# the drop deletes by the id of dev from the inlined table while the table is there
+statement ok
+COMMIT
+
+query I
+SELECT branch_name FROM ducklake_branches('dl')
+----
+main
+
+# the key of the drop is the one row dev leaves
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
+----
+1	2
+
+statement ok
+INSERT INTO dl.t VALUES (1, 2)
+
+query II
+SELECT i, x FROM dl.t
+----
+1	2

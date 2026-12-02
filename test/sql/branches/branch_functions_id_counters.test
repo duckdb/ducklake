@@ -189,15 +189,17 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# a drop beside an insert begins behind the move of the file id, with the snapshot key above the commit of feature
-query II
+# a drop beside an insert deletes behind the move of the file id, its key above feature follows the stats row of t
+query III
 SELECT strpos(query, 'ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 4 AND ' ||
-        'next_file_id = 1 ') BETWEEN 1 AND strpos(query, 'ducklake_snapshot_changes (snapshot_id, branch_id)') - 1,
+        'next_file_id = 1 ') BETWEEN 1 AND strpos(query, 'DELETE FROM') - 1,
+    strpos(query, 'ducklake_table_stats SET')
+        BETWEEN 1 AND strpos(query, 'ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (6, 2);') - 1,
     strpos(query, 'ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (6, 2);')
-        BETWEEN 1 AND strpos(query, 'DELETE FROM') - 1
+        BETWEEN 1 AND strpos(query, 'ducklake_snapshot_changes (snapshot_id, changes_made') - 1
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-true	true
+true	true	true
 
 # no statement of the commit names the column id counter
 query I

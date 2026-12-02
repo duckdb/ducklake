@@ -3025,6 +3025,8 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	}
 	batch_queries += DuckLakeMetadataManager::InsertNewSchema(commit_snapshot, tables_with_schema_changes,
 	                                                          context.supports_v2_0_metadata);
+	// the key of a dropped branch follows the stats rows, a commit of that branch takes them in the same order
+	batch_queries += DuckLakeMetadataManager::WriteDroppedBranchKeys(dropped_branch_keys);
 
 	return batch_queries;
 }

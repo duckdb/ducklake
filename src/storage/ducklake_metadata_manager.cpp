@@ -1346,11 +1346,6 @@ string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchIn
 		DuckLakeInlinedColNames col_names(true);
 		for (auto &dropped : dropped_keys) {
 			auto branch_id = dropped.first;
-			auto snapshot_key = dropped.second;
-			// the row takes the next snapshot key of the branch, a commit that read the same head fails on it
-			result += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_changes (snapshot_id, "
-			                             "branch_id) VALUES (%llu, %llu);\n",
-			                             snapshot_key, branch_id);
 			for (auto &table : inlined_tables.payloads) {
 				result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s = %llu;\n", table,
 				                             col_names.branch_id, branch_id);
@@ -1381,6 +1376,17 @@ string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchIn
 		                             "parent_id, parent_branch_snapshot) VALUES (%llu, %s, %llu, %llu);\n",
 		                             first_branch_id + i, SQLString(branch.name), branch.parent_id.GetIndex(),
 		                             branch.parent_branch_snapshot.GetIndex());
+	}
+	return result;
+}
+
+string DuckLakeMetadataManager::WriteDroppedBranchKeys(const map<idx_t, idx_t> &dropped_keys) {
+	string result;
+	for (auto &dropped : dropped_keys) {
+		// the row takes the next snapshot key of the branch, a commit that read the same head fails on it
+		result += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_changes (snapshot_id, "
+		                             "branch_id) VALUES (%llu, %llu);\n",
+		                             dropped.second, dropped.first);
 	}
 	return result;
 }
