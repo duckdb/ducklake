@@ -24,17 +24,15 @@ argument inlined_rows 1000000
 
 include benchmark/micro/fixtures/rewritten_inlined_deletes.benchmark.in
 
-# The expiry is rolled back, so every run starts with the same history
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# The expiry commits, so the scans read the table as the expiry left it
 run
-BEGIN;
 SELECT count(*) AS expired FROM ducklake_expire_snapshots('lake', older_than => TIMESTAMPTZ '2999-01-01');
 @for i in range(40)
 SELECT CASE WHEN sum(id) = 20004950 THEN 1 ELSE error('the scan must read the 100 rows below 200100') END
 FROM lake.t WHERE id < 200100;
 @end
-
-cleanup
-@rollback ${lake}_pristine TO ${work}
 
 result_query III
 SELECT expired, (SELECT count(*) FROM ducklake_cleanup_old_files('lake', dry_run => true, cleanup_all => true)),
