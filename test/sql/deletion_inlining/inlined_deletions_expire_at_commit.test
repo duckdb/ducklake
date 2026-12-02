@@ -1,0 +1,70 @@
+# name: test/sql/deletion_inlining/inlined_deletions_expire_at_commit.test
+# description: an expiry deletes the inlined deletions of a removed file after its commit wrote the snapshot
+# group: [deletion_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (
+	DATA_PATH '{DATA_PATH}/inlined_deletions_expire_at_commit_files',
+	METADATA_CATALOG 'ducklake_meta',
+	DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+CREATE TABLE ducklake.t AS SELECT range AS i FROM range(100)
+
+statement ok
+DELETE FROM ducklake.t WHERE i = 5
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', 't', delete_threshold => 0)
+
+# the deletes from the inlined deletion table and the snapshot inserts in the order of the statements
+statement ok
+CREATE MACRO file_deletion_deletes() AS TABLE
+SELECT n FROM (SELECT row_number() OVER (ORDER BY timestamp) AS n, query FROM duckdb_logs_parsed('DuckLakeMetadata'))
+WHERE contains(query, 'DELETE FROM') AND contains(query, 'ducklake_inlined_delete_1')
+
+statement ok
+CREATE MACRO snapshot_inserts() AS TABLE
+SELECT n FROM (SELECT row_number() OVER (ORDER BY timestamp) AS n, query FROM duckdb_logs_parsed('DuckLakeMetadata'))
+WHERE contains(query, 'ducklake_snapshot (snapshot_id')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => TIMESTAMPTZ '2100-01-01 00:00:00+00')
+
+# the statement leaves the deletion of the removed file to the commit
+query I
+SELECT count(*) FROM file_deletion_deletes()
+----
+0
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# which writes its snapshot first, as the commit of a flush does
+query II
+SELECT count(*), min(n) > (SELECT min(n) FROM snapshot_inserts()) FROM file_deletion_deletes()
+----
+1	true
+
+query II
+SELECT count(*), (SELECT count(*) FROM ducklake.t) FROM ducklake_meta.ducklake_inlined_delete_1
+----
+0	99

@@ -67,6 +67,12 @@
       ]
     },
     {
+      "reason": "A catalog pinned to 1.0 expires without a snapshot and deletes the inlined deletions in the statement",
+      "paths": [
+        "test/sql/deletion_inlining/inlined_deletions_expire_at_commit.test"
+      ]
+    },
+    {
       "reason": "Time travel by timestamp checks the expired_snapshot changes that expiries write from DuckLake 2.0 on, a catalog pinned to 1.0 writes none",
       "paths": [
         "test/sql/time_travel/at_timestamp_expired_snapshots.test",

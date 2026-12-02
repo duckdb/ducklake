@@ -823,7 +823,7 @@ public:
 	virtual void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
 	//! Deletes the metadata that only the deleted snapshots referenced, once the caller checked the catalog version
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
-	//! Deletes the versions of inlined rows that no snapshot reads any more, and their ends
+	//! Deletes the inlined rows no snapshot reads any more, their ends and the inlined deletions of removed data files
 	void DeleteUnreachableInlinedRows();
 	//! Deletes the ends of a kind whose version row is gone
 	void DeleteOrphanRowEnds(const RowVisibilityKind &kind);

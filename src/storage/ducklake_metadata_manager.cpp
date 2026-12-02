@@ -8286,6 +8286,19 @@ WHERE e.branch_id = 0 AND e.row_branch_id = 0 AND NOT EXISTS (
 		                                       main_filter));
 		ends->ThrowIfError("Failed to delete from ducklake_inlined_data_visibility in DuckLake: ");
 	}
+	// the inlined deletions of data files that left the catalog, from the deletion tables that exist now
+	auto deletion_tables = ListInlinedDeletionTables();
+	string delete_file_deletions;
+	for (auto &deletion_table : set<string>(deletion_tables.begin(), deletion_tables.end())) {
+		delete_file_deletions +=
+		    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s AS d WHERE NOT EXISTS (SELECT 1 FROM "
+		                       "{METADATA_CATALOG}.ducklake_data_file f WHERE f.data_file_id = d.file_id);\n",
+		                       Identifier(deletion_table));
+	}
+	if (!delete_file_deletions.empty()) {
+		auto result = Execute(transaction.GetSnapshot(), delete_file_deletions);
+		result->ThrowIfError("Failed to delete old inlined file deletions in DuckLake: ");
+	}
 }
 
 void DuckLakeMetadataManager::CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots,
@@ -8332,8 +8345,9 @@ AND NOT EXISTS (
 	}
 	auto deleted_table_ids = GenerateIDList(cleanup_tables);
 
-	auto read_cleanup_files = [&](QueryResult &files, vector<TableIndex> &file_tables) {
+	auto read_cleanup_files = [&](QueryResult &files) {
 		vector<DuckLakeFileForCleanup> cleanup_files;
+		vector<TableIndex> file_tables;
 		vector<DuckLakePath> file_paths;
 		for (auto &row : files) {
 			DuckLakeFileForCleanup info;
@@ -8365,36 +8379,10 @@ AND NOT EXISTS (
 
 	auto file_events = WritesFileVisibilityEvents();
 	result = Query(UnusedFilesQuery(DataFiles(), "data_file_id", table_id_filter));
-	vector<TableIndex> data_file_tables;
-	auto cleanup_files = read_cleanup_files(*result, data_file_tables);
+	auto cleanup_files = read_cleanup_files(*result);
 	auto deleted_file_ids = CleanupFileIdList(cleanup_files);
 	vector<string> tables_to_delete_from;
 	if (!cleanup_files.empty()) {
-		// the inlined deletions go before their files, the deletion table of a dropped table is dropped below
-		map<TableIndex, vector<DataFileIndex>> table_files;
-		for (idx_t i = 0; i < cleanup_files.size(); i++) {
-			table_files[data_file_tables[i]].push_back(cleanup_files[i].id);
-		}
-		for (auto &table_id : cleanup_tables) {
-			table_files.erase(table_id);
-		}
-		string delete_inlined_deletions;
-		if (!table_files.empty()) {
-			// listed now, a commit after the snapshot of the transaction can have created a deletion table
-			auto deletion_tables = ListInlinedDeletionTables();
-			for (auto &entry : table_files) {
-				auto deletion_table = InlinedFileDeletionTableName(entry.first);
-				if (deletion_tables.count(deletion_table.GetIdentifierName())) {
-					delete_inlined_deletions +=
-					    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE file_id IN (%s);\n", deletion_table,
-					                       GenerateIDList(entry.second));
-				}
-			}
-		}
-		if (!delete_inlined_deletions.empty()) {
-			result = Execute(transaction.GetSnapshot(), delete_inlined_deletions);
-			result->ThrowIfError("Failed to delete old inlined file deletions in DuckLake: ");
-		}
 		// delete the data files
 		tables_to_delete_from = {"ducklake_data_file", "ducklake_file_column_stats", "ducklake_file_variant_stats",
 		                         "ducklake_file_partition_value"};
@@ -8419,8 +8407,7 @@ WHERE data_file_id IN (%s);
 	}
 
 	result = Query(UnusedFilesQuery(DeleteFiles(), "delete_file_id", table_id_filter + file_id_filter));
-	vector<TableIndex> delete_file_tables;
-	auto cleanup_deletes = read_cleanup_files(*result, delete_file_tables);
+	auto cleanup_deletes = read_cleanup_files(*result);
 	if (!cleanup_deletes.empty()) {
 		// delete the delete files
 		auto deleted_delete_file_ids = CleanupFileIdList(cleanup_deletes);
