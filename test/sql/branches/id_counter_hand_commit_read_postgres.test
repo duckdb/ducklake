@@ -26,4 +26,6 @@ read committed
 
 include test/template/id_counter_state.test_template
 
+include test/template/hand_batch.test_template
+
 include test/template/id_counter_hand_commit_read.test_template

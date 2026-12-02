@@ -16,4 +16,6 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 
 include test/template/column_id_counter_state.test_template
 
+include test/template/hand_batch.test_template
+
 include test/template/column_id_counter_hand_commit_read.test_template
