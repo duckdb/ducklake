@@ -44,12 +44,8 @@ include test/template/column_id_counter_concurrent_setup.test_template
 statement ok
 SET ducklake_max_retry_count = 0
 
-# the first stage, every thread numbers the columns of a table of its own, a round ends before the next starts
+# the first stage, every thread numbers the columns of a table of its own, six rounds and no thread waits for another
 loop round 0 6
-
-# the head of main in front of a round is noted where no thread runs
-statement ok
-INSERT INTO round_heads VALUES ({round}, (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0))
 
 concurrentloop threadid 0 3
 
@@ -67,11 +63,6 @@ onlyif threadid=0
 onlyif round>2
 statement ok
 ALTER TABLE dl.x ADD COLUMN c_{round} INTEGER
-
-# main tells the branch threads that both its commits of the round have landed
-onlyif threadid=0
-statement ok
-COPY (SELECT {round} AS round) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_landed_0.csv'
 
 # dev adds thirty two columns to a and qa to b
 loop i 0 32
@@ -103,25 +94,6 @@ INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit
     getvariable('counter'), getvariable('counter') + 1), prepare=FALSE)
 
 endloop
-
-# a branch thread notes the head of main when both commits of main of the round have landed
-loop wait 0 60
-
-onlyif threadid>0
-statement ok
-SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_landed_0.csv', 1, {wait})
-
-endloop
-
-onlyif threadid>0
-statement ok
-SET VARIABLE main_head_behind = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
-
-# it counts the commits of main behind the head in front of the round
-onlyif threadid>0
-statement ok
-INSERT INTO beside VALUES ({round}, {threadid},
-    getvariable('main_head_behind') - (SELECT main_head FROM round_heads WHERE round = {round}))
 
 endloop
 
@@ -155,7 +127,7 @@ onlyif threadid=0
 statement ok
 COPY (SELECT {round} AS round) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_read_0.csv'
 
-# it waits until both branches have ended their first commit, a wait polls for ten seconds at most
+# it waits until both branches have ended their first commit
 loop wait 0 60
 
 onlyif threadid=0

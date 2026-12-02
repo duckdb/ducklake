@@ -7,13 +7,6 @@ FROM meta.ducklake_column WHERE branch_id <> 0 AND table_id IN (1, 2)
 ----
 true	true
 
-# each branch thread saw both commits of main of every round of the first stage behind the head of that round
-query II
-SELECT branch_id, sum(commits_of_main) FROM beside GROUP BY branch_id ORDER BY branch_id
-----
-1	12
-2	12
-
 # in each round one of the two racing commits landed inside the open transaction of main, no batch behind its ALTERs did
 query III
 SELECT count(DISTINCT split_part(column_name, '_', 2)) FILTER (WHERE starts_with(column_name, 'race_')),

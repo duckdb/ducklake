@@ -23,7 +23,7 @@ SELECT * FROM sqlite_query('meta', 'PRAGMA journal_mode')
 ----
 wal
 
-# the lock of the catalog file answers every writer, so main is retried also beside commits on other tables
+# the lock of the catalog file answers every writer, so main may be retried also beside commits on other tables
 set variable unshared_retry_count 200
 
 set variable own_tables_minimum 24
