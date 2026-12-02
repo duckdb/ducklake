@@ -82,3 +82,38 @@ statement error
 SELECT * FROM ducklake_table_insertions('lake', 'main', 'nope', 2, 98)
 ----
 No snapshot found at version 98
+
+# a NULL bound is reported ahead of a NULL catalog
+statement error
+SELECT * FROM ducklake_table_insertions(NULL, 'main', 't', NULL, 3)
+----
+Snapshot identifier cannot be NULL
+
+statement error
+SELECT * FROM ducklake_table_insertions(NULL, 'main', 't', 2, NULL)
+----
+Snapshot identifier cannot be NULL
+
+# an unknown catalog is reported ahead of a NULL table
+statement error
+SELECT * FROM ducklake_table_insertions('nope', 'main', NULL, 2, 3)
+----
+Failed to find attached database "nope"
+
+# a NULL table is reported ahead of an unknown end
+statement error
+SELECT * FROM ducklake_table_insertions('lake', 'main', NULL, 2, 98)
+----
+Table cannot be NULL
+
+# an unknown end is reported ahead of a NULL schema
+statement error
+SELECT * FROM ducklake_table_insertions('lake', NULL, 't', 2, 98)
+----
+No snapshot found at version 98
+
+# a NULL schema is reported ahead of an unknown start
+statement error
+SELECT * FROM ducklake_table_deletions('lake', NULL, 't', 99, 3)
+----
+Schema cannot be NULL
