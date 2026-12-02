@@ -146,18 +146,20 @@ SELECT sum(i) FROM dev_read_committed.t
 statement ok
 CALL disable_logging()
 
-# a scan of dev under READ COMMITTED reads the head, probes the deletion tables and lists its files once
+# a scan of dev under READ COMMITTED reads the head, the branch rows, the deletion tables and its files once
 query IT
 SELECT row_number() OVER (ORDER BY timestamp),
        CASE WHEN query LIKE '%(SELECT MAX(value) FROM %ducklake_metadata WHERE key = %' THEN 'chain head'
+            WHEN query LIKE '%parent_branch_snapshot%FROM %ducklake_branch;%' THEN 'branch rows'
             WHEN query LIKE '%FROM pg_catalog.pg_tables WHERE %' THEN 'deletion tables'
             WHEN query LIKE '%del.begin_segment%' THEN 'file listing'
             ELSE query END
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev_read_committed' ORDER BY ALL
 ----
 1	chain head
-2	deletion tables
-3	file listing
+2	branch rows
+3	deletion tables
+4	file listing
 
 statement ok
 DETACH dev_read_committed

@@ -1,0 +1,206 @@
+# name: test/sql/branches/branch_fork_protection.test
+# description: a creation and maintenance of main in flight beside it, the branch reads what its fork held
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# a transaction creates a branch at the head, snapshot 3, and expires that snapshot, which selects nothing
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'dev')
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [3])
+----
+
+statement ok con2
+INSERT INTO dl.t VALUES (3)
+
+# the commit is retried behind the insert and selects again, snapshot 3 is no longer the head
+statement ok con1
+COMMIT
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
+----
+[0, 1, 2, 3, 4, 5]
+
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+dev	0	3
+
+# an expiry of snapshot 4 is open while another transaction creates a branch there
+statement ok con1
+BEGIN
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4])
+----
+4
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'held', version => 4)
+
+# the expiry is retried behind the creation and keeps the snapshot
+statement ok con1
+COMMIT
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
+----
+[0, 1, 2, 3, 4, 5, 6]
+
+# a merge of the files of main on both sides of a fork is open while the branch is created
+statement ok
+CREATE TABLE dl.m (i INTEGER)
+
+statement ok
+INSERT INTO dl.m SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.m SELECT 100 + range FROM range(20)
+
+statement ok
+INSERT INTO dl.m SELECT 200 + range FROM range(20)
+
+query II
+SELECT count(*), sum(i) FROM dl.m AT (VERSION => 9)
+----
+40	2380
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_adjacent_files('dl', 'm')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'merged', version => 9)
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to compact table with index "2" - but another transaction has created a branch
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'm')
+----
+3
+
+# a flush of the inlined rows of main on both sides of a fork is open while the branch is created
+statement ok
+CREATE TABLE dl.f (i INTEGER)
+
+statement ok
+INSERT INTO dl.f VALUES (1)
+
+statement ok
+INSERT INTO dl.f VALUES (2)
+
+statement ok
+INSERT INTO dl.f VALUES (3)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.f AT (VERSION => 14)
+----
+[1, 2]
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_flush_inlined_data('dl', table_name => 'f')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'flushed', version => 14)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'f')
+----
+1
+
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
+ORDER BY branch_id
+----
+dev	0	3
+held	0	4
+merged	0	9
+flushed	0	14
+
+statement ok
+DETACH dl
+
+# every branch reads the rows its fork held
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
+
+query II
+SELECT id, (SELECT list(i ORDER BY i) FROM br.t) FROM br.current_snapshot()
+----
+3	[1, 2]
+
+statement ok
+DETACH br
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'held', READ_ONLY)
+
+query II
+SELECT id, (SELECT list(i ORDER BY i) FROM br.t) FROM br.current_snapshot()
+----
+4	[1, 2, 3]
+
+statement ok
+DETACH br
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'merged', READ_ONLY)
+
+query II
+SELECT count(*), sum(i) FROM br.m
+----
+40	2380
+
+statement ok
+DETACH br
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'flushed', READ_ONLY)
+
+query I
+SELECT list(i ORDER BY i) FROM br.f
+----
+[1, 2]
+
+statement ok
+DETACH br

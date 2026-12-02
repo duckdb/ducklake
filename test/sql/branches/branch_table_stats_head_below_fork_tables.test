@@ -62,6 +62,10 @@ DELETE FROM meta.ducklake_branch WHERE branch_id = 1
 statement ok
 CALL ducklake_expire_snapshots('dl', versions => [6])
 
+# the row of dev is written again, the open attach reads on
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 6)
+
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
 ----

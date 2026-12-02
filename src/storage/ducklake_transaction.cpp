@@ -39,6 +39,8 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 bool LocalTableDataChanges::IsEmpty() const {
@@ -977,6 +979,8 @@ void DuckLakeTransaction::Rollback() {
 	state->new_snapshot_tags.clear();
 	state->dropped_snapshot_tags.clear();
 	state->expired_snapshot_tags.clear();
+	state->new_branches.clear();
+	state->dropped_branches.clear();
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
@@ -1065,7 +1069,8 @@ void DuckLakeTransaction::ThrowUnsupportedBranchWrites() const {
 bool DuckLakeTransaction::ChangesMadeBesidesExpiry() const {
 	return state->SchemaChangesMade() || state->local_changes.HasChanges() || !state->dropped_files.empty() ||
 	       !new_name_maps.name_maps.empty() || !state->new_snapshot_tags.empty() ||
-	       !state->dropped_snapshot_tags.empty() || metadata_manager->HasPendingChanges();
+	       !state->dropped_snapshot_tags.empty() || !state->new_branches.empty() || !state->dropped_branches.empty() ||
+	       metadata_manager->HasPendingChanges();
 }
 
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {
@@ -1234,6 +1239,12 @@ TransactionChangeInformation DuckLakeTransaction::GetTransactionChanges() const 
 	}
 	for (auto &tag : state->dropped_snapshot_tags) {
 		changes.dropped_snapshot_tags.insert(tag.first);
+	}
+	for (auto &branch : state->new_branches) {
+		changes.created_branches.insert(branch.name);
+	}
+	for (auto &branch : state->dropped_branches) {
+		changes.dropped_branches.insert(branch.name);
 	}
 	return changes;
 }
@@ -1691,6 +1702,12 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		return metadata_manager->CommittedInlinedDeletionTableExists(
 		    DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id));
 	};
+	context.list_inlined_tables = [&]() {
+		return metadata_manager->ListInlinedTables();
+	};
+	context.list_branch_files = [&](const vector<idx_t> &branch_ids) {
+		return metadata_manager->ListBranchFiles(branch_ids);
+	};
 	context.get_snapshot = [&]() {
 		return GetSnapshot();
 	};
@@ -2139,7 +2156,7 @@ void DuckLakeTransaction::CreateSnapshotTag(const string &name, idx_t snapshot_i
 		throw InvalidInputException("A snapshot tag with the name \"%s\" already exists", name);
 	}
 	CheckSnapshotTagExpiry(name, expires_at);
-	CheckNotExpiredInTransaction(snapshot_id);
+	CheckNotExpiredInTransaction(snapshot_id, "tag");
 	DuckLakeSnapshotTagInfo tag;
 	tag.name = name;
 	tag.snapshot_id = snapshot_id;
@@ -2148,7 +2165,7 @@ void DuckLakeTransaction::CreateSnapshotTag(const string &name, idx_t snapshot_i
 	state->new_snapshot_tags[name] = std::move(tag);
 }
 
-void DuckLakeTransaction::CheckNotExpiredInTransaction(idx_t snapshot_id) {
+void DuckLakeTransaction::CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action) {
 	auto expired = expired_in_transaction;
 	for (auto &filter : expiry_filters) {
 		auto selected = ExpirableSnapshotsInternal(filter);
@@ -2156,7 +2173,8 @@ void DuckLakeTransaction::CheckNotExpiredInTransaction(idx_t snapshot_id) {
 	}
 	for (auto &snapshot : expired) {
 		if (snapshot.id == snapshot_id) {
-			throw InvalidInputException("Cannot tag snapshot %d, it is expired by this transaction", snapshot_id);
+			throw InvalidInputException("Cannot %s snapshot %d, it is expired by this transaction", action,
+			                            snapshot_id);
 		}
 	}
 }
@@ -2202,7 +2220,7 @@ void DuckLakeTransaction::ReplaceSnapshotTag(const string &name, idx_t snapshot_
 		throw InvalidInputException("The snapshot tag \"%s\" names snapshot %d, not the expected snapshot %d", name,
 		                            tag.snapshot_id, expected_snapshot_id.GetIndex());
 	}
-	CheckNotExpiredInTransaction(snapshot_id);
+	CheckNotExpiredInTransaction(snapshot_id, "tag");
 	auto changed = tag;
 	changed.snapshot_id = snapshot_id;
 	changed.snapshot_branch_id = ducklake_catalog.AttachedChain().OwnerOf(snapshot_id);
@@ -2232,6 +2250,91 @@ void DuckLakeTransaction::DropSnapshotTag(const string &name) {
 	}
 	state->dropped_snapshot_tags[committed->name] = *committed;
 	ExpireReleasedSnapshots();
+}
+
+void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_snapshot) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	if (StringUtil::CIEquals(name, "main")) {
+		throw InvalidInputException("A branch cannot be named \"main\"");
+	}
+	auto branches = GetMetadataManager().LoadBranches();
+	if (DuckLakeBranchChain::FindBranch(state->new_branches, name) ||
+	    DuckLakeBranchChain::FindBranch(branches, name, state->dropped_branches)) {
+		throw InvalidInputException("A branch with the name \"%s\" already exists", name);
+	}
+	CheckNotExpiredInTransaction(parent_branch_snapshot, "branch from");
+	// the commit gives the branch its id
+	DuckLakeBranchInfo branch;
+	branch.branch_id = DConstants::INVALID_INDEX;
+	branch.name = name;
+	branch.parent_id = ducklake_catalog.AttachedChain().OwnerOf(parent_branch_snapshot);
+	branch.parent_branch_snapshot = parent_branch_snapshot;
+	state->new_branches.push_back(std::move(branch));
+}
+
+void DuckLakeTransaction::DropBranch(const string &name) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	if (StringUtil::CIEquals(name, "main")) {
+		throw InvalidInputException("The main branch cannot be dropped");
+	}
+	auto &new_branches = state->new_branches;
+	auto pending = DuckLakeBranchChain::FindBranch(new_branches, name);
+	if (pending) {
+		// a branch this transaction created leaves no trace, its expiries no longer keep what the branch read
+		new_branches.erase_at(NumericCast<idx_t>(pending.get() - new_branches.data()));
+		committed_tag_names.erase(name);
+		committed_branch_names.erase(name);
+		{
+			// the name asks the committed rows again in every spelling
+			lock_guard<mutex> cache_guard(snapshot_lock);
+			for (auto entry = snapshot_cache.begin(); entry != snapshot_cache.end();) {
+				auto &unit = StructType::GetChildName(entry->first.type(), 0);
+				auto &version = StructValue::GetChildren(entry->first)[0];
+				if (unit == "version" && version.type().id() == LogicalTypeId::VARCHAR &&
+				    StringUtil::CIEquals(StringValue::Get(version), name)) {
+					entry = snapshot_cache.erase(entry);
+				} else {
+					entry++;
+				}
+			}
+		}
+		ExpireReleasedSnapshots();
+		return;
+	}
+	auto branches = GetMetadataManager().LoadBranches();
+	auto committed = DuckLakeBranchChain::FindBranch(branches, name, state->dropped_branches);
+	if (!committed) {
+		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
+	}
+	if (committed->branch_id == 0) {
+		// the row of main under another name
+		throw InvalidInputException("The main branch cannot be dropped");
+	}
+	auto child = DuckLakeBranchChain::FindChild(branches, committed->branch_id, state->dropped_branches);
+	if (child) {
+		throw InvalidInputException("Cannot drop branch \"%s\", branch \"%s\" continues from it", committed->name,
+		                            child->name);
+	}
+	// what the branch kept from an expiry is released by the commit of the drop, not inside this transaction
+	state->dropped_branches.push_back(*committed);
+}
+
+vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	vector<DuckLakeBranchInfo> result;
+	if (!ducklake_catalog.SupportsBranching()) {
+		return result;
+	}
+	for (auto &branch : GetMetadataManager().LoadBranches()) {
+		if (!DuckLakeBranchChain::FindBranch(state->dropped_branches, branch.branch_id)) {
+			result.push_back(std::move(branch));
+		}
+	}
+	std::sort(result.begin(), result.end(), [](const DuckLakeBranchInfo &left, const DuckLakeBranchInfo &right) {
+		return left.branch_id < right.branch_id;
+	});
+	result.insert(result.end(), state->new_branches.begin(), state->new_branches.end());
+	return result;
 }
 
 vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTags() {
@@ -2280,8 +2383,13 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshots(const DuckL
 
 vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshotsInternal(const DuckLakeSnapshotFilter &filter) {
 	auto protected_snapshots = TaggedSnapshotsInternal();
-	auto branch_protected =
-	    GetMetadataManager().GetBranchProtectedSnapshots(ducklake_catalog.AttachedBranchId(), start_time);
+	// a branch this transaction creates keeps the snapshot it continues from and the tags it reads there
+	set<idx_t> pending_forks;
+	for (auto &branch : state->new_branches) {
+		pending_forks.insert(branch.parent_branch_snapshot.GetIndex());
+	}
+	auto branch_protected = GetMetadataManager().GetBranchProtectedSnapshots(ducklake_catalog.AttachedBranchId(),
+	                                                                         start_time, pending_forks);
 	protected_snapshots.insert(branch_protected.begin(), branch_protected.end());
 	auto lineage_filter = filter;
 	if (ducklake_catalog.SupportsBranching()) {
@@ -2433,6 +2541,16 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 				entry++;
 			}
 		}
+		// a name the committed rows answered with an expired snapshot is asked again
+		for (auto names : {&committed_tag_names, &committed_branch_names}) {
+			for (auto entry = names->begin(); entry != names->end();) {
+				if (entry->second.IsValid() && expired_ids.find(entry->second.GetIndex()) != expired_ids.end()) {
+					entry = names->erase(entry);
+				} else {
+					entry++;
+				}
+			}
+		}
 	}
 	return expired;
 }
@@ -2572,6 +2690,46 @@ idx_t DuckLakeTransaction::GetNewestVisibleSnapshotId() {
 	return GetLatestSnapshot().snapshot_id;
 }
 
+optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name) {
+	auto local_tag = state->new_snapshot_tags.find(name);
+	if (local_tag != state->new_snapshot_tags.end()) {
+		return local_tag->second.snapshot_id;
+	}
+	auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, name);
+	bool tag_gone = state->dropped_snapshot_tags.find(name) != state->dropped_snapshot_tags.end() ||
+	                state->expired_snapshot_tags.find(name) != state->expired_snapshot_tags.end();
+	bool branch_gone = DuckLakeBranchChain::FindBranch(state->dropped_branches, name);
+	if (!pending && !tag_gone && !branch_gone) {
+		return optional_idx();
+	}
+	// a live tag answers first, what this transaction dropped under the name gives way to the other kind
+	optional_idx resolved;
+	if (!tag_gone) {
+		// the committed answer is kept, a concurrent commit can change it
+		auto tag = committed_tag_names.find(name);
+		if (tag == committed_tag_names.end()) {
+			tag = committed_tag_names.emplace(name, metadata_manager->ResolveSnapshotTagName(name)).first;
+		}
+		resolved = tag->second;
+	}
+	if (!resolved.IsValid() && pending) {
+		resolved = pending->parent_branch_snapshot;
+	}
+	if (!resolved.IsValid() && !branch_gone) {
+		auto branch = committed_branch_names.find(name);
+		if (branch == committed_branch_names.end()) {
+			// the tags are not asked again, the tag this transaction dropped or expired can still be listed
+			auto head = metadata_manager->ResolveBranchName(name, GetNewestVisibleSnapshotId(), false);
+			branch = committed_branch_names.emplace(name, head).first;
+		}
+		resolved = branch->second;
+	}
+	if (!resolved.IsValid()) {
+		metadata_manager->ThrowUnknownSnapshotName(name);
+	}
+	return resolved;
+}
+
 DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at_clause, SnapshotBound bound) {
 	if (!at_clause) {
 		// no AT-clause - get the latest snapshot
@@ -2581,17 +2739,13 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(version);
 	if (at_clause->Unit() == "version" && version.type().id() == LogicalTypeId::VARCHAR &&
 	    !DuckLakeUtil::TryParseSnapshotId(version)) {
-		// the tags of this transaction are not in the metadata yet
+		// the tags and branches this transaction changed are not in the metadata yet
 		auto &name = StringValue::Get(version);
 		lock_guard<mutex> tag_guard(snapshot_tag_lock);
-		auto local_tag = state->new_snapshot_tags.find(name);
-		if (local_tag != state->new_snapshot_tags.end()) {
-			BoundAtClause local_clause("version", Value::BIGINT(NumericCast<int64_t>(local_tag->second.snapshot_id)));
+		auto changed_snapshot = ResolveChangedSnapshotName(name);
+		if (changed_snapshot.IsValid()) {
+			BoundAtClause local_clause("version", Value::BIGINT(NumericCast<int64_t>(changed_snapshot.GetIndex())));
 			return GetSnapshot(&local_clause, bound);
-		}
-		if (state->dropped_snapshot_tags.find(name) != state->dropped_snapshot_tags.end() ||
-		    state->expired_snapshot_tags.find(name) != state->expired_snapshot_tags.end()) {
-			throw InvalidInputException("No snapshot tag with the name \"%s\" exists", name);
 		}
 	}
 	// snapshots committed after the transaction started are not visible to it

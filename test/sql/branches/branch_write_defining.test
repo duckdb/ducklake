@@ -23,9 +23,9 @@ INSERT INTO dl.t VALUES (1), (2), (3)
 statement ok
 DELETE FROM dl.t WHERE i = 1
 
-# dev forks from main at 3, its row is all that makes the branch
+# dev continues from snapshot 3 of main, its creation is snapshot 4 of main
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -174,22 +174,24 @@ SELECT count(*) FROM {lake}.t
 
 endloop
 
-# heads and keys, both lineages hold the snapshots 4 and 5
-foreach lake dl dev
+# heads and keys, both lineages hold the snapshots 4 and 5, main holds the creation at 4 and its commits at 5 and 6
+query I
+SELECT id FROM dl.current_snapshot()
+----
+6
 
 query I
-SELECT id FROM {lake}.current_snapshot()
+SELECT id FROM dev.current_snapshot()
 ----
 5
-
-endloop
 
 query IIII
 SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE snapshot_id >= 4
 ORDER BY ALL
 ----
-0	4	2	3
-0	5	2	4
+0	4	2	2
+0	5	2	3
+0	6	2	4
 1	4	1099511627776	1099511627777
 1	5	1099511627776	1099511627778
 
@@ -205,8 +207,9 @@ query ITT
 SELECT snapshot_id, changes, commit_message FROM dl.snapshots() WHERE snapshot_id >= 3 ORDER BY snapshot_id
 ----
 3	{tables_deleted_from=[1]}	NULL
-4	{tables_inserted_into=[1]}	NULL
-5	{tables_deleted_from=[1]}	NULL
+4	{branches_created=[dev]}	NULL
+5	{tables_inserted_into=[1]}	NULL
+6	{tables_deleted_from=[1]}	NULL
 
 # time travel
 foreach lake dl dev
@@ -228,7 +231,7 @@ SELECT list(i ORDER BY i) FROM {lake}.t AT (VERSION => 3)
 endloop
 
 query I
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)
 ----
 [2, 3, 10]
 
@@ -238,9 +241,9 @@ SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)
 [2, 3, 20]
 
 statement error
-SELECT * FROM dl.t AT (VERSION => 6)
+SELECT * FROM dl.t AT (VERSION => 7)
 ----
-No snapshot found at version 6
+No snapshot found at version 7
 
 statement error
 SELECT * FROM dev.t AT (VERSION => 6)
@@ -255,10 +258,10 @@ FROM dev.table_changes('t', 4, 5) ORDER BY ALL
 5	1	delete	2
 
 query IIII
-FROM dl.table_changes('t', 4, 5) ORDER BY ALL
+FROM dl.table_changes('t', 5, 6) ORDER BY ALL
 ----
-4	3	insert	10
-5	2	delete	3
+5	3	insert	10
+6	2	delete	3
 
 query IIII
 FROM dev.table_changes('t', 2, 5) ORDER BY ALL
@@ -291,14 +294,14 @@ query IIIT
 SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility ORDER BY ALL
 ----
 0	0	2	false
-0	2	4	false
+0	2	5	false
 1	1099511627776	4	false
 
 # the delete file of dev copies the delete of main at the fork and dates its own at 5, it begins at the commit of dev
 query IIII
 SELECT delete_file_id, data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY ALL
 ----
-3	0	2	5
+3	0	2	6
 1099511627777	0	2	5
 
 query IIIT
@@ -368,7 +371,7 @@ SELECT list(i ORDER BY i) FROM dev.t
 [3, 20]
 
 query I
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)
 ----
 [2, 3, 10]
 

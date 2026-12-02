@@ -146,16 +146,11 @@ void DuckLakeInitializer::Initialize() {
 	}
 	if (!options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main")) {
 		auto branches = current_metadata_manager.LoadBranches();
-		optional_idx branch_id;
-		for (auto &branch : branches) {
-			if (StringUtil::CIEquals(branch.name, options.branch_name)) {
-				branch_id = branch.branch_id;
-			}
-		}
-		if (!branch_id.IsValid()) {
+		auto branch = DuckLakeBranchChain::FindBranch(branches, options.branch_name);
+		if (!branch) {
 			throw InvalidInputException("No branch with the name \"%s\" exists", options.branch_name);
 		}
-		catalog.SetAttachedChain(DuckLakeBranchChain::Resolve(branches, branch_id.GetIndex()));
+		catalog.SetAttachedChain(DuckLakeBranchChain::Resolve(branches, branch->branch_id));
 		if (!transaction.SupportsBranchWrites()) {
 			// an attach that names no access mode has the mode of the process and is read only here
 			if (options.names_access_mode && options.access_mode == AccessMode::READ_WRITE) {
