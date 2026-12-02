@@ -1,5 +1,5 @@
 # name: test/sql/deletion_inlining/inlined_deletions_expire_unlisted_file.test
-# description: an expiry that removes a file removes the inlined deletions of every file that left the catalog
+# description: an expiry that removes a file of a table removes the inlined deletions of every file of it that is gone
 # group: [deletion_inlining]
 
 require ducklake

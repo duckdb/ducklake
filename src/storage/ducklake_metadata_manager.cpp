@@ -8388,7 +8388,6 @@ AND NOT EXISTS (
 	result = Query(UnusedFilesQuery(DataFiles(), "data_file_id", table_id_filter));
 	vector<TableIndex> data_file_tables;
 	auto cleanup_files = read_cleanup_files(*result, data_file_tables);
-	// their inlined deletions go with the unreachable inlined rows
 	expired_file_tables.insert(data_file_tables.begin(), data_file_tables.end());
 	auto deleted_file_ids = CleanupFileIdList(cleanup_files);
 	vector<string> tables_to_delete_from;
