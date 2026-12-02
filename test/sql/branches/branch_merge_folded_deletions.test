@@ -1,0 +1,195 @@
+# name: test/sql/branches/branch_merge_folded_deletions.test
+# description: a delete file of a branch that holds inlined deletions of main takes their place too
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT * FROM range(40)
+
+# 3 an inlined deletion on the data file, 4 a delete file on it
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 1 AND 11
+
+statement ok
+CREATE TEMP TABLE fork_delete_file AS SELECT * FROM meta.ducklake_delete_file
+
+statement ok
+CREATE TEMP TABLE fork_delete_event AS SELECT * FROM meta.ducklake_delete_file_visibility
+
+statement ok
+CREATE TEMP TABLE fork_inlined_deletions AS SELECT * FROM meta.ducklake_inlined_delete_1
+
+query III
+SELECT (SELECT count(*) FROM fork_delete_file), (SELECT count(*) FROM fork_inlined_deletions),
+    (SELECT snapshot_id FROM fork_delete_event)
+----
+1	1	4
+
+# 5 a flush writes one delete file that holds the deletions of both with their snapshots
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, n BIGINT)
+
+loop v 2 6
+
+statement ok
+INSERT INTO want SELECT {v}, count(*) FROM dl.t AT (VERSION => {v})
+
+endloop
+
+query II
+SELECT v, n FROM want ORDER BY v
+----
+2	40
+3	39
+4	28
+5	28
+
+foreach kind delete_file delete_file_visibility inlined_delete_1
+
+statement ok
+CREATE TEMP TABLE want_{kind} AS SELECT * FROM meta.ducklake_{kind}
+
+endloop
+
+statement ok
+CREATE TEMP TABLE want_scheduled AS SELECT data_file_id, path, path_is_relative
+FROM meta.ducklake_files_scheduled_for_deletion
+
+query III
+SELECT (SELECT count(*) FROM want_delete_file), (SELECT count(*) FROM want_inlined_delete_1),
+    (SELECT snapshot_id FROM want_delete_file_visibility)
+----
+1	0	3
+
+# snapshot 5 becomes the commit of a branch that forks at 4, main holds its delete file and inlined deletion again
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 4
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 4
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1, snapshot_id = 5
+
+statement ok
+INSERT INTO meta.ducklake_delete_file SELECT * FROM fork_delete_file
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility SELECT * FROM fork_delete_event
+
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 SELECT * FROM fork_inlined_deletions
+
+statement ok
+DELETE FROM meta.ducklake_files_scheduled_for_deletion
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM (SELECT i FROM dev.t WHERE i >= 0))
+----
+28	28
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# the delete file of the branch stands from the snapshot of the inlined deletion on, which is gone from its table
+foreach kind delete_file delete_file_visibility inlined_delete_1
+
+statement ok
+CREATE TEMP TABLE got_{kind} AS SELECT * FROM meta.ducklake_{kind}
+
+query I
+SELECT count(*) FROM ((SELECT * FROM got_{kind} EXCEPT SELECT * FROM want_{kind})
+    UNION ALL (SELECT * FROM want_{kind} EXCEPT SELECT * FROM got_{kind}))
+----
+0
+
+endloop
+
+statement ok
+CREATE TEMP TABLE got_scheduled AS SELECT data_file_id, path, path_is_relative
+FROM meta.ducklake_files_scheduled_for_deletion
+
+query I
+SELECT count(*) FROM ((SELECT * FROM got_scheduled EXCEPT SELECT * FROM want_scheduled)
+    UNION ALL (SELECT * FROM want_scheduled EXCEPT SELECT * FROM got_scheduled))
+----
+0
+
+# the count of main subtracts each deletion once, and main reads at every snapshot what it read there
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM (SELECT i FROM dl.t WHERE i >= 0))
+----
+28	28
+
+loop v 2 6
+
+query I
+SELECT (SELECT n FROM want WHERE v = {v}) = (SELECT count(*) FROM (SELECT i FROM dl.t AT (VERSION => {v})
+    WHERE i >= 0))
+----
+true
+
+endloop
+
+# main deletes again, inlined and into the file
+statement ok
+DELETE FROM dl.t WHERE i = 12
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 13 AND 24
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t WHERE i < 30)
+----
+15	[25, 26, 27, 28, 29]
+
+query I
+SELECT count(*) FROM dl.t AT (VERSION => 3)
+----
+39
+
+statement ok
+DETACH dl

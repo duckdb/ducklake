@@ -177,6 +177,12 @@
         "test/sql/branches/branch_create_beside_expiry.test",
         "test/sql/branches/branch_create_beside_refused_cleanup.test"
       ]
+    },
+    {
+      "reason": "SQLite cannot commit on a second connection while the transaction of a merge of a branch is open",
+      "paths": [
+        "test/sql/branches/branch_merge_concurrent.test"
+      ]
     }
   ]
 }

@@ -347,7 +347,7 @@
       ]
     },
     {
-      "reason": "Creates, drops or lists branches through the branch functions, which need DuckLake 2.0",
+      "reason": "Creates, drops, merges or lists branches through the branch functions, which need DuckLake 2.0",
       "paths": [
         "test/sql/branches/branch_attach_inlined.test",
         "test/sql/branches/branch_concurrent_commits.test",
@@ -373,6 +373,16 @@
         "test/sql/branches/branch_keyed_tables.test",
         "test/sql/branches/branch_listing.test",
         "test/sql/branches/branch_macro_rows.test",
+        "test/sql/branches/branch_merge_concurrent.test",
+        "test/sql/branches/branch_merge_delete_file.test",
+        "test/sql/branches/branch_merge_fast.test",
+        "test/sql/branches/branch_merge_folded_deletions.test",
+        "test/sql/branches/branch_merge_inlined_rows.test",
+        "test/sql/branches/branch_merge_refusals.test",
+        "test/sql/branches/branch_merge_schema_changes.test",
+        "test/sql/branches/branch_merge_statements.test",
+        "test/sql/branches/branch_merge_stats.test",
+        "test/sql/branches/branch_merge_stats_unknown.test",
         "test/sql/branches/branch_parallel.test",
         "test/sql/branches/branch_pending_fork_tags.test",
         "test/sql/branches/branch_read_only.test",
