@@ -8287,13 +8287,20 @@ WHERE e.branch_id = 0 AND e.row_branch_id = 0 AND NOT EXISTS (
 		ends->ThrowIfError("Failed to delete from ducklake_inlined_data_visibility in DuckLake: ");
 	}
 	// the inlined deletions of data files that left the catalog, from the deletion tables that exist now
-	auto deletion_tables = ListInlinedDeletionTables();
+	set<TableIndex> deletion_tables;
+	for (auto &deletion_table : ListInlinedDeletionTables()) {
+		auto table_id = InlinedDeletionTableId(deletion_table);
+		if (table_id.IsValid()) {
+			deletion_tables.insert(TableIndex(table_id.GetIndex()));
+		}
+	}
+	// in the order of the table ids, as the commit of a flush deletes from these tables
 	string delete_file_deletions;
-	for (auto &deletion_table : set<string>(deletion_tables.begin(), deletion_tables.end())) {
+	for (auto &table_id : deletion_tables) {
 		delete_file_deletions +=
 		    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s AS d WHERE NOT EXISTS (SELECT 1 FROM "
 		                       "{METADATA_CATALOG}.ducklake_data_file f WHERE f.data_file_id = d.file_id);\n",
-		                       Identifier(deletion_table));
+		                       InlinedFileDeletionTableName(table_id));
 	}
 	if (!delete_file_deletions.empty()) {
 		auto result = Execute(transaction.GetSnapshot(), delete_file_deletions);
