@@ -282,7 +282,7 @@ Parameters in the URL (the other fields of the request are the JSON body):
 | `cached_metadata_version` | query | `uint64` | The schema version of the latest catalog the client has loaded. If the snapshot has a different schema version, its catalog is returned. |
 | `cached_data_version` | query | `uint64` | The next file id of the snapshot of the latest statistics the client has loaded. If the snapshot has a different next file id, its statistics are returned. |
 | `unit` | query | [`AtUnit`](#atunit) | The unit of the value of the `AT` clause. |
-| `value` | query | `string` | The snapshot id or the name of a snapshot tag (for `version`), or the timestamp (for `timestamp`). |
+| `value` | query | `string` | The snapshot id or the name of a snapshot tag or branch (for `version`), or the timestamp (for `timestamp`). |
 | `bound` | query | [`SnapshotBound`](#snapshotbound) | Whether a timestamp finds the last snapshot before or the first snapshot after it. |
 | `newest_snapshot_id` | query | `uint64` | The newest snapshot that the clause can find, snapshots committed after a client's transaction started are not visible to it. |
 

@@ -731,6 +731,10 @@ public:
 	}
 	virtual unordered_set<string> ListInlinedDeletionTables();
 	static unordered_set<string> ReadTableNames(QueryResult &result);
+	//! The statement that reads the registered inlined data tables
+	static string InlinedDataTablesQuery();
+	//! The inlined data tables and inlined deletion tables of the catalog, each sorted by name
+	DuckLakeInlinedTables ListInlinedTables();
 	//! The listing of the inlined deletion tables the transaction's snapshot shares
 	shared_ptr<const unordered_set<string>> InlinedDeletionTables();
 	//! Also drops the empty inlined data tables of the replaced tables
@@ -899,8 +903,14 @@ public:
 	virtual vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(bool with_snapshot_time = true);
 	//! The live snapshot tag with the name, if any
 	unique_ptr<DuckLakeSnapshotTagInfo> GetTaggedSnapshot(const string &name);
-	//! The snapshot id of a VERSION value, a snapshot id or the name of a snapshot tag the attached chain reads
-	idx_t ResolveSnapshotVersion(const Value &version);
+	//! The snapshot id of a VERSION value, a snapshot id or the name of a live snapshot tag or a branch
+	idx_t ResolveSnapshotVersion(const Value &version, idx_t newest_snapshot_id);
+	//! The snapshot a live snapshot tag of the name reads, unset when no live tag has the name
+	optional_idx ResolveSnapshotTagName(const string &name);
+	//! The snapshot a branch of the name reads or a live tag if the tags are asked again, unset when no branch has it
+	optional_idx ResolveBranchName(const string &name, idx_t newest_snapshot_id, bool ask_tags_again);
+	//! Fails for a name that neither a live snapshot tag nor a branch has
+	[[noreturn]] void ThrowUnknownSnapshotName(const string &name);
 	static string WriteSnapshotTagChanges(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &created,
 	                                      const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &dropped);
 	//! Ends the row of a committed tag at the snapshot of the commit
@@ -914,6 +924,8 @@ public:
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots);
 	//! Deletes the ends of a kind whose version row is gone
 	void DeleteOrphanRowEnds(const RowVisibilityKind &kind);
+	//! The statement that deletes those ends, a branch drop runs it in its commit batch
+	static string DeleteOrphanRowEndsSql(const RowVisibilityKind &kind);
 	virtual vector<DuckLakeTableSizeInfo> GetTableSizes(DuckLakeSnapshot snapshot);
 	//! The tables with more than one live data file within the size bounds of the merge
 	unordered_set<idx_t> GetTablesWithMergeCandidates(const DuckLakeMergeAdjacentOptions &options);
@@ -957,8 +969,25 @@ public:
 	static string GetTableBranchColumnStatsTableStatement(bool if_not_exists = false);
 	//! Inserts the row of the main branch unless the table has it
 	static string GetMainBranchRowStatement();
+	//! The statement that reads every branch of the catalog
+	static string BranchesQuery();
+	//! The branches in the rows of BranchesQuery
+	static vector<DuckLakeBranchInfo> ReadBranches(QueryResult &result);
 	//! Every branch of the catalog
 	vector<DuckLakeBranchInfo> LoadBranches();
+	//! The statement that reads the newest snapshot a branch holds itself, NULL when it holds none
+	static string NewestOwnSnapshotQuery(idx_t branch_id);
+	//! A catalog table with the columns that hold the id of a branch
+	struct BranchKeyedTable {
+		string table;
+		vector<string> branch_columns;
+	};
+	//! The catalog tables with a branch column, the branch row last, a branch drop clears all but the snapshot changes
+	static vector<BranchKeyedTable> BranchKeyedTables();
+	//! The statements of the branches a commit drops and creates, a drop adds its snapshot key to the changes it keeps
+	static string WriteBranchChanges(const vector<DuckLakeBranchInfo> &created, idx_t first_branch_id,
+	                                 const map<idx_t, idx_t> &dropped_keys,
+	                                 const DuckLakeInlinedTables &inlined_tables);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
 	//! The same through an executor, which fails on a catalog before 2.0
@@ -968,7 +997,7 @@ public:
 	//! The snapshots of a branch that the chains of the other branches continue from, the root caps for main
 	set<idx_t> LoadBranchCaps(idx_t branch_id);
 	//! The snapshots of a branch an expiry keeps, its head, the forks and the unexpired tag targets of other branches
-	set<idx_t> GetBranchProtectedSnapshots(idx_t branch_id, timestamp_tz_t start_time);
+	set<idx_t> GetBranchProtectedSnapshots(idx_t branch_id, timestamp_tz_t start_time, const set<idx_t> &pending_forks);
 	//! Keeps the files a branch references through its events or, with the root caps, inherits from main
 	string FileVisibilityGuard(const string &visibility_table, const string &file_id_column, const string &alias = "f",
 	                           bool include_inherited = true);

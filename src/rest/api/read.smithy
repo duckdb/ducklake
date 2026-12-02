@@ -67,7 +67,7 @@ operation GetSnapshotAt {
         @httpQuery("unit")
         unit: AtUnit
 
-        /// The snapshot id or the name of a snapshot tag (for `version`), or the timestamp (for `timestamp`).
+        /// The snapshot id or the name of a snapshot tag or branch (for `version`), or the timestamp (for `timestamp`).
         @required
         @httpQuery("value")
         value: String
