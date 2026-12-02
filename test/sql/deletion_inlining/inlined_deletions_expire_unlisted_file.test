@@ -1,0 +1,41 @@
+# name: test/sql/deletion_inlining/inlined_deletions_expire_unlisted_file.test
+# description: an expiry removes the inlined deletions of files that left the catalog and keeps those of listed files
+# group: [deletion_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (
+	DATA_PATH '{DATA_PATH}/inlined_deletions_expire_unlisted_file_files',
+	METADATA_CATALOG 'ducklake_meta',
+	DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+CREATE TABLE ducklake.t AS SELECT range AS i FROM range(100)
+
+statement ok
+DELETE FROM ducklake.t WHERE i = 5
+
+# the deletion an earlier release left for a file that an expiry removed
+statement ok
+INSERT INTO ducklake_meta.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot) VALUES (1000, 7, 1)
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+query II
+SELECT file_id < 1000, row_id FROM ducklake_meta.ducklake_inlined_delete_1
+----
+true	5
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i = 5) FROM ducklake.t
+----
+99	0
