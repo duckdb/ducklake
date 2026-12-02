@@ -119,30 +119,41 @@ SELECT branch_id, branch_name, parent_branch_snapshot FROM meta.ducklake_branch 
 ----
 2	feature	4
 
-# a commit of feature by hand creates the table born, it moves the row and writes the row of its table
+# a batch by hand reaches the catalog as a commit batch does, a Postgres and a Quack server take it as one text
 statement ok
-INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) VALUES (5, NOW(), 2, 4, 1, 2)
+SET VARIABLE batch_begin = (SELECT CASE type WHEN 'postgres' THEN 'CALL postgres_execute(''meta'', $batch$'
+    WHEN 'quack' THEN 'CALL quack_query_by_name(''meta'', $batch$BEGIN TRANSACTION;' ELSE 'BEGIN;' END
+    FROM duckdb_databases() WHERE database_name = 'meta')
 
 statement ok
-UPDATE meta.ducklake_id_counter SET next_catalog_id = 4
+SET VARIABLE batch_tables = (SELECT CASE type WHEN 'postgres' THEN '' WHEN 'quack' THEN 'main.' ELSE 'meta.' END
+    FROM duckdb_databases() WHERE database_name = 'meta')
 
 statement ok
-INSERT INTO meta.ducklake_table (table_id, table_uuid, begin_snapshot, schema_id, table_name, path,
-    path_is_relative, branch_id) VALUES (3, uuid(), 5, 0, 'born', 'born/', true, 2)
+SET VARIABLE batch_end = (SELECT CASE type WHEN 'postgres' THEN '$batch$, prepare=FALSE)'
+    WHEN 'quack' THEN 'COMMIT;$batch$)' ELSE 'COMMIT;' END FROM duckdb_databases() WHERE database_name = 'meta')
 
-statement ok
-INSERT INTO meta.ducklake_column VALUES (1, 5, 3, 1, 'x', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 2)
+set variable batch_begin <variable:batch_begin>
 
-statement ok
-INSERT INTO meta.ducklake_column_id_counter VALUES (3, 2)
+set variable batch_tables <variable:batch_tables>
 
-statement ok
-INSERT INTO meta.ducklake_schema_versions VALUES (5, 2, 3, 2)
+set variable batch_end <variable:batch_end>
 
+# a commit of feature by hand creates the table born, its batch moves the row it read and writes the row of its table
 statement ok
-INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
-    branch_id) VALUES (5, 'created_table:"main"."born"', NULL, NULL, NULL, 2)
+{batch_begin}
+INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
+    next_file_id, branch_id) VALUES (5, NOW(), 2, 4, 1, 2);
+UPDATE {batch_tables}ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 3 AND next_file_id = 1 THEN '4' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 1;
+INSERT INTO {batch_tables}ducklake_table (table_id, table_uuid, begin_snapshot, schema_id, table_name, path,
+    path_is_relative, branch_id) VALUES (3, '00000000-0000-0000-0000-000000000003', 5, 0, 'born', 'born/', true, 2);
+INSERT INTO {batch_tables}ducklake_column VALUES (1, 5, 3, 1, 'x', 'int32', NULL, 'NULL', true, NULL, 'literal',
+    'duckdb', 2);
+INSERT INTO {batch_tables}ducklake_column_id_counter (table_id, next_column_id) VALUES (3, 2);
+INSERT INTO {batch_tables}ducklake_schema_versions VALUES (5, 2, 3, 2);
+INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (5, 'created_table:"main"."born"', NULL, NULL, NULL, 2);
+{batch_end}
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (METADATA_CATALOG 'meta', BRANCH 'feature')
