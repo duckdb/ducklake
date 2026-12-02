@@ -371,6 +371,12 @@ struct DuckLakeBranchInfo {
 	optional_idx parent_branch_snapshot;
 };
 
+//! The inlined tables a branch drop clears
+struct DuckLakeInlinedTables {
+	vector<Identifier> payloads;
+	vector<Identifier> deletion_tables;
+};
+
 struct DuckLakeSnapshotTagInfo {
 	string name;
 	idx_t snapshot_id;

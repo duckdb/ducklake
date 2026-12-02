@@ -775,6 +775,14 @@
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/data_inlining/data_inlining_variant_sql_rollback.test",
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
+        "test/sql/branches/postgres_branch_create_beside_expiry_read_committed.test",
+        "test/sql/branches/postgres_branch_drop_read_committed.test",
+        "test/sql/branches/postgres_branch_name_create_read_committed.test",
+        "test/sql/branches/postgres_branch_name_drop_read_committed.test",
+        "test/sql/branches/postgres_branch_read_committed.test",
+        "test/sql/quack/branch_create_beside_expiry.test",
+        "test/sql/quack/branch_name_listed_mid_transaction.test",
+        "test/sql/quack/branch_stale_tag_deferred_expiry.test",
         "test/sql/branches/branchless_commit_texts_postgres.test",
         "test/sql/retry/id_counter_conflict_sqlite.test",
         "test/sql/retry/column_id_counter_conflict_sqlite.test",
@@ -878,7 +886,8 @@
         "test/sql/compaction/expire_column_id_counter_row.test",
         "test/sql/migration/v20_column_id_counter_migration.test",
         "test/sql/migration/v20_id_counter_migration.test",
-        "test/sql/retry/retry_conflict_read_branch_events.test"
+        "test/sql/retry/retry_conflict_read_branch_events.test",
+        "test/sql/branches/branch_ref_names_hand_rows.test"
       ]
     },
     {
@@ -899,6 +908,43 @@
         "test/sql/list_files/list_files_encrypted.test",
         "test/sql/secrets/ducklake_secret_null_options.test",
         "test/sql/transaction/transaction_conflict_inlining.test"
+      ]
+    },
+    {
+      "reason": "Creates, drops or lists branches, which a REST client cannot",
+      "paths": [
+        "test/sql/branches/branch_concurrent_commits.test",
+        "test/sql/branches/branch_conflict.test",
+        "test/sql/branches/branch_create_beside_cleanup.test",
+        "test/sql/branches/branch_create_beside_expiry.test",
+        "test/sql/branches/branch_create_beside_refused_cleanup.test",
+        "test/sql/branches/branch_create_drop.test",
+        "test/sql/branches/branch_create_fork.test",
+        "test/sql/branches/branch_drop_all_tables.test",
+        "test/sql/branches/branch_drop_catalog_rows.test",
+        "test/sql/branches/branch_drop_children.test",
+        "test/sql/branches/branch_drop_commit_concurrent.test",
+        "test/sql/branches/branch_drop_flush_concurrent.test",
+        "test/sql/branches/branch_drop_flush_same_transaction.test",
+        "test/sql/branches/branch_drop_inlined_rows.test",
+        "test/sql/branches/branch_drop_releases.test",
+        "test/sql/branches/branch_dropped_attach.test",
+        "test/sql/branches/branch_fork_expiry.test",
+        "test/sql/branches/branch_fork_protection.test",
+        "test/sql/branches/branch_ids.test",
+        "test/sql/branches/branch_ids_hand_rows.test",
+        "test/sql/branches/branch_keyed_tables.test",
+        "test/sql/branches/branch_listing.test",
+        "test/sql/branches/branch_parallel.test",
+        "test/sql/branches/branch_pending_fork_tags.test",
+        "test/sql/branches/branch_read_only.test",
+        "test/sql/branches/branch_ref_names.test",
+        "test/sql/branches/branch_ref_names_attach.test",
+        "test/sql/branches/branch_ref_names_expired_tag.test",
+        "test/sql/branches/branch_ref_names_other_connection.test",
+        "test/sql/branches/branch_stale_tag.test",
+        "test/sql/branches/branch_stale_tag_same_transaction.test",
+        "test/sql/branches/branch_statement_texts.test"
       ]
     }
   ]

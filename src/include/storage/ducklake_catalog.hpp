@@ -403,6 +403,10 @@ public:
 	bool OnBranch() const {
 		return attached_chain.OnBranch();
 	}
+	//! The name the BRANCH option of the attach gave, empty without the option
+	const string &AttachedBranchName() const {
+		return options.branch_name;
+	}
 	//! The branches the attached branch reads through, main alone by default
 	const DuckLakeBranchChain &AttachedChain() const {
 		return attached_chain;
