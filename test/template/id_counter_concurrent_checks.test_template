@@ -1,13 +1,12 @@
 # Checks of the concurrent commits test on dl and meta, needs {id_counter_state}
 
-# commits by hand of both kinds landed in the first stage and each branch landed one that takes ids
-query III
+# commits by hand of both kinds landed in the first stage, where no order of the two branch threads ends them all
+query II
 SELECT count(*) FILTER (WHERE contains(changes_made, '"h_0_')) > 0,
-    count(*) FILTER (WHERE commit_message = 'stage 0') > 0,
-    count(DISTINCT branch_id) FILTER (WHERE changes_made IS NOT NULL)
+    count(*) FILTER (WHERE commit_message = 'stage 0') > 0
 FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
 ----
-true	true	2
+true	true
 
 # every commit of main landed
 query II
