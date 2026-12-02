@@ -32,6 +32,8 @@ set variable level <variable:level>
 
 include test/template/open_batch_hold.test_template
 
+include test/template/gate_wait.test_template
+
 include test/template/branch_drop_batch_order.test_template
 
 statement ok
