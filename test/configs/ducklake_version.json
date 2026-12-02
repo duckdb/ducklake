@@ -356,6 +356,7 @@
         "test/sql/branches/branch_write_partitioned.test",
         "test/sql/branches/branch_write_read_committed_postgres.test",
         "test/sql/branches/branch_write_read_committed_retry_postgres.test",
+        "test/sql/branches/branch_write_read_committed_type_swap_postgres.test",
         "test/sql/branches/branch_write_refusals.test",
         "test/sql/branches/branch_write_row_ids.test",
         "test/sql/branches/branch_write_statements.test",

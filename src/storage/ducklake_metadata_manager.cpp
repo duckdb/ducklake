@@ -105,6 +105,30 @@ const DuckLakeMetadataProfile &DuckLakeMetadataManager::GetMetadataProfile() con
 	return transaction.GetCatalog().MetadataProfile();
 }
 
+bool DuckLakeMetadataManager::IsReadCommitted(const Value &isolation_level) {
+	return StringUtil::CIEquals(isolation_level.ToString(), "READ COMMITTED");
+}
+
+bool DuckLakeMetadataManager::ShowsConcurrentCommits() const {
+	if (CommitsEachStatement()) {
+		return true;
+	}
+	if (!transaction.GetCatalog().OnBranch()) {
+		return false;
+	}
+	// an attach at a branch reads at the level of the attach that opened its metadata catalog
+	auto metadata_database = transaction.GetMetadataDatabase();
+	if (!metadata_database) {
+		return false;
+	}
+	for (const auto &option : metadata_database->GetAttachOptions()) {
+		if (StringUtil::CIEquals(option.first, "isolation_level")) {
+			return IsReadCommitted(option.second);
+		}
+	}
+	return false;
+}
+
 bool DuckLakeMetadataManager::DroppedTablesStayReadable() const {
 	return GetMetadataProfile().dropped_tables_stay_readable;
 }

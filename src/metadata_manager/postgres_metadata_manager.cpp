@@ -1,6 +1,5 @@
 #include "metadata_manager/postgres_metadata_manager.hpp"
 #include "common/ducklake_util.hpp"
-#include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
@@ -231,29 +230,15 @@ PostgresMetadataManager::PostgresMetadataManager(DuckLakeTransaction &transactio
     : DuckLakeMetadataManager(transaction) {
 }
 
-static bool IsReadCommitted(const Value &isolation_level) {
-	return StringUtil::CIEquals(isolation_level.ToString(), "READ COMMITTED");
-}
-
 bool PostgresMetadataManager::ShowsConcurrentCommits() const {
-	// READ COMMITTED metadata reads see the commits of other transactions
 	auto &catalog = transaction.GetCatalog();
-	optional_ptr<AttachedDatabase> metadata_database;
 	if (catalog.OnBranch()) {
-		metadata_database = transaction.GetMetadataDatabase();
+		return DuckLakeMetadataManager::ShowsConcurrentCommits();
 	}
-	if (!metadata_database) {
-		auto &parameters = catalog.MetadataParameters();
-		auto isolation_level = parameters.find("isolation_level");
-		return isolation_level != parameters.end() && IsReadCommitted(isolation_level->second);
-	}
-	// an attach that names an attached metadata catalog reads at the level of the attach that opened it
-	for (auto &option : metadata_database->GetAttachOptions()) {
-		if (StringUtil::CIEquals(option.first, "isolation_level")) {
-			return IsReadCommitted(option.second);
-		}
-	}
-	return false;
+	// READ COMMITTED metadata reads see the commits of other transactions
+	auto &parameters = catalog.MetadataParameters();
+	auto isolation_level = parameters.find("isolation_level");
+	return isolation_level != parameters.end() && IsReadCommitted(isolation_level->second);
 }
 
 bool PostgresMetadataManager::InsertsInlinedRowsAfterBatch(idx_t row_count) const {

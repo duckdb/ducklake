@@ -298,9 +298,7 @@ public:
 	                        idx_t file_size_bytes) {
 	}
 	//! Whether metadata reads inside a transaction can show commits of other transactions
-	virtual bool ShowsConcurrentCommits() const {
-		return CommitsEachStatement();
-	}
+	virtual bool ShowsConcurrentCommits() const;
 	//! Whether transactions that started before a metadata table was dropped still read it
 	virtual bool DroppedTablesStayReadable() const;
 	//! Whether a commit inserts inlined rows after its batch instead of sending them as VALUES text in it
@@ -508,6 +506,8 @@ protected:
 	void SubstituteTransactionPlaceholders(DuckLakeSnapshot snapshot, string &query) const;
 	//! The snapshot time of a commit, the current time when its batch runs
 	virtual string SnapshotTimeSql() const;
+	//! Whether an isolation level of a metadata catalog is READ COMMITTED
+	static bool IsReadCommitted(const Value &isolation_level);
 
 public:
 	static void SubstituteSnapshotPlaceholders(const DuckLakeSnapshot &snapshot, string &query);
