@@ -937,6 +937,8 @@ public:
 	struct BranchKeyedTable {
 		string table;
 		vector<string> branch_columns;
+		//! The column that holds the snapshot of each branch column, none for the row of the branch
+		vector<string> snapshot_columns;
 	};
 	//! The catalog tables with a branch column, the branch row last, a branch drop clears all but the snapshot changes
 	static vector<BranchKeyedTable> BranchKeyedTables();
@@ -960,12 +962,33 @@ public:
 	static DuckLakeBranchMerge ReadBranchMerge(const DuckLakeBranchInfo &branch, QueryResult &result);
 	//! A branch to merge with the newest snapshot it holds
 	DuckLakeBranchMerge LoadBranchMerge(const DuckLakeBranchInfo &branch);
-	//! The snapshots a merge of the branch gives the branch it continues from
-	vector<DuckLakeMergedSnapshot> LoadMergedSnapshots(const DuckLakeBranchMerge &merge);
-	//! The statement that reads the changes rows of a branch up to its head, oldest first
-	static string BranchChangesQuery(idx_t branch_id, idx_t head);
-	//! The snapshots of a merged branch in the rows of BranchChangesQuery, each with the snapshot it becomes
-	static vector<DuckLakeMergedSnapshot> ReadMergedSnapshots(QueryResult &result);
+	//! The statement that reads the changes rows of a branch above a snapshot and up to its head, oldest first
+	static string BranchChangesQuery(idx_t branch_id, idx_t after_snapshot, idx_t head);
+	//! The snapshots in the rows of BranchChangesQuery, each with the snapshot it becomes when it moves by the offset
+	static vector<DuckLakeMergedSnapshot> ReadMergedSnapshots(QueryResult &result, idx_t offset);
+	//! The statement that reads the schema version and the next file id a snapshot recorded
+	static string SnapshotRecordQuery(idx_t branch_id, idx_t snapshot_id);
+	//! The statement that reads the path of a data file the branch added that numbers its rows by snapshot
+	static string BranchDatedDataFileQuery(idx_t branch_id);
+	//! The statement that tells whether the branch registered an inlined data table for a schema version of its own
+	static string BranchInlinedTableRegistrationsQuery(idx_t branch_id);
+	//! The statement that reads the version rows of tables or views a branch wrote, on the target above the fork
+	static string MergedVersionRowsQuery(const string &table, const string &id_column, idx_t branch_id, idx_t target,
+	                                     idx_t fork);
+	//! The statement that reads the tables in which the branch set a column that allowed NULL to NOT NULL
+	static string MergedNotNullColumnsQuery(idx_t branch_id);
+	//! The statement that reads the tables whose inlined rows the branch ended
+	static string MergedInlinedRowEndsQuery(idx_t branch_id);
+	//! The statement that reads every schema with its name and the schema it lies in
+	static string SchemaPathsQuery();
+	//! The statement that reads the data files a branch deleted from or ended, each with the snapshot that did
+	static string MergedFileChangesQuery(idx_t branch_id, idx_t after_snapshot, idx_t next_file_id);
+	//! The statement that reads the data files with inlined deletions of a branch above a snapshot
+	static string MergedInlinedFileChangesQuery(const Identifier &deletion_table, idx_t branch_id,
+	                                            idx_t after_snapshot);
+	//! The statement that reads the row ids of the data files a branch added to the tables, and the target since the
+	//! fork
+	static string MergedRowIdRangesQuery(const set<TableIndex> &tables, idx_t branch_id, idx_t target, idx_t fork);
 	//! The statement that reads the delete files a branch added, each with the live one of main on its data file
 	static string MergedDeleteFilesQuery(idx_t branch_id);
 	static vector<DuckLakeMergedDeleteFile> ReadMergedDeleteFiles(QueryResult &result);

@@ -2311,12 +2311,6 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 		                              committed->name);
 	}
 	auto merge = GetMetadataManager().LoadBranchMerge(*committed);
-	auto fork = committed->parent_branch_snapshot.GetIndex();
-	if (GetSnapshot().snapshot_id != fork) {
-		throw NotImplementedException("Cannot merge branch \"%s\" yet, main has committed since snapshot %d, which "
-		                              "the branch continues from",
-		                              committed->name, fork);
-	}
 	if (GetMetadataManager().BranchHoldsInlinedRows(committed->branch_id)) {
 		throw NotImplementedException("Cannot merge branch \"%s\" yet, it holds inlined rows", committed->name);
 	}
@@ -2324,10 +2318,14 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 		throw NotImplementedException("Cannot merge branch \"%s\" yet, it holds a compacted data file",
 		                              committed->name);
 	}
-	auto snapshots = GetMetadataManager().LoadMergedSnapshots(merge);
+	DuckLakeTransactionState::PlanBranchMerge(
+	    merge, GetSnapshot(), [&]() { return GetMetadataManager().ListInlinedTables(); },
+	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
+	auto &snapshots = merge.snapshots;
 	if (dry_run) {
 		return snapshots;
 	}
+	DuckLakeTransactionState::ThrowMergeConflict(merge);
 	if (!state->merged_branches.empty() || ChangesMadeBesidesMerges()) {
 		throw InvalidInputException("Cannot merge branch \"%s\", a branch is merged in a transaction of its own",
 		                            committed->name);

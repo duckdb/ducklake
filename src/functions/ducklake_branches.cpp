@@ -122,8 +122,8 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.source_snapshot)));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.snapshot)));
 			row.push_back(DuckLakeSnapshotsFunction::ChangesMadeToValue(snapshot.changes_made));
-			// the target has not committed since the fork, so nothing conflicts and no file is rewritten
-			row.emplace_back(LogicalType::VARCHAR);
+			row.push_back(snapshot.conflict.empty() ? Value(LogicalType::VARCHAR) : Value(snapshot.conflict));
+			// a branch that holds a file to rewrite is refused
 			row.push_back(Value::BIGINT(0));
 			state.rows.push_back(std::move(row));
 		}
