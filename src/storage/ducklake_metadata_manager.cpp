@@ -9223,7 +9223,7 @@ string DuckLakeMetadataManager::CompactionBranchGuard(CompactionType type, Table
 	if (!HasBranches()) {
 		return string();
 	}
-	// a file an event of another branch references keeps its identity, inherited files move into the rewrite
+	// a file an event of another branch references keeps its identity
 	auto branch_id = transaction.GetCatalog().AttachedBranchId();
 	auto guard = " AND " + BranchReferenceGuard("{METADATA_CATALOG}.ducklake_file_visibility v",
 	                                            "v.data_file_id = data.data_file_id", branch_id);

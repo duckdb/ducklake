@@ -1282,10 +1282,8 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
                                                        idx_t dropped_row_count, DuckLakeTableStats &new_stats) {
 	deleted_rows_remain = false;
 	if (context.commit_chain.OnBranch()) {
-		// LCOV_EXCL_START: a branch attach rewrites no data files yet
 		// the net row count is not exact under a chain, so the stats of a branch are not recomputed
 		return false;
-		// LCOV_EXCL_STOP
 	}
 	if (tables_changed_by_others.find(table_id) != tables_changed_by_others.end()) {
 		return false; // the stats below are read at the transaction snapshot, which misses the other commits
@@ -2878,9 +2876,11 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			}
 		}
 
-		// compacted files differ in size from their sources
-		auto compacted_tables = local_changes.GetCompactedTables();
-		refreshed_table_sizes.insert(compacted_tables.begin(), compacted_tables.end());
+		if (context.KeepsTableStats()) {
+			// compacted files differ in size from their sources
+			auto compacted_tables = local_changes.GetCompactedTables();
+			refreshed_table_sizes.insert(compacted_tables.begin(), compacted_tables.end());
+		}
 	}
 	// runs after this commit writes its files and table stats, so it clears those too
 	batch_queries +=

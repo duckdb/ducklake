@@ -14,6 +14,13 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     DATA_INLINING_ROW_LIMIT 0)
 
+# a second table, so a call without a table name looks for its candidate tables first
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (100)
+
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
@@ -23,15 +30,15 @@ INSERT INTO dl.t VALUES (1)
 statement ok
 INSERT INTO dl.t VALUES (2)
 
-# dev forks from main behind its two files
+# dev forks from main behind its two files of t
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 5)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# dev writes three files at its snapshots 4 to 6 and ends the second at 7
+# dev writes three files at its snapshots 6 to 8 and ends the second at 9
 statement ok
 INSERT INTO dev.t VALUES (10)
 
@@ -58,15 +65,15 @@ query IT
 SELECT snapshot_id, changes_made LIKE 'merge_adjacent:%' FROM meta.ducklake_snapshot_changes
 WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1
 ----
-8	true
+10	true
 
 # the merged file begins where its first source began, the ended file keeps its two events
 query II
 SELECT snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE branch_id = 1 ORDER BY snapshot_id
 ----
-4	false
-5	false
-7	true
+6	false
+7	false
+9	true
 
 # no event and no file of main moved, the two sources are scheduled
 query III
@@ -74,7 +81,7 @@ SELECT (SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE branch_id = 0),
     (SELECT COUNT(*) FROM meta.ducklake_data_file),
     (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion)
 ----
-3	5	2
+4	6	2
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t
@@ -88,22 +95,22 @@ SELECT list(i ORDER BY i) FROM dev.t
 
 # the merged file answers every snapshot of dev its sources answered
 query I
-SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)
 ----
 [1, 2, 10]
 
 query I
-SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5)
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7)
 ----
 [1, 2, 10, 11]
 
 query I
-SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 8)
 ----
 [1, 2, 10, 11, 12]
 
 query I
-SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7)
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 9)
 ----
 [1, 2, 10, 12]
 
@@ -113,9 +120,36 @@ SELECT COUNT(*) FROM ducklake_merge_adjacent_files('dev')
 ----
 0
 
+# dev writes two more files, the merge takes them with the merged file
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+statement ok
+INSERT INTO dev.t VALUES (14)
+
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dev')
+----
+main	t	3	1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10, 12, 13, 14]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 8)
+----
+[1, 2, 10, 11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 11)
+----
+[1, 2, 10, 12, 13]
+
 # a branch that forks from dev later, inside the merged range, reads the merged file up to its fork
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (2, 'late', 1, 5)
+INSERT INTO meta.ducklake_branch VALUES (2, 'late', 1, 7)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -126,7 +160,38 @@ SELECT list(i ORDER BY i) FROM late.t
 ----
 [1, 2, 10, 11]
 
-# main merges its own files as before, the file below the fork of dev stays
+# also behind a commit of its own
+statement ok
+INSERT INTO late.t VALUES (99)
+
+query I
+SELECT list(i ORDER BY i) FROM late.t
+----
+[1, 2, 10, 11, 99]
+
+# the merged file lies below the fork of late now and stays, two new files of dev are merged without it
+statement ok
+INSERT INTO dev.t VALUES (15)
+
+statement ok
+INSERT INTO dev.t VALUES (16)
+
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dev')
+----
+main	t	2	1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10, 12, 13, 14, 15, 16]
+
+query I
+SELECT list(i ORDER BY i) FROM late.t
+----
+[1, 2, 10, 11, 99]
+
+# main merges its own files as before, the files at or below the fork of dev stay
 statement ok
 INSERT INTO dl.t VALUES (4)
 
@@ -143,4 +208,4 @@ SELECT list(i ORDER BY i) FROM dl.t
 query I
 SELECT list(i ORDER BY i) FROM dev.t
 ----
-[1, 2, 10, 12]
+[1, 2, 10, 12, 13, 14, 15, 16]

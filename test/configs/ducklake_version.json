@@ -262,6 +262,7 @@
         "test/sql/branches/branch_main_retry_beside_range_ids.test",
         "test/sql/branches/branch_merge_adjacent.test",
         "test/sql/branches/branch_merge_adjacent_forks.test",
+        "test/sql/branches/branch_merge_adjacent_time_bounds.test",
         "test/sql/branches/branch_merge_first_branch_deletion.test",
         "test/sql/branches/branch_merge_keeps_deleted_files.test",
         "test/sql/branches/branch_name_map_lower_range.test",

@@ -1,0 +1,80 @@
+# name: test/sql/branches/branch_merge_adjacent_time_bounds.test
+# description: the time bounds of a merge on a branch read the snapshots of the branch, not those of main with the same ids
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev writes three files at its snapshots 3 to 5
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+# main commits behind them: its snapshot 3 is younger than every snapshot of dev so far
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+SET VARIABLE third = (SELECT snapshot_time FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 5)
+
+# the files dev wrote before its snapshot 5, by the snapshots of main none would be older
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dev', older_than => getvariable('third'))
+----
+main	t	2	1
+
+# dev writes two more files at 7 and 8, main commits behind them again
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+statement ok
+INSERT INTO dev.t VALUES (14)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+SET VARIABLE fourth = (SELECT snapshot_time FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 7)
+
+# the files dev wrote from its snapshot 7 on, by the snapshots of main the file of 5 would join them
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dev', newer_than => getvariable('fourth'))
+----
+main	t	2	1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10, 11, 12, 13, 14]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
