@@ -175,7 +175,6 @@ public:
 	                                        const DuckLakeFieldId &field_id);
 	//! The column id of the next added column, every column id the table gave out is below it
 	idx_t GetNextColumnId(DuckLakeTransaction &transaction);
-	//! The next column id the entry itself holds, if any
 	optional_idx LocalNextColumnId() const {
 		return next_column_id;
 	}

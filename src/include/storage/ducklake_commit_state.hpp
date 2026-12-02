@@ -91,7 +91,6 @@ struct DuckLakeCommitState {
 	//! Runs the read of the id counter row, set on a catalog that has the row
 	std::function<unique_ptr<QueryResult>(string)> id_counter_reader;
 	bool read_id_counter = false;
-	//! The row as this attempt read it, its ids count from there
 	DuckLakeIdCounter id_counter_read;
 	bool took_file_id = false;
 
