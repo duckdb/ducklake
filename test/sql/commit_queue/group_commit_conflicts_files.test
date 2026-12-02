@@ -1,0 +1,89 @@
+# name: test/sql/commit_queue/group_commit_conflicts_files.test
+# description: a group that fails on a conflict keeps the data files of its commits, which then commit them alone
+# group: [commit_queue]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/group_commit_conflicts_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.keep (thread INT, i INT)
+
+statement ok
+CREATE TABLE dl.victim (i INT)
+
+statement ok
+SET GLOBAL ducklake_group_commit = true
+
+concurrentloop thread 0 9
+
+loop i 0 30
+
+# thread 0 drops and creates the table that the odd threads append to, the even threads append to keep. An append
+# to a table dropped after it started is a conflict that fails its group, whose commits then run one by one: the
+# appends to keep in that group must still find their files
+onlyif thread=0
+statement ok
+DROP TABLE IF EXISTS dl.victim
+
+onlyif thread=0
+statement ok
+CREATE TABLE IF NOT EXISTS dl.victim (i INT)
+
+onlyif thread=1
+statement maybe
+INSERT INTO dl.victim SELECT {i} FROM range(10)
+----
+
+onlyif thread=3
+statement maybe
+INSERT INTO dl.victim SELECT {i} FROM range(10)
+----
+
+onlyif thread=5
+statement maybe
+INSERT INTO dl.victim SELECT {i} FROM range(10)
+----
+
+onlyif thread=7
+statement maybe
+INSERT INTO dl.victim SELECT {i} FROM range(10)
+----
+
+onlyif thread=2
+statement ok
+INSERT INTO dl.keep SELECT {thread}, {i} FROM range(10)
+
+onlyif thread=4
+statement ok
+INSERT INTO dl.keep SELECT {thread}, {i} FROM range(10)
+
+onlyif thread=6
+statement ok
+INSERT INTO dl.keep SELECT {thread}, {i} FROM range(10)
+
+onlyif thread=8
+statement ok
+INSERT INTO dl.keep SELECT {thread}, {i} FROM range(10)
+
+endloop
+
+endloop
+
+# the scan reads every data file of keep
+query III
+SELECT COUNT(*), COUNT(DISTINCT (thread, i)), COUNT(DISTINCT rowid) FROM dl.keep
+----
+1200	120	1200
+
+query I
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dl' AND table_name = 'keep'
+----
+1200

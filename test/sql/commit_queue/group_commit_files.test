@@ -1,0 +1,56 @@
+# name: test/sql/commit_queue/group_commit_files.test
+# description: concurrent appends of data files share snapshots, and every file is committed exactly once
+# group: [commit_queue]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/group_commit_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (thread INT, i INT)
+
+statement ok
+SET GLOBAL ducklake_max_retry_count = 0
+
+statement ok
+SET GLOBAL ducklake_group_commit = true
+
+concurrentloop thread 0 8
+
+loop i 0 20
+
+statement ok
+INSERT INTO dl.t SELECT {thread}, {i} FROM range(10)
+
+endloop
+
+endloop
+
+query III
+SELECT COUNT(*), COUNT(DISTINCT (thread, i)), COUNT(DISTINCT rowid) FROM dl.t
+----
+1600	160	1600
+
+# the 160 inserts share snapshots, besides the first snapshot and the CREATE TABLE
+query I
+SELECT COUNT(*) < 162 FROM ducklake_snapshots('dl')
+----
+true
+
+# every insert wrote one file, which a group commits once
+query I
+SELECT file_count FROM ducklake_table_info('dl')
+----
+160
+
+query I
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dl' AND table_name = 't'
+----
+1600

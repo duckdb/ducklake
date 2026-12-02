@@ -45,6 +45,9 @@ struct DuckLakeCommitContext {
 	bool only_expires_snapshots = false;
 	//! The commit snapshot can be older than the metadata it reads, so even the first attempt checks conflicts
 	bool check_conflicts_first = false;
+	//! The metadata transaction can be older than the latest snapshot, so the first attempt starts a new one and
+	//! checks conflicts, as a retry does
+	bool restart_metadata_transaction_first = false;
 	//! Rewrites the delete files whose new deletes are not dated to the commit snapshot.
 	std::function<void(idx_t)> set_delete_commit_snapshot = [](idx_t) {
 	};

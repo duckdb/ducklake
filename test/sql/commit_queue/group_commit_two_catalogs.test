@@ -1,0 +1,93 @@
+# name: test/sql/commit_queue/group_commit_two_catalogs.test
+# description: two catalogs on one metadata catalog have a commit queue each and race each other, like two DuckDB instances on one lake
+# group: [commit_queue]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl1 (DATA_PATH '{DATA_PATH}/group_commit_two_catalogs', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl2 (METADATA_CATALOG '__ducklake_metadata_dl1')
+
+statement ok
+CREATE TABLE dl1.t (catalog VARCHAR, i INT, r INT)
+
+# the catalogs collide on the snapshot id, so they need their retries. Short waits keep the test quick.
+statement ok
+SET GLOBAL ducklake_max_retry_count = 100
+
+statement ok
+SET GLOBAL ducklake_retry_wait_ms = 1
+
+statement ok
+SET GLOBAL ducklake_group_commit = true
+
+statement ok
+SET VARIABLE snapshots_before = (SELECT COUNT(*) FROM ducklake_snapshots('dl1'))
+
+# both catalogs group: even threads inline their rows, odd threads write a file
+concurrentforeach target dl1 dl2 dl1 dl2 dl1 dl2 dl1 dl2
+
+loop i 0 20
+
+statement ok
+INSERT INTO {target}.t SELECT '{target}', {i}, r FROM range(CASE WHEN {i} % 2 = 0 THEN 1 ELSE 20 END) r(r)
+
+endloop
+
+endloop
+
+query IIII
+SELECT COUNT(*), COUNT(DISTINCT rowid), COUNT(*) FILTER (catalog = 'dl1'), COUNT(*) FILTER (catalog = 'dl2') FROM dl1.t
+----
+1680	1680	840	840
+
+# the 160 commits share snapshots
+query I
+SELECT COUNT(*) - getvariable('snapshots_before') < 160 FROM ducklake_snapshots('dl1')
+----
+true
+
+statement ok
+DELETE FROM dl1.t
+
+statement ok
+SET VARIABLE snapshots_before = (SELECT COUNT(*) FROM ducklake_snapshots('dl1'))
+
+# dl1 groups, the writers of dl2 commit alone and race the groups of dl1
+concurrentforeach target dl1 dl2 dl1 dl2 dl1 dl2 dl1 dl2
+
+statement ok
+SET SESSION ducklake_group_commit = ('{target}' = 'dl1')
+
+loop i 0 20
+
+statement ok
+INSERT INTO {target}.t SELECT '{target}', {i}, r FROM range(CASE WHEN {i} % 2 = 0 THEN 1 ELSE 20 END) r(r)
+
+endloop
+
+endloop
+
+query III
+SELECT COUNT(*), COUNT(*) FILTER (catalog = 'dl1'), COUNT(*) FILTER (catalog = 'dl2') FROM dl1.t
+----
+1680	840	840
+
+query I
+SELECT COUNT(DISTINCT rowid) FROM dl1.t
+----
+1680
+
+# every commit of dl2 has a snapshot of its own, the commits of dl1 share theirs
+query I
+SELECT COUNT(*) - getvariable('snapshots_before') BETWEEN 81 AND 159 FROM ducklake_snapshots('dl1')
+----
+true

@@ -15,6 +15,7 @@
 #include "duckdb/main/connection.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "common/ducklake_commit_outcome.hpp"
+#include "common/ducklake_commit_queue.hpp"
 #include "rest/ducklake_rest_api.hpp"
 #include "rest/ducklake_rest_multipart.hpp"
 
@@ -35,7 +36,7 @@ class DuckLakeRESTServer;
 struct DuckLakeSnapshot;
 
 //! A commit request that waits in the queue of its catalog
-struct DuckLakeRESTPendingCommit {
+struct DuckLakeRESTPendingCommit : public DuckLakeQueuedCommit {
 	//! The endpoint of the request: commit_transaction or group_commit_transaction
 	string endpoint;
 	string request_json;
@@ -47,37 +48,18 @@ struct DuckLakeRESTPendingCommit {
 	//! Whether the commit can share its snapshot with other commits: a group commit that only appends data
 	bool shares_snapshot = false;
 
-	bool done = false;
-	//! Whether the commit did not run to its end, so that it is unknown whether it published its changes
-	bool interrupted = false;
 	string response;
 	string content_type;
 	ErrorData error;
 
 	bool CanShareSnapshotWith(const DuckLakeRESTPendingCommit &other) const;
+	//! A commit that has its response or its error ran to its end
+	bool HasResult() const {
+		return !response.empty() || error.HasError();
+	}
 };
 
-//! Runs the commit requests of a catalog one at a time. The request that finds no commit running runs the queued
-//! commits itself, the others wait for their result. The commit at the front of the queue runs next, together with all
-//! queued commits that can share its snapshot
-class DuckLakeRESTCommitQueue {
-public:
-	using run_commits_t = std::function<void(vector<reference<DuckLakeRESTPendingCommit>> &)>;
-
-	//! With a hold, the commits only start to run once that many wait in the queue (for tests)
-	void Submit(DuckLakeRESTPendingCommit &commit, idx_t hold, const run_commits_t &run_commits);
-
-private:
-	vector<reference<DuckLakeRESTPendingCommit>> TakeNext();
-
-private:
-	mutex lock;
-	std::condition_variable ready;
-	deque<reference<DuckLakeRESTPendingCommit>> pending;
-	bool running = false;
-	//! Whether the commits that a test held back can run
-	bool released = false;
-};
+using DuckLakeRESTCommitQueue = DuckLakeCommitQueue<DuckLakeRESTPendingCommit>;
 
 struct DuckLakeRESTCommitGroup {
 	//! Whether the requests of a commit only append rows or files
