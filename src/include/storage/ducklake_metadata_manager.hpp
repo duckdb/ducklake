@@ -790,11 +790,13 @@ public:
 	//! Caller supplies one resolved path per compaction, in the same order.
 	static string WriteMergeAdjacent(const vector<DuckLakeCompactedFileInfo> &compactions,
 	                                 const vector<DuckLakePath> &resolved_paths, bool file_events);
-	static string WriteDeleteRewrites(const vector<DuckLakeCompactedFileInfo> &compactions, bool file_events);
+	static string WriteDeleteRewrites(const vector<DuckLakeCompactedFileInfo> &compactions, bool file_events,
+	                                  const DuckLakeBranchChain &chain);
 	//! For MERGE_ADJACENT_TABLES, resolved_paths is one path per compaction; for REWRITE_DELETES it
 	//! is ignored.
 	static string WriteCompactions(const vector<DuckLakeCompactedFileInfo> &compactions, CompactionType type,
-	                               const vector<DuckLakePath> &resolved_paths, bool file_events);
+	                               const vector<DuckLakePath> &resolved_paths, bool file_events,
+	                               const DuckLakeBranchChain &chain);
 	//! SQL templates with {METADATA_CATALOG} / {SNAPSHOT_ID} / {BRANCH_ID} placeholders, shared with the
 	//! server-side commit path.
 	static string InsertSnapshotSql(bool write_branch_id);
@@ -1141,6 +1143,10 @@ protected:
 	virtual string GetLatestSnapshotQuery() const;
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
+	//! The same for the snapshots of the attached branch
+	string AttachedSnapshotFilter() const;
+	//! The conjunct that keeps the files that began on the attached branch, empty on main
+	string OwnSegmentFilter(const string &begin_segment) const;
 	//! The WHERE conditions of a snapshot filter, the latest snapshot is the head of the attached branch from 2.0 on
 	string SnapshotFilterSql(const DuckLakeSnapshotFilter &filter) const;
 	//! The changes of the snapshots from first_snapshot to last_snapshot that recorded a rewrite

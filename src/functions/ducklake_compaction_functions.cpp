@@ -981,9 +981,6 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	ducklake_catalog.VerifyWritable();
-	if (ducklake_catalog.OnBranch()) {
-		ducklake_catalog.ThrowUnsupportedOnBranch("compacting files");
-	}
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
 	if (ducklake_catalog.IsREST()) {
 		return BindRESTCompaction(context, input, bind_index, ducklake_catalog,

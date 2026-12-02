@@ -1,0 +1,146 @@
+# name: test/sql/branches/branch_merge_adjacent.test
+# description: a merge of adjacent files on a branch takes the files the branch wrote and no file of its parent
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# dev forks from main behind its two files
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev writes three files at its snapshots 4 to 6 and ends the second at 7
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+# the merge takes the two live files dev wrote, not the two it inherits
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dev')
+----
+main	t	2	1
+
+# it is a commit of dev
+query IT
+SELECT snapshot_id, changes_made LIKE 'merge_adjacent:%' FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1
+----
+8	true
+
+# the merged file begins where its first source began, the ended file keeps its two events
+query II
+SELECT snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE branch_id = 1 ORDER BY snapshot_id
+----
+4	false
+5	false
+7	true
+
+# no event and no file of main moved, the two sources are scheduled
+query III
+SELECT (SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE branch_id = 0),
+    (SELECT COUNT(*) FROM meta.ducklake_data_file),
+    (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+3	5	2
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10, 12]
+
+# the merged file answers every snapshot of dev its sources answered
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)
+----
+[1, 2, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5)
+----
+[1, 2, 10, 11]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)
+----
+[1, 2, 10, 11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7)
+----
+[1, 2, 10, 12]
+
+# nothing is left to merge on dev
+query I
+SELECT COUNT(*) FROM ducklake_merge_adjacent_files('dev')
+----
+0
+
+# a branch that forks from dev later, inside the merged range, reads the merged file up to its fork
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'late', 1, 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM late.t
+----
+[1, 2, 10, 11]
+
+# main merges its own files as before, the file below the fork of dev stays
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dl')
+----
+main	t	2	1
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10, 12]

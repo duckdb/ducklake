@@ -178,8 +178,8 @@ public:
 	static DuckLakeBranchChain Main();
 	//! Walks the parents of the branch to the root, fails on a cycle or a missing parent
 	static DuckLakeBranchChain Resolve(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id);
-	//! The highest snapshot a child forks main at, unset when no branch forks from main
-	static optional_idx YoungestFork(const vector<DuckLakeBranchInfo> &branches);
+	//! The highest snapshot a child forks the branch at, unset when no branch forks from it
+	static optional_idx YoungestFork(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id = 0);
 
 	//! The attached branch
 	idx_t BranchId() const;

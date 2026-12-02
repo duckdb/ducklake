@@ -265,17 +265,14 @@ A DuckLake attached at a branch does not support flushing inlined data yet
 
 include test/template/branch_lake_state.test_template
 
-statement error
+# a compaction runs on a branch, here it finds no file of the branch to take and writes nothing
+statement ok
 CALL ducklake_merge_adjacent_files('dev')
-----
-A DuckLake attached at a branch does not support compacting files yet
 
 include test/template/branch_lake_state.test_template
 
-statement error
+statement ok
 CALL ducklake_rewrite_data_files('dev')
-----
-A DuckLake attached at a branch does not support compacting files yet
 
 include test/template/branch_lake_state.test_template
 
