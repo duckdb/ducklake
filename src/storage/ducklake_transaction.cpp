@@ -1679,6 +1679,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		};
 		context.cleanup_expired_snapshots = [&](const vector<DuckLakeSnapshotInfo> &expired) {
 			if (expired_by_statements) {
+				metadata_manager->DeleteUnreachableInlinedRows();
 				return;
 			}
 			for (auto &snapshot : expired) {
@@ -2329,7 +2330,8 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 			lock_guard<mutex> guard(maintenance_lock);
 			expired_in_metadata_transaction = true;
 		}
-		metadata_manager.DeleteSnapshots(expired);
+		// the commit deletes the inlined rows after its snapshot, in the lock order of a flush
+		metadata_manager.DeleteSnapshots(expired, ExpiresSnapshotsOnCommit());
 		if (!metadata_manager.CommitsEachStatement()) {
 			snapshots_expired = true;
 			if (!ExpiresSnapshotsOnCommit()) {
