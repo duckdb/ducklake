@@ -1302,6 +1302,8 @@ vector<DuckLakeMetadataManager::BranchKeyedTable> DuckLakeMetadataManager::Branc
 	}
 	tables.push_back({RowVisibilityTableName("inlined_data"), {"branch_id", "row_branch_id"}});
 	tables.push_back({"ducklake_schema_versions", {"branch_id"}});
+	tables.push_back({DuckLakeStatsRows::BRANCH_TABLE_STATS, {"branch_id"}});
+	tables.push_back({DuckLakeStatsRows::BRANCH_COLUMN_STATS, {"branch_id"}});
 	tables.push_back({"ducklake_snapshot_changes", {"branch_id"}});
 	tables.push_back({"ducklake_snapshot", {"branch_id"}});
 	tables.push_back({"ducklake_branch", {"branch_id"}});

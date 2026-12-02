@@ -45,12 +45,12 @@ SELECT table_name, column_name FROM duckdb_columns() WHERE database_name = 'meta
 query II
 SELECT count(*), count(DISTINCT table_name) FROM deleted_by
 ----
-41	28
+43	30
 
 query II
 SELECT count(*), count(DISTINCT table_name) FROM branch_columns
 ----
-42	29
+44	31
 
 # the one branch column left out of the drop is that of the snapshot changes, the drop names no column the catalog lacks
 query II
