@@ -1,5 +1,5 @@
 # name: test/sql/concurrent/column_id_counter_concurrent.test
-# description: threads of main and of two branches by hand number columns at once and no column id stands twice
+# description: threads of main and of two branches by hand number columns and no column id stands twice
 # group: [concurrent]
 
 require notwindows

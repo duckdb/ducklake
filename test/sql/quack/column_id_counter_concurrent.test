@@ -1,5 +1,5 @@
 # name: test/sql/quack/column_id_counter_concurrent.test
-# description: on a Quack catalog threads of main and of two branches number columns at once, no column id stands twice
+# description: on a Quack catalog threads of main and of two branches number columns and no column id stands twice
 # group: [quack]
 
 require notwindows
