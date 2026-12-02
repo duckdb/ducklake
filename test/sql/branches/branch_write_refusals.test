@@ -257,6 +257,56 @@ A DuckLake attached at a branch does not support snapshot tags yet
 
 include test/template/branch_lake_state.test_template
 
+# creating and dropping branches, the refusal answers ahead of the checks of the name and of the options
+statement error
+CALL ducklake_create_branch('dev', 'child')
+----
+A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_create_branch('dev', NULL, version => 1, timestamp => now())
+----
+A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_drop_branch('dev', 'dev')
+----
+A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_drop_branch('dev', NULL)
+----
+A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+
+include test/template/branch_lake_state.test_template
+
+# also in a transaction that cannot write
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_create_branch('dev', 'child')
+----
+A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+# the listing stays allowed and shows no branch a refused call named
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dev')
+----
+0	main	NULL	NULL
+1	dev	0	8
+
 # maintenance
 statement error
 CALL ducklake_flush_inlined_data('dev')
@@ -347,7 +397,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-41	1
+46	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok
@@ -415,3 +465,8 @@ statement error
 CHECKPOINT dev
 ----
 Failed to perform CHECKPOINT; in DuckLake:  Cannot write to "dev", which is attached in read-only mode
+
+statement error
+CALL ducklake_create_branch('dev', 'child')
+----
+Cannot write to "dev", which is attached in read-only mode

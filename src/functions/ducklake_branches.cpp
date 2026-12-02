@@ -30,6 +30,10 @@ static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBi
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
 	}
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog, modification);
+	if (catalog.OnBranch()) {
+		catalog.ThrowUnsupportedOnBranch("creating or dropping branches",
+		                                 "create and drop branches on an attach of main");
+	}
 	return catalog;
 }
 
