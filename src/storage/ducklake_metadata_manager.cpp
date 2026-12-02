@@ -1220,13 +1220,23 @@ DuckLakeIdCounter DuckLakeMetadataManager::ParseIdCounter(QueryResult &result) {
 	return id_counter;
 }
 
+//! The text the cast of a guarded counter fails with, the retry of a commit takes it for a conflict
+static string CounterConflictText(const string &counter) {
+	return "'Transaction conflict - another commit moved " + counter + "'";
+}
+
+//! A value whose cast fails with the conflict text unless the row holds what the commit read
+static string GuardedCounterSql(const string &holds_read, idx_t value, const string &conflict_text) {
+	return StringUtil::Format("CAST(CASE WHEN %s THEN '%d' ELSE %s END AS BIGINT)", holds_read, value, conflict_text);
+}
+
 string DuckLakeMetadataManager::MoveIdCounterSql(const DuckLakeIdCounter &read, const DuckLakeIdCounter &ended) {
-	// the statement has no WHERE, the cast of the conflict text fails it on a row another commit moved
+	auto holds_read =
+	    StringUtil::Format("next_catalog_id = %llu AND next_file_id = %llu", read.next_catalog_id, read.next_file_id);
+	auto next_catalog_id = GuardedCounterSql(holds_read, ended.next_catalog_id, CounterConflictText("the id counter"));
 	return StringUtil::Format(
-	    "UPDATE {METADATA_CATALOG}.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = %llu "
-	    "AND next_file_id = %llu THEN '%llu' ELSE 'Transaction conflict - another commit moved the id counter' END AS "
-	    "BIGINT), next_file_id = %llu;",
-	    read.next_catalog_id, read.next_file_id, ended.next_catalog_id, ended.next_file_id);
+	    "UPDATE {METADATA_CATALOG}.ducklake_id_counter SET next_catalog_id = %s, next_file_id = %llu;", next_catalog_id,
+	    ended.next_file_id);
 }
 
 string DuckLakeMetadataManager::GetColumnIdCounterTableStatement() {
@@ -1257,12 +1267,12 @@ map<TableIndex, idx_t> DuckLakeMetadataManager::ParseColumnCounters(QueryResult 
 }
 
 string DuckLakeMetadataManager::MoveColumnCounterSql(TableIndex table_id, const DuckLakeColumnCounterMove &move) {
-	// the cast of the conflict text fails the statement on a row another commit moved
+	auto conflict_text = CounterConflictText(StringUtil::Format("the column id counter of table %d", table_id.index));
+	auto next_column_id =
+	    GuardedCounterSql(StringUtil::Format("next_column_id = %d", move.read), move.ended, conflict_text);
 	return StringUtil::Format(
-	    "UPDATE {METADATA_CATALOG}.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = %d "
-	    "THEN '%d' ELSE 'Transaction conflict - another commit moved the column id counter of table %d' END AS "
-	    "BIGINT) WHERE table_id = %d;",
-	    move.read, move.ended, table_id.index, table_id.index);
+	    "UPDATE {METADATA_CATALOG}.ducklake_column_id_counter SET next_column_id = %s WHERE table_id = %d;",
+	    next_column_id, table_id.index);
 }
 
 string DuckLakeMetadataManager::MissingColumnCounterRowText(TableIndex table_id) {
@@ -8383,15 +8393,13 @@ string DuckLakeMetadataManager::InsertTableColumnStatsSql(const DuckLakeGlobalSt
 	return InsertValuesSql("ducklake_table_column_stats", column_stats_values);
 }
 
-//! The text the cast of a guarded row counter fails with, the retry of a commit takes it for a conflict
 static string RowCounterConflictText(TableIndex table_id) {
-	return StringUtil::Format("'Transaction conflict - another commit moved the row id counter of table %d'",
-	                          table_id.index);
+	return CounterConflictText(StringUtil::Format("the row id counter of table %d", table_id.index));
 }
 
 string DuckLakeMetadataManager::GuardedRowCounterSql(TableIndex table_id, idx_t base, idx_t next_row_id) {
-	return StringUtil::Format("CAST(CASE WHEN next_row_id = %d THEN '%d' ELSE %s END AS BIGINT)", base, next_row_id,
-	                          RowCounterConflictText(table_id));
+	return GuardedCounterSql(StringUtil::Format("next_row_id = %d", base), next_row_id,
+	                         RowCounterConflictText(table_id));
 }
 
 string DuckLakeMetadataManager::GuardedFirstRowCounterSql(TableIndex table_id, idx_t next_row_id) {
