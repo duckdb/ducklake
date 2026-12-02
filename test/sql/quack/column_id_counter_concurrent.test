@@ -290,7 +290,7 @@ loop round 0 3
 
 concurrentloop threadid 0 3
 
-# an ALTER of main that lost against a commit by hand is run again under the next name
+# main runs three ALTERs on t per round, one that lost against a commit by hand ends with the alter conflict
 loop attempt 0 3
 
 onlyif threadid=0
