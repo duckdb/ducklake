@@ -1172,6 +1172,8 @@ private:
 	unordered_set<idx_t> delete_inlined_table_cache;
 	//! The inlined deletion tables listed for the running commit attempt
 	unique_ptr<unordered_set<string>> committed_inlined_deletion_tables;
+	//! The tables whose data files an expiry of this transaction removed from the catalog
+	set<TableIndex> expired_file_tables;
 
 protected:
 	DuckLakeTransaction &transaction;
