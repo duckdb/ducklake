@@ -2,9 +2,9 @@
 
 # on tables of their own the commits by hand landed, all that were started where no lock of the catalog ends one
 query I
-SELECT count(*) >= {own_tables_minimum} FROM meta.ducklake_column WHERE branch_id <> 0 AND table_id IN (1, 2)
+SELECT least(count(*), {own_tables_minimum}) FROM meta.ducklake_column WHERE branch_id <> 0 AND table_id IN (1, 2)
 ----
-true
+{own_tables_minimum}
 
 # in each round one of the two racing commits landed inside the open transaction of main, no batch behind its ALTERs did
 query III
