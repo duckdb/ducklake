@@ -1,0 +1,58 @@
+# name: test/sql/deletion_inlining/inlined_deletions_expire_prepared_rewrite.test
+# description: a prepared rewrite conflicts after an expiry removed its file and the inlined deletions of the file
+# group: [deletion_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (
+	DATA_PATH '{DATA_PATH}/inlined_deletions_expire_prepared_rewrite_files',
+	METADATA_CATALOG 'ducklake_meta',
+	DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+CREATE TABLE ducklake.t AS SELECT range AS i FROM range(100)
+
+statement ok
+DELETE FROM ducklake.t WHERE i = 5
+
+statement ok con2
+SET VARIABLE data_file = (SELECT data_file FROM ducklake_list_files('ducklake', 't'))
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rewrite_data_files('ducklake', 't', delete_threshold => 0)
+
+# another connection deletes from the file, removes it and expires the snapshots that read it
+statement ok con2
+DELETE FROM ducklake.t WHERE i = 6
+
+statement ok con2
+CALL ducklake_remove_data_files('ducklake', 't', getvariable('data_file'))
+
+statement ok con2
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+query I
+SELECT count(*) FROM ducklake_meta.ducklake_inlined_delete_1
+----
+0
+
+statement error con1
+COMMIT
+----
+but another transaction has deleted from it
+
+query II
+SELECT count(*), (SELECT count(*) FROM ducklake_list_files('ducklake', 't')) FROM ducklake.t
+----
+0	0
