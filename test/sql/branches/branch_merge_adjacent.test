@@ -32,7 +32,7 @@ INSERT INTO dl.t VALUES (2)
 
 # dev forks from main behind its two files of t
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 5)
+CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -148,8 +148,9 @@ SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 11)
 [1, 2, 10, 12, 13]
 
 # a branch that forks from dev later, inside the merged range, reads the merged file up to its fork
+# only a row written by hand names a parent other than main
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (2, 'late', 1, 7)
+INSERT INTO meta.ducklake_branch VALUES (50, 'late', 1, 7)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

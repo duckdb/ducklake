@@ -28,7 +28,7 @@ statement ok
 INSERT INTO dl.t VALUES (1), (2), (3)
 
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',

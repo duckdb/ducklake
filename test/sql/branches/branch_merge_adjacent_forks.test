@@ -21,13 +21,19 @@ statement ok
 INSERT INTO dl.t VALUES (1)
 
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2), (3, 'other', 0, 2)
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'other', version => 2)
+
+statement ok
+SET VARIABLE other = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'other')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# dev writes two files at its snapshots 3 and 4, child forks from dev at 4
+# dev writes two files at its snapshots 3 and 4, child forks from dev at 4 by a row written by hand
 statement ok
 INSERT INTO dev.t VALUES (10)
 
@@ -35,7 +41,7 @@ statement ok
 INSERT INTO dev.t VALUES (11)
 
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (2, 'child', 1, 4)
+INSERT INTO meta.ducklake_branch VALUES (50, 'child', 1, 4)
 
 # no file of dev lies above the fork of child
 query I
@@ -59,15 +65,16 @@ INSERT INTO dev.t VALUES (14)
 statement ok
 INSERT INTO meta.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
-SELECT 3, NOW(), schema_version, next_catalog_id, next_file_id, 3
+SELECT 3, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('other')
 FROM meta.ducklake_snapshot WHERE snapshot_id = 2 AND branch_id = 0
 
 statement ok
-INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (3, 3)
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (3, getvariable('other'))
 
 statement ok
 INSERT INTO meta.ducklake_file_visibility
-SELECT 3, table_id, data_file_id, 3, FALSE FROM meta.ducklake_data_file WHERE data_file_id = getvariable('named_file')
+SELECT getvariable('other'), table_id, data_file_id, 3, FALSE
+FROM meta.ducklake_data_file WHERE data_file_id = getvariable('named_file')
 
 # the merge takes the two files above the fork that dev alone names
 query TTII
@@ -84,7 +91,7 @@ WHERE branch_id <> 0 AND NOT is_delete ORDER BY branch_id, snapshot_id
 1	4
 1	5
 1	6
-3	3
+2	3
 
 query I
 SELECT COUNT(*) FROM meta.ducklake_data_file WHERE data_file_id = getvariable('named_file')
