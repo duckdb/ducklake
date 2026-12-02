@@ -373,6 +373,7 @@
         "test/sql/branches/branch_write_time_travel.test",
         "test/sql/branches/branch_write_transaction.test",
         "test/sql/branches/branch_write_update.test",
+        "test/sql/branches/branchless_file_event_list_texts.test",
         "test/sql/branches/sqlite_wal_branch_write_beside_checkpoint.test",
         "test/sql/branches/sqlite_wal_branch_write_beside_expiry.test",
         "test/sql/branches/sqlite_wal_branch_write_beside_flush.test",
