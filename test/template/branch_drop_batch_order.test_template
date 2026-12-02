@@ -1,4 +1,4 @@
-# A drop beside open commits of the dropped branch on a Postgres catalog, needs {wait_text}, {hold}, {level}, gate_wait
+# A drop beside open commits of its branch on dl and meta of Postgres, needs {wait_text}, {hold}, {level}, gate_wait
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)

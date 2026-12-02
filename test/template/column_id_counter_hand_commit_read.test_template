@@ -1,4 +1,4 @@
-# Body of the column id counter hand commit read test, needs {DUCKLAKE_CONNECTION}, the state check and the batch frame
+# Column id counter hand commit read body on dl and meta, needs {DUCKLAKE_CONNECTION}, the state check, the batch frame
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
