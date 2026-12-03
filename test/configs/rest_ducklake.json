@@ -819,7 +819,8 @@
         "test/sql/quack/branch_scan_late_materialization.test",
         "test/sql/quack/branch_write_delete_scans.test",
         "test/sql/quack/quack_branch_commit_client_loop.test",
-        "test/sql/branches/branch_write_beside_main_read_committed_postgres.test"
+        "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
+        "test/sql/quack/branch_write_delete_fallback_date.test"
       ]
     },
     {
