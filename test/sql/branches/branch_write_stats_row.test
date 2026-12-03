@@ -425,4 +425,50 @@ SELECT table_id, record_count, next_row_id, file_size_bytes > 0 FROM meta.duckla
 ----
 4	0	3	false
 
+# dev wrote the first stats row of e, an attach of main made behind that commit stores no column statistics for e
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dl2.e VALUES (60)
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 4
+----
+0
+
+statement ok
+INSERT INTO dl2.e VALUES (NULL), (70)
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 4
+----
+0
+
+# the stats row counts the rows of main and holds the size of the two files main added
+query III
+SELECT record_count, next_row_id,
+       file_size_bytes = (SELECT sum(file_size_bytes) FROM (SELECT file_size_bytes FROM meta.ducklake_data_file
+                                                            WHERE table_id = 4 ORDER BY data_file_id DESC LIMIT 2))
+FROM meta.ducklake_table_stats WHERE table_id = 4
+----
+3	6	true
+
+# each attach of main reads the rows right under aggregates, a filter past them and a filter on NULL
+foreach lake dl2 dl
+
+query IIII
+SELECT min(i), max(i), count(*), count(i) FROM {lake}.e
+----
+60	70	3	2
+
+query III
+SELECT (SELECT count(*) FROM {lake}.e WHERE i > 100), (SELECT count(*) FROM {lake}.e WHERE i > 65),
+       (SELECT count(*) FROM {lake}.e WHERE i IS NULL)
+----
+0	1	1
+
+endloop
+
 include test/template/branch_write_invariants.test_template
