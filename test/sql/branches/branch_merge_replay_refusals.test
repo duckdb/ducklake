@@ -104,19 +104,35 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = 'flushed_inlined:1' WHE
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-Cannot merge branch "dev" yet, main has committed since snapshot 2, which the branch continues from, and snapshot 4 of the branch flushed inlined data or compacted files
+Cannot merge branch "dev" yet, main has committed since snapshot 2, which the branch continues from, and snapshot 4 of the branch flushed inlined data or rewrote data files
 
+# as does one that rewrote a data file, whose rows another file numbered
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1' WHERE branch_id = 1 AND snapshot_id = 4
-
-# a data file that numbers its rows by snapshot
-statement ok
-UPDATE meta.ducklake_data_file SET partial_max = 3
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'rewrite_delete:1' WHERE branch_id = 1 AND snapshot_id = 4
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-<REGEX>:.*and the data file \S+ of the branch holds snapshot ids.*
+Cannot merge branch "dev" yet, main has committed since snapshot 2, which the branch continues from, and snapshot 4 of the branch flushed inlined data or rewrote data files
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1' WHERE branch_id = 1 AND snapshot_id = 4
+
+# a data file the catalog dates by its rows is written again like the delete file, this one holds no snapshot of them
+statement ok
+UPDATE meta.ducklake_data_file SET partial_max = 3
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	4	1
+4	5	1
+5	6	0
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot write the data file \S+ again, it holds no snapshot of its rows.*
 
 statement ok
 UPDATE meta.ducklake_data_file SET partial_max = NULL

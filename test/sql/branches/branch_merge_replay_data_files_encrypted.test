@@ -1,0 +1,133 @@
+# name: test/sql/branches/branch_merge_replay_data_files_encrypted.test
+# description: a merge writes an encrypted compacted data file of the branch again under its key
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, ENCRYPTED)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+# 2 the fork
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+CREATE TEMP TABLE fork_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE fork_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+# 3 to 6 become the commits of a branch: two inserts, a compaction of their files, a delete from its file
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+INSERT INTO dl.t VALUES (3, 'c')
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+query III
+SELECT count(*), max(partial_max), count(encryption_key) FROM meta.ducklake_data_file
+----
+1	4	1
+
+statement ok
+CREATE TEMP TABLE branch_file AS SELECT path, encryption_key FROM meta.ducklake_data_file
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 2
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 2
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 2
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1
+
+statement ok
+DELETE FROM meta.ducklake_table_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_stats SELECT * FROM fork_stats
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_column_stats SELECT * FROM fork_column_stats
+
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot)
+WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, ENCRYPTED)
+
+# main commits its snapshot 3 on another table
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+3	4	1
+4	5	0
+5	6	0
+6	7	1
+
+# main reads through the file the merge wrote, which holds the snapshots one later under the key of the first
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+0	[1, 2]	[1, 2, 3]	[1, 3]
+
+query IIII
+SELECT count(*), max(partial_max), count(*) FILTER (WHERE encryption_key = (SELECT encryption_key FROM branch_file)),
+    count(*) FILTER (WHERE path = (SELECT path FROM branch_file)) FROM meta.ducklake_data_file WHERE table_id = 1
+----
+1	5	1	0
+
+# the new file reads with the key and not without it
+statement ok
+SET VARIABLE new_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path FROM meta.ducklake_data_file
+    WHERE table_id = 1)
+
+statement error
+SELECT count(*) FROM read_parquet(getvariable('new_file'))
+----
+encrypted
+
+statement ok
+DETACH dl
