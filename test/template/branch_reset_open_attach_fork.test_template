@@ -97,6 +97,15 @@ SELECT list(i ORDER BY i) FROM at_pin.t
 ----
 The branch "DEV" that DuckLake "at_pin" is attached at was reset: detach and attach it again
 
+# a second row of the name kid by hand, the attach of kid finds the row of its id with the name and reads on
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'kid', 0, 2)
+
+query II
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t)
+----
+5	[1, 2, 3, 4, 30, 40, 50]
+
 statement ok
 DETACH at_dev
 
