@@ -416,4 +416,13 @@ WHERE table_id IN (1, 4) ORDER BY table_id
 1	7	11	true
 4	1	3	true
 
+# a commit of main that ends its file of e writes the count and the size and leaves the row counter where it is
+statement ok
+DELETE FROM dl.e
+
+query IIII
+SELECT table_id, record_count, next_row_id, file_size_bytes > 0 FROM meta.ducklake_table_stats WHERE table_id = 4
+----
+4	0	3	false
+
 include test/template/branch_write_invariants.test_template

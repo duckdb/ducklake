@@ -175,10 +175,40 @@ u	2	1
 
 # main expires its snapshots and cleans up, the files of the table it dropped stay for dev
 statement ok
+CREATE TEMP TABLE counters_before AS
+SELECT (SELECT next_file_id FROM meta.ducklake_id_counter) AS next_file_id,
+       (SELECT list(next_row_id ORDER BY table_id) FROM meta.ducklake_table_stats) AS row_counters
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())
 
 statement ok
 CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+statement ok
+CALL disable_logging()
+
+# neither names the id counter and neither moves it or a row counter, the stats row of the dropped table stays
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_id_counter%'
+----
+0
+
+statement ok
+CREATE TEMP TABLE counters_after AS
+SELECT (SELECT next_file_id FROM meta.ducklake_id_counter) AS next_file_id,
+       (SELECT list(next_row_id ORDER BY table_id) FROM meta.ducklake_table_stats) AS row_counters
+
+query II
+SELECT (SELECT count(*) FROM (FROM counters_before UNION FROM counters_after)), row_counters FROM counters_after
+----
+1	[6, 4]
+
+statement ok
+CALL truncate_duckdb_logs()
 
 query III
 SELECT (SELECT list(i ORDER BY i) FROM dev.u), (SELECT list(i ORDER BY i) FROM dev.u AT (VERSION => 4)),
