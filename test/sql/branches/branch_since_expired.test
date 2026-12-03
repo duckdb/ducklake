@@ -57,6 +57,21 @@ UPDATE dl.t SET v = 'D' WHERE i = 4
 statement ok
 INSERT INTO dl.t VALUES (7, 'g')
 
+# no snapshot is expired yet, the rows of the side of main against dev are read
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev') ORDER BY ALL
+----
+5	4	5	e
+8	5	6	f
+9	3	4	D
+10	7	7	g
+
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev') ORDER BY ALL
+----
+6	4	5	e
+9	3	4	d
+
 # 3 and 6 are the snapshots dev and late continue from, an expiry keeps them and takes 5 alone
 query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [3, 5, 6])
@@ -98,6 +113,34 @@ SELECT (SELECT count(*) FROM (SELECT * EXCLUDE (branch_id) FROM ducklake_snapsho
 ----
 0	0
 
+# the rows of a side that holds an expired snapshot are refused, a change feed over it can miss changes without an error
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev')
+----
+Cannot read the row changes since snapshot 3: snapshot 5 was expired and the rows it changed are not all kept
+
+statement error
+FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev')
+----
+Cannot read the row changes since snapshot 3: snapshot 5 was expired and the rows it changed are not all kept
+
+# the refusal is raised when the call is bound
+statement error
+DESCRIBE SELECT * FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev')
+----
+Cannot read the row changes since snapshot 3: snapshot 5 was expired and the rows it changed are not all kept
+
+# it comes ahead of the lookup of the schema and of the table, and behind the check of the table name
+statement error
+FROM ducklake_table_deletions_since('dl', NULL, 'nope', 'dev')
+----
+Cannot read the row changes since snapshot 3: snapshot 5 was expired and the rows it changed are not all kept
+
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', NULL, 'dev')
+----
+Table cannot be NULL
+
 # late continues from above the expired snapshot, the side of main against it is whole
 query IIITI
 SELECT snapshot_id, snapshot_time IS NULL, schema_version, changes, branch_id
@@ -108,6 +151,19 @@ FROM ducklake_snapshots_since('dl', 'late')
 9	false	1	{tables_inserted_into=[1], tables_deleted_from=[1]}	0
 10	false	1	{tables_inserted_into=[1]}	0
 11	false	1	{snapshots_expired=[5]}	0
+
+# and its rows are read
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 't', 'late') ORDER BY ALL
+----
+8	5	6	f
+9	3	4	D
+10	7	7	g
+
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dl', 'main', 't', 'late')
+----
+9	3	4	d
 
 # an expiry below the snapshot late continues from and a cleanup of old files
 query I
@@ -147,6 +203,30 @@ SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('dl', 'dev')
 ----
 9	7
 
+# the rows of the side against late are as they were, the cleanup took no file they are read from
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 't', 'late') ORDER BY ALL
+----
+8	5	6	f
+9	3	4	D
+10	7	7	g
+
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dl', 'main', 't', 'late')
+----
+9	3	4	d
+
+# the refusal of the side against dev counts both expired snapshots and names the first and the last
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev')
+----
+since snapshot 3: 2 snapshots from 4 to 5 were expired and the rows they changed are not all kept
+
+statement error
+FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev')
+----
+since snapshot 3: 2 snapshots from 4 to 5 were expired and the rows they changed are not all kept
+
 statement ok
 DETACH dl
 
@@ -177,6 +257,23 @@ SELECT count(*) FROM ducklake_snapshots_since('late', 'main')
 ----
 0
 
+# the rows of that side are refused on the attach of the branch too, its empty side against main is read
+statement error
+FROM ducklake_table_insertions_since('late', 'main', 't', 'dev')
+----
+since snapshot 3: 2 snapshots from 4 to 5 were expired and the rows they changed are not all kept
+
+statement error
+FROM ducklake_table_deletions_since('late', 'main', 't', 'dev')
+----
+since snapshot 3: 2 snapshots from 4 to 5 were expired and the rows they changed are not all kept
+
+query II
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('late', 'main', 't', 'main')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('late', 'main', 't', 'main'))
+----
+0	0
+
 statement ok
 DETACH late
 
@@ -201,6 +298,17 @@ SELECT list(snapshot_id) FROM ducklake_snapshots_since('dl', 'dev')
 ----
 [4, 6, 7, 8, 9, 10, 11, 12]
 
+# the refusal counts the ids of the side without a snapshot row, it still names 5
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev')
+----
+since snapshot 3: 2 snapshots from 4 to 5 were expired and the rows they changed are not all kept
+
+statement error
+FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev')
+----
+since snapshot 3: 2 snapshots from 4 to 5 were expired and the rows they changed are not all kept
+
 # by hand, a snapshot row without its changes row is a step with no change, as in ducklake_snapshots
 statement ok
 DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 9 AND branch_id = 0
@@ -220,6 +328,48 @@ FROM ducklake_snapshots_since('dl', 'late')
 10	false	1	{tables_inserted_into=[1]}	NULL	NULL	NULL	0
 11	false	1	{snapshots_expired=[5]}	NULL	NULL	NULL	0
 12	false	1	{snapshots_expired=[4]}	NULL	NULL	NULL	0
+
+# that snapshot is not expired, the rows of the side are read
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 't', 'late') ORDER BY ALL
+----
+8	5	6	f
+9	3	4	D
+10	7	7	g
+
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dl', 'main', 't', 'late')
+----
+9	3	4	d
+
+# by hand, both rows of snapshot 10 are gone, no step of the side against late lacks its snapshot row
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 10 AND branch_id = 0
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 10 AND branch_id = 0
+
+query II
+SELECT list(snapshot_id), count(*) FILTER (WHERE snapshot_time IS NULL) FROM ducklake_snapshots_since('dl', 'late')
+----
+[7, 8, 9, 11, 12]	0
+
+# its rows are refused for the id that is missing between the others
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 't', 'late')
+----
+Cannot read the row changes since snapshot 6: snapshot 10 was expired and the rows it changed are not all kept
+
+statement error
+FROM ducklake_table_deletions_since('dl', 'main', 't', 'late')
+----
+Cannot read the row changes since snapshot 6: snapshot 10 was expired and the rows it changed are not all kept
+
+# the side against dev lacks three snapshots between 4 and 10
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev')
+----
+since snapshot 3: 3 snapshots from 4 to 10 were expired and the rows they changed are not all kept
 
 statement ok
 DETACH dl
