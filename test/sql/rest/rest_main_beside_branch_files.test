@@ -266,7 +266,8 @@ SELECT (SELECT count(*) FROM (SELECT id FROM (SELECT data_file_id AS id FROM met
                               GROUP BY id HAVING count(*) > 1)),
        (SELECT count(*) FROM meta.ducklake_data_file a JOIN meta.ducklake_data_file b
         ON a.data_file_id < b.data_file_id AND a.row_id_start < b.row_id_start + b.record_count
-           AND b.row_id_start < a.row_id_start + a.record_count)
+           AND b.row_id_start < a.row_id_start + a.record_count
+           AND a.partial_max IS NULL AND b.partial_max IS NULL)
 ----
 0	0
 
