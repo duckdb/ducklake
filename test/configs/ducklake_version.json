@@ -306,8 +306,6 @@
         "test/sql/branches/branch_write_encrypted.test",
         "test/sql/branches/branch_write_end_two_add_events.test",
         "test/sql/branches/branch_write_first_commit.test",
-        "test/sql/branches/branch_write_id_range_ends.test",
-        "test/sql/branches/branch_write_id_ranges.test",
         "test/sql/branches/branch_write_inlining_rerouted.test",
         "test/sql/branches/branch_write_main_maintenance.test",
         "test/sql/branches/branch_write_merge_in_flight.test",
