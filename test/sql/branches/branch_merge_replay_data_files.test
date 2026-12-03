@@ -118,12 +118,12 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-# main commits its snapshots 3 and 4 on another table
+# main commits its snapshots 3 and 4, an insert into another table and a branch of its own
 statement ok
 INSERT INTO dl.o VALUES (1)
 
 statement ok
-INSERT INTO dl.o VALUES (2)
+CALL ducklake_create_branch('dl', 'other')
 
 statement ok
 CREATE TEMP TABLE branch_file AS SELECT data_file_id, path, file_size_bytes FROM meta.ducklake_data_file
@@ -133,15 +133,16 @@ statement ok
 SET VARIABLE old_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path FROM branch_file)
 
 # the data file and the delete file that holds two snapshots are written again, each counts where its event stands
-query III
-SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+# the compaction of the branch meets the branch main created and no conflict, the files it merged lie above that branch
+query IIII
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-3	5	1
-4	6	0
-5	7	0
-6	8	0
-7	9	1
-8	10	0
+3	5	NULL	1
+4	6	NULL	0
+5	7	NULL	0
+6	8	NULL	0
+7	9	NULL	1
+8	10	NULL	0
 
 # a record of main under the id the first snapshot of the branch takes fails every attempt behind the files it wrote
 statement ok

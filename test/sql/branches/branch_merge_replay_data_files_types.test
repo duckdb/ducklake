@@ -18,7 +18,8 @@ statement ok
 CREATE TABLE dl.t (i INTEGER, b BOOLEAN, ti TINYINT, si SMALLINT, bi BIGINT, ui UINTEGER, f FLOAT, d DOUBLE,
     de DECIMAL(18, 3), dt DATE, tm TIME, ts TIMESTAMP, tz TIMESTAMPTZ, s VARCHAR, bl BLOB, u UUID,
     st STRUCT(a INTEGER, b VARCHAR), li INTEGER[], m MAP(VARCHAR, INTEGER),
-    ns STRUCT(x INTEGER[], y STRUCT(z DOUBLE))[], v VARIANT)
+    ns STRUCT(x INTEGER[], y STRUCT(z DOUBLE))[], v VARIANT, h HUGEINT, ubi UBIGINT, iv INTERVAL, tss TIMESTAMP_S,
+    tsm TIMESTAMP_MS, tsn TIMESTAMP_NS)
 
 # the table writes its files with a compression of its own
 statement ok
@@ -39,7 +40,9 @@ statement ok
 INSERT INTO dl.t SELECT r, r % 2 = 0, r, r * 100, r * 10000000000, r, r / 3, r / 7, r * 1.125, DATE '2026-01-01' + r,
     TIME '01:02:03' + to_seconds(r), TIMESTAMP '2026-01-01 00:00:00' + to_hours(r),
     to_timestamp(1767225600 + r * 3600), 's' || r, ('b' || r)::BLOB, uuid(),
-    {'a': r, 'b': 'x' || r}, [r, r + 1], MAP {'k': r}, [{'x': [r], 'y': {'z': r / 2}}], {'a': r}::VARIANT
+    {'a': r, 'b': 'x' || r}, [r, r + 1], MAP {'k': r}, [{'x': [r], 'y': {'z': r / 2}}], {'a': r}::VARIANT,
+    r::HUGEINT * 10000000000000000000000, r, to_days(r), TIMESTAMP '2026-01-01 00:00:00' + to_hours(r),
+    TIMESTAMP '2026-01-01 00:00:00.123' + to_hours(r), TIMESTAMP '2026-01-01 00:00:00.123456' + to_hours(r)
 FROM (SELECT range::INTEGER AS r FROM range(1, 4))
 
 statement ok
@@ -50,7 +53,8 @@ INSERT INTO dl.t SELECT r, NULL, r, r * 100, r * 10000000000, r, r / 3, r / 7, r
     TIME '01:02:03' + to_seconds(r), TIMESTAMP '2026-01-01 00:00:00' + to_hours(r),
     to_timestamp(1767225600 + r * 3600), 's' || r, ('b' || r)::BLOB, uuid(),
     {'a': NULL, 'b': 'x' || r}, [r, NULL], MAP {'k': r, 'l': NULL}, [{'x': [], 'y': NULL}, NULL],
-    {'a': r, 'b': [r]}::VARIANT
+    {'a': r, 'b': [r]}::VARIANT, -r::HUGEINT, r, to_months(r), TIMESTAMP '2026-01-01 00:00:00' + to_hours(r),
+    TIMESTAMP '2026-01-01 00:00:00.123' + to_hours(r), TIMESTAMP '2026-01-01 00:00:00.123456' + to_hours(r)
 FROM (SELECT range::INTEGER AS r FROM range(5, 8))
 
 query II
