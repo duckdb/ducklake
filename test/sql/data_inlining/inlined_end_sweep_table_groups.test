@@ -1,0 +1,108 @@
+# name: test/sql/data_inlining/inlined_end_sweep_table_groups.test
+# description: an expiry sweeps the inlined ends of many tables with one statement per probe of payloads
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# 201 tables with a payload each, one more than a probe of the sweep unions
+statement ok
+BEGIN
+
+loop k 0 201
+
+statement ok
+CREATE TABLE dl.e{k} (i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+loop k 0 201
+
+statement ok
+INSERT INTO dl.e{k} VALUES (1), (2), (3)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+loop k 0 201
+
+# every second table loses another row, so the version an end names lives on in the payload of its neighbour
+statement ok
+DELETE FROM dl.e{k} WHERE i = 1 + {k} % 2
+
+endloop
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), count(DISTINCT table_id) FROM meta.ducklake_inlined_data_visibility
+----
+201	201
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the head alone stays, no snapshot reads a deleted version any more
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [0, 1, 2])
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE TEMP TABLE sweeps AS SELECT query FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_visibility AS e%'
+
+# the first sweep names 200 tables and unions their payloads, the second takes the table that is left
+query III
+SELECT count(*),
+    count(*) FILTER (WHERE query LIKE '%e.table_id IN (1, 2, %, 199, 200) AND%SELECT 200 AS table_id%'
+        AND query NOT LIKE '%SELECT 201 AS table_id%'),
+    count(*) FILTER (WHERE query LIKE '%e.table_id IN (201) AND%SELECT 201 AS table_id%'
+        AND query NOT LIKE '%UNION ALL%')
+FROM sweeps
+----
+2	1	1
+
+# each of them holds one probe
+query I
+SELECT list((len(query) - len(replace(query, 'NOT EXISTS', ''))) // len('NOT EXISTS')) FROM sweeps
+----
+[1, 1]
+
+# every end went with its version
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_visibility),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_inlined_data_201_1)
+----
+0	2	2
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.e0), (SELECT list(i ORDER BY i) FROM dl.e1),
+    (SELECT list(i ORDER BY i) FROM dl.e200)
+----
+[2, 3]	[1, 3]	[2, 3]
+
+statement ok
+DETACH dl

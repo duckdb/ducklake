@@ -47,7 +47,7 @@ WHERE query LIKE '%SELECT DISTINCT e.table_id%ducklake_inlined_data_visibility A
 
 # the one sweep names the first table and probes its payload for the version of each end
 query II
-SELECT count(*), count(*) FILTER (WHERE query LIKE '%WHERE e.table_id = 1 AND%FROM%ducklake_inlined_data_1_1%')
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%WHERE e.table_id IN (1) AND%FROM%ducklake_inlined_data_1_1%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_visibility AS e%'
 ----
@@ -101,14 +101,15 @@ CALL ducklake_expire_snapshots('dl', versions => [3, 4, 5, 6, 7, 8, 9, 10])
 statement ok
 CALL disable_logging()
 
-# one sweep per table, the sweep of the first table probes both of its payloads in one statement
+# one sweep names both tables and probes the two payloads of the first and the payload of the second
 query II
-SELECT count(*), count(*) FILTER (WHERE query LIKE '%WHERE e.table_id = 1 AND%FROM%ducklake_inlined_data_1_1%'
-        AND query LIKE '%UNION ALL SELECT%FROM%ducklake_inlined_data_1_3%')
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%WHERE e.table_id IN (1, 2) AND%FROM%ducklake_inlined_data_1_1%'
+        AND query LIKE '%UNION ALL SELECT 1 AS table_id%FROM%ducklake_inlined_data_1_3%'
+        AND query LIKE '%UNION ALL SELECT 2 AS table_id%FROM%ducklake_inlined_data_2_2%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_visibility AS e%'
 ----
-2	1
+1	1
 
 query IIII
 SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_inlined_data_1_3),
@@ -141,14 +142,39 @@ FROM meta.ducklake_inlined_data_visibility
 ----
 2	2	0	13	0	14
 
-# the next expiry reclaims the end, no payload is left that could hold its version
+# the first table gets an end again, its payloads are still registered
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [13])
+INSERT INTO dl.t VALUES (9, 90)
 
-query I
-SELECT count(*) FROM meta.ducklake_inlined_data_visibility
+statement ok
+DELETE FROM dl.t WHERE i = 9
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the next expiry reclaims both ends in one sweep, no payload is left that could hold the version of the second table
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [13, 15])
+
+statement ok
+CALL disable_logging()
+
+# the table without a payload is named and adds no arm to the probe
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%WHERE e.table_id IN (1, 2) AND%SELECT 1 AS table_id%'
+        AND query NOT LIKE '%SELECT 2 AS table_id%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_visibility AS e%'
 ----
-0
+1	1
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_visibility), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+0	[3]
 
 statement ok
 DETACH dl

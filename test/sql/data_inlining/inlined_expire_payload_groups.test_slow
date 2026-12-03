@@ -104,5 +104,50 @@ SELECT count(*), min(i), max(i) FROM dl.t
 ----
 397	1	399
 
+# a second table gets an end beside a new end of the first, whose payloads fill more than a probe
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2)
+
+statement ok
+DELETE FROM dl.u WHERE i = 1
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+SET VARIABLE expired = (SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots()
+    WHERE snapshot_id < (SELECT max(snapshot_id) FROM dl.snapshots()))
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => getvariable('expired'))
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE TEMP TABLE sweeps AS SELECT query, (len(query) - len(replace(query, 'NOT EXISTS', ''))) // len('NOT EXISTS')
+    AS probes FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_visibility AS e%'
+
+# the first table is swept alone with three probes, the second follows in a statement of its own
+query III
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%e.table_id IN (1) AND%' AND probes = 3),
+    count(*) FILTER (WHERE query LIKE '%e.table_id IN (2) AND%' AND probes = 1)
+FROM sweeps
+----
+2	1	1
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_visibility), (SELECT count(*) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.u)
+----
+0	396	[2]
+
 statement ok
 DETACH dl
