@@ -709,6 +709,7 @@
         "test/sql/data_inlining/postgres_new_inlined_table_keeps_cache.test",
         "test/sql/data_inlining/postgres_expire_transaction_overlaps_flush.test",
         "test/sql/deletion_inlining/postgres_expire_file_deletions_overlaps_flush.test",
+        "test/sql/deletion_inlining/postgres_expire_file_deletions_after_failed_cleanup.test",
         "test/sql/data_inlining/postgres_expire_after_flush_without_tags.test",
         "test/sql/data_inlining/postgres_system_column_names.test",
         "test/sql/general/postgres_nul_byte_text.test",
