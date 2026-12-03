@@ -299,7 +299,8 @@
     {
       "reason": "Quack shows concurrent commits, a transaction lists a branch another connection creates meanwhile",
       "paths": [
-        "test/sql/branches/branch_ref_names_other_connection.test"
+        "test/sql/branches/branch_ref_names_other_connection.test",
+        "test/sql/branches/branch_since_other_connection.test"
       ]
     },
     {
