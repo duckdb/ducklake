@@ -62,6 +62,8 @@ struct WriteDeleteFileInputBase {
 	string data_file_path;
 	set<PositionType> positions;
 	DeleteFileSource source;
+	//! Told the path of the file ahead of its creation, by a writer whose file no local change names
+	std::function<void(const string &)> on_create;
 };
 
 //! Input for writing a delete file without per-position snapshot IDs, used for deletion
@@ -89,7 +91,8 @@ struct DuckLakeDeleteFileWriter {
 	                              DuckLakeDeleteFile &delete_file, idx_t commit_snapshot);
 	//! Write a committed delete file again for a merge, with its snapshots above the fork moved
 	static DuckLakeDeleteFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
-	                                        const DuckLakeMergedDeleteFile &delete_file, idx_t fork, idx_t offset);
+	                                        const DuckLakeMergedDeleteFile &delete_file, idx_t fork, idx_t offset,
+	                                        const std::function<void(const string &)> &on_create);
 };
 
 //! What a scan of a branch read about the deletes of a data file

@@ -137,7 +137,8 @@ public:
 	static DuckLakeCopyOptions GetCopyOptions(ClientContext &context, DuckLakeCopyInput &copy_input);
 	//! Write a committed data file again with the snapshots of its rows above the fork moved
 	static DuckLakeDataFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
-	                                      const DuckLakeMergedDataFile &data_file, idx_t fork, idx_t offset);
+	                                      const DuckLakeMergedDataFile &data_file, idx_t fork, idx_t offset,
+	                                      const std::function<void(const string &)> &on_create);
 	//! The name under which a file stores an internal column, one that no column of the table has
 	static Identifier InternalColumnName(const DuckLakeFieldData &field_data, const Identifier &name);
 	static DuckLakeInsertPipeline PlanInsertPipeline(ClientContext &context, PhysicalPlanGenerator &planner,

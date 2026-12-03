@@ -40,6 +40,9 @@ static DuckLakeDeleteFile WriteDeleteFileInternal(ClientContext &context, InputT
 
 	auto delete_file_uuid = "ducklake-" + input.transaction.GenerateUUID() + "-delete.parquet";
 	string delete_file_path = DuckLakeUtil::JoinPath(input.fs, input.data_path, delete_file_uuid);
+	if (input.on_create) {
+		input.on_create(delete_file_path);
+	}
 
 	// generate the field ids to be written by the parquet writer
 	// these field ids follow icebergs' ids and names for the delete files
@@ -168,6 +171,9 @@ static DuckLakeDeleteFile WritePuffinDeleteFile(InputType &input,
                                                 const vector<DuckLakePuffinWriter::BlobInput> &blobs) {
 	auto delete_file_uuid = "ducklake-" + input.transaction.GenerateUUID() + "-delete.puffin";
 	string delete_file_path = DuckLakeUtil::JoinPath(input.fs, input.data_path, delete_file_uuid);
+	if (input.on_create) {
+		input.on_create(delete_file_path);
+	}
 
 	DuckLakeUtil::EnsureDirectoryExists(input.fs, input.data_path);
 	auto result = DuckLakePuffinWriter::Write(input.fs, delete_file_path, input.data_file_path, blobs);
@@ -279,7 +285,8 @@ void DuckLakeDeleteFileWriter::SetCommitSnapshot(ClientContext &context, DuckLak
 
 DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
                                                            const DuckLakeMergedDeleteFile &delete_file, idx_t fork,
-                                                           idx_t offset) {
+                                                           idx_t offset,
+                                                           const std::function<void(const string &)> &on_create) {
 	DuckLakeFileData committed_file;
 	committed_file.path = delete_file.path;
 	committed_file.encryption_key = delete_file.encryption_key;
@@ -300,7 +307,8 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &contex
 		                                    delete_file.encryption_key,
 		                                    delete_file.data_file_path,
 		                                    {},
-		                                    DeleteFileSource::REGULAR};
+		                                    DeleteFileSource::REGULAR,
+		                                    on_create};
 		undated_input.positions.insert(deletes.deleted_rows.begin(), deletes.deleted_rows.end());
 		auto undated_file = Write(context, undated_input, delete_file.format == DeleteFileFormat::PUFFIN);
 		undated_file.data_file_id = delete_file.data_file_id;
@@ -318,7 +326,8 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &contex
 	                                         delete_file.encryption_key,
 	                                         delete_file.data_file_path,
 	                                         {},
-	                                         DeleteFileSource::REGULAR};
+	                                         DeleteFileSource::REGULAR,
+	                                         on_create};
 	MergeDeletesWithSnapshots(deletes, 0, input.positions);
 	auto max_snapshot = MaxSnapshotId(input.positions);
 	auto written_file = Write(context, input, delete_file.format == DeleteFileFormat::PUFFIN);

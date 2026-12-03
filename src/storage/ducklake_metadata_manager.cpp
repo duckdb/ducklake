@@ -8304,7 +8304,8 @@ static string ScheduledDeletionTuple(idx_t file_id, const DuckLakePath &path) {
 string DuckLakeMetadataManager::ReplaceMergedDataFilesSql(const vector<DuckLakeMergedDataFile> &files,
                                                           const vector<DuckLakePath> &written_paths,
                                                           const vector<DuckLakePath> &scheduled_paths,
-                                                          const vector<idx_t> &scheduled_ids, idx_t offset) {
+                                                          const vector<idx_t> &scheduled_ids, idx_t fork,
+                                                          idx_t offset) {
 	if (files.empty()) {
 		return {};
 	}
@@ -8322,10 +8323,10 @@ string DuckLakeMetadataManager::ReplaceMergedDataFilesSql(const vector<DuckLakeM
 		// the row keeps its id, so every row that names the file stays as it is
 		batch_query += StringUtil::Format(
 		    "UPDATE {METADATA_CATALOG}.ducklake_data_file SET path = %s, path_is_relative = %s, file_size_bytes = "
-		    "%llu, footer_size = %s, row_group_count = %s, partial_max = partial_max + %llu WHERE data_file_id = "
-		    "%llu;\n",
+		    "%llu, footer_size = %s, row_group_count = %s, partial_max = CASE WHEN partial_max > %llu THEN "
+		    "partial_max + %llu ELSE partial_max END WHERE data_file_id = %llu;\n",
 		    SQLString(written_paths[i].path), DuckLakeUtil::BoolLiteral(written_paths[i].path_is_relative),
-		    written_file.file_size_bytes, footer_size, row_group_count, offset, files[i].data_file_id.index);
+		    written_file.file_size_bytes, footer_size, row_group_count, fork, offset, files[i].data_file_id.index);
 		scheduled_deletions.push_back(ScheduledDeletionTuple(scheduled_ids[i], scheduled_paths[i]));
 	}
 	return batch_query + InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions);

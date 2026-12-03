@@ -564,16 +564,24 @@ void DuckLakeInsert::AddParquetOptions(const DuckLakeCatalog &catalog, SchemaInd
 	info.options["geoparquet_version"].emplace_back("NONE");
 }
 
-//! The field ids of a column as its file holds them, in the form the parquet writer takes
-static Value FileFieldIds(const LogicalType &type, const MultiFileColumnDefinition &column, const string &path) {
+static bool IsNestedType(const LogicalType &type) {
+	return type.id() == LogicalTypeId::STRUCT || type.id() == LogicalTypeId::LIST || type.id() == LogicalTypeId::MAP;
+}
+
+//! The field ids of a column as its file holds them, in the form the parquet writer takes, and the type to write
+static Value FileFieldIds(const LogicalType &type, const MultiFileColumnDefinition &column,
+                          const DuckLakeMergedDataFile &data_file, LogicalType &written_type) {
+	auto &path = data_file.path;
 	if (column.identifier.IsNull()) {
 		throw InvalidInputException("Cannot write the data file %s again, its column \"%s\" holds no field id", path,
 		                            column.name.GetIdentifierName());
 	}
 	auto field_id = column.identifier.DefaultCastAs(LogicalType::BIGINT);
-	bool nested = type.id() == LogicalTypeId::STRUCT || type.id() == LogicalTypeId::LIST ||
-	              type.id() == LogicalTypeId::MAP || type.id() == LogicalTypeId::ARRAY;
-	if (!nested) {
+	if (!IsNestedType(type)) {
+		// the reader of a file widens some types, the catalog names the type the column was written with
+		auto column_type = data_file.column_types.find(field_id.GetValue<idx_t>());
+		bool typed = column_type != data_file.column_types.end() && !IsNestedType(column_type->second);
+		written_type = typed ? column_type->second : type;
 		return field_id;
 	}
 	auto child_types = LogicalType::GetNamedChildTypes(type);
@@ -590,15 +598,19 @@ static Value FileFieldIds(const LogicalType &type, const MultiFileColumnDefiniti
 	}
 	child_list_t<Value> values;
 	values.emplace_back("__duckdb_field_id", std::move(field_id));
-	for (idx_t child_idx = 0; child_idx < child_types.size(); child_idx++) {
-		values.emplace_back(child_types[child_idx].first,
-		                    FileFieldIds(child_types[child_idx].second, children.get()[child_idx], path));
+	for (auto &child_type : child_types) {
+		auto &child = children.get()[values.size() - 1];
+		LogicalType written_child_type;
+		values.emplace_back(child_type.first, FileFieldIds(child_type.second, child, data_file, written_child_type));
+		child_type.second = std::move(written_child_type);
 	}
+	written_type = LogicalType::ConstructNestedType(type, std::move(child_types));
 	return Value::STRUCT(std::move(values));
 }
 
 DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
-                                               const DuckLakeMergedDataFile &data_file, idx_t fork, idx_t offset) {
+                                               const DuckLakeMergedDataFile &data_file, idx_t fork, idx_t offset,
+                                               const std::function<void(const string &)> &on_create) {
 	DuckLakeFileData committed_file;
 	committed_file.path = data_file.path;
 	committed_file.encryption_key = data_file.encryption_key;
@@ -610,10 +622,13 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 	auto &columns = scanner.GetColumns();
 	// the file is written with the columns and the field ids it holds, the reader finds its columns by them
 	child_list_t<Value> field_ids;
+	vector<LogicalType> written_types;
 	optional_idx snapshot_column;
 	for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
 		auto &column = columns[col_idx];
-		field_ids.emplace_back(names[col_idx], FileFieldIds(types[col_idx], column, data_file.path));
+		LogicalType written_type;
+		field_ids.emplace_back(names[col_idx], FileFieldIds(types[col_idx], column, data_file, written_type));
+		written_types.push_back(std::move(written_type));
 		if (types[col_idx].id() == LogicalTypeId::BIGINT &&
 		    column.identifier.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>() ==
 		        MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID) {
@@ -632,7 +647,8 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 
 	auto &copy_fun = DuckLakeFunctions::GetCopyFunction(context, "parquet");
 	CopyFunctionBindInput bind_input(*info);
-	auto function_data = copy_fun.function.copy_to_bind(context, bind_input, names, types);
+	auto function_data = copy_fun.function.copy_to_bind(context, bind_input, names, written_types);
+	on_create(file_name);
 	auto copy_global_state = copy_fun.function.copy_to_initialize_global(context, *function_data, file_name);
 	CopyFunctionFileStatistics stats;
 	copy_fun.function.copy_to_get_written_statistics(context, *function_data, *copy_global_state, stats);
@@ -644,6 +660,8 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 	auto snapshot_offset = NumericCast<int64_t>(offset);
 	DataChunk chunk;
 	chunk.Initialize(context, types);
+	DataChunk written_chunk;
+	written_chunk.Initialize(context, written_types);
 	while (scanner.Scan(chunk)) {
 		auto &snapshot_vector = chunk.data[snapshot_column.GetIndex()];
 		snapshot_vector.Flatten(chunk.size());
@@ -654,7 +672,17 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 				snapshot_ids[row_idx] += snapshot_offset;
 			}
 		}
-		copy_fun.function.copy_to_sink(execution_context, *function_data, *copy_global_state, *copy_local_state, chunk);
+		written_chunk.Reset();
+		for (idx_t col_idx = 0; col_idx < types.size(); col_idx++) {
+			if (written_types[col_idx] == types[col_idx]) {
+				written_chunk.data[col_idx].Reference(chunk.data[col_idx]);
+			} else {
+				VectorOperations::Cast(context, chunk.data[col_idx], written_chunk.data[col_idx], chunk.size());
+			}
+		}
+		written_chunk.SetChildCardinality(chunk.size());
+		copy_fun.function.copy_to_sink(execution_context, *function_data, *copy_global_state, *copy_local_state,
+		                               written_chunk);
 	}
 	copy_fun.function.copy_to_combine(execution_context, *function_data, *copy_global_state, *copy_local_state);
 	copy_fun.function.copy_to_finalize(context, *function_data, *copy_global_state);

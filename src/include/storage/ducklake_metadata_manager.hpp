@@ -1025,7 +1025,7 @@ public:
 	static string ReplaceMergedDataFilesSql(const vector<DuckLakeMergedDataFile> &files,
 	                                        const vector<DuckLakePath> &written_paths,
 	                                        const vector<DuckLakePath> &scheduled_paths,
-	                                        const vector<idx_t> &scheduled_ids, idx_t offset);
+	                                        const vector<idx_t> &scheduled_ids, idx_t fork, idx_t offset);
 	//! The statement that reads the version rows of tables or views a branch wrote, on the target above the fork
 	static string MergedVersionRowsQuery(const string &table, const string &id_column, idx_t branch_id, idx_t target,
 	                                     idx_t fork);

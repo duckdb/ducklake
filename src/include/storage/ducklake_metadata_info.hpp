@@ -421,6 +421,8 @@ struct DuckLakeMergedDataFile {
 	idx_t file_size_bytes = 0;
 	idx_t footer_size = 0;
 	string encryption_key;
+	//! The types of the columns of its table by field id, as the branch holds them at its head
+	map<idx_t, LogicalType> column_types;
 	//! The file the merge wrote in place of this one
 	DuckLakeDataFile rewritten {};
 };

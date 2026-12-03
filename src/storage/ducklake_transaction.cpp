@@ -1751,12 +1751,19 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		};
 		context.only_expires_snapshots = !ChangesMadeBesidesExpiry();
 	}
-	context.rewrite_merged_delete_file = [&](const DuckLakeMergedDeleteFile &file, idx_t fork, idx_t offset) {
-		// the client context has no active transaction during the commit
-		return DuckLakeDeleteFileWriter::MoveSnapshots(*GetConnection().context, *this, file, fork, offset);
+	// a file a merge writes is listed among the written files of the transaction ahead of its creation
+	auto add_merged_file = [&](const string &path) {
+		state->AddMergedFile(path);
 	};
-	context.rewrite_merged_data_file = [&](const DuckLakeMergedDataFile &file, idx_t fork, idx_t offset) {
-		return DuckLakeInsert::MoveSnapshots(*GetConnection().context, *this, file, fork, offset);
+	context.rewrite_merged_delete_file = [&, add_merged_file](const DuckLakeMergedDeleteFile &file, idx_t fork,
+	                                                          idx_t offset) {
+		// the client context has no active transaction during the commit
+		return DuckLakeDeleteFileWriter::MoveSnapshots(*GetConnection().context, *this, file, fork, offset,
+		                                               add_merged_file);
+	};
+	context.rewrite_merged_data_file = [&, add_merged_file](const DuckLakeMergedDataFile &file, idx_t fork,
+	                                                        idx_t offset) {
+		return DuckLakeInsert::MoveSnapshots(*GetConnection().context, *this, file, fork, offset, add_merged_file);
 	};
 	context.set_delete_commit_snapshot = [&](idx_t commit_snapshot) {
 		// the client context has no active transaction during the commit

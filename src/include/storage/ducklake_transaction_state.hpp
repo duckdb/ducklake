@@ -321,7 +321,9 @@ public:
 	                        const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,
 	                        DuckLakeCommitState &commit_state);
 	//! Writes the files of the merged branches that hold snapshot ids again with the ids they have on main
-	void RewriteMergedFiles(const DuckLakeCommitContext &context);
+	void RewriteMergedFiles(const DuckLakeCommitContext &context, const DuckLakeSnapshot &commit_snapshot);
+	//! Lists a file the attempt is about to write for a merged branch
+	void AddMergedFile(const string &path);
 	//! Removes the files the last attempt wrote for the merged branches
 	void RemoveMergedFiles();
 	//! Forgets the files the attempt wrote for the merged branches, the catalog names them now
