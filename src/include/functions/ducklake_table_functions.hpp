@@ -112,12 +112,14 @@ public:
 class DuckLakeTableInsertionsFunction {
 public:
 	static TableFunctionSet GetFunctions();
+	static TableFunction GetSinceFunction();
 	static unique_ptr<CreateMacroInfo> GetDuckLakeTableChanges();
 };
 
 class DuckLakeTableDeletionsFunction {
 public:
 	static TableFunctionSet GetFunctions();
+	static TableFunction GetSinceFunction();
 };
 
 class DuckLakeMergeAdjacentFilesFunction : public TableFunction {

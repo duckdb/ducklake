@@ -90,6 +90,12 @@ static void LoadInternal(ExtensionLoader &loader) {
 	auto table_deletions = DuckLakeTableDeletionsFunction::GetFunctions();
 	loader.RegisterFunction(table_deletions);
 
+	auto table_insertions_since = DuckLakeTableInsertionsFunction::GetSinceFunction();
+	loader.RegisterFunction(table_insertions_since);
+
+	auto table_deletions_since = DuckLakeTableDeletionsFunction::GetSinceFunction();
+	loader.RegisterFunction(table_deletions_since);
+
 	auto merge_adjacent_files = DuckLakeMergeAdjacentFilesFunction::GetFunctions();
 	loader.RegisterFunction(merge_adjacent_files);
 

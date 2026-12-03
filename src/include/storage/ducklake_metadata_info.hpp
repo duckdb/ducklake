@@ -347,6 +347,13 @@ struct DuckLakeSnapshotInfo {
 	Value commit_extra_info;
 };
 
+//! A snapshot of a side that has a snapshot row, a changes row or both
+struct DuckLakeBranchStep {
+	idx_t snapshot_id;
+	//! Whether the snapshot row exists, an expiry deletes it and keeps the changes row
+	bool has_snapshot;
+};
+
 struct DuckLakeBranchInfo {
 	idx_t branch_id = 0;
 	string name;

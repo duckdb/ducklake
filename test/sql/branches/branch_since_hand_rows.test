@@ -494,6 +494,98 @@ SELECT table_id, table_name FROM ducklake_table_info('dl') ORDER BY table_id
 2	r
 3	d
 
+# the rows of t the side of dev inserted and deleted, the update of row 1 is one row in each function
+query IIITI
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dev', 'main', 't', 'main') ORDER BY ALL
+----
+7	1000	5	e	NULL
+9	1	2	B	NULL
+
+query IIITI
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dev', 'main', 't', 'main') ORDER BY ALL
+----
+8	2	3	c	NULL
+9	1	2	b	NULL
+
+# they are the rows of the change feeds of the attach from the snapshot above the shared one up to its head
+query IIITI
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions('dev', 'main', 't', 7, 15) ORDER BY ALL
+----
+7	1000	5	e	NULL
+9	1	2	B	NULL
+
+query IIITI
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions('dev', 'main', 't', 7, 15) ORDER BY ALL
+----
+8	2	3	c	NULL
+9	1	2	b	NULL
+
+# the columns are those of the table at the head, the column c that snapshot 12 added is NULL in the older rows
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT *
+    FROM ducklake_table_insertions_since('dev', 'main', 't', 'main'))
+----
+i	INTEGER
+v	VARCHAR
+c	INTEGER
+
+# the snapshot and the row id of a change are selected by name
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT snapshot_id, rowid, *
+    FROM ducklake_table_deletions_since('dev', 'main', 't', 'main'))
+----
+snapshot_id	BIGINT
+rowid	BIGINT
+i	INTEGER
+v	VARCHAR
+c	INTEGER
+
+# a table the side created
+query III
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dev', 'main', 'u', 'main')
+----
+10	0	7
+
+query I
+SELECT count(*) FROM ducklake_table_deletions_since('dev', 'main', 'u', 'main')
+----
+0
+
+# a table the side renamed answers to its name at the head alone
+query II
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('dev', 'main', 'r2', 'main')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dev', 'main', 'r2', 'main'))
+----
+0	0
+
+statement error
+FROM ducklake_table_insertions_since('dev', 'main', 'r', 'main')
+----
+Table with name r does not exist at version 15!
+
+# a table the side dropped
+statement error
+FROM ducklake_table_deletions_since('dev', 'main', 'd', 'main')
+----
+Table with name d does not exist at version 15!
+
+# a view
+statement error
+FROM ducklake_table_insertions_since('dev', 'main', 'w', 'main')
+----
+"w" is a View, not a table. Data change feed functions only support tables.
+
+statement error
+FROM ducklake_table_deletions_since('dev', 'main', 'w', 'main')
+----
+"w" is a View, not a table. Data change feed functions only support tables.
+
+# the schema the side created holds no table
+statement error
+FROM ducklake_table_insertions_since('dev', 's2', 't', 'main')
+----
+Table with name t does not exist at version 15!
+
 # the other side on the attach of main, what main did since dev parted from it, the creation of dev is its first step
 query II
 FROM ducklake_shared_snapshot('dl', 'dev')
@@ -517,6 +609,38 @@ SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('dl', 'dev'
 9	{tables_deleted_from=[1]}	0
 10	{branches_created=[bare]}	0
 
+# the row main inserted and the row it deleted above the shared snapshot, with the columns t has on main
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev')
+----
+8	4	6	f
+
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev')
+----
+9	0	1	a
+
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions('dl', 'main', 't', 7, 10)
+----
+8	4	6	f
+
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions('dl', 'main', 't', 7, 10)
+----
+9	0	1	a
+
+# main holds r under its old name and no table of dev
+query I
+SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 'r', 'dev')
+----
+0
+
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 'u', 'dev')
+----
+Table with name u does not exist at version 10!
+
 # feat shares with dev the same snapshot of main, and bare its own fork, above which main holds the creation of bare
 query ITI
 SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('dl', 'feat')
@@ -525,6 +649,16 @@ SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('dl', 'feat
 8	{tables_inserted_into=[1]}	0
 9	{tables_deleted_from=[1]}	0
 10	{branches_created=[bare]}	0
+
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 't', 'feat')
+----
+8	4	6	f
+
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dl', 'main', 't', 'feat')
+----
+9	0	1	a
 
 query II
 FROM ducklake_shared_snapshot('dl', 'bare')
@@ -536,11 +670,24 @@ SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('dl', 'bare
 ----
 10	{branches_created=[bare]}	0
 
+# the creation of a branch changes no row
+query II
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 'bare')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'bare'))
+----
+0	0
+
 # main against itself shares its head, the side holds nothing
 query I
 SELECT count(*) FROM ducklake_snapshots_since('dl', 'main')
 ----
 0
+
+query II
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 'main')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'main'))
+----
+0	0
 
 # a side across two branches, feat against main is the snapshots 7 to 9 of dev and its own snapshot 10
 query II
@@ -572,6 +719,39 @@ SELECT branch_id FROM ducklake_snapshots_since('feat', 'main')
 1
 2
 
+# the rows of the side are those of the three snapshots of dev and of its own, t has no column c on feat
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('feat', 'main', 't', 'main') ORDER BY ALL
+----
+7	1000	5	e
+9	1	2	B
+10	2000	8	h
+
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('feat', 'main', 't', 'main') ORDER BY ALL
+----
+8	2	3	c
+9	1	2	b
+
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions('feat', 'main', 't', 7, 10) ORDER BY ALL
+----
+7	1000	5	e
+9	1	2	B
+10	2000	8	h
+
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions('feat', 'main', 't', 7, 10) ORDER BY ALL
+----
+8	2	3	c
+9	1	2	b
+
+# the table u of snapshot 10 of dev is no table of feat
+statement error
+FROM ducklake_table_insertions_since('feat', 'main', 'u', 'main')
+----
+Table with name u does not exist at version 10!
+
 # bare shares with feat what it shares with dev, the side of feat is the same four steps
 query II
 SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('feat', 'bare')
@@ -580,6 +760,12 @@ SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('feat', 'bare')
 8	1
 9	1
 10	2
+
+query II
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('feat', 'main', 't', 'bare')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('feat', 'main', 't', 'bare'))
+----
+3	2
 
 # feat against the branch it continues from, the two share snapshot 9 of dev
 query II
@@ -591,6 +777,27 @@ query ITI
 SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('feat', 'dev')
 ----
 10	{tables_inserted_into=[1]}	2
+
+# the update of snapshot 9 is shared, the side holds the insert of feat alone, as the change feeds of its one snapshot
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('feat', 'main', 't', 'dev')
+----
+10	2000	8	h
+
+query I
+SELECT count(*) FROM ducklake_table_deletions_since('feat', 'main', 't', 'dev')
+----
+0
+
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions('feat', 'main', 't', 10, 10)
+----
+10	2000	8	h
+
+query I
+SELECT count(*) FROM ducklake_table_deletions('feat', 'main', 't', 10, 10)
+----
+0
 
 # and dev against feat, its snapshots above the one feat continues from
 query II
@@ -613,6 +820,25 @@ query T
 SELECT changes FROM ducklake_snapshots_since('dev', 'feat') WHERE snapshot_id = 10
 ----
 {tables_created=[main.u], tables_inserted_into=[1000]}
+
+# above snapshot 9 dev changed no row of t, and inserted the row of u
+query II
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('dev', 'main', 't', 'feat')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dev', 'main', 't', 'feat'))
+----
+0	0
+
+query III
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dev', 'main', 'u', 'feat')
+----
+10	0	7
+
+query III
+SELECT (SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 10, 15)),
+    (SELECT count(*) FROM ducklake_table_deletions('dev', 'main', 't', 10, 15)),
+    (SELECT list(k) FROM ducklake_table_insertions('dev', 'main', 'u', 10, 15))
+----
+0	0	[7]
 
 # dev against bare is dev against main, bare continues from main above the snapshot dev continues from
 query III
@@ -642,6 +868,29 @@ SELECT count(*) FROM ducklake_snapshots_since('bare', 'bare')
 ----
 0
 
+# the empty side holds no row, the table is bound with its columns at the head
+query IIII
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('bare', 'main', 't', 'main')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('bare', 'main', 't', 'main')),
+    (SELECT count(*) FROM ducklake_table_insertions_since('bare', 'main', 't', 'bare')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('bare', 'main', 't', 'bare'))
+----
+0	0	0	0
+
+query II
+SELECT (SELECT list(column_name) FROM (DESCRIBE SELECT snapshot_id, rowid, *
+        FROM ducklake_table_insertions_since('bare', 'main', 't', 'main'))),
+    (SELECT list(column_name) FROM (DESCRIBE SELECT snapshot_id, rowid, *
+        FROM ducklake_table_deletions_since('bare', 'main', 't', 'main')))
+----
+[snapshot_id, rowid, i, v]	[snapshot_id, rowid, i, v]
+
+# the changes of an empty side start above the head, a change feed takes no such start as a version
+statement error
+FROM ducklake_table_insertions('bare', 'main', 't', 10, 9)
+----
+No snapshot found at version 10
+
 # bare against dev, snapshots of main that bare reads and dev does not
 query II
 FROM ducklake_shared_snapshot('bare', 'dev')
@@ -654,6 +903,26 @@ SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('bare', 'de
 7	{branches_created=[dev]}	0
 8	{tables_inserted_into=[1]}	0
 9	{tables_deleted_from=[1]}	0
+
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('bare', 'main', 't', 'dev')
+----
+8	4	6	f
+
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('bare', 'main', 't', 'dev')
+----
+9	0	1	a
+
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions('bare', 'main', 't', 7, 9)
+----
+8	4	6	f
+
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions('bare', 'main', 't', 7, 9)
+----
+9	0	1	a
 
 query ITI
 SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('bare', 'feat')
@@ -732,6 +1001,19 @@ statement error
 SELECT changes FROM ducklake_snapshots('dev') WHERE snapshot_id = 7
 ----
 Unsupported change type kind_of_a_later_build
+
+# the row functions do not parse the changes of that step, they answer as before
+query IIITI
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dev', 'main', 't', 'main') ORDER BY ALL
+----
+7	1000	5	e	NULL
+9	1	2	B	NULL
+
+query IIITI
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dev', 'main', 't', 'main') ORDER BY ALL
+----
+8	2	3	c	NULL
+9	1	2	b	NULL
 
 # a side that does not hold the step lists its changes
 statement ok

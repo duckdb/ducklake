@@ -1232,6 +1232,35 @@ ORDER BY snapshot_id ASC;)",
 	                          side.Predicate());
 }
 
+vector<DuckLakeBranchStep> DuckLakeMetadataManager::ReadBranchSteps(QueryResult &result) {
+	vector<DuckLakeBranchStep> steps;
+	for (auto &row : result) {
+		DuckLakeBranchStep step;
+		step.snapshot_id = row.GetValue<idx_t>(0);
+		step.has_snapshot = row.GetValue<bool>(8);
+		steps.push_back(step);
+	}
+	return steps;
+}
+
+vector<idx_t> DuckLakeMetadataManager::ExpiredBranchSteps(const DuckLakeBranchSide &side,
+                                                          const vector<DuckLakeBranchStep> &steps) {
+	set<idx_t> present;
+	for (auto &step : steps) {
+		if (step.has_snapshot) {
+			present.insert(step.snapshot_id);
+		}
+	}
+	// the ids of a chain are contiguous, so an id of the side without a snapshot row was expired
+	vector<idx_t> expired;
+	for (idx_t below = side.after_snapshot; below < side.last_snapshot; below++) {
+		if (present.find(below + 1) == present.end()) {
+			expired.push_back(below + 1);
+		}
+	}
+	return expired;
+}
+
 unique_ptr<QueryResult> DuckLakeMetadataManager::QueryBranchSteps(const DuckLakeBranchSide &side) {
 	auto result = Query(BranchStepsQuery(side));
 	result->ThrowIfError("Failed to get the snapshot changes of a branch from DuckLake: ");
