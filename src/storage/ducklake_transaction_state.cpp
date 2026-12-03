@@ -653,7 +653,7 @@ DuckLakeTransactionState::ReadMergedDeleteFiles(const DuckLakeBranchMerge &merge
 
 void DuckLakeTransactionState::RemoveMergedDeleteFiles() {
 	auto &fs = FileSystem::GetFileSystem(db);
-	for (auto &file_name : merged_delete_files) {
+	for (const auto &file_name : merged_delete_files) {
 		fs.TryRemoveFile(file_name);
 	}
 	merged_delete_files.clear();
@@ -669,7 +669,7 @@ void DuckLakeTransactionState::RewriteMergedDeleteFiles(const DuckLakeCommitCont
 		auto fork = merge.branch.parent_branch_snapshot.GetIndex();
 		// the paths of a delete file and of its data file are stored against their table
 		set<TableIndex> tables;
-		for (auto &file : merge.delete_files) {
+		for (const auto &file : merge.delete_files) {
 			if (file.HoldsSnapshots()) {
 				tables.insert(file.table_id);
 			}
@@ -703,7 +703,7 @@ void DuckLakeTransactionState::RewriteMergedDeleteFiles(const DuckLakeCommitCont
 
 string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge &merge,
                                                       const DuckLakeCommitContext &context,
-                                                      DuckLakeCommitState &commit_state) const {
+                                                      const DuckLakeCommitState &commit_state) const {
 	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
 	// a merge above commits of main read the files with its plan, their successors are written by now
 	auto files = merge.snapshot_offset > 0 ? merge.delete_files
@@ -711,7 +711,7 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 	                                                               context.conflict_query_executor);
 	// the path of a delete file is stored against its table, a scheduled deletion against the data path
 	set<TableIndex> tables;
-	for (auto &file : files) {
+	for (const auto &file : files) {
 		if (file.replaced_begin_snapshot.IsValid() || !file.rewritten.file_name.empty()) {
 			tables.insert(file.table_id);
 		}
@@ -741,19 +741,8 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 		if (file.folded_begin_snapshot.IsValid()) {
 			begin_snapshot = MinValue(begin_snapshot, file.folded_begin_snapshot.GetIndex());
 		}
-		DuckLakeDeleteFileInfo successor;
-		successor.id = DataFileIndex(commit_state.commit_snapshot.next_file_id++);
-		successor.table_id = file.table_id;
-		successor.data_file_id = file.data_file_id;
-		successor.path = written_file.file_name;
-		successor.format = written_file.format;
-		successor.delete_count = written_file.delete_count;
-		successor.file_size_bytes = written_file.file_size_bytes;
-		successor.footer_size = written_file.footer_size;
-		successor.row_group_count = written_file.row_group_count;
-		successor.encryption_key = written_file.encryption_key;
+		auto successor = DuckLakeTransaction::GetNewDeleteFile(file.table_id, commit_state, written_file);
 		successor.begin_snapshot = begin_snapshot;
-		successor.max_snapshot = written_file.max_snapshot;
 		successor_paths.push_back(DuckLakeMetadataManager::GetRelativePath(successor.path, table_path, separator));
 		DuckLakeOverwrittenDeleteFile predecessor;
 		predecessor.delete_file_id = file.delete_file_id;
@@ -1009,7 +998,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	};
 	// a delete file that holds snapshot ids is written again with the ids its snapshots get on main
 	merge.delete_files = ReadMergedDeleteFiles(merge, deletion_table_exists, executor);
-	for (auto &file : merge.delete_files) {
+	for (const auto &file : merge.delete_files) {
 		for (auto &snapshot : merge.snapshots) {
 			if (file.HoldsSnapshots() && snapshot.source_snapshot >= file.begin_snapshot) {
 				snapshot.rewritten_files++;
@@ -4422,6 +4411,8 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			if (commit_sent && (!rejected || CommitMayHaveBeenPublished(error))) {
 				// sent and not rejected, as after a lost connection: the commit may have been published
 				context.report_commit_outcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
+				// a published merge names the delete files it wrote, so they stay
+				merged_delete_files.clear();
 			}
 			// an internal error is a bug that a retry cannot fix
 			// a retryable metadata error in the conflict check is retried, a conflict that it finds is not

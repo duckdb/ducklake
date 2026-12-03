@@ -87,8 +87,7 @@ struct DuckLakeDeleteFileWriter {
 	//! Rewrite the file if its new deletes are not dated to the commit snapshot
 	static void SetCommitSnapshot(ClientContext &context, DuckLakeTransaction &transaction,
 	                              DuckLakeDeleteFile &delete_file, idx_t commit_snapshot);
-	//! Write a committed delete file again with every snapshot above the fork moved by the offset, the file has
-	//! no name when the committed one holds no snapshot ids
+	//! Write a committed delete file again with its snapshots above the fork moved, no file if it holds none
 	static DuckLakeDeleteFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
 	                                        const DuckLakeMergedDeleteFile &delete_file, idx_t fork, idx_t offset);
 };

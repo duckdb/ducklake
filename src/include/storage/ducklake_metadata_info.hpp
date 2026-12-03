@@ -399,7 +399,7 @@ struct DuckLakeMergedDeleteFile {
 	//! The earliest inlined deletion of the target on the data file that the file of the branch carries
 	optional_idx folded_begin_snapshot;
 	//! The file the merge wrote in place of this one, without a name when the merge keeps the file
-	DuckLakeDeleteFile rewritten;
+	DuckLakeDeleteFile rewritten {};
 
 	//! Whether the file holds snapshot ids, a merge above commits of the target has to move them
 	bool HoldsSnapshots() const {

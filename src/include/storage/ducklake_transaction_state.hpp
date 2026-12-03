@@ -50,9 +50,9 @@ struct DuckLakeCommitContext {
 	bool only_expires_snapshots = false;
 	//! The commit snapshot can be older than the metadata it reads, so even the first attempt checks conflicts
 	bool check_conflicts_first = false;
-	//! Rewrites the delete files whose new deletes are not dated to the commit snapshot.
 	//! Writes a delete file of a merged branch again with its snapshots above the fork moved by the offset
 	std::function<DuckLakeDeleteFile(const DuckLakeMergedDeleteFile &, idx_t, idx_t)> rewrite_merged_delete_file;
+	//! Rewrites the delete files whose new deletes are not dated to the commit snapshot.
 	std::function<void(idx_t)> set_delete_commit_snapshot = [](idx_t) {
 	};
 	//! Executes the batched snapshot/changes SQL against the metadata DB.
@@ -320,10 +320,9 @@ public:
 	void RewriteMergedDeleteFiles(const DuckLakeCommitContext &context);
 	//! Removes the files the last attempt wrote for the merged branches
 	void RemoveMergedDeleteFiles();
-	//! The delete files of main that a delete file of the merged branch stands in for go, with what it carries,
-	//! and a file the merge wrote again takes the place of the one of the branch
+	//! A delete file of the branch takes the place of the one of main it stands in for, a rewritten one of its own
 	string MergedDeleteFilesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
-	                            DuckLakeCommitState &commit_state) const;
+	                            const DuckLakeCommitState &commit_state) const;
 	//! The table stats of main take in the data files the merged branch added and ended
 	string MergedStatsSql(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                      const DuckLakeCommitContext &context, DuckLakeCommitState &commit_state);
