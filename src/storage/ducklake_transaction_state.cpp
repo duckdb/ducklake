@@ -2066,12 +2066,13 @@ NewDataInfo DuckLakeTransactionState::GetNewDataFiles(
 		// get the global table stats
 		DuckLakeNewGlobalStats new_globals;
 		shared_ptr<DuckLakeTableStats> current_stats_pin;
-		auto current_stats = GetCurrentTableStats(table_id, dl_stats.get(), context, current_stats_pin);
+		// a commit of a branch reads the row counter of the table and none of its statistics
 		bool keeps_stats = context.KeepsTableStats();
-		if (!keeps_stats) {
-			// a branch continues the next row id of the table and no other statistics
-			new_globals.stats.record_count_unknown = true;
-		} else if (current_stats) {
+		optional_ptr<DuckLakeTableStats> current_stats;
+		if (keeps_stats) {
+			current_stats = GetCurrentTableStats(table_id, dl_stats.get(), context, current_stats_pin);
+		}
+		if (current_stats) {
 			InitializeGlobalStats(table_id, *current_stats, new_globals);
 		}
 		auto dropped_row_count = GetDroppedRowCount(table_id, attempt_dropped_file_stats);
@@ -2184,9 +2185,10 @@ NewDataInfo DuckLakeTransactionState::GetNewDataFiles(
 			}
 		}
 		if (!keeps_stats) {
-			// the row of a branch holds no size and no column stats, whatever it held before
-			new_stats.table_size_bytes = 0;
-			clear_column_stats = true;
+			// outside its branch a commit of a branch writes the row counter of the table alone
+			batch_query += DuckLakeMetadataManager::MoveRowCounterSql(
+			    DuckLakeTransaction::ConvertNewGlobalStats(table_id, new_globals));
+			continue;
 		}
 		// update the global stats for this table based on the newly written data
 		batch_query += WriteGlobalTableStatsSql(table_id, new_globals, clear_column_stats, context);

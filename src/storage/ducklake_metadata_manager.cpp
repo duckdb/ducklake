@@ -8686,6 +8686,23 @@ string DuckLakeMetadataManager::GuardedFirstRowCounterSql(TableIndex table_id, i
 	return GuardedCounterSql(no_stats_row, next_row_id, RowCounterConflictText(table_id));
 }
 
+string DuckLakeMetadataManager::MoveRowCounterSql(const DuckLakeGlobalStatsInfo &stats) {
+	if (!stats.row_id_base.IsValid()) {
+		// a commit that numbered no row of the table leaves its row counter as it is
+		// LCOV_EXCL_START
+		return string();
+		// LCOV_EXCL_STOP
+	}
+	if (!stats.stats_row_exists) {
+		// the first stats row of a table holds no count and no size
+		return StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_table_stats VALUES (%d, 0, %s, 0);",
+		                          stats.table_id.index, GuardedFirstRowCounterSql(stats.table_id, stats.next_row_id));
+	}
+	return StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_table_stats SET next_row_id=%s WHERE table_id=%d;",
+	                          GuardedRowCounterSql(stats.table_id, stats.row_id_base.GetIndex(), stats.next_row_id),
+	                          stats.table_id.index);
+}
+
 string DuckLakeMetadataManager::UpdateGlobalTableStatsSql(const DuckLakeGlobalStatsInfo &stats,
                                                           bool write_stats_exactness, bool guard_row_counter) {
 	string batch_query;

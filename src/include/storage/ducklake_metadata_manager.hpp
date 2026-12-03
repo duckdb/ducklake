@@ -789,6 +789,8 @@ public:
 	static string GuardedRowCounterSql(TableIndex table_id, idx_t base, idx_t next_row_id);
 	//! A value whose cast fails when the table has a stats row
 	static string GuardedFirstRowCounterSql(TableIndex table_id, idx_t next_row_id);
+	//! The guarded statement that moves the row counter of a table and writes none of its statistics
+	static string MoveRowCounterSql(const DuckLakeGlobalStatsInfo &stats);
 	static string InsertTableColumnStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness);
 	//! Set the stored table sizes to the size of the live data files, and the known record counts of the given tables
 	//! to the rows of the live data files
