@@ -285,10 +285,12 @@ CALL ducklake_merge_branch('dl', 'dev')
 ----
 the view "computed" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
 
-# a string with the word and an apostrophe, and a string whose two quoted pieces share a line, are no reason to refuse
+# a string with the word and an apostrophe, one whose two quoted pieces share a line, and dollar signs are no reason
 statement ok
 UPDATE meta.ducklake_view SET sql = 'SELECT i, ''the application''''s version'' AS label, ' ||
-    '''''''AT (VERSION '''' ''''=> 4)'''''' AS note FROM t AT (VERSION => 3)' WHERE view_name = 'computed'
+    '''''''AT (VERSION '''' ''''=> 4)'''''' AS note, ' ||
+    '''$a$ > $b$ > $c$ > $d$ > $e$ > $f$ > $g$ > $h$ > $i$ > $j$ > $k$ > $l$ > $m$ > $n$ > $o$ > $p$ > $q$'' AS math ' ||
+    'FROM t AT (VERSION => 3)' WHERE view_name = 'computed'
 
 # a version at the fork and a tag are no reason to refuse
 query I
