@@ -167,13 +167,13 @@ CALL ducklake_create_branch('dl', 'dev')
 statement error
 SELECT list(i ORDER BY i) FROM at_dev.t
 ----
-The branch "dev" that DuckLake "at_dev" is attached at was dropped
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
 
 # a statement that reads every attached catalog fails until the attach is detached
 statement error
 SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
 ----
-The branch "dev" that DuckLake "at_dev" is attached at was dropped
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
 
 statement ok
 DETACH at_dev

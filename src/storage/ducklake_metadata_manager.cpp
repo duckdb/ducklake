@@ -8043,9 +8043,17 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	if (catalog.OnBranch()) {
 		// the branches are listed behind the head read, a row found now was there when the head was read
 		auto branches = LoadBranches();
-		if (!DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId())) {
+		auto &branch_name = catalog.AttachedBranchName();
+		auto branch = DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId());
+		if (!branch || !StringUtil::CIEquals(branch->name, branch_name)) {
+			// a reset leaves the name under another id, a drop leaves no row of the name
+			if (DuckLakeBranchChain::FindBranch(branches, branch_name)) {
+				throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was reset: detach "
+				                            "and attach it again",
+				                            branch_name, catalog.GetName().GetIdentifierName());
+			}
 			throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped",
-			                            catalog.AttachedBranchName(), catalog.GetName().GetIdentifierName());
+			                            branch_name, catalog.GetName().GetIdentifierName());
 		}
 	}
 	if (!snapshot) {
