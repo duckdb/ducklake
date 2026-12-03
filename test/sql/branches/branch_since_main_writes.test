@@ -1,0 +1,495 @@
+# name: test/sql/branches/branch_since_main_writes.test
+# description: what main changed since the snapshot it shares with a branch, every kind of commit main can write
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, v VARCHAR)
+
+# twenty rows are above the inlining limit, they are written to a file
+statement ok
+INSERT INTO dl.t SELECT i, 'f' FROM range(20) r(i)
+
+# old continues from snapshot 2, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('dl', 'old', version => 2)
+
+statement ok
+CREATE TABLE dl.r (a INTEGER)
+
+statement ok
+CREATE TABLE dl.d (a INTEGER)
+
+statement ok
+CREATE VIEW dl.w AS SELECT 1 AS x
+
+# dev continues from snapshot 6, its creation is snapshot 7 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 6)
+
+query II
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+0	6
+
+# the schema changes of main above the shared snapshot, one commit each
+statement ok
+ALTER TABLE dl.r RENAME TO r2
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN c INTEGER
+
+statement ok
+ALTER TABLE dl.t DROP COLUMN c
+
+statement ok
+DROP TABLE dl.d
+
+statement ok
+ALTER VIEW dl.w RENAME TO w2
+
+statement ok
+CREATE OR REPLACE VIEW dl.w2 AS SELECT 2 AS x
+
+statement ok
+COMMENT ON VIEW dl.w2 IS 'two'
+
+statement ok
+CREATE TABLE dl.x (a INTEGER)
+
+statement ok
+DROP TABLE dl.x
+
+statement ok
+CREATE SCHEMA dl.s2
+
+statement ok
+CREATE TABLE dl.s2.k AS SELECT i AS a FROM range(20) r(i)
+
+statement ok
+CREATE TABLE dl.s2.k1 AS SELECT 7 AS a
+
+statement ok
+DROP SCHEMA dl.s2 CASCADE
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.both_ (a INTEGER)
+
+statement ok
+ALTER TABLE dl.both_ ADD COLUMN b INTEGER
+
+statement ok
+INSERT INTO dl.both_ SELECT i, i FROM range(20) r(i)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.both_ RENAME TO both2
+
+statement ok
+ALTER TABLE dl.both2 ADD COLUMN c INTEGER
+
+statement ok
+COMMIT
+
+statement ok
+TRUNCATE dl.both2
+
+statement ok
+CALL ducklake_create_tag('dl', 'rel')
+
+# b2 continues from snapshot 24, its creation is snapshot 25 of main
+statement ok
+CALL ducklake_create_branch('dl', 'b2', version => 24)
+
+# a rename lists as a creation, an alter that is undone lists twice, altered and dropped objects are ids
+query ITI
+SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('dl', 'dev')
+----
+7	{branches_created=[dev]}	0
+8	{tables_created=[main.r2]}	0
+9	{tables_altered=[1]}	0
+10	{tables_altered=[1]}	0
+11	{tables_dropped=[3]}	0
+12	{views_created=[main.w2]}	0
+13	{views_created=[main.w2], views_dropped=[4]}	0
+14	{views_altered=[5]}	0
+15	{tables_created=[main.x]}	0
+16	{tables_dropped=[6]}	0
+17	{schemas_created=[s2]}	0
+18	{tables_created=[s2.k], tables_inserted_into=[8]}	0
+19	{tables_created=[s2.k1], inlined_insert=[9]}	0
+20	{schemas_dropped=[7], tables_dropped=[8, 9]}	0
+21	{tables_created=[main.both_], tables_altered=[10], tables_inserted_into=[10]}	0
+22	{tables_created=[main.both2], tables_altered=[10]}	0
+23	{tables_deleted_from=[10]}	0
+24	{tags_created=[rel]}	0
+25	{branches_created=[b2]}	0
+
+# the tables that live at the head are named by the attach, the dropped ones by no listing of the head
+query II
+SELECT table_id, table_name FROM ducklake_table_info('dl') ORDER BY table_id
+----
+1	t
+2	r2
+10	both2
+
+# an option of the catalog is no snapshot and no step
+statement ok
+CALL ducklake_set_option('dl', 'target_file_size', '1MB', table_name => 't')
+
+query II
+SELECT count(*), max(snapshot_id) FROM ducklake_snapshots_since('dl', 'dev')
+----
+19	25
+
+# a commit with an author, a message and extra info, its two rows are inlined
+statement ok
+BEGIN
+
+statement ok
+CALL dl.set_commit_message('ada', 'add two rows', extra_info => '{"ticket": 7}')
+
+statement ok
+INSERT INTO dl.t VALUES (100, 'a'), (101, 'b')
+
+statement ok
+COMMIT
+
+# an update and a delete of an inlined row, row 100 is inserted and deleted in two snapshots
+statement ok
+UPDATE dl.t SET v = 'B' WHERE i = 101
+
+statement ok
+DELETE FROM dl.t WHERE i = 100
+
+# row 102 is inserted and deleted in one transaction beside a row that stays
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (102, 'c'), (103, 'd')
+
+statement ok
+DELETE FROM dl.t WHERE i = 102
+
+statement ok
+COMMIT
+
+query ITTTT
+SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots_since('dl', 'dev')
+WHERE snapshot_id > 25
+----
+26	{inlined_insert=[1]}	ada	add two rows	{"ticket": 7}
+27	{inlined_insert=[1], inlined_delete=[1]}	NULL	NULL	NULL
+28	{inlined_delete=[1]}	NULL	NULL	NULL
+29	{inlined_insert=[1]}	NULL	NULL	NULL
+
+# a flush of inlined rows alone
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok
+INSERT INTO dl.t VALUES (104, 'e')
+
+# a deletion of a row that is in a file is inlined
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+# a flush of an inlined row and of an inlined file deletion
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok
+DELETE FROM dl.t WHERE i = 4
+
+# a flush of an inlined file deletion alone
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+# a rewrite of the file that holds the two deletions
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+# a flush that writes inlined file deletions to a delete file lists the key of a delete, it deletes no row
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots_since('dl', 'dev') WHERE snapshot_id > 29
+----
+30	{flushed_inlined=[1]}
+31	{inlined_insert=[1]}
+32	{inlined_delete=[1]}
+33	{tables_deleted_from=[1], flushed_inlined=[1]}
+34	{inlined_delete=[1]}
+35	{tables_deleted_from=[1]}
+36	{rewrite_delete=[1]}
+
+# a column with a default, two files, a merge of adjacent files and a deletion of fifteen rows of the merged file
+statement ok
+ALTER TABLE dl.t ADD COLUMN z INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO dl.t SELECT i, 'g', i FROM range(200, 220) r(i)
+
+statement ok
+INSERT INTO dl.t SELECT i, 'h', i FROM range(300, 320) r(i)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 200 AND 214
+
+# a table that is dropped and created again under its name
+statement ok
+CREATE TABLE dl.g (a INTEGER)
+
+statement ok
+INSERT INTO dl.g VALUES (1)
+
+statement ok
+DROP TABLE dl.g
+
+statement ok
+CREATE TABLE dl.g (a INTEGER)
+
+statement ok
+INSERT INTO dl.g VALUES (2)
+
+# the table that is dropped and the table that is created have two ids, nothing links them
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots_since('dl', 'dev') WHERE snapshot_id > 36
+----
+37	{tables_altered=[1]}
+38	{tables_inserted_into=[1]}
+39	{tables_inserted_into=[1]}
+40	{merge_adjacent=[1]}
+41	{tables_deleted_from=[1]}
+42	{tables_created=[main.g]}
+43	{inlined_insert=[11]}
+44	{tables_dropped=[11]}
+45	{tables_created=[main.g]}
+46	{inlined_insert=[12]}
+
+# no snapshot of the side is expired, so its seven columns are the rows ducklake_snapshots lists above the shared one
+query III
+SELECT (SELECT count(*) FROM ducklake_snapshots_since('dl', 'dev')),
+    (SELECT count(*) FROM (SELECT * EXCLUDE (branch_id) FROM ducklake_snapshots_since('dl', 'dev')
+        EXCEPT SELECT * FROM ducklake_snapshots('dl') WHERE snapshot_id > 6)),
+    (SELECT count(*) FROM (SELECT * FROM ducklake_snapshots('dl') WHERE snapshot_id > 6
+        EXCEPT SELECT * EXCLUDE (branch_id) FROM ducklake_snapshots_since('dl', 'dev')))
+----
+40	0	0
+
+# against old the side of main begins four snapshots earlier, with the creation of old
+query ITI
+SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('dl', 'old') WHERE snapshot_id < 8
+----
+3	{branches_created=[old]}	0
+4	{tables_created=[main.r]}	0
+5	{tables_created=[main.d]}	0
+6	{views_created=[main.w]}	0
+7	{branches_created=[dev]}	0
+
+# a transaction with changes of its own lists the committed snapshots
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (700, 'p', 1)
+
+query II
+SELECT count(*), max(snapshot_id) FROM ducklake_snapshots_since('dl', 'dev')
+----
+40	46
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots_since('dl', 'dev') WHERE snapshot_id > 46
+----
+47	{inlined_insert=[1]}
+
+# a prepared call is bound again at every execution, also with the base as a parameter
+statement ok
+PREPARE side_of_main AS SELECT count(*), max(snapshot_id) FROM ducklake_snapshots_since('dl', 'dev')
+
+statement ok
+PREPARE side_since AS SELECT count(*), max(snapshot_id) FROM ducklake_snapshots_since('dl', $1)
+
+query II
+EXECUTE side_of_main
+----
+41	47
+
+query II
+EXECUTE side_since('old')
+----
+45	47
+
+# an inlined deletion of a row of the merged file
+statement ok
+DELETE FROM dl.t WHERE i = 300
+
+query II
+EXECUTE side_of_main
+----
+42	48
+
+query II
+EXECUTE side_since('old')
+----
+46	48
+
+query II
+EXECUTE side_since('b2')
+----
+24	48
+
+# tip continues from the head of main, its creation is snapshot 49
+statement ok
+CALL ducklake_create_branch('dl', 'tip', version => 48)
+
+# main against itself shares its head, the side holds nothing
+query I
+SELECT count(*) FROM ducklake_snapshots_since('dl', 'main')
+----
+0
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots_since('dl', 'tip')
+----
+49	{branches_created=[tip]}
+
+statement ok
+DETACH dl
+
+# a branch without a snapshot of its own against main, the side holds nothing
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tip (METADATA_CATALOG 'meta', BRANCH 'tip', READ_ONLY)
+
+query II
+FROM ducklake_shared_snapshot('tip', 'main')
+----
+0	48
+
+query I
+SELECT count(*) FROM ducklake_snapshots_since('tip', 'main')
+----
+0
+
+# against dev its side is the side of main up to the snapshot tip continues from
+query IIII
+SELECT count(*), min(snapshot_id), max(snapshot_id), max(branch_id) FROM ducklake_snapshots_since('tip', 'dev')
+----
+42	7	48	0
+
+statement ok
+DETACH tip
+
+# the side of a branch the function made lies in the segment of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
+
+query ITI
+SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('dev', 'old')
+----
+3	{branches_created=[old]}	0
+4	{tables_created=[main.r]}	0
+5	{tables_created=[main.d]}	0
+6	{views_created=[main.w]}	0
+
+query I
+SELECT count(*) FROM ducklake_snapshots_since('dev', 'main')
+----
+0
+
+statement ok
+DETACH dev
+
+# an attach pinned at a snapshot describes main up to its head and not up to the pin
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pinned (METADATA_CATALOG 'meta', SNAPSHOT_VERSION 9, READ_ONLY)
+
+query I
+SELECT id FROM pinned.current_snapshot()
+----
+9
+
+query II
+FROM ducklake_shared_snapshot('pinned', 'dev')
+----
+0	6
+
+query III
+SELECT count(*), min(snapshot_id), max(snapshot_id) FROM ducklake_snapshots_since('pinned', 'dev')
+----
+43	7	49
+
+# main against itself shares its head there too
+query II
+FROM ducklake_shared_snapshot('pinned', 'main')
+----
+0	49
+
+query I
+SELECT count(*) FROM ducklake_snapshots_since('pinned', 'main')
+----
+0
+
+statement ok
+DETACH pinned
+
+# an attach pinned at a snapshot of a branch describes the branch up to the head of its chain
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS devpin (METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 4,
+    READ_ONLY)
+
+query I
+SELECT id FROM devpin.current_snapshot()
+----
+4
+
+query II
+FROM ducklake_shared_snapshot('devpin', 'old')
+----
+0	2
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('devpin', 'old')
+----
+3	0
+4	0
+5	0
+6	0
+
+query II
+FROM ducklake_shared_snapshot('devpin', 'dev')
+----
+0	6
+
+query I
+SELECT count(*) FROM ducklake_snapshots_since('devpin', 'dev')
+----
+0
+
+statement ok
+DETACH devpin
