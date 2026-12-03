@@ -277,8 +277,9 @@ CALL ducklake_merge_branch('dl', 'dev')
 ----
 the view "above" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
 
+# the number of the fork passes in a string, also in dollar quotes
 statement ok
-UPDATE meta.ducklake_view SET sql = replace(sql, '''4''', '''3''') WHERE view_name = 'above'
+UPDATE meta.ducklake_view SET sql = replace(sql, '''4''', '$$3$$') WHERE view_name = 'above'
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
