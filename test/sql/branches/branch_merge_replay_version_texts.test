@@ -239,10 +239,19 @@ CALL ducklake_merge_branch('dl', 'dev')
 ----
 the view "above" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
 
-# two strings that follow each other are one string to the parser
+# two strings on two lines are one string to the parser, also when they cut the word, and dollar quotes hold quotes
 statement ok
-UPDATE meta.ducklake_view SET sql = 'SELECT i FROM query(''SELECT i FROM t AT (VERSION ''' || chr(10) ||
-    '''=> 4)'')' WHERE view_name = 'above'
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM query(''SELECT i FROM t AT (VER''' || chr(10) ||
+    '''SION => 4)'')' WHERE view_name = 'above'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+the view "above" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
+
+statement ok
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM query($q$SELECT i FROM t AT (VERSION => ''4'')$q$)'
+WHERE view_name = 'above'
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
@@ -266,10 +275,10 @@ CALL ducklake_merge_branch('dl', 'dev')
 ----
 the view "computed" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
 
-# a string that only holds the word and an apostrophe is no reason to refuse
+# a string with the word and an apostrophe, and a string whose two quoted pieces share a line, are no reason to refuse
 statement ok
-UPDATE meta.ducklake_view SET sql = 'SELECT i, ''the application''''s version'' AS label FROM t AT (VERSION => 3)'
-WHERE view_name = 'computed'
+UPDATE meta.ducklake_view SET sql = 'SELECT i, ''the application''''s version'' AS label, ' ||
+    '''''''AT (VERSION '''' ''''=> 4)'''''' AS note FROM t AT (VERSION => 3)' WHERE view_name = 'computed'
 
 # a version at the fork and a tag are no reason to refuse
 query I
