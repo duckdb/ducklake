@@ -25,6 +25,7 @@
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/common/bind_helpers.hpp"
 #include "duckdb/execution/column_binding_resolver.hpp"
+#include "duckdb/execution/operator/persistent/copy_batch_slicer.hpp"
 #include "duckdb/execution/operator/join/physical_join.hpp"
 #include "duckdb/execution/operator/order/physical_order.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
@@ -564,6 +565,23 @@ void DuckLakeInsert::AddParquetOptions(const DuckLakeCatalog &catalog, SchemaInd
 	info.options["geoparquet_version"].emplace_back("NONE");
 }
 
+void DuckLakeInsert::GetRowGroupLimits(const DuckLakeCatalog &catalog, SchemaIndex schema_id, TableIndex table_id,
+                                       optional_ptr<const map<string, string>> table_options, idx_t &row_group_size,
+                                       optional_idx &row_group_size_bytes) {
+	// the batch copy computes with its sizes as BIGINT, and no row group reaches a larger size
+	static constexpr idx_t MAXIMUM_BATCH_SIZE = NumericLimits<int64_t>::Maximum();
+	row_group_size = MinValue<idx_t>(catalog.GetConfigOption<idx_t>("parquet_row_group_size", schema_id, table_id,
+	                                                                DEFAULT_ROW_GROUP_SIZE, table_options),
+	                                 MAXIMUM_BATCH_SIZE);
+	string size_bytes;
+	if (catalog.TryGetConfigOption("parquet_row_group_size_bytes", size_bytes, schema_id, table_id, table_options)) {
+		row_group_size_bytes = DBConfig::ParseMemoryLimit(size_bytes + " bytes");
+		if (row_group_size_bytes.IsValid()) {
+			row_group_size_bytes = MinValue<idx_t>(row_group_size_bytes.GetIndex(), MAXIMUM_BATCH_SIZE);
+		}
+	}
+}
+
 //! The field ids of a column as its file holds them, in the form the parquet writer takes, and the type to write
 static Value FileFieldIds(const LogicalType &type, const MultiFileColumnDefinition &column,
                           const DuckLakeMergedDataFile &data_file, LogicalType &written_type) {
@@ -698,9 +716,22 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 	auto copy_global_state = copy_fun.function.copy_to_initialize_global(context, *function_data, file_name);
 	CopyFunctionFileStatistics stats;
 	copy_fun.function.copy_to_get_written_statistics(context, *function_data, *copy_global_state, stats);
-	ThreadContext thread_context(context);
-	ExecutionContext execution_context(context, thread_context, nullptr);
-	auto copy_local_state = copy_fun.function.copy_to_initialize_local(execution_context, *function_data);
+	// a row group is written when it holds the rows or the bytes its table sets
+	idx_t row_group_size;
+	optional_idx row_group_size_bytes;
+	GetRowGroupLimits(transaction.GetCatalog(), data_file.schema_id, data_file.table_id, nullptr, row_group_size,
+	                  row_group_size_bytes);
+	auto row_group = make_uniq<ColumnDataCollection>(context, written_types);
+	CopyBatchSlicer row_group_slicer(written_types, row_group_size_bytes);
+	auto write_row_group = [&]() {
+		if (row_group->Count() == 0) {
+			return;
+		}
+		auto prepared_row_group =
+		    copy_fun.function.prepare_batch(context, *function_data, *copy_global_state, std::move(row_group));
+		copy_fun.function.flush_batch(context, *function_data, *copy_global_state, *prepared_row_group);
+		row_group = make_uniq<ColumnDataCollection>(context, written_types);
+	};
 
 	auto fork_snapshot = NumericCast<int64_t>(fork);
 	auto snapshot_offset = NumericCast<int64_t>(offset);
@@ -710,7 +741,7 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 	written_chunk.Initialize(context, written_types);
 	while (scanner.Scan(chunk)) {
 		auto &snapshot_vector = chunk.data[snapshot_column.GetIndex()];
-		snapshot_vector.Flatten(chunk.size());
+		snapshot_vector.Flatten();
 		auto snapshot_ids = FlatVector::GetDataMutable<int64_t>(snapshot_vector);
 		auto &validity = FlatVector::Validity(snapshot_vector);
 		for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++) {
@@ -720,17 +751,36 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 		}
 		written_chunk.Reset();
 		for (idx_t col_idx = 0; col_idx < types.size(); col_idx++) {
+			auto &scanned = chunk.data[col_idx];
+			auto &written = written_chunk.data[col_idx];
 			if (written_types[col_idx] == types[col_idx]) {
-				written_chunk.data[col_idx].Reference(chunk.data[col_idx]);
-			} else {
-				VectorOperations::Cast(context, chunk.data[col_idx], written_chunk.data[col_idx], chunk.size());
+				written.Reference(scanned);
+				continue;
+			}
+			VectorOperations::Cast(context, scanned, written, chunk.size());
+			// a file of the narrower unit holds no value that unit cannot hold
+			Vector restored(types[col_idx], chunk.size());
+			VectorOperations::Cast(context, written, restored, chunk.size());
+			SelectionVector changed(chunk.size());
+			if (VectorOperations::DistinctFrom(scanned, restored, nullptr, chunk.size(), &changed, nullptr) > 0) {
+				throw InvalidInputException("Cannot write the data file %s again, its column \"%s\" holds values that "
+				                            "its type %s in the catalog cannot hold",
+				                            data_file.path, names[col_idx].GetIdentifierName(),
+				                            written_types[col_idx].ToString());
 			}
 		}
 		written_chunk.SetChildCardinality(chunk.size());
-		copy_fun.function.copy_to_sink(execution_context, *function_data, *copy_global_state, *copy_local_state,
-		                               written_chunk);
+		idx_t written_rows = 0;
+		while (written_rows < written_chunk.size()) {
+			auto &slice = row_group_slicer.Slice(written_chunk, written_rows, *row_group);
+			row_group->Append(slice);
+			const CopyFunctionBatchAnalyzer row_group_limits(*row_group, row_group_size, row_group_size_bytes);
+			if (row_group_limits.MeetsFlushCriteria()) {
+				write_row_group();
+			}
+		}
 	}
-	copy_fun.function.copy_to_combine(execution_context, *function_data, *copy_global_state, *copy_local_state);
+	write_row_group();
 	copy_fun.function.copy_to_finalize(context, *function_data, *copy_global_state);
 
 	DuckLakeDataFile written_file;
@@ -833,20 +883,9 @@ DuckLakeCopyOptions DuckLakeInsert::GetCopyOptions(ClientContext &context, DuckL
 	static constexpr idx_t MINIMUM_WRITE_FILE_SIZE = 4096;
 	copy.file_size_bytes = MaxValue<idx_t>(target_file_size, MINIMUM_WRITE_FILE_SIZE);
 	copy.rotate = true;
-	// the batch copy computes with its sizes as BIGINT, and no row group reaches a larger size
-	static constexpr idx_t MAXIMUM_BATCH_SIZE = NumericLimits<int64_t>::Maximum();
-	copy.batch_size = MinValue<idx_t>(catalog.GetConfigOption<idx_t>("parquet_row_group_size", schema_id, table_id,
-	                                                                 DEFAULT_ROW_GROUP_SIZE, &copy_input.table_options),
-	                                  MAXIMUM_BATCH_SIZE);
-	string row_group_size_bytes;
-	if (catalog.TryGetConfigOption("parquet_row_group_size_bytes", row_group_size_bytes, schema_id, table_id,
-	                               &copy_input.table_options)) {
-		auto batch_size_bytes = DBConfig::ParseMemoryLimit(row_group_size_bytes + " bytes");
-		if (batch_size_bytes.IsValid()) {
-			batch_size_bytes = MinValue<idx_t>(batch_size_bytes.GetIndex(), MAXIMUM_BATCH_SIZE);
-		}
-		copy.batch_size_bytes = batch_size_bytes;
-	}
+	idx_t batch_size;
+	GetRowGroupLimits(catalog, schema_id, table_id, &copy_input.table_options, batch_size, copy.batch_size_bytes);
+	copy.batch_size = batch_size;
 	if (GetPartitionId(copy_input.partition_data).IsValid()) {
 		copy.partition_output = true;
 		copy.write_empty_file = true;

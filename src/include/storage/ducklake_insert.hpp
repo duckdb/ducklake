@@ -134,6 +134,10 @@ public:
 	//! The options of the parquet writer that a catalog, a schema or a table sets
 	static void AddParquetOptions(const DuckLakeCatalog &catalog, SchemaIndex schema_id, TableIndex table_id,
 	                              optional_ptr<const map<string, string>> table_options, CopyInfo &info);
+	//! The rows and the bytes of a row group that a catalog, a schema or a table sets
+	static void GetRowGroupLimits(const DuckLakeCatalog &catalog, SchemaIndex schema_id, TableIndex table_id,
+	                              optional_ptr<const map<string, string>> table_options, idx_t &row_group_size,
+	                              optional_idx &row_group_size_bytes);
 	static DuckLakeCopyOptions GetCopyOptions(ClientContext &context, DuckLakeCopyInput &copy_input);
 	//! Write a committed data file again with the snapshots of its rows above the fork moved
 	static DuckLakeDataFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
