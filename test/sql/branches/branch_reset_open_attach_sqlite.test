@@ -21,7 +21,7 @@ SELECT * FROM sqlite_query('meta', 'PRAGMA journal_mode')
 ----
 wal
 
-# the template attaches the branches at this catalog
+# the templates attach the branches at this catalog
 set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
 
 include test/template/hand_batch.test_template
