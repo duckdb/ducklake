@@ -134,21 +134,23 @@ CALL disable_logging()
 
 foreach catalog <variable:catalog_type>
 
-# where a transaction keeps one snapshot the first attempt of the drop fails on the key the commit took
+# where a transaction keeps one snapshot the first attempt fails on the key the commit took, both attempts list
 skipif catalog=quack
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2
+2	4
 
-# where reads show concurrent commits the one attempt of the drop reads the head behind that commit
+# where reads show concurrent commits the one attempt of the drop reads the head behind that commit and lists once
 onlyif catalog=quack
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1
+1	2
 
 endloop
 
