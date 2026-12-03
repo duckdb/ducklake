@@ -7785,8 +7785,25 @@ FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion f
 )";
 }
 
+unique_ptr<QueryResult> DuckLakeMetadataManager::QueryAtHead(string query) {
+	if (CommitsEachStatement()) {
+		// such a catalog reads its head with every statement
+		return Query(query);
+	}
+	SubstituteCatalogPlaceholders(query);
+	return transaction.ExecuteRawAtHead(std::move(query));
+}
+
 vector<string> DuckLakeMetadataManager::GetKnownFilePaths() {
-	auto known_files_res = Query(GetKnownFilesForCleanupQuery());
+	auto query = GetKnownFilesForCleanupQuery();
+	unique_ptr<QueryResult> known_files_res;
+	if (!transaction.WroteMetadata()) {
+		known_files_res = QueryAtHead(query);
+	}
+	if (!known_files_res || known_files_res->HasError()) {
+		// a catalog this transaction wrote to, or one that takes one connection, answers in its view alone
+		known_files_res = Query(query);
+	}
 	known_files_res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
 	vector<string> result;
 	for (auto &row : *known_files_res) {
@@ -7838,14 +7855,10 @@ vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup
 		auto path_end = query_start == string::npos ? normalized.size() : query_start;
 		return normalized.substr(path_start, path_end - path_start);
 	};
-	// files of the open transactions of every DuckLake, collected before the metadata read and again after the listing
+	// files of the open transactions of every DuckLake, collected before the listing and again behind it
 	auto &transaction_manager = transaction.manager.Cast<DuckLakeTransactionManager>();
 	vector<string> written_files;
 	transaction_manager.GetWrittenFiles(written_files);
-	unordered_set<string> known_files;
-	for (auto &path : GetKnownFilePaths()) {
-		known_files.insert(canonical_path(path));
-	}
 
 	auto query = StringUtil::Format(R"(SELECT filename
 FROM read_blob({DATA_PATH} || '**') files
@@ -7856,6 +7869,11 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	auto res = transaction.ExecuteRaw(query);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
 	transaction_manager.GetWrittenFiles(written_files);
+	// a head read here includes writers that committed before the second collection
+	unordered_set<string> known_files;
+	for (auto &path : GetKnownFilePaths()) {
+		known_files.insert(canonical_path(path));
+	}
 	for (auto &path : written_files) {
 		known_files.insert(canonical_path(path));
 	}

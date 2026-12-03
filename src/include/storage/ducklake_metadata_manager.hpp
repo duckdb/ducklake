@@ -464,6 +464,8 @@ public:
 	unique_ptr<QueryResult> Execute(string &&query);
 	unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &&query);
 	unique_ptr<QueryResult> Query(string &&query);
+	//! Reads at the head of the catalog rather than in the view of the transaction
+	unique_ptr<QueryResult> QueryAtHead(string query);
 
 protected:
 	void SubstituteCatalogPlaceholders(string &query) const;

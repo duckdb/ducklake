@@ -83,6 +83,7 @@
         "test/sql/remove_orphans/concurrent_insert_orphan_cleanup.test",
         "test/sql/remove_orphans/mixed_paths.test",
         "test/sql/remove_orphans/non_canonical_data_path.test",
+        "test/sql/remove_orphans/orphan_cleanup_later_commit.test",
         "test/sql/remove_orphans/orphan_cleanup_open_transaction.test",
         "test/sql/remove_orphans/orphan_cleanup_other_attach.test",
         "test/sql/remove_orphans/remove_orphaned_files.test",
