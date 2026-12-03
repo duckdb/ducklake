@@ -21,10 +21,6 @@ CREATE TABLE dl.t (i INTEGER, b BOOLEAN, ti TINYINT, si SMALLINT, bi BIGINT, ui 
     ns STRUCT(x INTEGER[], y STRUCT(z DOUBLE))[], v VARIANT, h HUGEINT, ubi UBIGINT, iv INTERVAL, tss TIMESTAMP_S,
     tsm TIMESTAMP_MS, tsn TIMESTAMP_NS)
 
-# the table writes its files with a compression of its own
-statement ok
-CALL dl.set_option('parquet_compression', 'zstd', table_name => 't')
-
 # 2 the fork, an option is no snapshot
 statement ok
 CREATE TABLE dl.o (i INTEGER)
@@ -130,6 +126,28 @@ statement ok
 SET VARIABLE old_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path FROM meta.ducklake_data_file
     WHERE partial_max IS NOT NULL)
 
+statement ok
+SET VARIABLE file_id = (SELECT data_file_id FROM meta.ducklake_data_file WHERE partial_max IS NOT NULL)
+
+# the catalog holds the size of each column of the file but an interval and of the fields its variant is shredded into
+query II
+SELECT (SELECT sum(column_size_bytes) FROM meta.ducklake_file_column_stats WHERE data_file_id = getvariable('file_id')) =
+    (SELECT sum(total_compressed_size) FROM parquet_metadata(getvariable('old_file'))
+        WHERE path_in_schema NOT LIKE '_ducklake_internal%' AND path_in_schema <> 'iv'),
+    (SELECT sum(column_size_bytes) FROM meta.ducklake_file_variant_stats WHERE data_file_id = getvariable('file_id')) =
+    (SELECT sum(total_compressed_size) FROM parquet_metadata(getvariable('old_file'))
+        WHERE path_in_schema LIKE 'v, %typed_value')
+----
+true	true
+
+statement ok
+CREATE TEMP TABLE old_column_stats AS SELECT column_id, value_count, null_count, min_value, max_value
+FROM meta.ducklake_file_column_stats WHERE data_file_id = getvariable('file_id')
+
+# the table writes its files with a compression of its own from here on
+statement ok
+CALL dl.set_option('parquet_compression', 'zstd', table_name => 't')
+
 query I
 SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
 ----
@@ -164,6 +182,22 @@ SELECT getvariable('new_file') <> getvariable('old_file'),
     (SELECT list(DISTINCT compression) FROM parquet_metadata(getvariable('new_file')))
 ----
 true	0	0	[ZSTD]
+
+# the sizes in the catalog are those of the new file, the counts and bounds of the columns are as they were
+query IIII
+SELECT (SELECT sum(total_compressed_size) FROM parquet_metadata(getvariable('old_file'))) <>
+    (SELECT sum(total_compressed_size) FROM parquet_metadata(getvariable('new_file'))),
+    (SELECT sum(column_size_bytes) FROM meta.ducklake_file_column_stats WHERE data_file_id = getvariable('file_id')) =
+    (SELECT sum(total_compressed_size) FROM parquet_metadata(getvariable('new_file'))
+        WHERE path_in_schema NOT LIKE '_ducklake_internal%' AND path_in_schema <> 'iv'),
+    (SELECT sum(column_size_bytes) FROM meta.ducklake_file_variant_stats WHERE data_file_id = getvariable('file_id')) =
+    (SELECT sum(total_compressed_size) FROM parquet_metadata(getvariable('new_file'))
+        WHERE path_in_schema LIKE 'v, %typed_value'),
+    (SELECT count(*) FROM (SELECT column_id, value_count, null_count, min_value, max_value
+        FROM meta.ducklake_file_column_stats WHERE data_file_id = getvariable('file_id')
+        EXCEPT SELECT * FROM old_column_stats))
+----
+true	true	true	0
 
 query II
 SELECT (SELECT list(_ducklake_internal_snapshot_id ORDER BY i) FROM read_parquet(getvariable('old_file'))),
