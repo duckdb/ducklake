@@ -79,6 +79,17 @@ DESCRIBE SELECT * FROM ducklake_shared_snapshot('dl', 'nope')
 ----
 A branch with the name "nope" does not exist
 
+# the base is the second argument, given by position and never by its name
+query TT
+SELECT parameters, parameter_types FROM duckdb_functions() WHERE function_name = 'ducklake_shared_snapshot'
+----
+[catalog, base_branch]	[VARCHAR, VARCHAR]
+
+statement error
+FROM ducklake_shared_snapshot('dl', base_branch => 'dev')
+----
+Invalid named parameter "base_branch"
+
 # the catalog is checked ahead of the name
 statement error
 FROM ducklake_shared_snapshot(NULL, NULL)
