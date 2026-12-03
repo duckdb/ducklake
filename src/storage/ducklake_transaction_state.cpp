@@ -4693,7 +4693,7 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 					batch_queries += DuckLakeMetadataManager::MoveBranchSnapshotsSql(merge);
 				}
 				if (commit_state.read_id_counter) {
-					// the move leads the batch behind the snapshot, so commits take the rows they share in one order
+					// the move follows the snapshot rows, so commits take the rows they share in one order
 					batch_queries += AttemptIdCounterMoveSql(commit_state);
 				}
 				for (auto &entry : numbered_tables) {
