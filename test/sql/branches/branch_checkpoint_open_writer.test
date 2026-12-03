@@ -1,0 +1,107 @@
+# name: test/sql/branches/branch_checkpoint_open_writer.test
+# description: a checkpoint of a branch beside an open transaction of the branch and of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+# an insert of the branch that is open across the checkpoint commits behind its merge
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+CHECKPOINT dev
+
+query T
+SELECT regexp_replace(changes_made, ':.*', '') FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1
+----
+merge_adjacent
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10, 11, 12]
+
+# so does an insert of main, whose file the checkpoint of the branch leaves alone
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CHECKPOINT dev
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10, 11, 12]
+
+# a delete of the branch that is open across a merge of the file it deletes from conflicts
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
+CHECKPOINT dev
+
+statement error con1
+COMMIT
+----
+conflict
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10, 11, 12, 13]
