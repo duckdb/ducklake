@@ -1,0 +1,95 @@
+# Open attaches behind a reset to the fork, needs the attaches and the open transaction of con1 the first part leaves
+
+statement ok con1
+COMMIT
+
+# the next transaction finds no row of its branch id and the name under another id
+statement error con1
+SELECT list(i ORDER BY i) FROM at_new.t
+----
+The branch "dev" that DuckLake "at_new" is attached at was reset: detach and attach it again
+
+# the attaches of the id 1 stay ended, the attach of kid reads on
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+statement error
+SELECT list(i ORDER BY i) FROM at_pin.t
+----
+The branch "DEV" that DuckLake "at_pin" is attached at was reset: detach and attach it again
+
+query III
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_kid.snapshots())
+----
+5	[1, 2, 3, 4, 30, 40, 50]	[0, 1, 2, 3, 4, 5]
+
+# detached and attached again the branch reads the snapshot it was reset to
+statement ok
+DETACH at_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query III
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_dev.snapshots())
+----
+2	[1, 2, 3, 4]	[0, 1, 2]
+
+# main lists both resets as a creation and a drop of the name
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 3 ORDER BY snapshot_id
+----
+3	{branches_created=[dev]}
+4	{branches_created=[dev], branches_dropped=[dev]}
+5	{branches_created=[dev], branches_dropped=[dev]}
+
+# the name is dropped, no row holds it and every attach of it ends with the text of a drop
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	kid	1	5
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+The branch "dev" that DuckLake "at_dev" is attached at was dropped
+
+# the row of the id 1 stands without a name, its attach ends as the attach of a row that is gone
+statement error
+SELECT list(i ORDER BY i) FROM at_pin.t
+----
+The branch "DEV" that DuckLake "at_pin" is attached at was dropped
+
+statement error
+SELECT list(i ORDER BY i) FROM at_new.t
+----
+The branch "dev" that DuckLake "at_new" is attached at was dropped
+
+query II
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t)
+----
+5	[1, 2, 3, 4, 30, 40, 50]
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_pin
+
+statement ok
+DETACH at_new
+
+statement ok
+DETACH at_kid
+
+statement ok
+DETACH dl
