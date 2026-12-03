@@ -262,6 +262,8 @@
         "test/sql/data_inlining/inlined_shared_visibility_layout.test",
         "test/sql/data_inlining/inlined_flush_keeps_own_deletes.test",
         "test/sql/data_inlining/inlined_ends_expire.test",
+        "test/sql/data_inlining/inlined_end_sweep_table_groups.test",
+        "test/sql/data_inlining/inlined_expire_payload_groups.test_slow",
         "test/sql/data_inlining/inlining_branch_column_v11.test",
         "test/sql/deletion_inlining/inlined_deletion_table_branch.test",
         "test/sql/add_files/add_file_epoch_partitioned.test",
@@ -739,7 +741,9 @@
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/data_inlining/data_inlining_variant_sql_rollback.test",
-        "test/sql/catalog/snapshot_branch_key_statements_postgres.test"
+        "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
+        "test/sql/data_inlining/postgres_inlined_end_stays_beside_version.test",
+        "test/sql/data_inlining/postgres_inlined_end_waits_for_late_payload.test"
       ]
     },
     {

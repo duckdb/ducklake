@@ -1,0 +1,162 @@
+# name: test/sql/data_inlining/inlined_expire_payload_groups.test_slow
+# description: an expiry sweeps the inlined ends of a table whose payloads fill two groups of the sweep and one more
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER)
+
+# every payload holds the row inserted before the ALTER that supersedes it
+loop v 0 400
+
+statement ok
+INSERT INTO dl.t VALUES ({v}, {v})
+
+statement ok
+ALTER TABLE dl.t ALTER j SET DEFAULT {v}
+
+endloop
+
+statement ok
+INSERT INTO dl.t VALUES (400, 400)
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_id = 1
+----
+401
+
+# row 0 lives in the first payload, rows 199 and 200 in the last payload of the first group and the first of the second
+# row 400 lives in the only payload of the third group
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+DELETE FROM dl.t WHERE i = 400
+
+statement ok
+DELETE FROM dl.t WHERE i IN (199, 200)
+
+query III
+SELECT row_id, row_snapshot, end_snapshot FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+0	2	803
+199	400	805
+200	402	805
+400	802	804
+
+# the snapshot after the first delete stays, it reads the versions the two later deletes ended
+statement ok
+SET VARIABLE expired = (SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots() WHERE snapshot_id < 803)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => getvariable('expired'))
+
+# the version of row 0 goes with its end, the sweep finds the other three versions in their payloads and keeps the ends
+query III
+SELECT row_id, row_snapshot, end_snapshot FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+199	400	805
+200	402	805
+400	802	804
+
+query I
+SELECT i FROM dl.t AT (VERSION => 803) WHERE i IN (0, 199, 200, 400) ORDER BY i
+----
+199
+200
+400
+
+query III
+SELECT count(*), min(i), max(i) FROM dl.t
+----
+397	1	399
+
+# once no snapshot reads the three versions, they go with their ends
+statement ok
+SET VARIABLE expired = (SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots() WHERE snapshot_id < 805)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => getvariable('expired'))
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_1
+----
+0
+
+query III
+SELECT count(*), min(i), max(i) FROM dl.t
+----
+397	1	399
+
+# a second table gets an end beside a new end of the first, whose payloads fill more than a probe
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2)
+
+statement ok
+DELETE FROM dl.u WHERE i = 1
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+SET VARIABLE expired = (SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots()
+    WHERE snapshot_id < (SELECT max(snapshot_id) FROM dl.snapshots()))
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => getvariable('expired'))
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE TEMP TABLE sweeps AS SELECT query, (len(query) - len(replace(query, 'NOT EXISTS', ''))) // len('NOT EXISTS')
+    AS probes FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_visibility AS e%'
+
+# the first table is swept alone with three probes, the second follows in a statement of its own
+query III
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%e.table_id IN (1) AND%' AND probes = 3),
+    count(*) FILTER (WHERE query LIKE '%e.table_id IN (2) AND%' AND probes = 1)
+FROM sweeps
+----
+2	1	1
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility
+----
+0
+
+query I
+SELECT count(*) FROM dl.t
+----
+396
+
+query I
+SELECT list(i ORDER BY i) FROM dl.u
+----
+[2]
+
+statement ok
+DETACH dl
