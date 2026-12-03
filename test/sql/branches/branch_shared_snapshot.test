@@ -113,6 +113,11 @@ FROM ducklake_shared_snapshot('dl', 'isle2')
 ----
 Branch "isle2" shares no snapshot with the attached branch
 
+statement error
+FROM ducklake_snapshots_since('dl', 'island')
+----
+Branch "island" shares no snapshot with the attached branch
+
 # a branch that continues from a snapshot main does not hold answers the pair its row names
 query II
 FROM ducklake_shared_snapshot('dl', 'ghost')
@@ -130,9 +135,21 @@ SELECT * FROM dl.t AT (VERSION => 99)
 ----
 No snapshot found at version 99
 
+# both numbers lie above the head of main, its side against either branch holds no step
+query II
+SELECT (SELECT count(*) FROM ducklake_snapshots_since('dl', 'ghost')),
+    (SELECT count(*) FROM ducklake_snapshots_since('dl', 'ghost2'))
+----
+0	0
+
 # a base whose chain is corrupt is refused with the text of the chain
 statement error
 FROM ducklake_shared_snapshot('dl', 'orphan')
+----
+Corrupt DuckLake - branch 29 in the chain of branch 20 does not exist
+
+statement error
+FROM ducklake_snapshots_since('dl', 'orphan')
 ----
 Corrupt DuckLake - branch 29 in the chain of branch 20 does not exist
 
@@ -154,6 +171,12 @@ query II
 FROM ducklake_shared_snapshot('dl', 'under')
 ----
 0	-5
+
+# the chain of that branch reads main up to its head, the side of main holds no step
+query I
+SELECT count(*) FROM ducklake_snapshots_since('dl', 'under')
+----
+0
 
 statement ok
 DETACH dl
@@ -388,6 +411,21 @@ FROM ducklake_shared_snapshot('ghost', 'ghost2')
 ----
 0	50
 
+# the number it continues from lies above its head, its side against main holds no step
+query I
+SELECT count(*) FROM ducklake_snapshots_since('ghost', 'main')
+----
+0
+
+# against dev its side is the snapshots of main above the one dev continues from
+query ITI
+SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('ghost', 'dev')
+----
+3	{tables_inserted_into=[1]}	0
+4	{tables_inserted_into=[1]}	0
+5	{tables_inserted_into=[1]}	0
+6	{tables_inserted_into=[1]}	0
+
 statement ok
 DETACH ghost
 
@@ -409,6 +447,30 @@ query II
 FROM ducklake_shared_snapshot('ghost2', 'ghost')
 ----
 0	50
+
+# its side against main is its own two snapshots
+query ITI
+SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('ghost2', 'main')
+----
+51	{}	10
+52	{}	10
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('ghost2', 'ghost')
+----
+51	10
+52	10
+
+# against dev the listing holds the snapshots that exist, those of main above 2 and its own, none from 7 to 50
+query ITI
+SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('ghost2', 'dev')
+----
+3	{tables_inserted_into=[1]}	0
+4	{tables_inserted_into=[1]}	0
+5	{tables_inserted_into=[1]}	0
+6	{tables_inserted_into=[1]}	0
+51	{}	10
+52	{}	10
 
 statement ok
 DETACH ghost2
@@ -472,6 +534,11 @@ No snapshot found in DuckLake
 
 statement error
 FROM ducklake_shared_snapshot('island', 'nope')
+----
+No snapshot found in DuckLake
+
+statement error
+FROM ducklake_snapshots_since('island', 'main')
 ----
 No snapshot found in DuckLake
 
