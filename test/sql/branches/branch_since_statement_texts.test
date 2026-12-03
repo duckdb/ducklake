@@ -60,7 +60,8 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 # the head is read ahead of the listing
 query I
 SELECT list(step ORDER BY timestamp) FROM (
-    SELECT timestamp, CASE WHEN query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
+    SELECT timestamp, CASE
+        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
         WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches' END AS step
     FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
 ----
@@ -95,7 +96,8 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 # the head is read ahead of the listing of the branches, the steps behind it
 query I
 SELECT list(step ORDER BY timestamp) FROM (
-    SELECT timestamp, CASE WHEN query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
+    SELECT timestamp, CASE
+        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
         WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches'
         WHEN query LIKE '%FULL JOIN%' THEN 'steps' END AS step
     FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
@@ -138,7 +140,8 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 # the head is read first, then the branches, the steps and the end of the changes
 query I
 SELECT list(step ORDER BY timestamp) FROM (
-    SELECT timestamp, CASE WHEN query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
+    SELECT timestamp, CASE
+        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
         WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches'
         WHEN query LIKE '%FULL JOIN%' THEN 'steps'
         WHEN query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 4 AND%' THEN 'end' END AS step
@@ -182,7 +185,8 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 # the head is read once, the first bind looks up the end of the changes behind its steps, the three others find it
 query I
 SELECT list(step ORDER BY timestamp) FROM (
-    SELECT timestamp, CASE WHEN query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
+    SELECT timestamp, CASE
+        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
         WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches'
         WHEN query LIKE '%FULL JOIN%' THEN 'steps'
         WHEN query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 4 AND%' THEN 'end' END AS step
@@ -443,7 +447,8 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 # the head is read ahead of both listings there
 query I
 SELECT list(step ORDER BY timestamp) FROM (
-    SELECT timestamp, CASE WHEN query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
+    SELECT timestamp, CASE
+        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
         WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches' END AS step
     FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
 ----
@@ -478,7 +483,8 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 # the head with its own listing of the branches, the listing of the bind, then the steps
 query I
 SELECT list(step ORDER BY timestamp) FROM (
-    SELECT timestamp, CASE WHEN query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
+    SELECT timestamp, CASE
+        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
         WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches'
         WHEN query LIKE '%FULL JOIN%' THEN 'steps' END AS step
     FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
@@ -515,7 +521,8 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 # the head with its own listing of the branches, the listing of the bind, the steps, then the end of the changes
 query I
 SELECT list(step ORDER BY timestamp) FROM (
-    SELECT timestamp, CASE WHEN query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
+    SELECT timestamp, CASE
+        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
         WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches'
         WHEN query LIKE '%FULL JOIN%' THEN 'steps'
         WHEN query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 2 AND%' THEN 'end' END AS step
@@ -553,7 +560,8 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 # the head with its own listing of the branches, then the four binds, the first one looks up the end of the changes
 query I
 SELECT list(step ORDER BY timestamp) FROM (
-    SELECT timestamp, CASE WHEN query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
+    SELECT timestamp, CASE
+        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
         WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches'
         WHEN query LIKE '%FULL JOIN%' THEN 'steps'
         WHEN query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 2 AND%' THEN 'end' END AS step
