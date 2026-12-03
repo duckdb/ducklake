@@ -169,12 +169,12 @@ UPDATE meta.ducklake_macro_parameters SET default_value = '(SELECT max(i) FROM t
 statement error
 CALL ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-Cannot merge branch "dev" yet, main has committed since snapshot 3, which the branch continues from, and the default of column "j" of the branch reads a table at a version above that snapshot or at one that is no constant
+Cannot merge branch "dev" yet, main has committed since snapshot 3, which the branch continues from, and the default of column "j" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-the default of column "j" of the branch reads a table at a version above that snapshot or at one that is no constant
+the default of column "j" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
 
 statement ok
 UPDATE meta.ducklake_column SET default_value = (SELECT default_value FROM column_default),
@@ -183,7 +183,7 @@ UPDATE meta.ducklake_column SET default_value = (SELECT default_value FROM colum
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-the macro "count_above" of the branch reads a table at a version above that snapshot or at one that is no constant
+the macro "count_above" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
 
 statement ok
 UPDATE meta.ducklake_macro_impl SET sql = replace(sql, '=> 4', '=> 3')
@@ -192,7 +192,7 @@ WHERE macro_id = (SELECT macro_id FROM meta.ducklake_macro WHERE macro_name = 'c
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-the macro "rows_above" of the branch reads a table at a version above that snapshot or at one that is no constant
+the macro "rows_above" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
 
 statement ok
 UPDATE meta.ducklake_macro_impl SET sql = replace(sql, '=> 4', '=> 3')
@@ -201,7 +201,7 @@ WHERE macro_id = (SELECT macro_id FROM meta.ducklake_macro WHERE macro_name = 'r
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-the parameter default of macro "plus" of the branch reads a table at a version above that snapshot or at one that is no constant
+the parameter default of macro "plus" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
 
 statement ok
 UPDATE meta.ducklake_macro_parameters SET default_value = (SELECT default_value FROM parameter_default),
@@ -210,7 +210,33 @@ UPDATE meta.ducklake_macro_parameters SET default_value = (SELECT default_value 
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-the view "above" of the branch reads a table at a version above that snapshot or at one that is no constant
+the view "above" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
+
+# a number the binder would round, a space of unicode in the clause and a query in a string are refused as well
+statement ok
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM t AT (VERSION => 40000000000000000000e-19)' WHERE view_name = 'above'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+the view "above" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
+
+statement ok
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM t AT' || chr(160) || '(VERSION => 4)' WHERE view_name = 'above'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+the view "above" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
+
+statement ok
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM query(''SELECT i FROM t AT (VERSION => 4)'')'
+WHERE view_name = 'above'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+the view "above" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
 
 # the text is read by its words, a comment between them and a number in a string change nothing
 statement ok
@@ -219,7 +245,7 @@ UPDATE meta.ducklake_view SET sql = 'SELECT i FROM t AT /* the insert */ (VERSIO
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-the view "above" of the branch reads a table at a version above that snapshot or at one that is no constant
+the view "above" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
 
 statement ok
 UPDATE meta.ducklake_view SET sql = replace(sql, '''4''', '''3''') WHERE view_name = 'above'
@@ -227,7 +253,7 @@ UPDATE meta.ducklake_view SET sql = replace(sql, '''4''', '''3''') WHERE view_na
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-the view "computed" of the branch reads a table at a version above that snapshot or at one that is no constant
+the view "computed" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
 
 statement ok
 UPDATE meta.ducklake_view SET sql = (SELECT sql FROM meta.ducklake_view WHERE view_name = 'at_fork')
