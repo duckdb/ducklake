@@ -50,6 +50,15 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	1
 
+# the head is read ahead of the listing
+query I
+SELECT list(step ORDER BY timestamp) FROM (
+    SELECT timestamp, CASE WHEN query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
+        WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches' END AS step
+    FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
+----
+[head, branches]
+
 # a transaction that has read its head
 statement ok
 BEGIN
@@ -119,6 +128,15 @@ SELECT count(*) FILTER (WHERE query LIKE
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 2	2
+
+# the head is read ahead of both listings there
+query I
+SELECT list(step ORDER BY timestamp) FROM (
+    SELECT timestamp, CASE WHEN query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
+        WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches' END AS step
+    FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
+----
+[head, branches, branches]
 
 statement ok
 BEGIN
