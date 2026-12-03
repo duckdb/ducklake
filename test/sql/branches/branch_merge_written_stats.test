@@ -1,0 +1,202 @@
+# name: test/sql/branches/branch_merge_written_stats.test
+# description: the stats of main behind a merge of a branch that a branch attach wrote, for each state of a stats row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.first (j INTEGER, s VARCHAR)
+
+foreach name both unknown emptied ended
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name unknown emptied ended
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2)
+
+endloop
+
+statement ok
+DELETE FROM dl.emptied
+
+statement ok
+INSERT INTO dl.ended VALUES (10), (11)
+
+# the totals of two tables are unknown, one of them holds no row, both keep their column stats rows
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = NULL, file_size_bytes = NULL WHERE table_id IN
+    (SELECT table_id FROM meta.ducklake_table WHERE table_name IN ('unknown', 'emptied'))
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.first VALUES (5, 'five'), (7, NULL)
+
+foreach name both unknown emptied
+
+statement ok
+INSERT INTO dev.{name} VALUES (100)
+
+endloop
+
+# the branch ends the second file of a table and adds one
+statement ok
+DELETE FROM dev.ended WHERE i >= 10
+
+statement ok
+INSERT INTO dev.ended VALUES (3)
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# an attach of main that finds the stats row of the branch writes to the table the branch was the first to write to
+statement ok
+INSERT INTO dl.both VALUES (1)
+
+# the first write of a branch to a table leaves a stats row with the row counter, no count and no column stats rows
+query TIITI
+SELECT table_name, record_count, next_row_id, file_size_bytes > 0,
+    (SELECT count(*) FROM meta.ducklake_table_column_stats c WHERE c.table_id = s.table_id)
+FROM meta.ducklake_table_stats s JOIN (SELECT DISTINCT table_id, table_name FROM meta.ducklake_table) USING (table_id)
+ORDER BY table_name
+----
+both	1	2	true	0
+emptied	NULL	3	NULL	1
+ended	4	5	true	1
+first	0	2	false	0
+unknown	NULL	3	NULL	1
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# a table that held no row of main has the stats of the files of the branch, an unknown count stays unknown
+query TIITI
+SELECT table_name, record_count, next_row_id, file_size_bytes > 0,
+    (SELECT count(*) FROM meta.ducklake_table_column_stats c WHERE c.table_id = s.table_id)
+FROM meta.ducklake_table_stats s JOIN (SELECT DISTINCT table_id, table_name FROM meta.ducklake_table) USING (table_id)
+ORDER BY table_name
+----
+both	2	2	true	0
+emptied	NULL	3	true	1
+ended	3	5	true	0
+first	2	2	true	2
+unknown	NULL	3	true	1
+
+# the bounds main held for a table with an unknown count take in the rows of the branch
+query TTT
+SELECT table_name, min_value, max_value
+FROM meta.ducklake_table_column_stats JOIN (SELECT DISTINCT table_id, table_name FROM meta.ducklake_table)
+    USING (table_id)
+ORDER BY table_name, column_id
+----
+emptied	NULL	NULL
+first	5	7
+first	five	five
+unknown	1	100
+
+# a filter above the bounds main held finds the row of the branch
+foreach name both unknown emptied
+
+query I
+SELECT list(i ORDER BY i) FROM dl.{name} WHERE i > 50
+----
+[100]
+
+endloop
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.both), (SELECT list(i ORDER BY i) FROM dl.ended),
+    (SELECT list(i ORDER BY i) FROM dl.ended WHERE i > 2)
+----
+[1, 100]	[1, 2, 3]	[3]
+
+query II
+SELECT list(j ORDER BY j), count(s) FROM dl.first WHERE j > 5
+----
+[7]	0
+
+# main goes on, its rows are numbered above those of the branch and its bounds take them in
+statement ok
+INSERT INTO dl.first VALUES (9, 'nine')
+
+foreach name both unknown emptied ended
+
+statement ok
+INSERT INTO dl.{name} VALUES (200)
+
+endloop
+
+query IIIIII
+SELECT (SELECT count(*) FROM dl.first), (SELECT count(DISTINCT rowid) FROM dl.first),
+    (SELECT count(*) FROM dl.both), (SELECT count(DISTINCT rowid) FROM dl.both),
+    (SELECT count(*) FROM dl.unknown), (SELECT count(DISTINCT rowid) FROM dl.unknown)
+----
+3	3	3	3	4	4
+
+query IIII
+SELECT (SELECT count(*) FROM dl.emptied), (SELECT count(DISTINCT rowid) FROM dl.emptied),
+    (SELECT count(*) FROM dl.ended), (SELECT count(DISTINCT rowid) FROM dl.ended)
+----
+2	2	4	4
+
+query TTT
+SELECT table_name, min_value, max_value
+FROM meta.ducklake_table_column_stats JOIN (SELECT DISTINCT table_id, table_name FROM meta.ducklake_table)
+    USING (table_id)
+ORDER BY table_name, column_id
+----
+emptied	NULL	NULL
+first	5	9
+first	five	nine
+unknown	1	200
+
+foreach name both unknown emptied
+
+query I
+SELECT list(i ORDER BY i) FROM dl.{name} WHERE i > 50
+----
+[100, 200]
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM dl.ended WHERE i > 2
+----
+[3, 200]
+
+statement ok
+DETACH dl

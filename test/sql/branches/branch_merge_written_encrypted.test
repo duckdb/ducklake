@@ -1,0 +1,87 @@
+# name: test/sql/branches/branch_merge_written_encrypted.test
+# description: a merge writes an encrypted delete file that a branch attach wrote again under its key
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, ENCRYPTED)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT * FROM range(10)
+
+# the creation is snapshot 4 of main, the branch continues from 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# 4 and 5 of the branch delete from one data file, the second delete file holds both deletions
+statement ok
+DELETE FROM dev.t WHERE i = 0
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DETACH dev
+
+query III
+SELECT count(*), max(partial_max), count(encryption_key) FROM meta.ducklake_delete_file
+----
+1	5	1
+
+statement ok
+CREATE TEMP TABLE branch_file AS SELECT delete_file_id, path, encryption_key FROM meta.ducklake_delete_file
+
+# main commits its snapshot 5 on another table
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6	1
+5	7	0
+
+# main reads through the file the merge wrote, which holds the deletions two snapshots later under the key of the first
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM dl.t)
+----
+10	[1, 2, 3, 4, 5, 6, 7, 8, 9]	[2, 3, 4, 5, 6, 7, 8, 9]
+
+query IIII
+SELECT count(*), max(partial_max), count(*) FILTER (WHERE encryption_key = (SELECT encryption_key FROM branch_file)),
+    count(*) FILTER (WHERE path = (SELECT path FROM branch_file)) FROM meta.ducklake_delete_file
+----
+1	7	1	0
+
+# main deletes on through the file of the merge
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[3, 4, 5, 6, 7, 8, 9]
+
+statement ok
+DETACH dl

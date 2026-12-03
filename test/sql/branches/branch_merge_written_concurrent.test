@@ -1,0 +1,13 @@
+# name: test/sql/branches/branch_merge_written_concurrent.test
+# description: a merge beside a commit of the branch and beside a commit of main, with a branch attach as the writer
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_merge_written_concurrent.test_template
