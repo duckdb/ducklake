@@ -161,12 +161,16 @@ SELECT getvariable('new_file') <> getvariable('old_file'),
 true	true	true	[1]
 
 # it is a delete file of main with an id of its own, without a snapshot id as before, from where its event lands
-query IIIII
-SELECT f.delete_file_id NOT IN (SELECT delete_file_id FROM branch_delete_file), f.partial_max, f.delete_count,
-    v.branch_id, v.snapshot_id
-FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+query III
+SELECT delete_file_id NOT IN (SELECT delete_file_id FROM branch_delete_file), partial_max, delete_count
+FROM meta.ducklake_delete_file
 ----
-true	NULL	1	0	7
+true	NULL	1
+
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_delete_file_visibility
+----
+0	7
 
 # the old data file and the old delete file are scheduled for deletion
 query I

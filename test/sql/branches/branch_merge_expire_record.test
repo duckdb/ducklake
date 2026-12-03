@@ -106,11 +106,15 @@ ORDER BY ALL
 7	9	8	3	3
 7	9	8	4	4
 
-query II
-SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
-    (SELECT list(i ORDER BY i) FROM dl.t)
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
 ----
-[0, 1, 2, 5, 6, 7, 8]	[1, 2, 3, 4]
+[0, 1, 2, 5, 6, 7, 8]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
 
 statement ok
 DETACH dl

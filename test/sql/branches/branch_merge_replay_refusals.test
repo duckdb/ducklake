@@ -261,11 +261,15 @@ SELECT count(*), count(DISTINCT rowid), list(i ORDER BY i) FROM dl.o
 4	4	[1, 2, 3, 4]
 
 # the bounds of the table hold the rows of both sides
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.o WHERE i > 2), (SELECT record_count FROM meta.ducklake_table_stats
-    WHERE table_id = 2)
+query I
+SELECT list(i ORDER BY i) FROM dl.o WHERE i > 2
 ----
-[3, 4]	4
+[3, 4]
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 2
+----
+4
 
 statement ok
 INSERT INTO dl.o VALUES (5)

@@ -125,13 +125,17 @@ SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl
 6	7	0
 
 # the file the merge wrote stands from the snapshot of the inlined deletion on, which is gone from its table
-query IIII
+query III
 SELECT count(*), count(*) FILTER (WHERE delete_file_id IN (SELECT delete_file_id FROM branch_file)),
-    count(*) FILTER (WHERE path IN (SELECT path FROM branch_file)),
-    (SELECT list((branch_id, snapshot_id)) FROM meta.ducklake_delete_file_visibility)::VARCHAR
+    count(*) FILTER (WHERE path IN (SELECT path FROM branch_file))
 FROM meta.ducklake_delete_file
 ----
-1	0	0	[(0, 4)]
+1	0	0
+
+query I
+SELECT list((branch_id, snapshot_id))::VARCHAR FROM meta.ducklake_delete_file_visibility
+----
+[(0, 4)]
 
 query III
 SELECT (SELECT max(delete_count) FROM meta.ducklake_delete_file), (SELECT count(*) FROM meta.ducklake_inlined_delete_1),

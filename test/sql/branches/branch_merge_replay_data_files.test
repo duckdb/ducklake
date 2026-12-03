@@ -216,13 +216,17 @@ SELECT count(*) FROM ((SELECT snapshot_id + 2, rowid, change_type, i, s FROM wan
 0
 
 # the row of the data file keeps its id and names a new file, dated two snapshots later inside and by its event
-query IIIII
-SELECT f.data_file_id = b.data_file_id, f.path <> b.path, f.partial_max,
-    (SELECT list(v.branch_id) FROM meta.ducklake_file_visibility v WHERE v.data_file_id = f.data_file_id),
-    (SELECT list(v.snapshot_id) FROM meta.ducklake_file_visibility v WHERE v.data_file_id = f.data_file_id)
+query III
+SELECT f.data_file_id = b.data_file_id, f.path <> b.path, f.partial_max
 FROM meta.ducklake_data_file f, branch_file b WHERE f.partial_max IS NOT NULL
 ----
-true	true	7	[0]	[5]
+true	true	7
+
+query II
+SELECT list(branch_id), list(snapshot_id) FROM meta.ducklake_file_visibility
+WHERE data_file_id = (SELECT data_file_id FROM branch_file)
+----
+[0]	[5]
 
 statement ok
 SET VARIABLE new_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path FROM meta.ducklake_data_file
@@ -245,8 +249,11 @@ SELECT (SELECT count(*) FROM (SELECT name, type, num_children, converted_type, l
 0	0
 
 # the old file is scheduled for deletion under an id of its own
+statement ok
+CREATE TEMP TABLE data_file_ids AS SELECT data_file_id FROM meta.ducklake_data_file
+
 query II
-SELECT count(*), count(*) FILTER (WHERE s.data_file_id NOT IN (SELECT data_file_id FROM meta.ducklake_data_file))
+SELECT count(*), count(*) FILTER (WHERE s.data_file_id NOT IN (SELECT data_file_id FROM data_file_ids))
 FROM meta.ducklake_files_scheduled_for_deletion s, branch_file b WHERE s.path = 'main/t/' || b.path
 ----
 1	1

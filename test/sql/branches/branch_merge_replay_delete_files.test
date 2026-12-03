@@ -192,8 +192,9 @@ JOIN meta.ducklake_delete_file f USING (delete_file_id) ORDER BY ALL
 0	9	10
 
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_delete_file JOIN branch_files USING (delete_file_id)),
-    (SELECT count(*) FROM meta.ducklake_delete_file JOIN branch_files USING (path))
+SELECT count(*) FILTER (WHERE delete_file_id IN (SELECT delete_file_id FROM branch_files)),
+    count(*) FILTER (WHERE path IN (SELECT path FROM branch_files))
+FROM meta.ducklake_delete_file
 ----
 0	0
 
