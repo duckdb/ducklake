@@ -143,11 +143,20 @@ FROM sweeps
 ----
 2	1	1
 
-query III
-SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_visibility), (SELECT count(*) FROM dl.t),
-    (SELECT list(i ORDER BY i) FROM dl.u)
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility
 ----
-0	396	[2]
+0
+
+query I
+SELECT count(*) FROM dl.t
+----
+396
+
+query I
+SELECT list(i ORDER BY i) FROM dl.u
+----
+[2]
 
 statement ok
 DETACH dl
