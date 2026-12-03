@@ -811,6 +811,11 @@ public:
 	bool GetTablesWithRemovedValues(idx_t after_snapshot, idx_t last_snapshot, set<TableIndex> &result);
 	virtual unique_ptr<DuckLakeSnapshot> GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
 	                                                 idx_t newest_snapshot_id);
+	//! The snapshot of the AT clause among the snapshots a chain reads up to the newest one, unset when it reads none
+	unique_ptr<DuckLakeSnapshot> FindSnapshot(BoundAtClause &at_clause, SnapshotBound bound, idx_t newest_snapshot_id,
+	                                          const DuckLakeBranchChain &chain);
+	//! The newest snapshot a chain reads, unset when it reads none
+	unique_ptr<DuckLakeSnapshot> GetHeadSnapshot(const DuckLakeBranchChain &chain);
 
 	virtual idx_t GetNextColumnId(TableIndex table_id);
 	//! The next free column id of every table, from the column id counter on 2.0 and from its column ids below 2.0
@@ -863,6 +868,8 @@ public:
 	unique_ptr<QueryResult> ReadSnapshots(const string &filter);
 	//! The chain predicate of the attached branch with bare column names, preceded by AND, empty before 2.0
 	string BranchLineageFilter() const;
+	//! The same for the predicate of a given chain
+	string BranchLineageFilter(const DuckLakeBranchChain &chain) const;
 	//! The chain predicate over the begin snapshots of the schema version rows, preceded by AND, empty before 2.0
 	string SchemaVersionsLineageFilter(const string &prefix) const;
 	//! The live snapshot tags, with the times of their snapshots if requested

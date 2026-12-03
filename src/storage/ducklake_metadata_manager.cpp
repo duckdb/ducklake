@@ -7998,11 +7998,14 @@ WHERE (%s) AND %s;)",
 }
 
 string DuckLakeMetadataManager::BranchLineageFilter() const {
-	auto &catalog = transaction.GetCatalog();
-	if (!catalog.SupportsBranching()) {
+	return BranchLineageFilter(transaction.GetCatalog().AttachedChain());
+}
+
+string DuckLakeMetadataManager::BranchLineageFilter(const DuckLakeBranchChain &chain) const {
+	if (!transaction.GetCatalog().SupportsBranching()) {
 		return string();
 	}
-	return " AND (" + catalog.AttachedChain().Predicate("") + ")";
+	return " AND (" + chain.Predicate("") + ")";
 }
 
 string DuckLakeMetadataManager::SchemaVersionsLineageFilter(const string &prefix) const {
@@ -8023,6 +8026,12 @@ string DuckLakeMetadataManager::GetLatestSnapshotQuery() const {
 
 string DuckLakeMetadataManager::MainSnapshotFilter() const {
 	return transaction.GetCatalog().SupportsBranching() ? " AND branch_id = 0" : string();
+}
+
+unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetHeadSnapshot(const DuckLakeBranchChain &chain) {
+	auto result = Query(HeadSnapshotQuery(chain.Predicate("")));
+	result->ThrowIfError("Failed to query the head snapshot of a branch for DuckLake: ");
+	return ParseSnapshot(*result);
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
@@ -8051,8 +8060,9 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	return snapshot;
 }
 
-unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
-                                                                  idx_t newest_snapshot_id) {
+unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::FindSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
+                                                                   idx_t newest_snapshot_id,
+                                                                   const DuckLakeBranchChain &chain) {
 	auto &unit = at_clause.Unit();
 	auto &val = at_clause.GetValue();
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(val);
@@ -8060,7 +8070,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot(BoundAtClause 
 	const string timestamp_order = bound == SnapshotBound::LOWER_BOUND ? "ASC" : "DESC";
 	const string timestamp_condition = bound == SnapshotBound::LOWER_BOUND ? ">" : "<";
 	const string visible_condition = StringUtil::Format(" AND snapshot_id <= %llu", newest_snapshot_id);
-	auto lineage_condition = BranchLineageFilter();
+	auto lineage_condition = BranchLineageFilter(chain);
 	// the version column of the head query is not read here, the branch follows it
 	string snapshot_columns = "snapshot_id, schema_version, next_catalog_id, next_file_id";
 	if (transaction.GetCatalog().SupportsBranching()) {
@@ -8096,7 +8106,14 @@ WHERE snapshot_id = (
 	}
 	result->ThrowIfError(StringUtil::Format("Failed to query snapshot at %s %s for DuckLake: ",
 	                                        StringUtil::Lower(unit.GetIdentifierName()), val.ToString()));
-	auto snapshot = ParseSnapshot(*result);
+	return ParseSnapshot(*result);
+}
+
+unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
+                                                                  idx_t newest_snapshot_id) {
+	auto &unit = at_clause.Unit();
+	auto &val = at_clause.GetValue();
+	auto snapshot = FindSnapshot(at_clause, bound, newest_snapshot_id, transaction.GetCatalog().AttachedChain());
 	if (!snapshot && bound == SnapshotBound::LOWER_BOUND && unit == "timestamp") {
 		// nothing was committed since the timestamp, so changes from it start after the newest snapshot
 		BoundAtClause newest_clause(Identifier("version"), Value::UBIGINT(newest_snapshot_id));
@@ -9278,10 +9295,7 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 		}
 	} else {
 		// another branch answers its head when the attached chain reads that snapshot
-		auto chain = DuckLakeBranchChain::Resolve(branches, branch_id);
-		auto result = Query(HeadSnapshotQuery(chain.Predicate("")));
-		result->ThrowIfError("Failed to query the head snapshot of a branch for DuckLake: ");
-		auto head = ParseSnapshot(*result);
+		auto head = GetHeadSnapshot(DuckLakeBranchChain::Resolve(branches, branch_id));
 		if (ask_tags_again) {
 			// a live tag listed between the two branch listings answers ahead of the branch
 			auto tagged = ResolveSnapshotTagName(name);
