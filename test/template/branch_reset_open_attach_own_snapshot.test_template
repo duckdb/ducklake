@@ -45,6 +45,10 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRAN
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_pin (METADATA_CATALOG 'meta', BRANCH 'DEV', SNAPSHOT_VERSION 5)
 
+# a second pinned attach reads a snapshot below the one the reset goes to
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 3)
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_CATALOG 'meta', BRANCH 'kid')
 
@@ -58,6 +62,11 @@ query II
 SELECT (SELECT id FROM at_pin.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_pin.t)
 ----
 5	[1, 2, 3, 4, 30, 40, 50]
+
+query II
+SELECT (SELECT id FROM at_low.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_low.t)
+----
+3	[1, 2, 3, 4, 30]
 
 query III
 SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t),
@@ -188,6 +197,15 @@ statement error
 SELECT list(i ORDER BY i) FROM at_pin.t
 ----
 The branch "DEV" that DuckLake "at_pin" is attached at was reset: detach and attach it again
+
+# so does the attach pinned at a snapshot the name still reads
+statement error
+SELECT list(i ORDER BY i) FROM at_low.t
+----
+The branch "dev" that DuckLake "at_low" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH at_low
 
 # the listing of the branches reads no head, it answers on the attach that ended
 query II
