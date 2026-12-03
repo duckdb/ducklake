@@ -70,3 +70,52 @@ DuckLake 1.1 does not support branches
 
 statement ok
 DETACH dl
+
+# a function that describes a branch against another one is gated ahead of its arguments
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_version_gate_files')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+FROM ducklake_shared_snapshot('dl', NULL)
+----
+DuckLake 1.1 does not support branches
+
+statement ok
+CALL disable_logging()
+
+# the refused calls issue no statement
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT i FROM dl.t
+----
+42
+
+statement ok
+CALL disable_logging()
+
+# a read of the table is in the log
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true
+
+statement ok
+DETACH dl
