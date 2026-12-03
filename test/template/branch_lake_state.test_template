@@ -48,6 +48,7 @@ FROM (
 	UNION ALL SELECT branch_id, 'schema_visibility ' || t::VARCHAR FROM meta.ducklake_schema_visibility t
 	UNION ALL SELECT branch_id, 'snapshot ' || t::VARCHAR FROM meta.ducklake_snapshot t
 	UNION ALL SELECT branch_id, 'snapshot_changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t
+	UNION ALL SELECT branch_id, 'snapshot_remap ' || t::VARCHAR FROM meta.ducklake_snapshot_remap t
 	UNION ALL SELECT branch_id, 'snapshot_tag ' || t::VARCHAR FROM meta.ducklake_snapshot_tag t
 	UNION ALL SELECT branch_id, 'snapshot_tag_visibility ' || t::VARCHAR FROM meta.ducklake_snapshot_tag_visibility t
 	UNION ALL SELECT 0, 'sort_expression ' || t::VARCHAR FROM meta.ducklake_sort_expression t

@@ -311,7 +311,7 @@ query TII
 SELECT table_name, n, (SELECT count(*) FROM dev_rows WHERE stage = 'after') FROM dev_rows
 WHERE stage = 'after' AND n > 0 ORDER BY table_name
 ----
-ducklake_snapshot_changes	9	31
+ducklake_snapshot_changes	9	32
 
 # the row of the commit with the message is as it was, the row of the drop holds its key alone
 query ITTTT

@@ -1,0 +1,154 @@
+# name: test/sql/branches/branch_merge_replay_delete_files_failed.test
+# description: a merge whose attempts fail at their batch removes the delete file each of them wrote
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+# 3 the fork
+statement ok
+INSERT INTO dl.t SELECT * FROM range(10)
+
+# 4 and 5 become the commits of a branch, the second writes a delete file that holds the deletion before it
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+query II
+SELECT count(*), list(partial_max) FROM meta.ducklake_delete_file
+----
+1	[5]
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 3
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 3
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1
+
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot)
+WHERE branch_id = 0 AND snapshot_id = 3
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main commits its snapshot 4 on another table
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	5	1
+5	6	0
+
+# a record of main under the id the first snapshot of the branch takes fails the batch of every attempt
+statement ok
+INSERT INTO meta.ducklake_snapshot_remap VALUES (0, 99, 99, 1, 5)
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+SET ducklake_max_retry_count = 2
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Failed to commit DuckLake transaction
+
+statement ok
+CALL disable_logging()
+
+# each of the three attempts wrote the delete file again and sent its batch
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+----
+3
+
+# none of them left a file
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+0	0
+
+# main and the branch are as they were
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	5
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	5	1
+5	6	0
+
+# without the record the merge commits, its delete file is the one new file under the data path
+statement ok
+DELETE FROM meta.ducklake_snapshot_remap WHERE old_branch_id = 99
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
+----
+2
+
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	0
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 3, 4, 5, 6, 7, 8, 9]	[0, 3, 4, 5, 6, 7, 8, 9]
+
+statement ok
+DETACH dl
