@@ -1,0 +1,12 @@
+# Checks of main behind the retried commits of dev, needs the setup and two rows of lake_state
+
+# the commits of dev changed no row of main, main reads the rows and the stats it wrote
+query I
+SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+query III
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*), (SELECT count(*) FROM dl.t WHERE i > 7) FROM dl.t
+----
+[1, 2, 3, 4, 5, 6, 7]	true	0
