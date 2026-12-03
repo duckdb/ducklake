@@ -219,6 +219,17 @@ SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dl', 'main', '
 27	21	101	b
 28	20	100	a
 
+# the macro pairs the two results, the update of row 101 is the row before it and the row behind it under one row id
+query IITIT
+FROM ducklake_table_changes_since('dl', 'main', 't', 'dev') ORDER BY ALL
+----
+26	20	insert	100	a
+26	21	insert	101	b
+27	21	update_postimage	101	B
+27	21	update_preimage	101	b
+28	20	delete	100	a
+29	22	insert	103	d
+
 # a flush of inlined rows alone
 statement ok
 CALL ducklake_flush_inlined_data('dl', table_name => 't')
@@ -277,6 +288,14 @@ SELECT (SELECT list(snapshot_id ORDER BY snapshot_id, rowid)
     (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev'))
 ----
 [26, 26, 27, 29, 31]	[27, 28, 32, 34]
+
+# through the macro the flushes and the rewrite are no change either, the two deletions of rows in a file are deletes
+query IITIT
+FROM ducklake_table_changes_since('dl', 'main', 't', 'dev') WHERE snapshot_id > 29 ORDER BY ALL
+----
+31	23	insert	104	e
+32	3	delete	3	f
+34	4	delete	4	f
 
 # a column with a default, two files, a merge of adjacent files and a deletion of fifteen rows of the merged file
 statement ok
@@ -375,6 +394,32 @@ SELECT (SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 
 ----
 45	0	0	19	0	0
 
+# and the macro over the side is ducklake_table_changes of main over those snapshots
+query III
+SELECT (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'dev')),
+    (SELECT count(*) FROM (FROM ducklake_table_changes_since('dl', 'main', 't', 'dev')
+        EXCEPT FROM ducklake_table_changes('dl', 'main', 't', 7, 46))),
+    (SELECT count(*) FROM (FROM ducklake_table_changes('dl', 'main', 't', 7, 46)
+        EXCEPT FROM ducklake_table_changes_since('dl', 'main', 't', 'dev')))
+----
+64	0	0
+
+# one of the 45 insertions and one of the 19 deletions are the two halves of the update
+query TI
+SELECT change_type, count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'dev') GROUP BY ALL ORDER BY ALL
+----
+delete	18
+insert	44
+update_postimage	1
+update_preimage	1
+
+# both halves show the default of the column that arrived behind the update
+query IITITI
+FROM ducklake_table_changes_since('dl', 'main', 't', 'dev') WHERE snapshot_id = 27 ORDER BY ALL
+----
+27	21	update_postimage	101	B	7
+27	21	update_preimage	101	b	7
+
 # the table g that was dropped and created again is the new table alone, the row of the dropped one is in no result
 query III
 SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 'g', 'dev')
@@ -398,6 +443,19 @@ SELECT snapshot_id, count(*), min(rowid), max(rowid) FROM ducklake_table_deletio
 GROUP BY ALL
 ----
 23	20	0	19
+
+# through the macro the new table g holds one insert, and the truncate of both2 is twenty deletes and no update
+query IITI
+FROM ducklake_table_changes_since('dl', 'main', 'g', 'dev')
+----
+46	0	insert	2
+
+query ITIII
+SELECT snapshot_id, change_type, count(*), min(rowid), max(rowid)
+FROM ducklake_table_changes_since('dl', 'main', 'both2', 'dev') GROUP BY ALL ORDER BY ALL
+----
+21	insert	20	0	19
+23	delete	20	0	19
 
 statement error
 FROM ducklake_table_insertions_since('dl', 'main', 'both_', 'dev')
@@ -469,6 +527,12 @@ SELECT (SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 
 ----
 45	0	19	1
 
+query II
+SELECT (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'dev')),
+    (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'dev') WHERE i = 700)
+----
+64	0
+
 statement ok
 COMMIT
 
@@ -497,6 +561,9 @@ statement ok
 PREPARE deleted_since AS SELECT count(*), max(snapshot_id)
 FROM ducklake_table_deletions_since('dl', 'main', 't', $1)
 
+statement ok
+PREPARE changed_since AS SELECT count(*), max(snapshot_id) FROM ducklake_table_changes_since('dl', 'main', 't', $1)
+
 query II
 EXECUTE side_of_main
 ----
@@ -519,6 +586,17 @@ EXECUTE deleted_since('old')
 
 query II
 EXECUTE deleted_since('main')
+----
+0	NULL
+
+# the macro in a prepared call, its four row functions take the base of the execution
+query II
+EXECUTE changed_since('dev')
+----
+65	47
+
+query II
+EXECUTE changed_since('main')
 ----
 0	NULL
 
@@ -562,6 +640,23 @@ SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dl', 'main', '
 ----
 48	44	300	h	300
 
+# and in the rows of the prepared macro, as the last of the changes
+query II
+EXECUTE changed_since('dev')
+----
+66	48
+
+query II
+EXECUTE changed_since('main')
+----
+0	NULL
+
+query IITITI
+FROM ducklake_table_changes_since('dl', 'main', 't', 'dev') WHERE snapshot_id > 46 ORDER BY ALL
+----
+47	64	insert	700	p	1
+48	44	delete	300	h	300
+
 # tip continues from the head of main, its creation is snapshot 49
 statement ok
 CALL ducklake_create_branch('dl', 'tip', version => 48)
@@ -594,6 +689,14 @@ SELECT (SELECT list(column_name) FROM (DESCRIBE SELECT snapshot_id, rowid, *
         FROM ducklake_table_deletions_since('dl', 'main', 't', 'main')))
 ----
 [snapshot_id, rowid, i, v, z]	[snapshot_id, rowid, i, v, z]
+
+# the macro over the empty side returns no row and has its three columns ahead of those of the table
+query III
+SELECT (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'main')),
+    (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'tip')),
+    (SELECT list(column_name) FROM (DESCRIBE SELECT * FROM ducklake_table_changes_since('dl', 'main', 't', 'main')))
+----
+0	0	[snapshot_id, rowid, change_type, i, v, z]
 
 statement ok
 DETACH dl
@@ -640,6 +743,23 @@ SELECT * FROM (SELECT count(*), min(snapshot_id), max(snapshot_id)
 ----
 46	26	47	20	27	48
 
+# the macro on the attach of the branch, no row for its empty side and the changes of main for its side against dev
+query III
+SELECT (SELECT count(*) FROM ducklake_table_changes_since('tip', 'main', 't', 'main')),
+    (SELECT count(*) FROM ducklake_table_changes_since('tip', 'main', 't', 'tip')),
+    (SELECT list(column_name) FROM (DESCRIBE SELECT * FROM ducklake_table_changes_since('tip', 'main', 't', 'main')))
+----
+0	0	[snapshot_id, rowid, change_type, i, v, z]
+
+query TIII
+SELECT change_type, count(*), min(snapshot_id), max(snapshot_id)
+FROM ducklake_table_changes_since('tip', 'main', 't', 'dev') GROUP BY ALL ORDER BY ALL
+----
+delete	19	28	48
+insert	45	26	47
+update_postimage	1	27	27
+update_preimage	1	27	27
+
 statement ok
 DETACH tip
 
@@ -683,6 +803,12 @@ statement error
 FROM ducklake_table_insertions_since('dev', 'main', 'r2', 'old')
 ----
 Table with name r2 does not exist at version 6!
+
+query II
+SELECT (SELECT count(*) FROM ducklake_table_changes_since('dev', 'main', 't', 'old')),
+    (SELECT list(column_name) FROM (DESCRIBE SELECT * FROM ducklake_table_changes_since('dev', 'main', 't', 'old')))
+----
+0	[snapshot_id, rowid, change_type, i, v]
 
 statement ok
 DETACH dev
@@ -739,6 +865,16 @@ SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('pinned', 'mai
 ----
 46	0	2
 
+# the macro reads the changes up to the head too
+query TIII
+SELECT change_type, count(*), min(snapshot_id), max(snapshot_id)
+FROM ducklake_table_changes_since('pinned', 'main', 't', 'dev') GROUP BY ALL ORDER BY ALL
+----
+delete	19	28	48
+insert	45	26	47
+update_postimage	1	27	27
+update_preimage	1	27	27
+
 statement error
 FROM pinned.g
 ----
@@ -792,5 +928,47 @@ FROM devpin.d
 ----
 Table with name d does not exist
 
+query II
+SELECT (SELECT count(*) FROM ducklake_table_changes_since('devpin', 'main', 't', 'old')),
+    (SELECT list(column_name) FROM (DESCRIBE SELECT * FROM ducklake_table_changes_since('devpin', 'main', 'd', 'old')))
+----
+0	[snapshot_id, rowid, change_type, a]
+
 statement ok
 DETACH devpin
+
+# a table whose columns are named as the three leading columns of the macro, written inside the side of main against tip
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.c (snapshot_id BIGINT, rowid BIGINT, change_type VARCHAR, v INTEGER)
+
+statement ok
+INSERT INTO dl.c VALUES (70, 80, 'x', 1), (71, 81, 'y', 2)
+
+statement ok
+UPDATE dl.c SET v = 20 WHERE v = 2
+
+statement ok
+DELETE FROM dl.c WHERE v = 1
+
+# the columns of the table follow the three of the macro under their names with a suffix
+query I
+SELECT list(column_name) FROM (DESCRIBE SELECT * FROM ducklake_table_changes_since('dl', 'main', 'c', 'tip'))
+----
+[snapshot_id, rowid, change_type, snapshot_id_1, rowid_1, change_type_1, v]
+
+# the changes are paired on their snapshot and row id, the insert and the delete of the first row are no update
+query IITIITI
+FROM ducklake_table_changes_since('dl', 'main', 'c', 'tip') ORDER BY ALL
+----
+51	0	insert	70	80	x	1
+51	1	insert	71	81	y	2
+52	1	update_postimage	71	81	y	20
+52	1	update_preimage	71	81	y	2
+53	0	delete	70	80	x	1
+
+statement ok
+DETACH dl
