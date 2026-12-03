@@ -515,6 +515,7 @@
         "test/sql/branches/branch_merge_replay_delete_files_concurrent.test",
         "test/sql/branches/branch_merge_replay_delete_files_encrypted.test",
         "test/sql/branches/branch_merge_replay_delete_files_failed.test",
+        "test/sql/branches/branch_merge_replay_delete_files_retried.test",
         "test/sql/branches/branch_merge_replay_folded_deletions.test",
         "test/sql/branches/branch_merge_replay_inlined_deletions.test",
         "test/sql/branches/branch_merge_replay_refusals.test",

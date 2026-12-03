@@ -318,7 +318,8 @@
       "paths": [
         "test/sql/branches/branch_drop_commit_concurrent.test",
         "test/sql/branches/branch_merge_concurrent.test",
-        "test/sql/branches/branch_merge_replay_delete_files_concurrent.test"
+        "test/sql/branches/branch_merge_replay_delete_files_concurrent.test",
+        "test/sql/branches/branch_merge_replay_delete_files_retried.test"
       ]
     }
   ]
