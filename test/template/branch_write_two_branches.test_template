@@ -1,5 +1,4 @@
-# Commits of main and two branches behind one another on dl and meta, needs {conflict_text}, {file_conflict_text},
-# {later_fails} and {no_id_fails}, what a later commit meets with a retry count of 0
+# Commits of main and two branches behind one another on dl and meta, the wrapper sets what a later commit meets
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -47,7 +46,7 @@ statement ok
 CREATE TEMP TABLE lake_log (checksum VARCHAR, files BIGINT)
 
 statement ok con1
-SET ducklake_retry_wait_ms = 1
+SET ducklake_retry_wait_ms = 0
 
 # an insert of dev behind an insert of main, the transaction of dev began before main committed
 statement ok con1
