@@ -518,6 +518,7 @@
         "test/sql/branches/branch_merge_replay_data_files_partitioned.test",
         "test/sql/branches/branch_merge_replay_data_files_retried.test",
         "test/sql/branches/branch_merge_replay_data_files_retyped.test",
+        "test/sql/branches/branch_merge_replay_data_files_row_groups.test",
         "test/sql/branches/branch_merge_replay_data_files_types.test",
         "test/sql/branches/branch_merge_replay_delete_files.test",
         "test/sql/branches/branch_merge_replay_delete_files_concurrent.test",
