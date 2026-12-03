@@ -564,10 +564,6 @@ void DuckLakeInsert::AddParquetOptions(const DuckLakeCatalog &catalog, SchemaInd
 	info.options["geoparquet_version"].emplace_back("NONE");
 }
 
-static bool IsNestedType(const LogicalType &type) {
-	return type.id() == LogicalTypeId::STRUCT || type.id() == LogicalTypeId::LIST || type.id() == LogicalTypeId::MAP;
-}
-
 //! The field ids of a column as its file holds them, in the form the parquet writer takes, and the type to write
 static Value FileFieldIds(const LogicalType &type, const MultiFileColumnDefinition &column,
                           const DuckLakeMergedDataFile &data_file, LogicalType &written_type) {
@@ -577,11 +573,13 @@ static Value FileFieldIds(const LogicalType &type, const MultiFileColumnDefiniti
 		                            column.name.GetIdentifierName());
 	}
 	auto field_id = column.identifier.DefaultCastAs(LogicalType::BIGINT);
-	if (!IsNestedType(type)) {
-		// the reader of a file widens some types, the catalog names the type the column was written with
+	if (!DuckLakeTypes::IsNested(type)) {
+		// the plain reader of a file widens timestamps of seconds and milliseconds, the catalog names what was written
 		auto column_type = data_file.column_types.find(field_id.GetValue<idx_t>());
-		bool typed = column_type != data_file.column_types.end() && !IsNestedType(column_type->second);
-		written_type = typed ? column_type->second : type;
+		bool widened = column_type != data_file.column_types.end() && type.id() == LogicalTypeId::TIMESTAMP &&
+		               (column_type->second.id() == LogicalTypeId::TIMESTAMP_MS ||
+		                column_type->second.id() == LogicalTypeId::TIMESTAMP_SEC);
+		written_type = widened ? column_type->second : type;
 		return field_id;
 	}
 	auto child_types = LogicalType::GetNamedChildTypes(type);
@@ -639,9 +637,9 @@ static bool FindStatsField(const vector<string> &path, const vector<Identifier> 
 			return depth + 1 < path.size();
 		}
 		if (depth + 1 == path.size()) {
-			return !IsNestedType(field_type);
+			return !DuckLakeTypes::IsNested(field_type);
 		}
-		if (!IsNestedType(field_type)) {
+		if (!DuckLakeTypes::IsNested(field_type)) {
 			return false;
 		}
 		level_types = LogicalType::GetNamedChildTypes(field_type);
