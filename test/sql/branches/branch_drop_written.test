@@ -120,7 +120,7 @@ SET VARIABLE stage = 'before'
 
 include test/template/branch_drop_written_rows.test_template
 
-# what dev holds, its eight commits, four files added, a file of main ended, three delete files and two stats rows
+# what dev holds, its eight commits, four files added, a file of main ended and three delete files
 query TI
 SELECT table_name, n FROM dev_rows WHERE stage = 'before' AND n > 0 ORDER BY table_name
 ----
@@ -129,7 +129,6 @@ ducklake_delete_file_visibility	3
 ducklake_file_visibility	5
 ducklake_snapshot	8
 ducklake_snapshot_changes	8
-ducklake_table_branch_stats	2
 
 # the two files dev added to p hold a variant statistics row and a partition value each, as the two of main do
 query IIII
@@ -315,6 +314,16 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE 
 ----
 true
 
+# the batch schedules the files ahead of the key of the branch and writes the changes row of main behind the key
+query T
+SELECT CASE WHEN counted() THEN
+    query LIKE '%ducklake_files_scheduled_for_deletion%ducklake_snapshot_changes (snapshot_id, branch_id)%' ||
+               'ducklake_snapshot_changes (snapshot_id, changes_made%'
+    ELSE true END
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+true
+
 # no row of any table names the branch but its changes rows, one for each commit and the key of the drop
 statement ok
 SET VARIABLE stage = 'after'
@@ -325,7 +334,7 @@ query TII
 SELECT table_name, n, (SELECT count(*) FROM dev_rows WHERE stage = 'after') FROM dev_rows
 WHERE stage = 'after' AND n > 0 ORDER BY table_name
 ----
-ducklake_snapshot_changes	9	31
+ducklake_snapshot_changes	9	29
 
 # the row of the commit with the message is as it was, the row of the drop holds its key alone
 query ITTTT
@@ -656,12 +665,11 @@ FROM drop_file_statements()
 ----
 []	0
 
-query II
-SELECT CASE WHEN counted() THEN len(regexp_extract_all(query, 'DELETE FROM ')) ELSE 31 END,
-       CASE WHEN counted() THEN len(regexp_extract_all(query, 'DELETE FROM \S+ducklake_table_branch_')) ELSE 2 END
+query I
+SELECT CASE WHEN counted() THEN len(regexp_extract_all(query, 'DELETE FROM ')) ELSE 29 END
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-31	2
+29
 
 # an expiry of main runs, main and the sibling read on
 statement ok
