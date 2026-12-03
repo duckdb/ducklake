@@ -269,11 +269,11 @@ FROM lineages()
 1	10	true
 2	5	true
 
-# without a retry, seven pairs of a later commit on con1 and a commit of another lineage that lands in front of it
+# without a retry, eight pairs of a later commit on con1 and a commit of another lineage that lands in front of it
 statement ok con1
 SET ducklake_max_retry_count = 0
 
-loop pair 0 7
+loop pair 0 8
 
 statement ok con1
 BEGIN
@@ -287,57 +287,66 @@ onlyif pair=0
 statement ok
 INSERT INTO dl.t VALUES (203)
 
-# pair 1, an insert of dev2 behind an insert of dev
+# pair 1, an insert of main behind an insert of dev
 onlyif pair=1
+statement ok con1
+INSERT INTO dl.t VALUES (206)
+
+onlyif pair=1
+statement ok
+INSERT INTO dev.t VALUES (110)
+
+# pair 2, an insert of dev2 behind an insert of dev
+onlyif pair=2
 statement ok con1
 INSERT INTO dev2.t VALUES (303)
 
-onlyif pair=1
+onlyif pair=2
 statement ok
 INSERT INTO dev.t VALUES (107)
 
-# pair 2, a delete file of dev2 behind a delete file of dev
-onlyif pair=2
+# pair 3, a delete file of dev2 behind a delete file of dev
+onlyif pair=3
 statement ok con1
 DELETE FROM dev2.u WHERE i = 9
 
-onlyif pair=2
+onlyif pair=3
 statement ok
 DELETE FROM dev.u WHERE i = 10
 
-# pair 3, a catalog id of main behind a file id of dev
-onlyif pair=3
+# pair 4, a catalog id of main behind a file id of dev
+onlyif pair=4
 statement ok con1
 CREATE TABLE dl.late (i INTEGER)
 
-onlyif pair=3
+onlyif pair=4
 statement ok
 INSERT INTO dev.t VALUES (108)
 
-# pair 4, a file id of dev behind a catalog id of main
-onlyif pair=4
+# pair 5, a file id of dev behind a catalog id of main
+onlyif pair=5
 statement ok con1
 INSERT INTO dev.t VALUES (109)
 
-onlyif pair=4
+onlyif pair=5
 statement ok
 CREATE TABLE dl.early (i INTEGER)
 
-# pair 5, dev ends a whole file, which takes no id, behind an insert of main
-onlyif pair=5
+# pair 6, dev ends a whole file, which takes no id, behind an insert of main
+onlyif pair=6
 statement ok con1
 DELETE FROM dev.t WHERE i BETWEEN 11 AND 13
 
-onlyif pair=5
+onlyif pair=6
 statement ok
 INSERT INTO dl.t VALUES (204)
 
-# pair 6, an insert of main behind a commit of dev2 that ends a whole file
-onlyif pair=6
+# pair 7, an insert of main behind a commit of dev2 that ends a whole file
+onlyif pair=7
 statement ok con1
 INSERT INTO dl.t VALUES (205)
 
-onlyif pair=6
+onlyif pair=7
 statement ok
 DELETE FROM dev2.t WHERE i BETWEEN 11 AND 13
 
@@ -358,14 +367,14 @@ FROM (SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t
       UNION ALL SELECT 'id counter ' || t::VARCHAR FROM meta.ducklake_id_counter t)
 
 # a later commit that adds a data file meets the text of its file row where its transaction keeps one snapshot
-onlyif pair<2
+onlyif pair<3
 statement maybe con1
 COMMIT
 ----
 {file_conflict_text}
 
 # a later commit that adds none meets the text of its move of the id counter row, also for ids of two kinds
-onlyif pair>1
+onlyif pair>2
 statement maybe con1
 COMMIT
 ----
@@ -388,7 +397,7 @@ FROM (SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t
       UNION ALL SELECT 'id counter ' || t::VARCHAR FROM meta.ducklake_id_counter t)
 
 # a failed commit left every row as it was and no file on storage, a commit that landed left no file without a row
-onlyif pair<5
+onlyif pair<6
 query II
 SELECT count(DISTINCT checksum) = 1 + (NOT {later_fails})::INTEGER,
        (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - arg_max(files, rowid)
@@ -397,7 +406,7 @@ FROM (SELECT rowid, * FROM lake_log ORDER BY rowid DESC LIMIT 2)
 true	0
 
 # a commit that takes no id and a commit of another lineage do not meet, but on the lock of a SQLite catalog
-onlyif pair>4
+onlyif pair>5
 query II
 SELECT count(DISTINCT checksum) = 1 + (NOT {no_id_fails})::INTEGER,
        (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - arg_max(files, rowid)
