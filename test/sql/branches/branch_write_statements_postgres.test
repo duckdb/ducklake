@@ -402,7 +402,7 @@ FROM (SELECT trim(unnest(string_split(query, ';'))) AS statement FROM dev_statem
 ----
 1	1	2	2
 
-# the data file holds the updated row under the row id it had, its own range begins at the counter the commit read
+# the data file holds the updated row under the row id it had and starts at the row counter the commit read
 query III
 SELECT data_file_id, row_id_start, record_count FROM meta.ducklake_data_file ORDER BY data_file_id DESC LIMIT 1
 ----
