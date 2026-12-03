@@ -121,34 +121,3 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [3, 4, 5, 6]
 
 statement ok
 DETACH dl
-
-# hotfix never wrote, so its head is a snapshot of main
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'hotfix')
-
-query I
-SELECT id FROM dl.current_snapshot()
-----
-1
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-query I
-SELECT COUNT(*) FROM ducklake_expire_snapshots('dl', versions => [0, 1], dry_run => true)
-----
-0
-
-statement ok
-CALL disable_logging()
-
-# the expiry names hotfix by its id, the head it read belongs to main
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%MAX(snapshot^_id) FROM %ducklake^_snapshot WHERE branch^_id = 3;%' ESCAPE '^'
-----
-1
-
-statement ok
-DETACH dl

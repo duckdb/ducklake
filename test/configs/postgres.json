@@ -76,8 +76,7 @@
       "paths": [
         "test/sql/attach/ducklake_main_database.test",
         "test/sql/attach/ducklake_main_database_reopen.test",
-        "test/sql/functions/ducklake_commit_unknown_publication.test",
-        "test/sql/functions/ducklake_commit_header_range.test"
+        "test/sql/functions/ducklake_commit_unknown_publication.test"
       ]
     },
     {
@@ -90,13 +89,20 @@
         "test/sql/issues/issue_1309.test",
         "test/sql/retry/sqlite_lock_retry_errors_as_json.test",
         "test/sql/issues/issue_sqlite_snapshot_time.test",
-        "test/sql/branches/branch_table_stats_main_untouched_sqlite.test",
-        "test/sql/stats/drop_stats_after_legacy_compaction_sqlite.test",
         "test/sql/data_inlining/data_inlining_variant_sql_rollback.test",
         "test/sql/catalog/snapshot_branch_key_statements_sqlite.test",
-        "test/sql/branches/branchless_id_range_texts_sqlite.test",
+        "test/sql/branches/branchless_commit_texts_sqlite.test",
         "test/sql/retry/retry_conflict_read_branch_events_sqlite.test",
-        "test/sql/branches/branch_main_retry_beside_range_ids_sqlite.test"
+        "test/sql/retry/branch_shared_ids_recompute_row_counter_sqlite.test",
+        "test/sql/retry/id_counter_conflict_sqlite.test",
+        "test/sql/retry/id_counter_conflict_branch_functions_sqlite.test",
+        "test/sql/retry/column_id_counter_conflict_sqlite.test",
+        "test/sql/retry/id_counter_row_ids_sqlite.test",
+        "test/sql/retry/id_counter_sqlite_native_cast.test",
+        "test/sql/branches/column_id_counter_hand_commit_read_sqlite.test",
+        "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
+        "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
+        "test/sql/concurrent/id_counter_concurrent_sqlite.test"
       ]
     },
     {

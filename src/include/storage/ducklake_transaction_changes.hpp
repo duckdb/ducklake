@@ -116,10 +116,6 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t dropped_branches;
 	set<idx_t> expired_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
-	//! The same for changes another build may have written, false where ParseChangesMade throws
-	static bool TryParseChangesMade(const string &changes_made, SnapshotChangeInformation &result);
-	//! The tables whose stats rows the changes may have written, a compaction of an older release aside
-	set<TableIndex> TablesWithChangedStats() const;
 };
 
 } // namespace duckdb

@@ -1,5 +1,5 @@
 # name: test/sql/catalog/snapshot_v11_statements.test
-# description: a DuckLake 1.1 catalog reads its snapshots by the 1.x statements, which name no branch
+# description: a 1.1 catalog sends snapshot reads and the conflict read of a retry as 1.x statements that name no branch
 # group: [catalog]
 
 require ducklake

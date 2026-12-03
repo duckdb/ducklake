@@ -80,6 +80,8 @@ struct LocalTableDataChanges {
 	//! The source files of the compactions
 	set<DataFileIndex> compacted_files;
 	bool IsEmpty() const;
+	//! Whether the changes add data files or inlined rows to the table
+	bool HasNewData() const;
 	void AddWrittenFiles(vector<string> &data_files, vector<string> &other_files, bool include_added_files) const;
 };
 
@@ -104,6 +106,10 @@ private:
 struct DuckLakeNewGlobalStats {
 	DuckLakeTableStats stats;
 	bool initialized = false;
+	//! Whether the table has a stats row, which a commit of a 2.0 catalog reads before it writes one
+	bool stats_row_exists = true;
+	//! The row counter the commit read, set when it numbers rows
+	optional_idx row_id_base;
 };
 
 struct LocalTableChanges {
@@ -339,6 +345,8 @@ public:
 	}
 	bool SchemaChangesMade() const;
 	idx_t GetLocalCatalogId();
+	//! The next column id of a table that existed before the transaction, read once and kept until it ends
+	idx_t ReadNextColumnId(TableIndex table_id);
 	static bool IsTransactionLocal(idx_t id) {
 		return id >= DuckLakeConstants::TRANSACTION_LOCAL_ID_START;
 	}
@@ -428,7 +436,7 @@ public:
 	static DuckLakeGlobalStatsInfo ConvertNewGlobalStats(TableIndex table_id,
 	                                                     const DuckLakeNewGlobalStats &new_global_stats);
 
-	static DuckLakeFileInfo BuildDataFileInfo(const DuckLakeDataFile &file, DuckLakeSnapshot &commit_snapshot,
+	static DuckLakeFileInfo BuildDataFileInfo(const DuckLakeDataFile &file, DuckLakeCommitState &commit_state,
 	                                          TableIndex table_id, optional_idx row_id_start);
 
 	static void AddTableChanges(TableIndex table_id, const LocalTableDataChanges &table_changes,
@@ -456,7 +464,7 @@ private:
 	static DuckLakeSortInfo GetNewSortKey(DuckLakeCommitState &commit_state, DuckLakeTableEntry &table);
 	static DuckLakeTableInfo GetNewTable(DuckLakeCommitState &commit_state, DuckLakeTableEntry &table);
 	static DuckLakeViewInfo GetNewView(DuckLakeCommitState &commit_state, DuckLakeViewEntry &view);
-	static DuckLakeDeleteFileInfo GetNewDeleteFile(TableIndex table_id, const DuckLakeCommitState &commit_state,
+	static DuckLakeDeleteFileInfo GetNewDeleteFile(TableIndex table_id, DuckLakeCommitState &commit_state,
 	                                               const DuckLakeDeleteFile &file);
 	//! Return the set of changes made by this transaction
 	TransactionChangeInformation GetTransactionChanges() const;
