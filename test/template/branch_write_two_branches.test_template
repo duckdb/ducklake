@@ -268,6 +268,89 @@ FROM lineages()
 1	10	true
 2	5	true
 
+# with one retry a commit of main that takes a catalog id and an insert of dev land in either order
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+INSERT INTO dev.t VALUES (111)
+
+statement ok con1
+COMMIT
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (112)
+
+statement ok
+CREATE TABLE dl.w (i INTEGER)
+
+statement ok con1
+COMMIT
+
+# a commit of a branch that ends a whole file takes no id and lands beside an insert of main in either order
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dev.t WHERE i BETWEEN 1 AND 3
+
+statement ok
+INSERT INTO dl.t VALUES (207)
+
+statement ok con1
+COMMIT
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (208)
+
+statement ok
+DELETE FROM dev2.t WHERE i BETWEEN 1 AND 3
+
+statement ok con1
+COMMIT
+
+# the two tables took the next catalog ids, each file and each row the next id behind the commit in front of it
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+5	27
+
+query I
+SELECT list(table_name ORDER BY table_id) FROM meta.ducklake_table
+----
+[t, u, v, w]
+
+query I
+SELECT list((i, rowid) ORDER BY i) FROM dl.t WHERE i > 202
+----
+[(207, 20), (208, 21)]
+
+query I
+SELECT list((i, rowid) ORDER BY i) FROM dev.t WHERE i < 100 OR i > 105
+----
+[(11, 3), (12, 4), (13, 5), (111, 18), (112, 19)]
+
+query I
+SELECT list(i ORDER BY i) FROM dev2.t WHERE i < 100
+----
+[11, 12, 13]
+
+query IIT
+FROM lineages()
+----
+0	17	true
+1	13	true
+2	6	true
+
 # without a retry, eight pairs of a later commit on con1 and a commit of another lineage that lands in front of it
 statement ok con1
 SET ducklake_max_retry_count = 0
