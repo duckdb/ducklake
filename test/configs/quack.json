@@ -364,6 +364,12 @@
         "test/sql/concurrent/column_id_counter_concurrent.test",
         "test/sql/concurrent/id_counter_concurrent.test"
       ]
+    },
+    {
+      "reason": "FIXME: two DuckLake attaches on one quack metadata catalog share a server session, whose server aborts the statement in flight when the next request arrives",
+      "paths": [
+        "test/sql/branches/branch_write_concurrent_main.test"
+      ]
     }
   ]
 }

@@ -486,7 +486,12 @@
         "test/sql/branches/sqlite_wal_branch_drop_writer_expired_fork.test",
         "test/sql/rest/rest_branch_create_beside_expiry.test",
         "test/sql/rest/rest_branch_names.test",
-        "test/sql/retry/id_counter_conflict_branch_functions.test"
+        "test/sql/retry/id_counter_conflict_branch_functions.test",
+        "test/sql/branches/branch_write_attach_migrated.test",
+        "test/sql/branches/branch_write_concurrent_main.test",
+        "test/sql/branches/branch_write_two_branches.test",
+        "test/sql/branches/sqlite_wal_branch_write_concurrent_main.test",
+        "test/sql/branches/sqlite_wal_branch_write_two_branches.test"
       ]
     }
   ]

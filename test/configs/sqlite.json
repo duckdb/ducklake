@@ -228,7 +228,9 @@
         "test/sql/branches/branch_write_stats_open_reader.test",
         "test/sql/branches/branch_write_stats_retried_drops.test",
         "test/sql/branches/branch_write_stats_retry.test",
-        "test/sql/retry/retry_main_beside_branch_delete_files.test"
+        "test/sql/retry/retry_main_beside_branch_delete_files.test",
+        "test/sql/branches/branch_write_concurrent_main.test",
+        "test/sql/branches/branch_write_two_branches.test"
       ]
     }
   ]
