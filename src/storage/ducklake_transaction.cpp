@@ -1654,7 +1654,7 @@ void DuckLakeTransaction::DropEmptySupersededInlinedTablesClientSide() {
 void DuckLakeTransaction::RunPostCommitCleanup(const std::function<void()> &cleanup) {
 	try {
 		connection->BeginTransaction();
-		// a cleanup deletes by the columns of the attached version, so the catalog version must be current
+		// the catalog must still have the attached version
 		metadata_manager->GetSnapshot();
 		cleanup();
 		connection->Commit();
@@ -1672,8 +1672,8 @@ void DuckLakeTransaction::RunPostCommitCleanup(const std::function<void()> &clea
 
 void DuckLakeTransaction::DeleteUnreachableInlinedRowsAfterCommit() {
 	RunPostCommitCleanup([&]() { metadata_manager->DeleteUnreachableInlinedRows(); });
-	if (metadata_manager->ExpiryRemovedDataFiles()) {
-		// a transaction of its own, the delete of the inlined rows fails when a flush commits meanwhile
+	if (metadata_manager->HasExpiredFileTables()) {
+		// a transaction of its own, so that a failed delete of inlined rows does not keep these rows
 		RunPostCommitCleanup([&]() { metadata_manager->DeleteExpiredFileDeletions(); });
 	}
 }
