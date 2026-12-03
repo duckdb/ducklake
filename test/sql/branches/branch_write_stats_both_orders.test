@@ -33,20 +33,21 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the logged statements of a catalog that name a branch, a branch table or branch 0 past the cap, the lineage read apart
+# the logged statements of a catalog that name a branch or branch 0 past the cap, and its reads of the two counters
 statement ok
 CREATE MACRO commit_reads(name) AS TABLE
 SELECT CASE WHEN counted THEN branch_names ELSE 0 END AS branch_names,
        CASE WHEN counted THEN main_reads ELSE 0 END AS main_reads,
-       CASE WHEN counted THEN lineage_reads ELSE 1 END AS lineage_reads,
+       CASE WHEN counted THEN counter_reads ELSE 2 END AS counter_reads,
        CASE WHEN counted THEN statements > 0 ELSE true END AS logged
 FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
-             count(*) FILTER (WHERE query LIKE '%ducklake_table_branch%' OR regexp_matches(query, 'branch_id = [1-9]')
+             count(*) FILTER (WHERE regexp_matches(query, 'branch_id = [1-9]')
                               OR regexp_matches(query, 'ducklake_branch\b')) AS branch_names,
-             count(*) FILTER (WHERE query NOT LIKE '%ducklake_table_branch_stats s%' AND regexp_replace(query,
+             count(*) FILTER (WHERE regexp_replace(query,
                  '\(([a-z_]+\.)?"?_?[a-z_]*branch_id"? = 0 AND ([a-z_]+\.)?"?[a-z_]*snapshot[a-z_]*"? <= 4\)',
                  'CAPPED', 'g') LIKE '%branch_id = 0%') AS main_reads,
-             count(*) FILTER (WHERE query LIKE '%ducklake_table_branch_stats s%') AS lineage_reads,
+             count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %'
+                              OR regexp_matches(query, 'SELECT table_id, next_row_id\s+FROM ')) AS counter_reads,
              count(*) AS statements
       FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = name)
 
@@ -98,24 +99,19 @@ CALL disable_logging()
 
 include test/template/branch_lake_state.test_template
 
-# the one read of dev past the fork is the read of the stats lineage, no row of main changes
+# dev reads the id counter row and the row counter of t and nothing of main past the fork, no row of main changes
 query IIII
-SELECT (SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)), main_reads, lineage_reads,
+SELECT (SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)), main_reads, counter_reads,
        logged
 FROM commit_reads('dev')
 ----
-1	0	1	true
+1	0	2	true
 
-# dev stores the next row id of t in a row of its own, without a count and without a column row
-query IIII
-SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats
+# dev moved the row counter of t behind its row, the count is the one main stored with its own insert
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
 ----
-1	1	NULL	1099511627777
-
-query I
-SELECT count(*) FROM meta.ducklake_table_branch_column_stats
-----
-0
+1	4	5
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -139,22 +135,17 @@ CALL disable_logging()
 include test/template/branch_lake_state.test_template
 
 query IIII
-SELECT (SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)), main_reads, lineage_reads,
+SELECT (SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)), main_reads, counter_reads,
        logged
 FROM commit_reads('dev')
 ----
-1	0	1	true
+1	0	2	true
 
-# main left u alone since the fork, dev stores the same kind of row and copies no count or bound of main
-query IIII
-SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats WHERE table_id = 2
+# main left u alone since the fork, dev moved its row counter and no count, size or bound of main
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 2
 ----
-1	2	NULL	1099511627777
-
-query I
-SELECT count(*) FROM meta.ducklake_table_branch_column_stats
-----
-0
+2	3	4
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -183,7 +174,7 @@ FROM commit_reads('dl')
 ----
 1	0	true
 
-# each lineage holds its own rows of both tables and its own stats
+# each lineage holds its own rows of both tables, the counts and the bounds are those of the rows of main
 query II
 SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
 ----
@@ -197,14 +188,25 @@ SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM d
 query III
 SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
 ----
-1	4	4
-2	4	4
+1	4	5
+2	4	5
 
 query IT
 SELECT table_id, max_value FROM meta.ducklake_table_column_stats ORDER BY table_id
 ----
 1	10
 2	10
+
+# each lineage numbered its row behind the row the other one added before
+query II
+SELECT (SELECT rowid FROM dl.t WHERE i = 10), (SELECT rowid FROM dl.u WHERE i = 10)
+----
+3	4
+
+query II
+SELECT (SELECT rowid FROM dev.t WHERE i = 20), (SELECT rowid FROM dev.u WHERE i = 20)
+----
+4	3
 
 query II
 SELECT (SELECT count(*) FROM dl.t WHERE i > 10), (SELECT count(*) FROM dl.u WHERE i >= 10)

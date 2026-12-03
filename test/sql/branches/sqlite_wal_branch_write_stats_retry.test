@@ -1,5 +1,5 @@
 # name: test/sql/branches/sqlite_wal_branch_write_stats_retry.test
-# description: on a SQLite catalog in WAL mode a retried commit of a branch continues its ids and its stats row
+# description: on a SQLite catalog in WAL mode a retried commit of a branch reads both counters again
 # group: [branches]
 
 require ducklake
@@ -37,24 +37,31 @@ statement ok
 ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the conflict reads the retried commits of dev logged, those with each stats arm and those with changes of main
+# the statements the commits of dev logged in their order, a batch can be a literal with doubled quotes
+statement ok
+CREATE MACRO dev_log() AS TABLE
+SELECT row_number() OVER (ORDER BY timestamp) AS position,
+       regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q,
+       query LIKE '%ducklake_snapshot_changes c%' AS conflict_read
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+
+# the conflict reads of the retried commits of dev and whether the last one stands ahead of the reads of both counters
 statement ok
 CREATE MACRO retry_reads() AS TABLE
 SELECT CASE WHEN counted THEN conflict_reads ELSE 1 END AS conflict_reads,
-       CASE WHEN counted THEN own_rows ELSE 1 END AS own_rows,
-       CASE WHEN counted THEN main_rows_dev_lacks ELSE 1 END AS main_rows_dev_lacks,
-       CASE WHEN counted THEN main_changes ELSE 0 END AS main_changes
+       CASE WHEN counted THEN own_changes ELSE 1 END AS own_changes,
+       CASE WHEN counted THEN main_stats ELSE 1 END AS main_stats,
+       CASE WHEN counted THEN last_read < id_read AND id_read < row_read AND row_read < batch ELSE true END AS in_order
 FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
-             count(*) AS conflict_reads,
-             count(*) FILTER (WHERE q LIKE '%ducklake_snapshot_changes WHERE branch_id = 0 %') AS main_changes,
-             count(*) FILTER (WHERE q LIKE '%ducklake_table_branch_stats s LEFT JOIN (SELECT * FROM %'
-                              AND q LIKE '%ducklake_table_branch_column_stats WHERE branch_id = 1) c ON %'
-                              AND q LIKE '%c.table_id = s.table_id WHERE s.branch_id = 1 %') AS own_rows,
-             count(*) FILTER (WHERE q LIKE '%ducklake_table_stats s LEFT JOIN %ducklake_table_column_stats c ON %'
-                              AND q LIKE '%WHERE NOT EXISTS (SELECT 1 FROM %ducklake_table_branch_stats n WHERE %'
-                              AND q LIKE '%n.branch_id IN (1) AND n.table_id = s.table_id)%') AS main_rows_dev_lacks
-      FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS q FROM duckdb_logs_parsed('DuckLakeMetadata')
-            WHERE catalog = 'dev' AND query LIKE '%ducklake_snapshot_changes c%'))
+             count(*) FILTER (WHERE conflict_read) AS conflict_reads,
+             count(*) FILTER (WHERE conflict_read AND q LIKE '%c.snapshot_id > % AND c.branch_id = 1 %') AS own_changes,
+             count(*) FILTER (WHERE conflict_read AND q LIKE '%FROM %ducklake_table_stats LEFT JOIN %'
+                              AND q LIKE '%ducklake_table_column_stats USING (table_id) ORDER BY %') AS main_stats,
+             max(position) FILTER (WHERE conflict_read) AS last_read,
+             max(position) FILTER (WHERE q LIKE '%SELECT next_catalog_id, next_file_id FROM %') AS id_read,
+             max(position) FILTER (WHERE q LIKE '%SELECT table_id, next_row_id FROM %') AS row_read,
+             max(position) FILTER (WHERE q LIKE '%INSERT INTO %ducklake_snapshot_changes %') AS batch
+      FROM dev_log())
 
 include test/template/branch_lake_state.test_template
 
@@ -85,15 +92,15 @@ query IIII
 SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1
 ORDER BY snapshot_id
 ----
-1	3	1099511627776	1099511627777
-1	4	1099511627776	1099511627778
+1	3	2	2
+1	4	2	3
 
 query III
 SELECT data_file_id, row_id_start, record_count FROM meta.ducklake_data_file
 JOIN meta.ducklake_file_visibility USING (data_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY data_file_id
 ----
-1099511627776	1099511627776	1
-1099511627777	1099511627777	2
+1	3	1
+2	4	2
 
 query II
 SELECT i, rowid FROM dev.t ORDER BY i
@@ -101,57 +108,52 @@ SELECT i, rowid FROM dev.t ORDER BY i
 1	0
 2	1
 3	2
-10	1099511627776
-20	1099511627777
-21	1099511627778
+10	3
+20	4
+21	5
 
-# dev holds one stats row of t and no column row, the retry updated the row the first commit inserted
-query IIIII
-SELECT branch_id, table_id, record_count, next_row_id, file_size_bytes FROM meta.ducklake_table_branch_stats
+# the row counter of t lies behind the rows of both commits, the count is the one main stored
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
 ----
-1	1	NULL	1099511627779	0
+1	3	6
 
-query I
-SELECT count(*) FROM meta.ducklake_table_branch_column_stats
-----
-0
-
-# the conflict read of the retry read the stats rows of dev, those of main for the tables dev has no row of
+# the retry read the changes of dev and the stats rows of main in its conflict read, then both counters again
 query IIII
 FROM retry_reads()
 ----
-1	1	1	0
+1	1	1	true
 
-# the batch of the retry, which holds snapshot 4, updated the stats row of dev and inserted none
+# the batch of the retry, which holds snapshot 4, moved both counters from the values of its own reads
 query III
-SELECT CASE WHEN counted THEN batches ELSE 1 END, CASE WHEN counted THEN inserts ELSE 0 END,
-       CASE WHEN counted THEN updates ELSE 1 END
+SELECT CASE WHEN counted THEN batches ELSE 1 END, CASE WHEN counted THEN first_rows ELSE 0 END,
+       CASE WHEN counted THEN moves ELSE 1 END
 FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
              count(*) AS batches,
-             count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_table_branch_stats VALUES%') AS inserts,
-             count(*) FILTER (WHERE query LIKE '%ducklake_table_branch_stats SET record_count=NULL, %'
-                              AND query LIKE '%file_size_bytes=0, next_row_id=1099511627779 WHERE branch_id = 1 AND %'
-                             ) AS updates
-      FROM duckdb_logs_parsed('DuckLakeMetadata')
-      WHERE catalog = 'dev' AND query LIKE '%next_file_id, branch_id) VALUES (4, %')
+             count(*) FILTER (WHERE q LIKE '%INSERT INTO %ducklake_table_stats VALUES%') AS first_rows,
+             count(*) FILTER (WHERE q LIKE '%CASE WHEN next_catalog_id = 2 AND next_file_id = 2 THEN ''2'' ELSE %'
+                              AND q LIKE '%END AS BIGINT), next_file_id = 3;%'
+                              AND q LIKE '%ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 4 THEN %'
+                              AND q LIKE '%WHEN next_row_id = 4 THEN ''6'' ELSE %') AS moves
+      FROM dev_log() WHERE q LIKE '%next_file_id, branch_id) VALUES (4, %')
 ----
 1	0	1
 
 statement ok
 CALL truncate_duckdb_logs()
 
-# main inserts into t, its stats row moves on and is none of dev
+# main inserts into t, its rows are numbered behind those of dev
 statement ok
 INSERT INTO dl.t VALUES (4), (5), (6), (7)
 
 query II
 SELECT record_count, next_row_id FROM meta.ducklake_table_stats
 ----
-7	7
+7	10
 
 include test/template/branch_lake_state.test_template
 
-# two transactions of dev insert again, the retried one continues from the rows of dev
+# two transactions of dev insert again, the retried one numbers its row behind the rows of main and of dev
 statement ok con1
 BEGIN
 
@@ -173,25 +175,20 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-query IIIII
-SELECT branch_id, table_id, record_count, next_row_id, file_size_bytes FROM meta.ducklake_table_branch_stats
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
 ----
-1	1	NULL	1099511627781	0
-
-query I
-SELECT count(*) FROM meta.ducklake_table_branch_column_stats
-----
-0
+1	7	12
 
 query IIII
 FROM retry_reads()
 ----
-1	1	1	0
+1	1	1	true
 
 query III
 SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*), max(rowid) FROM dev.t
 ----
-[1, 2, 3, 10, 20, 21, 30, 40]	true	1099511627780
+[1, 2, 3, 10, 20, 21, 30, 40]	true	11
 
 # the scan of dev answers a filter from its files
 query II
