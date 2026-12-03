@@ -52,8 +52,28 @@ FROM ducklake_shared_snapshot('dl', 'MAIN')
 ----
 0	5
 
+# the side of main against dev is the snapshots above 2, against itself it holds nothing
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'dev')
+----
+3	0
+4	0
+5	0
+
+query III
+SELECT (SELECT list(snapshot_id) FROM ducklake_snapshots_since('dl', 'DeV')),
+    (SELECT count(*) FROM ducklake_snapshots_since('dl', 'main')),
+    (SELECT count(*) FROM ducklake_snapshots_since('dl', 'MAIN'))
+----
+[3, 4, 5]	0	0
+
 statement error
 FROM ducklake_shared_snapshot('dl', 'nope')
+----
+A branch with the name "nope" does not exist
+
+statement error
+FROM ducklake_snapshots_since('dl', 'nope')
 ----
 A branch with the name "nope" does not exist
 
@@ -67,15 +87,35 @@ FROM ducklake_shared_snapshot('dl', '')
 ----
 Branch name cannot be NULL or empty
 
+statement error
+FROM ducklake_snapshots_since('dl', NULL)
+----
+Branch name cannot be NULL or empty
+
+statement error
+FROM ducklake_snapshots_since('dl', '')
+----
+Branch name cannot be NULL or empty
+
 # a name of digits is looked up among the branches and never read as a snapshot id
 statement error
 FROM ducklake_shared_snapshot('dl', '2')
 ----
 A branch with the name "2" does not exist
 
+statement error
+FROM ducklake_snapshots_since('dl', '2')
+----
+A branch with the name "2" does not exist
+
 # the errors are raised when the call is bound
 statement error
 DESCRIBE SELECT * FROM ducklake_shared_snapshot('dl', 'nope')
+----
+A branch with the name "nope" does not exist
+
+statement error
+DESCRIBE SELECT * FROM ducklake_snapshots_since('dl', 'nope')
 ----
 A branch with the name "nope" does not exist
 
@@ -89,6 +129,27 @@ statement error
 FROM ducklake_shared_snapshot('dl', base_branch => 'dev')
 ----
 Invalid named parameter "base_branch"
+
+query TT
+SELECT parameters, parameter_types FROM duckdb_functions() WHERE function_name = 'ducklake_snapshots_since'
+----
+[catalog, base_branch]	[VARCHAR, VARCHAR]
+
+statement error
+FROM ducklake_snapshots_since('dl', base_branch => 'dev')
+----
+Invalid named parameter "base_branch"
+
+# the base has no default, a call without it matches no function
+statement error
+FROM ducklake_shared_snapshot('dl')
+----
+No function matches
+
+statement error
+FROM ducklake_snapshots_since('dl')
+----
+No function matches
 
 # the catalog is checked ahead of the name
 statement error
@@ -106,6 +167,21 @@ FROM ducklake_shared_snapshot('meta', 'dev')
 ----
 Attached database "meta" does not refer to a DuckLake database
 
+statement error
+FROM ducklake_snapshots_since(NULL, NULL)
+----
+Catalog cannot be NULL
+
+statement error
+FROM ducklake_snapshots_since('nope', 'dev')
+----
+Failed to find attached database "nope"
+
+statement error
+FROM ducklake_snapshots_since('meta', 'dev')
+----
+Attached database "meta" does not refer to a DuckLake database
+
 # a tag under the name of the branch names snapshot 3, a read by the name answers the tag and the base stays the branch
 statement ok
 CALL ducklake_create_tag('dl', 'dev', version => 3)
@@ -119,6 +195,18 @@ query II
 FROM ducklake_shared_snapshot('dl', 'dev')
 ----
 0	2
+
+# a tag is a snapshot of main, its creation is one more step of the side of main
+query I
+SELECT list(snapshot_id) FROM ducklake_snapshots_since('dl', 'dev')
+----
+[3, 4, 5, 6]
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots_since('dl', 'dev') WHERE snapshot_id IN (4, 6)
+----
+4	{branches_created=[dev]}
+6	{tags_created=[dev]}
 
 # a branch the transaction created has no id before its commit, the refusal ends the transaction
 statement ok
@@ -140,6 +228,20 @@ SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'fresh'
 ----
 0
 
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'fresh', version => 3)
+
+statement error
+FROM ducklake_snapshots_since('dl', 'fresh')
+----
+Branch "fresh" is created by this transaction and can be compared after its commit
+
+statement ok
+ROLLBACK
+
 # created again and committed it answers
 statement ok
 CALL ducklake_create_branch('dl', 'fresh', version => 3)
@@ -148,6 +250,14 @@ query II
 FROM ducklake_shared_snapshot('dl', 'fresh')
 ----
 0	3
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'fresh')
+----
+4	0
+5	0
+6	0
+7	0
 
 # a branch the transaction dropped is no branch of it
 statement ok
@@ -168,6 +278,25 @@ query II
 FROM ducklake_shared_snapshot('dl', 'fresh')
 ----
 0	3
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'fresh')
+
+statement error
+FROM ducklake_snapshots_since('dl', 'fresh')
+----
+A branch with the name "fresh" does not exist
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM ducklake_snapshots_since('dl', 'fresh')
+----
+4
 
 # dropped and created again in one transaction, the name finds the branch that has no id yet
 statement ok
@@ -209,6 +338,14 @@ FROM ducklake_shared_snapshot('dl', '3')
 ----
 0	2
 
+# the side against the branch named 3 is the snapshots above 2, against the row of main under either name it is empty
+query III
+SELECT (SELECT list(snapshot_id) FROM ducklake_snapshots_since('dl', '3')),
+    (SELECT count(*) FROM ducklake_snapshots_since('dl', 'trunk')),
+    (SELECT count(*) FROM ducklake_snapshots_since('dl', 'main'))
+----
+[3, 4, 5, 6, 7]	0	0
+
 statement ok
 DETACH dl
 
@@ -242,6 +379,21 @@ FROM ducklake_shared_snapshot('fresh', 'FRESH')
 ----
 0	3
 
+# fresh holds no snapshot of its own, its side is empty against main under each of its names and against itself
+query IIII
+SELECT (SELECT count(*) FROM ducklake_snapshots_since('fresh', 'main')),
+    (SELECT count(*) FROM ducklake_snapshots_since('fresh', 'Main')),
+    (SELECT count(*) FROM ducklake_snapshots_since('fresh', 'trunk')),
+    (SELECT count(*) FROM ducklake_snapshots_since('fresh', 'FRESH'))
+----
+0	0	0	0
+
+# against dev it is snapshot 3 of main
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('fresh', 'dev')
+----
+3	0
+
 statement ok
 DETACH fresh
 
@@ -258,6 +410,12 @@ query II
 FROM ducklake_shared_snapshot('dl', 'main')
 ----
 0	7
+
+query II
+SELECT (SELECT list(snapshot_id) FROM ducklake_snapshots_since('dl', 'dev')),
+    (SELECT count(*) FROM ducklake_snapshots_since('dl', 'main'))
+----
+[3, 4, 5, 6, 7]	0
 
 statement ok
 DETACH dl
