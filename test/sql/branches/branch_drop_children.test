@@ -66,14 +66,14 @@ SELECT branch_id, branch_name FROM ducklake_branches('dl')
 ----
 0	main
 
-# the deletes by the inlined table and 43 of the 44 branch columns stand once for each id, the lower id first
+# the deletes by the inlined table and 44 of the 46 branch columns stand once for each id, the lower id first
 query III
 SELECT len(regexp_extract_all(query, 'branch_id"? = 1\b')),
     len(regexp_extract_all(query, 'branch_id"? = 50\b')),
     strpos(query, 'ducklake_branch WHERE branch_id = 1;') < strpos(query, ' = 50')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-44	44	true
+45	45	true
 
 # the one column without a delete is that of the snapshot changes, whose rows a drop keeps
 query I

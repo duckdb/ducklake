@@ -236,9 +236,10 @@ ORDER BY ordinality
 27	ducklake_schema_versions
 28	ducklake_table_branch_stats
 29	ducklake_table_branch_column_stats
-30	ducklake_snapshot
-31	ducklake_branch
-32	ducklake_snapshot_tag_visibility
+30	ducklake_snapshot_remap
+31	ducklake_snapshot
+32	ducklake_branch
+33	ducklake_snapshot_tag_visibility
 
 # every delete compares with the id of the dropped branch, the sweep of the tag ends stands behind the last of them
 query III
@@ -247,7 +248,7 @@ SELECT len(regexp_extract_all(query, 'branch_id"? = 1\b')),
     regexp_matches(query, 'INSERT INTO \S+ducklake_branch\b')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-44	true	false
+45	true	false
 
 # every snapshot of the branch goes, the delete names the branch alone
 query I

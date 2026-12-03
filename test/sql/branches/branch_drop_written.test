@@ -620,11 +620,11 @@ FROM drop_file_statements()
 []	0
 
 query II
-SELECT CASE WHEN counted() THEN len(regexp_extract_all(query, 'DELETE FROM ')) ELSE 31 END,
+SELECT CASE WHEN counted() THEN len(regexp_extract_all(query, 'DELETE FROM ')) ELSE 32 END,
        CASE WHEN counted() THEN len(regexp_extract_all(query, 'DELETE FROM \S+ducklake_table_branch_')) ELSE 2 END
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-31	2
+32	2
 
 # an expiry of main runs, main and the sibling read on
 statement ok
