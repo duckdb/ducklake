@@ -1,0 +1,104 @@
+# name: test/sql/branches/branch_checkpoint.test
+# description: CHECKPOINT and the two cleanup calls run on an attach of a branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# the checkpoint of dev merges the two files dev wrote and commits nothing on main
+statement ok
+CHECKPOINT dev
+
+query IT
+SELECT snapshot_id, changes_made LIKE 'merge_adjacent:%' FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1
+----
+5	true
+
+query III
+SELECT (SELECT MAX(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1),
+    (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+4	1	2
+
+query I
+SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+5
+
+# the queue of scheduled files is the catalog's, the cleanup deletes from an attach of a branch as from main
+query I
+SELECT COUNT(*) FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
+----
+2
+
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion),
+    (SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	3
+
+# so does the deletion of files no row of the catalog names
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray.parquet' (FORMAT parquet)
+
+query I
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dev', cleanup_all => true)
+----
+1
+
+query I
+SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+3
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10, 11]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+# the checkpoint of main works as before beside the branch
+statement ok
+CHECKPOINT dl
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10, 11]
