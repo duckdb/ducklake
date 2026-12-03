@@ -2237,6 +2237,11 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 	if (pending) {
 		// a branch this transaction created leaves no trace, its expiries no longer keep what the branch read
 		new_branches.erase_at(NumericCast<idx_t>(pending.get() - new_branches.data()));
+		auto dropped = DuckLakeBranchChain::FindBranch(state->dropped_branches, name);
+		if (dropped) {
+			// the row a reset dropped stays dropped, the head the reset read for it goes with its new row
+			state->reset_branch_heads.erase(dropped->branch_id);
+		}
 		committed_tag_names.erase(name);
 		committed_branch_names.erase(name);
 		{
