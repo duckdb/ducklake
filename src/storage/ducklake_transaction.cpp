@@ -1601,7 +1601,7 @@ void DuckLakeTransaction::FlushChanges() {
 	auto retry_config = DuckLakeRetryConfig::FromContext(*context.lock());
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
-		// a commit on a branch writes data files, delete files and file events alone, also when it compacts or expires
+		// a commit on a branch writes files and their events, compacts or expires, and nothing of the catalog
 		bool writes_files_alone = transaction_changes.OnlyWritesFiles() && GetFlushedInlinedTables().empty() &&
 		                          GetFlushedInlinedFileDeletions().empty() && new_name_maps.name_maps.empty() &&
 		                          ConfigOptionLockSql().empty();
