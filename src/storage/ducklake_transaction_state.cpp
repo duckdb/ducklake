@@ -2797,30 +2797,35 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		// bounds that covered an ended file of main may describe no row any more, as after a drop of files
 		bool clear_column_stats =
 		    !ended_files[table_id].empty() || altered_tables.find(table_id) != altered_tables.end();
-		// the stats row a branch wrote first holds the row counter and no count, as a table without stats
-		if (current_stats && !current_stats->record_count_unknown) {
-			InitializeGlobalStats(table_id, *current_stats, new_globals);
-		} else {
-			// a table without stats gets them from the files of the branch when main holds no row of it
-			bool main_holds_rows = !context.get_inlined_table_names(table_id).empty();
+		// stats are updated where the table holds column stats rows or main holds rows of it, and written new else
+		bool updates_stats = current_stats && !current_stats->column_stats.empty();
+		if (!updates_stats) {
+			updates_stats = !context.get_inlined_table_names(table_id).empty();
 			auto live_files =
 			    context.conflict_query_executor(DuckLakeMetadataManager::LiveDataFileCountQuery(table_id));
 			live_files->ThrowIfError("Failed to count the data files of a table from DuckLake: ");
 			for (auto &row : *live_files) {
-				main_holds_rows = main_holds_rows || row.GetValue<idx_t>(0) > 0;
+				updates_stats = updates_stats || row.GetValue<idx_t>(0) > 0;
 			}
-			if (main_holds_rows) {
-				// the counts and the next row id of such a table are not known here, it stays without stats
-				continue;
-			}
+		}
+		if (updates_stats && !current_stats) {
+			// the counts of a table with rows and without a stats row are not known here, it stays without stats
+			continue;
+		}
+		auto row_counter = row_counters.find(table_id);
+		auto &added = added_files[table_id];
+		if (!updates_stats && added.empty() && row_counter == row_counters.end()) {
+			// a table without a row of either side gets no stats row
+			continue;
+		}
+		if (updates_stats) {
+			InitializeGlobalStats(table_id, *current_stats, new_globals);
 		}
 		changed_tables.insert(table_id);
 		auto &new_stats = new_globals.stats;
 		// the merge numbers no row, the counter of the stats row stays as every branch left it
-		auto row_counter = row_counters.find(table_id);
 		new_globals.stats_row_exists = row_counter != row_counters.end();
 		new_stats.next_row_id = new_globals.stats_row_exists ? row_counter->second : 0;
-		auto &added = added_files[table_id];
 		if (!added.empty() && !clear_column_stats) {
 			auto file_stats = context.conflict_query_executor(
 			    DuckLakeMetadataManager::FileColumnStatsQuery(added, context.supports_v1_1_metadata));
@@ -2873,11 +2878,7 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 			}
 		}
 	}
-	// the record of the ids names the snapshot rows of the branch, so it is written before they move
-	auto result = DuckLakeMetadataManager::RecordMergedSnapshotsSql(merge);
-	// the snapshot rows come first of the rows, a commit of main that took one of their keys fails the batch on them
-	result += DuckLakeMetadataManager::MoveBranchSnapshotsSql(merge);
-	result += MergedDataFilesSql(merge, context, commit_state);
+	auto result = MergedDataFilesSql(merge, context, commit_state);
 	// the delete files and the stats name the branch, so they come before its other rows move
 	result += MergedDeleteFilesSql(merge, context, commit_state);
 	result += MergedStatsSql(merge, stats, context, commit_state);
@@ -4685,6 +4686,12 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 				auto changes = CommitChanges(commit_state, attempt_changes, stats, context, attempt_dropped_file_stats);
 				// write the new snapshot
 				batch_queries = DuckLakeMetadataManager::InsertSnapshotSql(context.supports_v2_0_metadata);
+				for (const auto &merge : branch_merges) {
+					// the record names the snapshot rows of the branch, so it is written before they move
+					batch_queries += DuckLakeMetadataManager::RecordMergedSnapshotsSql(merge);
+					// they take their keys ahead of the id counter, the order a commit of main takes the two in
+					batch_queries += DuckLakeMetadataManager::MoveBranchSnapshotsSql(merge);
+				}
 				if (commit_state.read_id_counter) {
 					// the move leads the batch behind the snapshot, so commits take the rows they share in one order
 					batch_queries += AttemptIdCounterMoveSql(commit_state);

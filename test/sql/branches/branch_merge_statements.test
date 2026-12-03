@@ -79,12 +79,14 @@ SELECT count(*) FROM batch WHERE regexp_matches(regexp_replace(statement, '\S+\.
 ----
 1
 
-# behind the move of the id counter row they are the first rows the batch changes
-query I
-SELECT (SELECT min(position) FROM batch WHERE statement LIKE 'UPDATE %' AND statement NOT LIKE '%ducklake_id_counter%') =
-    (SELECT position FROM batch WHERE statement LIKE 'UPDATE %ducklake_snapshot SET%')
+# behind the record of the merge they are the first rows the batch changes, ahead of the move of the id counter row
+query III
+SELECT (SELECT position FROM batch WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_remap %') < moved.position,
+    moved.position = (SELECT min(position) FROM batch WHERE statement LIKE 'UPDATE %'),
+    moved.position < (SELECT min(position) FROM batch WHERE statement LIKE '%ducklake_id_counter%')
+FROM (SELECT position FROM batch WHERE statement LIKE 'UPDATE %ducklake_snapshot SET%') moved
 ----
-true
+true	true	true
 
 # main gets copies of the changes rows up to the head of the branch, here its fork
 query I
@@ -178,8 +180,9 @@ statement ok
 DELETE FROM meta.ducklake_table_stats
 
 statement ok
-INSERT INTO meta.ducklake_table_stats SELECT table_id, f.record_count, coalesce(h.next_row_id, f.next_row_id),
-    coalesce(f.file_size_bytes, 0) FROM head_stats h FULL JOIN fork_stats f USING (table_id)
+INSERT INTO meta.ducklake_table_stats SELECT table_id, CASE WHEN f.table_id IS NULL THEN 0 ELSE f.record_count END,
+    coalesce(h.next_row_id, f.next_row_id), coalesce(f.file_size_bytes, 0)
+FROM head_stats h FULL JOIN fork_stats f USING (table_id)
 
 statement ok
 DELETE FROM meta.ducklake_table_column_stats

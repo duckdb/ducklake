@@ -985,7 +985,7 @@ public:
 	//! Deletes the rows of the files a branch drop listed and schedules the files under their resolved paths
 	static string DropBranchFiles(const DuckLakeBranchFiles &files, const vector<DuckLakePath> &data_file_paths,
 	                              const vector<DuckLakePath> &delete_file_paths);
-	//! The statement that reads the newest snapshot a branch holds itself with the highest version and ids it recorded
+	//! The statement that reads the newest snapshot a branch holds itself and the highest schema version it recorded
 	static string BranchHeadQuery(idx_t branch_id);
 	//! The statements that tell whether an inlined data table holds a row of the branch, one per group of tables
 	static vector<string> BranchInlinedRowsQueries(const vector<Identifier> &payloads, idx_t branch_id);
@@ -1037,8 +1037,7 @@ public:
 	//! The statements that let the delete files of a merged branch stand in for the delete files of main
 	static string ReplaceMergedDeleteFilesSql(const vector<DuckLakeMergedDeleteFile> &files, idx_t branch_id,
 	                                          idx_t fork, const string &data_path, const string &separator);
-	//! The statement that reads the data file events of a branch with the row count, size and first row id of a file
-	//! and the next row id the branch recorded for its table
+	//! The statement that reads the data file events of a branch
 	static string MergedDataFilesQuery(idx_t branch_id);
 	//! The statement that reads the column stats of the given data files in the columns of the stats of a table
 	static string FileColumnStatsQuery(const set<DataFileIndex> &file_ids, bool include_exactness);

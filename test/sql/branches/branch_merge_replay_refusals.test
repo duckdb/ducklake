@@ -23,6 +23,9 @@ CREATE TABLE dl.o (i INTEGER)
 statement ok
 CREATE TEMP TABLE fork_stats AS SELECT * FROM meta.ducklake_table_stats
 
+statement ok
+CREATE TEMP TABLE fork_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
 # the snapshots 3 to 5 become the commits of a branch that forks at 2, the second delete file holds both deletions
 statement ok
 INSERT INTO dl.t VALUES (1), (2), (3)
@@ -65,8 +68,15 @@ statement ok
 DELETE FROM meta.ducklake_table_stats
 
 statement ok
-INSERT INTO meta.ducklake_table_stats SELECT table_id, f.record_count, coalesce(h.next_row_id, f.next_row_id),
-    coalesce(f.file_size_bytes, 0) FROM counter_stats h FULL JOIN fork_stats f USING (table_id)
+INSERT INTO meta.ducklake_table_stats SELECT table_id, CASE WHEN f.table_id IS NULL THEN 0 ELSE f.record_count END,
+    coalesce(h.next_row_id, f.next_row_id), coalesce(f.file_size_bytes, 0)
+FROM counter_stats h FULL JOIN fork_stats f USING (table_id)
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_column_stats SELECT * FROM fork_column_stats
 
 statement ok
 UPDATE meta.ducklake_snapshot SET next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot)
@@ -197,6 +207,9 @@ statement ok
 CREATE TEMP TABLE head_stats AS SELECT * FROM meta.ducklake_table_stats
 
 statement ok
+CREATE TEMP TABLE head_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+statement ok
 INSERT INTO dl.o VALUES (3)
 
 statement ok
@@ -222,8 +235,15 @@ statement ok
 DELETE FROM meta.ducklake_table_stats
 
 statement ok
-INSERT INTO meta.ducklake_table_stats SELECT table_id, f.record_count, coalesce(h.next_row_id, f.next_row_id),
-    coalesce(f.file_size_bytes, 0) FROM ins_stats h FULL JOIN head_stats f USING (table_id)
+INSERT INTO meta.ducklake_table_stats SELECT table_id, CASE WHEN f.table_id IS NULL THEN 0 ELSE f.record_count END,
+    coalesce(h.next_row_id, f.next_row_id), coalesce(f.file_size_bytes, 0)
+FROM ins_stats h FULL JOIN head_stats f USING (table_id)
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_column_stats SELECT * FROM head_column_stats
 
 statement ok
 UPDATE meta.ducklake_snapshot SET next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot)

@@ -22,7 +22,16 @@ CREATE TABLE dl.{name} (i INTEGER)
 endloop
 
 statement ok
+BEGIN
+
+statement ok
 CREATE TABLE dl.retyped (v FLOAT)
+
+statement ok
+CREATE TABLE dl.bare (w INTEGER)
+
+statement ok
+COMMIT
 
 foreach name no_row no_file_stats no_bounds
 
@@ -40,7 +49,8 @@ CREATE TEMP TABLE fork_stats AS SELECT * FROM meta.ducklake_table_stats
 statement ok
 CREATE TEMP TABLE fork_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
 
-# the snapshots 9 to 12, a file for each of three tables and a wider type for the fourth, become commits of a branch
+# the snapshots 9 to 12, a file for each of three tables, a wider type for the fourth and a column for a table
+# without a row, become commits of a branch
 foreach name no_row no_file_stats no_bounds
 
 statement ok
@@ -49,7 +59,16 @@ INSERT INTO dl.{name} VALUES (100)
 endloop
 
 statement ok
+BEGIN
+
+statement ok
 ALTER TABLE dl.retyped ALTER v TYPE DOUBLE
+
+statement ok
+ALTER TABLE dl.bare ADD COLUMN x INTEGER
+
+statement ok
+COMMIT
 
 statement ok
 BEGIN
@@ -84,8 +103,9 @@ statement ok
 DELETE FROM meta.ducklake_table_stats
 
 statement ok
-INSERT INTO meta.ducklake_table_stats SELECT table_id, f.record_count, coalesce(h.next_row_id, f.next_row_id),
-    coalesce(f.file_size_bytes, 0) FROM head_stats h FULL JOIN fork_stats f USING (table_id)
+INSERT INTO meta.ducklake_table_stats SELECT table_id, CASE WHEN f.table_id IS NULL THEN 0 ELSE f.record_count END,
+    coalesce(h.next_row_id, f.next_row_id), coalesce(f.file_size_bytes, 0)
+FROM head_stats h FULL JOIN fork_stats f USING (table_id)
 
 statement ok
 DELETE FROM meta.ducklake_table_column_stats
@@ -149,7 +169,7 @@ SELECT count(*) FROM after_stats
 ----
 0
 
-# the table without stats stays without, the others keep their row
+# the table without stats and the table without a row stay without a stats row, the others keep theirs
 statement ok
 CREATE TEMP TABLE after_table_stats AS SELECT * FROM meta.ducklake_table_stats
 
@@ -185,6 +205,12 @@ query I
 SELECT typeof(v) FROM dl.retyped
 ----
 DOUBLE
+
+# the table without a row has the column of the branch
+query II
+SELECT count(*), count(x) FROM dl.bare
+----
+0	0
 
 statement ok
 DETACH dl

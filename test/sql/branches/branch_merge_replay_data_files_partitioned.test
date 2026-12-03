@@ -80,8 +80,9 @@ statement ok
 DELETE FROM meta.ducklake_table_stats
 
 statement ok
-INSERT INTO meta.ducklake_table_stats SELECT table_id, f.record_count, coalesce(h.next_row_id, f.next_row_id),
-    coalesce(f.file_size_bytes, 0) FROM head_stats h FULL JOIN fork_stats f USING (table_id)
+INSERT INTO meta.ducklake_table_stats SELECT table_id, CASE WHEN f.table_id IS NULL THEN 0 ELSE f.record_count END,
+    coalesce(h.next_row_id, f.next_row_id), coalesce(f.file_size_bytes, 0)
+FROM head_stats h FULL JOIN fork_stats f USING (table_id)
 
 statement ok
 DELETE FROM meta.ducklake_table_column_stats

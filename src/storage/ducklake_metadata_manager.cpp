@@ -1623,9 +1623,8 @@ string DuckLakeMetadataManager::ReplaceMergedDeleteFilesSql(const vector<DuckLak
 
 string DuckLakeMetadataManager::MergedDataFilesQuery(idx_t branch_id) {
 	return StringUtil::Format(R"(
-SELECT event.table_id, event.data_file_id, event.is_delete, file.record_count, file.file_size_bytes
+SELECT event.table_id, event.data_file_id, event.is_delete
 FROM {METADATA_CATALOG}.ducklake_file_visibility event
-JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = event.data_file_id
 WHERE event.branch_id = %llu
 ORDER BY event.table_id, event.data_file_id;)",
 	                          branch_id);
@@ -1804,7 +1803,7 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 	}
 	for (auto &table : BranchKeyedTables()) {
 		if (table.snapshot_columns.empty() || table.table == "ducklake_snapshot") {
-			// the snapshot rows moved first, the row and the stats of the branch go with the statements of a drop
+			// the snapshot rows moved first, the row of the branch goes with the statements of a drop
 			continue;
 		}
 		if (table.table == "ducklake_snapshot_changes") {
