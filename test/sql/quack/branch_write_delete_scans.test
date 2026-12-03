@@ -176,6 +176,61 @@ SELECT snapshot_id, change_type, list(i ORDER BY i) FROM dev.table_changes('sing
 6	delete	[5]
 8	delete	[999]
 
+# the delete file of dev on each table holds the row main deleted and its own and is dated at the commit of dev
+query III
+SELECT v.snapshot_id, d.delete_count, d.partial_max FROM meta.ducklake_delete_file d
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE v.branch_id = 1 ORDER BY ALL
+----
+7	2	7
+8	2	8
+
+# a feed over the snapshots of dev alone returns the row of dev alone
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 'paired', 7, 8)
+GROUP BY ALL ORDER BY ALL
+----
+7	[999]
+
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 'single', 7, 8)
+GROUP BY ALL ORDER BY ALL
+----
+8	[999]
+
+# a second delete of dev on each file keeps the date of every row in front of it
+statement ok
+DELETE FROM dev.paired WHERE i = 998
+
+statement ok
+DELETE FROM dev.single WHERE i = 998
+
+query II
+SELECT (SELECT count(*) FROM dev.paired), (SELECT count(*) FROM dev.single)
+----
+997	997
+
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 'paired', 3, 10)
+GROUP BY ALL ORDER BY ALL
+----
+3	[5]
+7	[999]
+9	[998]
+
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 'single', 6, 10)
+GROUP BY ALL ORDER BY ALL
+----
+6	[5]
+8	[999]
+10	[998]
+
+# main reads its own deletion alone
+query II
+SELECT (SELECT count(*) FROM dl.paired), (SELECT count(*) FROM dl.single)
+----
+999	999
+
 statement ok
 DETACH dev
 
