@@ -149,9 +149,9 @@ CALL ducklake_reset_branch('dl', 'dev', version => 9)
 ----
 No snapshot found at version 9 of branch "dev"
 
-# main holds a snapshot 5, the lineage of plain ends at 4
+# main holds a snapshot 5, the lineage of plain ends at 4, the text names the branch as its row spells it
 statement error
-CALL ducklake_reset_branch('dl', 'plain', version => 5)
+CALL ducklake_reset_branch('dl', 'PLAIN', version => 5)
 ----
 No snapshot found at version 5 of branch "plain"
 
@@ -162,7 +162,7 @@ CALL ducklake_reset_branch('dl', 'dev', version => 7)
 Branch "dev" is at snapshot 7 already
 
 statement error
-CALL ducklake_reset_branch('dl', 'plain', version => 4)
+CALL ducklake_reset_branch('dl', 'Plain', version => 4)
 ----
 Branch "plain" is at snapshot 4 already
 
