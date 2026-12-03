@@ -1,6 +1,6 @@
 # Checks of the concurrent commits test on dl and meta, needs {id_counter_state}
 
-# commits by hand of both kinds landed in the first stage, where no order of the two branch threads ends them all
+# commits by hand of both kinds landed in the first stage, where the two branch threads commit alone
 query II
 SELECT count(*) FILTER (WHERE contains(changes_made, '"h_0_')) > 0,
     count(*) FILTER (WHERE commit_message = 'stage 0') > 0
