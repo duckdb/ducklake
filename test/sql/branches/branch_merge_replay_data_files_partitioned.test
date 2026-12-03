@@ -72,11 +72,16 @@ UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 3
 statement ok
 UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1
 
+# every branch numbers the rows of a table from its stats row, the counter stays where the branch left it
+statement ok
+CREATE TEMP TABLE head_stats AS SELECT * FROM meta.ducklake_table_stats
+
 statement ok
 DELETE FROM meta.ducklake_table_stats
 
 statement ok
-INSERT INTO meta.ducklake_table_stats SELECT * FROM fork_stats
+INSERT INTO meta.ducklake_table_stats SELECT table_id, f.record_count, coalesce(h.next_row_id, f.next_row_id),
+    coalesce(f.file_size_bytes, 0) FROM head_stats h FULL JOIN fork_stats f USING (table_id)
 
 statement ok
 DELETE FROM meta.ducklake_table_column_stats
@@ -88,10 +93,7 @@ statement ok
 UPDATE meta.ducklake_snapshot SET next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot)
 WHERE branch_id = 0 AND snapshot_id = 3
 
-# the stats row of the branch for its table, as a branch attach keeps it: the files number their rows inside
-statement ok
-INSERT INTO meta.ducklake_table_branch_stats SELECT 1, 1, 4, 4, sum(file_size_bytes) FROM meta.ducklake_data_file
-
+# the files number their rows inside
 query I
 SELECT count(*) FROM meta.ducklake_data_file WHERE row_id_start IS NULL
 ----
