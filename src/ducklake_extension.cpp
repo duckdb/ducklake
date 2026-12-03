@@ -78,6 +78,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	DuckLakeSnapshotsFunction snapshots;
 	loader.RegisterFunction(snapshots);
 
+	DuckLakeSnapshotsSinceFunction snapshots_since;
+	loader.RegisterFunction(snapshots_since);
+
 	DuckLakeTableInfoFunction table_info;
 	loader.RegisterFunction(table_info);
 

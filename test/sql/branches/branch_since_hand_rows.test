@@ -1,0 +1,754 @@
+# name: test/sql/branches/branch_since_hand_rows.test
+# description: what a branch with snapshots of its own changed since the snapshot it shares with another branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+INSERT INTO dl.t VALUES (3, 'c'), (4, 'd')
+
+statement ok
+CREATE TABLE dl.r (a INTEGER)
+
+statement ok
+CREATE TABLE dl.d (a INTEGER)
+
+statement ok
+CREATE VIEW dl.w AS SELECT 1 AS x
+
+# dev continues from snapshot 6, its creation is snapshot 7 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 6)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	6
+
+# the ids the rows written by hand name
+query II
+SELECT table_id, table_name FROM meta.ducklake_table ORDER BY table_id
+----
+1	t
+2	r
+3	d
+
+query II
+SELECT view_id, view_name FROM meta.ducklake_view
+----
+4	w
+
+# snapshot 7 of dev inserts the row 5 e
+statement ok
+COPY (SELECT 5::INTEGER AS i, 'e'::VARCHAR AS v) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_insert.parquet'
+    (FORMAT PARQUET, FIELD_IDS {i: 1, v: 2})
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 7, NOW(), schema_version, 1000, 1001, 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 6
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1000, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_insert.parquet', false, 'parquet',
+    1, file_size_bytes, 1000 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_insert.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1000, 7, false)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (7, 'inserted_into_table:1', 'ada', 'add 5', NULL, 1)
+
+# snapshot 8 of dev deletes the row 3 c
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, 0::BIGINT AS pos) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_delete.parquet'
+    (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 8, NOW(), schema_version, 1000, 1002, 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 6
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes) SELECT 1001, 1, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_delete.parquet', false,
+    'parquet', 1, file_size_bytes FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_delete.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility VALUES (1, 1, 1001, 8, false)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (8, 'deleted_from_table:1', NULL, NULL, NULL, 1)
+
+# snapshot 9 of dev updates the row 2 b to 2 B
+statement ok
+COPY (SELECT 2::INTEGER AS i, 'B'::VARCHAR AS v, 1::BIGINT AS _ducklake_internal_row_id)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_update.parquet'
+    (FORMAT PARQUET, FIELD_IDS {i: 1, v: 2, _ducklake_internal_row_id: 2147483540})
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, 1::BIGINT AS pos) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_update_delete.parquet'
+    (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 9, NOW(), schema_version, 1000, 1004, 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 6
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1002, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_update.parquet', false, 'parquet',
+    1, file_size_bytes, 1001 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_update.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1002, 9, false)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes) SELECT 1003, 1, 0, '{TEST_DIR}/{BASE_TEST_NAME}_dev_update_delete.parquet', false,
+    'parquet', 1, file_size_bytes FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_update_delete.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility VALUES (1, 1, 1003, 9, false)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES
+    (9, 'inserted_into_table:1,deleted_from_table:1', NULL, NULL, NULL, 1)
+
+# snapshot 10 of dev creates the table u with the row 7
+statement ok
+COPY (SELECT 7::INTEGER AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_u.parquet' (FORMAT PARQUET, FIELD_IDS {k: 1})
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 10, NOW(), schema_version + 1, 1001, 1005, 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 6
+
+statement ok
+INSERT INTO meta.ducklake_table (table_id, table_uuid, begin_snapshot, schema_id, table_name, path, path_is_relative,
+    branch_id) VALUES (1000, uuid(), 10, 0, 'u', 'u/', true, 1)
+
+statement ok
+INSERT INTO meta.ducklake_column SELECT * REPLACE (1000 AS table_id, 10 AS begin_snapshot, 'k' AS column_name,
+    1 AS branch_id) FROM meta.ducklake_column WHERE table_id = 1 AND column_name = 'i'
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1004, 1000, '{TEST_DIR}/{BASE_TEST_NAME}_dev_u.parquet', false, 'parquet',
+    1, file_size_bytes, 0 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_u.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1000, 1004, 10, false)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES
+    (10, 'created_table:"main"."u",inserted_into_table:1000', NULL, NULL, NULL, 1)
+
+# snapshot 11 of dev renames r to r2, an end and a version row with the same table id
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 11, NOW(), schema_version + 2, 1001, 1005, 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 6
+
+statement ok
+INSERT INTO meta.ducklake_table_visibility (branch_id, table_id, row_branch_id, row_snapshot, end_snapshot)
+SELECT 1, table_id, branch_id, begin_snapshot, 11 FROM meta.ducklake_table WHERE table_name = 'r'
+
+statement ok
+INSERT INTO meta.ducklake_table (table_id, table_uuid, begin_snapshot, schema_id, table_name, path, path_is_relative,
+    branch_id)
+SELECT table_id, table_uuid, 11, schema_id, 'r2', path, path_is_relative, 1 FROM meta.ducklake_table
+WHERE table_name = 'r'
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (11, 'created_table:"main"."r2"', NULL, NULL, NULL, 1)
+
+# snapshot 12 of dev adds the column c to t
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 12, NOW(), schema_version + 3, 1001, 1005, 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 6
+
+statement ok
+INSERT INTO meta.ducklake_column (column_id, begin_snapshot, table_id, column_order, column_name, column_type,
+    initial_default, default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, branch_id)
+VALUES (3, 12, 1, 3, 'c', 'int32', NULL, NULL, true, NULL, 'literal', 'duckdb', 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (12, 'altered_table:1', NULL, NULL, NULL, 1)
+
+# snapshot 13 of dev drops d, an end on the table row and on its column
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 13, NOW(), schema_version + 4, 1001, 1005, 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 6
+
+statement ok
+INSERT INTO meta.ducklake_table_visibility (branch_id, table_id, row_branch_id, row_snapshot, end_snapshot)
+SELECT 1, table_id, branch_id, begin_snapshot, 13 FROM meta.ducklake_table WHERE table_name = 'd'
+
+statement ok
+INSERT INTO meta.ducklake_column_visibility (branch_id, table_id, column_id, row_branch_id, row_snapshot, end_snapshot)
+SELECT 1, table_id, column_id, branch_id, begin_snapshot, 13 FROM meta.ducklake_column WHERE table_id = 3
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (13, 'dropped_table:3', NULL, NULL, NULL, 1)
+
+# snapshot 14 of dev replaces the view w, the view of main ends and a view with a new id is born
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 14, NOW(), schema_version + 5, 1002, 1005, 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 6
+
+statement ok
+INSERT INTO meta.ducklake_view_visibility (branch_id, view_id, row_branch_id, row_snapshot, end_snapshot)
+SELECT 1, view_id, branch_id, begin_snapshot, 14 FROM meta.ducklake_view WHERE view_name = 'w'
+
+statement ok
+INSERT INTO meta.ducklake_view (view_id, view_uuid, begin_snapshot, schema_id, view_name, dialect, sql, column_aliases,
+    branch_id) VALUES (1001, uuid(), 14, 0, 'w', 'duckdb', 'SELECT 10 AS x', '', 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (14, 'dropped_view:4,created_view:"main"."w"', NULL, NULL, NULL, 1)
+
+# snapshot 15 of dev creates the schema s2
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 15, NOW(), schema_version + 6, 1003, 1005, 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 6
+
+statement ok
+INSERT INTO meta.ducklake_schema (schema_id, schema_uuid, begin_snapshot, schema_name, path, path_is_relative,
+    parent_schema_id, branch_id) VALUES (1002, uuid(), 15, 's2', 's2/', true, NULL, 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (15, 'created_schema:"s2"', NULL, NULL, NULL, 1)
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions (begin_snapshot, schema_version, table_id, branch_id)
+SELECT s.snapshot_id, s.schema_version, v.table_id, 1
+FROM meta.ducklake_snapshot s, (VALUES (10, 1000), (11, 2), (12, 1)) v(snapshot_id, table_id)
+WHERE s.branch_id = 1 AND s.snapshot_id = v.snapshot_id
+
+# feat continues from snapshot 9 of dev, its one snapshot inserts the row 8 h
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'feat', 1, 9)
+
+statement ok
+COPY (SELECT 8::INTEGER AS i, 'h'::VARCHAR AS v) TO '{TEST_DIR}/{BASE_TEST_NAME}_feat_insert.parquet'
+    (FORMAT PARQUET, FIELD_IDS {i: 1, v: 2})
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 10, NOW(), schema_version, 2000, 2001, 2 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 6
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 2000, 1, '{TEST_DIR}/{BASE_TEST_NAME}_feat_insert.parquet', false, 'parquet',
+    1, file_size_bytes, 2000 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_feat_insert.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (2, 1, 2000, 10, false)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (10, 'inserted_into_table:1', NULL, NULL, NULL, 2)
+
+# main goes on above the snapshot dev continues from, its 8 inserts and its 9 deletes
+statement ok
+INSERT INTO dl.t VALUES (6, 'f')
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# bare continues from the head of main and holds no snapshot of its own, its creation is snapshot 10 of main
+statement ok
+CALL ducklake_create_branch('dl', 'bare', version => 9)
+
+# the branches are read through READ_ONLY attaches, main beside them
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
+
+# the attach of dev reads the rows written by hand, the scans of every catalog run while it is the one attach
+query I
+SELECT list(schema_name || '.' || table_name ORDER BY schema_name, table_name) FROM duckdb_tables()
+WHERE database_name = 'dev'
+----
+[main.r2, main.t, main.u]
+
+query I
+SELECT list(schema_name ORDER BY schema_name) FROM duckdb_schemas() WHERE database_name = 'dev'
+----
+[main, s2]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', READ_ONLY)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS feat (METADATA_CATALOG 'meta', BRANCH 'feat', READ_ONLY)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS bare (METADATA_CATALOG 'meta', BRANCH 'bare', READ_ONLY)
+
+# every statement reads one attach
+query I
+SELECT id FROM dl.current_snapshot()
+----
+10
+
+query I
+SELECT id FROM dev.current_snapshot()
+----
+15
+
+query I
+SELECT id FROM feat.current_snapshot()
+----
+10
+
+query I
+SELECT id FROM bare.current_snapshot()
+----
+9
+
+query IITI
+SELECT rowid, i, v, c FROM dev.t ORDER BY i
+----
+0	1	a	NULL
+1	2	B	NULL
+3	4	d	NULL
+1000	5	e	NULL
+
+query I
+SELECT x FROM dev.w
+----
+10
+
+query IIT
+SELECT rowid, i, v FROM feat.t ORDER BY i
+----
+0	1	a
+1	2	B
+3	4	d
+1000	5	e
+2000	8	h
+
+# dev against main, the two share snapshot 6 of main and the side of dev is its own snapshots 7 to 15
+query II
+FROM ducklake_shared_snapshot('dev', 'main')
+----
+0	6
+
+# no snapshot of the side is expired, so ducklake_snapshots of the attach lists the same steps above 6
+query IITTT
+SELECT snapshot_id, schema_version, changes, author, commit_message FROM ducklake_snapshots('dev')
+WHERE snapshot_id > 6 ORDER BY snapshot_id
+----
+7	4	{tables_inserted_into=[1]}	ada	add 5
+8	4	{tables_deleted_from=[1]}	NULL	NULL
+9	4	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	NULL
+10	5	{tables_created=[main.u], tables_inserted_into=[1000]}	NULL	NULL
+11	6	{tables_created=[main.r2]}	NULL	NULL
+12	7	{tables_altered=[1]}	NULL	NULL
+13	8	{tables_dropped=[3]}	NULL	NULL
+14	9	{views_created=[main.w], views_dropped=[4]}	NULL	NULL
+15	10	{schemas_created=[s2]}	NULL	NULL
+
+# the steps come oldest first, each with the branch that committed it
+query IITTTI
+SELECT snapshot_id, schema_version, changes, author, commit_message, branch_id
+FROM ducklake_snapshots_since('dev', 'main')
+----
+7	4	{tables_inserted_into=[1]}	ada	add 5	1
+8	4	{tables_deleted_from=[1]}	NULL	NULL	1
+9	4	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	NULL	1
+10	5	{tables_created=[main.u], tables_inserted_into=[1000]}	NULL	NULL	1
+11	6	{tables_created=[main.r2]}	NULL	NULL	1
+12	7	{tables_altered=[1]}	NULL	NULL	1
+13	8	{tables_dropped=[3]}	NULL	NULL	1
+14	9	{views_created=[main.w], views_dropped=[4]}	NULL	NULL	1
+15	10	{schemas_created=[s2]}	NULL	NULL	1
+
+# the columns of ducklake_snapshots, then the branch
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_snapshots_since('dev', 'main'))
+----
+snapshot_id	BIGINT
+snapshot_time	TIMESTAMP WITH TIME ZONE
+schema_version	BIGINT
+changes	MAP(VARCHAR, VARCHAR[])
+author	VARCHAR
+commit_message	VARCHAR
+commit_extra_info	VARCHAR
+branch_id	BIGINT
+
+# every column of every step, a snapshot written by hand holds the time of the test
+query IIITTTTI
+SELECT * REPLACE (snapshot_time IS NOT NULL AS snapshot_time) FROM ducklake_snapshots_since('dev', 'main')
+----
+7	true	4	{tables_inserted_into=[1]}	ada	add 5	NULL	1
+8	true	4	{tables_deleted_from=[1]}	NULL	NULL	NULL	1
+9	true	4	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	NULL	NULL	1
+10	true	5	{tables_created=[main.u], tables_inserted_into=[1000]}	NULL	NULL	NULL	1
+11	true	6	{tables_created=[main.r2]}	NULL	NULL	NULL	1
+12	true	7	{tables_altered=[1]}	NULL	NULL	NULL	1
+13	true	8	{tables_dropped=[3]}	NULL	NULL	NULL	1
+14	true	9	{views_created=[main.w], views_dropped=[4]}	NULL	NULL	NULL	1
+15	true	10	{schemas_created=[s2]}	NULL	NULL	NULL	1
+
+# the time of a step is the time ducklake_snapshots lists for it
+query II
+SELECT count(*), count(*) FILTER (WHERE side.snapshot_time = listed.snapshot_time)
+FROM ducklake_snapshots_since('dev', 'main') side JOIN ducklake_snapshots('dev') listed USING (snapshot_id)
+----
+9	9
+
+# the seven columns are the rows of ducklake_snapshots above the shared snapshot, no more and no less
+query II
+SELECT (SELECT count(*) FROM (SELECT * EXCLUDE (branch_id) FROM ducklake_snapshots_since('dev', 'main')
+        EXCEPT SELECT * FROM ducklake_snapshots('dev') WHERE snapshot_id > 6)),
+    (SELECT count(*) FROM (SELECT * FROM ducklake_snapshots('dev') WHERE snapshot_id > 6
+        EXCEPT SELECT * EXCLUDE (branch_id) FROM ducklake_snapshots_since('dev', 'main')))
+----
+0	0
+
+# the branch of each step alone
+query I
+SELECT branch_id FROM ducklake_snapshots_since('dev', 'main')
+----
+1
+1
+1
+1
+1
+1
+1
+1
+1
+
+# the changes of each step alone
+query T
+SELECT changes FROM ducklake_snapshots_since('dev', 'main')
+----
+{tables_inserted_into=[1]}
+{tables_deleted_from=[1]}
+{tables_inserted_into=[1], tables_deleted_from=[1]}
+{tables_created=[main.u], tables_inserted_into=[1000]}
+{tables_created=[main.r2]}
+{tables_altered=[1]}
+{tables_dropped=[3]}
+{views_created=[main.w], views_dropped=[4]}
+{schemas_created=[s2]}
+
+query I
+SELECT count(*) FROM ducklake_snapshots_since('dev', 'main')
+----
+9
+
+# a filter and another column order over the steps
+query TII
+SELECT changes, branch_id, snapshot_id FROM ducklake_snapshots_since('dev', 'main')
+WHERE schema_version > 8 ORDER BY snapshot_id DESC
+----
+{schemas_created=[s2]}	1	15
+{views_created=[main.w], views_dropped=[4]}	1	14
+
+# the names of the ids the listing holds, a table that lives at the head and a dropped one from its rows
+query II
+SELECT table_id, table_name FROM ducklake_table_info('dev') ORDER BY table_id
+----
+1	t
+2	r2
+1000	u
+
+query I
+SELECT DISTINCT table_name FROM meta.ducklake_table WHERE table_id = 3
+----
+d
+
+# the attach of the base still names the ids, 2 is r there and r2 on dev, a rename and no new table
+query II
+SELECT table_id, table_name FROM ducklake_table_info('dl') ORDER BY table_id
+----
+1	t
+2	r
+3	d
+
+# the other side on the attach of main, what main did since dev parted from it, the creation of dev is its first step
+query II
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+0	6
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 6 ORDER BY snapshot_id
+----
+7	{branches_created=[dev]}
+8	{tables_inserted_into=[1]}
+9	{tables_deleted_from=[1]}
+10	{branches_created=[bare]}
+
+# the ids 7 to 10 name other snapshots here than on dev
+query ITI
+SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('dl', 'dev')
+----
+7	{branches_created=[dev]}	0
+8	{tables_inserted_into=[1]}	0
+9	{tables_deleted_from=[1]}	0
+10	{branches_created=[bare]}	0
+
+# feat shares with dev the same snapshot of main, and bare its own fork, above which main holds the creation of bare
+query ITI
+SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('dl', 'feat')
+----
+7	{branches_created=[dev]}	0
+8	{tables_inserted_into=[1]}	0
+9	{tables_deleted_from=[1]}	0
+10	{branches_created=[bare]}	0
+
+query II
+FROM ducklake_shared_snapshot('dl', 'bare')
+----
+0	9
+
+query ITI
+SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('dl', 'bare')
+----
+10	{branches_created=[bare]}	0
+
+# main against itself shares its head, the side holds nothing
+query I
+SELECT count(*) FROM ducklake_snapshots_since('dl', 'main')
+----
+0
+
+# a side across two branches, feat against main is the snapshots 7 to 9 of dev and its own snapshot 10
+query II
+FROM ducklake_shared_snapshot('feat', 'main')
+----
+0	6
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('feat') WHERE snapshot_id > 6 ORDER BY snapshot_id
+----
+7	{tables_inserted_into=[1]}
+8	{tables_deleted_from=[1]}
+9	{tables_inserted_into=[1], tables_deleted_from=[1]}
+10	{tables_inserted_into=[1]}
+
+query ITTTI
+SELECT snapshot_id, changes, author, commit_message, branch_id FROM ducklake_snapshots_since('feat', 'main')
+----
+7	{tables_inserted_into=[1]}	ada	add 5	1
+8	{tables_deleted_from=[1]}	NULL	NULL	1
+9	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	NULL	1
+10	{tables_inserted_into=[1]}	NULL	NULL	2
+
+query I
+SELECT branch_id FROM ducklake_snapshots_since('feat', 'main')
+----
+1
+1
+1
+2
+
+# bare shares with feat what it shares with dev, the side of feat is the same four steps
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('feat', 'bare')
+----
+7	1
+8	1
+9	1
+10	2
+
+# feat against the branch it continues from, the two share snapshot 9 of dev
+query II
+FROM ducklake_shared_snapshot('feat', 'dev')
+----
+1	9
+
+query ITI
+SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('feat', 'dev')
+----
+10	{tables_inserted_into=[1]}	2
+
+# and dev against feat, its snapshots above the one feat continues from
+query II
+FROM ducklake_shared_snapshot('dev', 'feat')
+----
+1	9
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dev', 'feat')
+----
+10	1
+11	1
+12	1
+13	1
+14	1
+15	1
+
+# snapshot 10 of dev and snapshot 10 of feat are two snapshots
+query T
+SELECT changes FROM ducklake_snapshots_since('dev', 'feat') WHERE snapshot_id = 10
+----
+{tables_created=[main.u], tables_inserted_into=[1000]}
+
+# dev against bare is dev against main, bare continues from main above the snapshot dev continues from
+query III
+SELECT count(*), min(snapshot_id), max(snapshot_id) FROM ducklake_snapshots_since('dev', 'bare')
+----
+9	7	15
+
+# a side that holds nothing, bare continues from the head of main and has no snapshot of its own
+query II
+FROM ducklake_shared_snapshot('bare', 'main')
+----
+0	9
+
+query I
+SELECT count(*) FROM ducklake_snapshots_since('bare', 'main')
+----
+0
+
+# the empty listing has its eight columns
+query I
+SELECT list(column_name) FROM (DESCRIBE SELECT * FROM ducklake_snapshots_since('bare', 'main'))
+----
+[snapshot_id, snapshot_time, schema_version, changes, author, commit_message, commit_extra_info, branch_id]
+
+query I
+SELECT count(*) FROM ducklake_snapshots_since('bare', 'bare')
+----
+0
+
+# bare against dev, snapshots of main that bare reads and dev does not
+query II
+FROM ducklake_shared_snapshot('bare', 'dev')
+----
+0	6
+
+query ITI
+SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('bare', 'dev')
+----
+7	{branches_created=[dev]}	0
+8	{tables_inserted_into=[1]}	0
+9	{tables_deleted_from=[1]}	0
+
+query ITI
+SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('bare', 'feat')
+----
+7	{branches_created=[dev]}	0
+8	{tables_inserted_into=[1]}	0
+9	{tables_deleted_from=[1]}	0
+
+statement ok
+DETACH bare
+
+statement ok
+DETACH feat
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+# by hand, the changes of snapshot 9 of dev name a kind of change this build does not know
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 9 AND branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES
+    (9, 'inserted_into_table:1,deleted_from_table:1,kind_of_a_later_build:1', NULL, NULL, NULL, 1)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
+
+# the ids, the count and the other columns of the steps list
+query I
+SELECT list(snapshot_id) FROM ducklake_snapshots_since('dev', 'main')
+----
+[7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+query I
+SELECT count(*) FROM ducklake_snapshots_since('dev', 'main')
+----
+9
+
+query IIITTTI
+SELECT snapshot_id, snapshot_time IS NULL, schema_version, author, commit_message, commit_extra_info, branch_id
+FROM ducklake_snapshots_since('dev', 'main') WHERE snapshot_id BETWEEN 8 AND 10
+----
+8	false	4	NULL	NULL	NULL	1
+9	false	4	NULL	NULL	NULL	1
+10	false	5	NULL	NULL	NULL	1
+
+# a query that reads the changes fails, also when its filter keeps other steps alone
+statement error
+SELECT snapshot_id, changes FROM ducklake_snapshots_since('dev', 'main')
+----
+Unsupported change type kind_of_a_later_build
+
+statement error
+SELECT changes FROM ducklake_snapshots_since('dev', 'main') WHERE snapshot_id = 7
+----
+Unsupported change type kind_of_a_later_build
+
+statement error
+FROM ducklake_snapshots_since('dev', 'main')
+----
+Unsupported change type kind_of_a_later_build
+
+# ducklake_snapshots fails on that step the same way
+statement error
+SELECT changes FROM ducklake_snapshots('dev') WHERE snapshot_id = 7
+----
+Unsupported change type kind_of_a_later_build
+
+# a side that does not hold the step lists its changes
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS feat (METADATA_CATALOG 'meta', BRANCH 'feat', READ_ONLY)
+
+query ITI
+SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('feat', 'dev')
+----
+10	{tables_inserted_into=[1]}	2
+
+query I
+SELECT count(*) FROM ducklake_snapshots_since('dev', 'feat') WHERE changes IS NOT NULL
+----
+6
+
+statement ok
+DETACH feat
+
+statement ok
+DETACH dev

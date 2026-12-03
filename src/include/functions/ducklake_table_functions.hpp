@@ -99,6 +99,11 @@ public:
 	static vector<Value> GetSnapshotValues(const DuckLakeSnapshotInfo &snapshot);
 };
 
+class DuckLakeSnapshotsSinceFunction : public DuckLakeBaseMetadataFunction {
+public:
+	DuckLakeSnapshotsSinceFunction();
+};
+
 class DuckLakeTableInfoFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeTableInfoFunction();

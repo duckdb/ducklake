@@ -197,4 +197,9 @@ DuckLakeBranchSide::DuckLakeBranchSide(DuckLakeBranchChain chain_p, idx_t after_
     : chain(std::move(chain_p)), after_snapshot(after_snapshot_p), last_snapshot(last_snapshot_p) {
 }
 
+string DuckLakeBranchSide::Predicate() const {
+	return StringUtil::Format("(%s) AND snapshot_id > %llu AND snapshot_id <= %llu", chain.Predicate(""),
+	                          after_snapshot, last_snapshot);
+}
+
 } // namespace duckdb

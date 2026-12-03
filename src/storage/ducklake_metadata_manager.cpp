@@ -1220,6 +1220,24 @@ vector<DuckLakeBranchInfo> DuckLakeMetadataManager::LoadBranches() {
 	return ReadBranches(*result);
 }
 
+string DuckLakeMetadataManager::BranchStepsQuery(const DuckLakeBranchSide &side) {
+	// an expiry deletes the snapshot row of a snapshot and keeps its changes row
+	return StringUtil::Format(R"(
+SELECT snapshot_id, snapshot_time, schema_version, changes_made, author, commit_message, commit_extra_info, branch_id,
+       s.snapshot_id IS NOT NULL
+FROM {METADATA_CATALOG}.ducklake_snapshot s
+FULL JOIN {METADATA_CATALOG}.ducklake_snapshot_changes USING (snapshot_id, branch_id)
+WHERE %s
+ORDER BY snapshot_id ASC;)",
+	                          side.Predicate());
+}
+
+unique_ptr<QueryResult> DuckLakeMetadataManager::QueryBranchSteps(const DuckLakeBranchSide &side) {
+	auto result = Query(BranchStepsQuery(side));
+	result->ThrowIfError("Failed to get the snapshot changes of a branch from DuckLake: ");
+	return result;
+}
+
 string DuckLakeMetadataManager::NewestOwnSnapshotQuery(idx_t branch_id) {
 	return StringUtil::Format(
 	    "SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu;", branch_id);

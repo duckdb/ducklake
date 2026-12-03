@@ -84,6 +84,9 @@ struct DuckLakeBranchSide {
 	idx_t after_snapshot;
 	//! The newest snapshot of the side
 	idx_t last_snapshot;
+
+	//! Selects the rows of the side by branch_id and snapshot_id
+	string Predicate() const;
 };
 
 } // namespace duckdb
