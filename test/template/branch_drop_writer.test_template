@@ -260,6 +260,11 @@ FROM committed_files f WHERE f.name = 'first'
 ----
 1	0
 
+statement error
+INSERT INTO first.t VALUES (31)
+----
+The branch "first" that DuckLake "first" is attached at was dropped
+
 statement ok
 DETACH first
 
@@ -325,6 +330,11 @@ SELECT count(*), count(*) FILTER (WHERE NOT EXISTS (
 FROM committed_files f WHERE f.name = 'c'
 ----
 2	0
+
+statement error
+INSERT INTO c.t VALUES (43)
+----
+The branch "c" that DuckLake "c" is attached at was dropped
 
 statement ok
 DETACH c
@@ -403,6 +413,11 @@ SELECT count(*), count(*) FILTER (WHERE NOT EXISTS (
 FROM committed_files f WHERE f.name = 'd'
 ----
 2	0
+
+statement error
+INSERT INTO d.t VALUES (52)
+----
+The branch "d" that DuckLake "d" is attached at was dropped
 
 statement ok
 DETACH d
