@@ -40,8 +40,9 @@ INSERT INTO dl.t VALUES (5, 'e')
 statement ok
 COMMIT
 
+# snapshot 6 deletes the one row of the file snapshot 5 wrote, that file is read by snapshot 5 alone
 statement ok
-DELETE FROM dl.t WHERE i = 1
+DELETE FROM dl.t WHERE i = 5
 
 # late continues from snapshot 6, its creation is snapshot 7 of main
 statement ok
@@ -114,8 +115,11 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4])
 ----
 4
 
-statement ok
-CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+# no snapshot that is left reads the file of the expired snapshot 5, the cleanup removes it
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
 
 # the steps of the side against late are as they were, the expiry is one more step
 query IIITI
