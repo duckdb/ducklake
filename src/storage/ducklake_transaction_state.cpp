@@ -1090,8 +1090,15 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	};
 	auto data_files = read(DuckLakeMetadataManager::MergedDatedDataFilesQuery(source), "the data files of the branch");
 	merge.data_files = DuckLakeMetadataManager::ReadMergedDatedDataFiles(*data_files);
+	auto variant_columns =
+	    read(DuckLakeMetadataManager::MergedVariantColumnsQuery(source), "the variant columns of the branch");
+	map<idx_t, set<idx_t>> file_variant_columns;
+	for (auto &row : *variant_columns) {
+		file_variant_columns[row.GetValue<idx_t>(0)].insert(row.GetValue<idx_t>(1));
+	}
 	set<DataFileIndex> moved_data_files;
-	for (const auto &file : merge.data_files) {
+	for (auto &file : merge.data_files) {
+		file.variant_columns = file_variant_columns[file.data_file_id.index];
 		moved_data_files.insert(file.data_file_id);
 		count_rewritten_file(file.begin_snapshot);
 	}

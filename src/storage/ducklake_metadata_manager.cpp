@@ -1615,6 +1615,16 @@ ORDER BY file.data_file_id;)",
 	                          branch_id);
 }
 
+string DuckLakeMetadataManager::MergedVariantColumnsQuery(idx_t branch_id) {
+	return StringUtil::Format(R"(
+SELECT DISTINCT stats.data_file_id, stats.column_id
+FROM {METADATA_CATALOG}.ducklake_file_variant_stats stats
+JOIN {METADATA_CATALOG}.ducklake_file_visibility event ON event.data_file_id = stats.data_file_id
+JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = stats.data_file_id
+WHERE event.branch_id = %llu AND event.is_delete = FALSE AND file.partial_max IS NOT NULL;)",
+	                          branch_id);
+}
+
 vector<DuckLakeMergedDataFile> DuckLakeMetadataManager::ReadMergedDatedDataFiles(QueryResult &result) {
 	vector<DuckLakeMergedDataFile> files;
 	for (auto &row : result) {
@@ -8076,6 +8086,16 @@ bool DuckLakeMetadataManager::TryAppendDataFiles(DuckLakeSnapshot &commit_snapsh
 	return true;
 }
 
+static string VariantStatsTuple(idx_t data_file_index, idx_t table_id, idx_t column_id,
+                                const DuckLakeVariantStatsInfo &variant_stats) {
+	auto &field_stats = variant_stats.field_stats;
+	return StringUtil::Format("(%d, %d, %d, %s, %s, %s, %s, %s, %s, %s, %s, %s)", data_file_index, table_id, column_id,
+	                          SQLString(variant_stats.field_name), SQLString(variant_stats.shredded_type),
+	                          field_stats.column_size_bytes, field_stats.value_count, field_stats.null_count,
+	                          field_stats.min_val, field_stats.max_val, field_stats.contains_nan,
+	                          field_stats.extra_stats);
+}
+
 string DuckLakeMetadataManager::WriteNewDataFilesSqlBatch(const vector<DuckLakeFileInfo> &new_files,
                                                           const vector<DuckLakePath> &resolved_paths,
                                                           bool supports_v1_1_metadata, bool file_events,
@@ -8132,12 +8152,7 @@ string DuckLakeMetadataManager::WriteNewDataFilesSqlBatch(const vector<DuckLakeF
 			}
 			column_stats_values.push_back(column_stats_value + ")");
 			for (auto &variant_stats : column_stats.variant_stats) {
-				auto &field_stats = variant_stats.field_stats;
-				variant_stats_values.push_back(StringUtil::Format(
-				    "(%d, %d, %d, %s, %s, %s, %s, %s, %s, %s, %s, %s)", data_file_index, table_id, column_id,
-				    SQLString(variant_stats.field_name), SQLString(variant_stats.shredded_type),
-				    field_stats.column_size_bytes, field_stats.value_count, field_stats.null_count, field_stats.min_val,
-				    field_stats.max_val, field_stats.contains_nan, field_stats.extra_stats));
+				variant_stats_values.push_back(VariantStatsTuple(data_file_index, table_id, column_id, variant_stats));
 			}
 		}
 		if (file.partition_id.IsValid() == file.partition_values.empty()) {
@@ -8315,8 +8330,39 @@ string DuckLakeMetadataManager::ReplaceMergedDataFilesSql(const vector<DuckLakeM
 	}
 	string batch_query;
 	vector<string> scheduled_deletions;
+	vector<string> variant_stats_values;
 	for (idx_t i = 0; i < files.size(); i++) {
 		auto &written_file = files[i].rewritten;
+		auto data_file_index = files[i].data_file_id.index;
+		// the sizes of the columns and the shredded fields of a variant are those of the new file
+		string column_sizes;
+		for (auto &raw_stats : written_file.column_stats) {
+			auto column_stats = DuckLakeColumnStatsInfo::FromColumnStats(raw_stats.first, raw_stats.second);
+			auto column_id = column_stats.column_id.index;
+			column_sizes += StringUtil::Format(" WHEN %d THEN %s", column_id, column_stats.column_size_bytes);
+			if (files[i].variant_columns.find(column_id) == files[i].variant_columns.end()) {
+				continue;
+			}
+			for (auto &variant_stats : column_stats.variant_stats) {
+				variant_stats_values.push_back(
+				    VariantStatsTuple(data_file_index, files[i].table_id.index, column_id, variant_stats));
+			}
+		}
+		if (!column_sizes.empty()) {
+			batch_query += StringUtil::Format(
+			    "UPDATE {METADATA_CATALOG}.ducklake_file_column_stats SET column_size_bytes = CASE column_id%s ELSE "
+			    "column_size_bytes END WHERE data_file_id = %llu;\n",
+			    column_sizes, data_file_index);
+		}
+		if (!files[i].variant_columns.empty()) {
+			string column_ids;
+			for (auto &column_id : files[i].variant_columns) {
+				column_ids += (column_ids.empty() ? "" : ", ") + to_string(column_id);
+			}
+			batch_query += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.ducklake_file_variant_stats WHERE "
+			                                  "data_file_id = %llu AND column_id IN (%s);\n",
+			                                  data_file_index, column_ids);
+		}
 		auto footer_size = written_file.footer_size.IsValid() ? to_string(written_file.footer_size.GetIndex()) : "NULL";
 		auto row_group_count =
 		    written_file.row_group_count.IsValid() ? to_string(written_file.row_group_count.GetIndex()) : "NULL";
@@ -8329,7 +8375,8 @@ string DuckLakeMetadataManager::ReplaceMergedDataFilesSql(const vector<DuckLakeM
 		    written_file.file_size_bytes, footer_size, row_group_count, fork, offset, files[i].data_file_id.index);
 		scheduled_deletions.push_back(ScheduledDeletionTuple(scheduled_ids[i], scheduled_paths[i]));
 	}
-	return batch_query + InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions);
+	return batch_query + InsertValuesSql("ducklake_file_variant_stats", variant_stats_values) +
+	       InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions);
 }
 
 string

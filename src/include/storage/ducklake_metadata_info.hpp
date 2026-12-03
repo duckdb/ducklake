@@ -423,6 +423,8 @@ struct DuckLakeMergedDataFile {
 	string encryption_key;
 	//! The types of the columns of its table by field id, as the branch holds them at its head
 	map<idx_t, LogicalType> column_types;
+	//! The variant columns the catalog holds shredded fields of this file for
+	set<idx_t> variant_columns;
 	//! The file the merge wrote in place of this one
 	DuckLakeDataFile rewritten {};
 };

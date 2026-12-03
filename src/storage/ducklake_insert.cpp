@@ -608,6 +608,54 @@ static Value FileFieldIds(const LogicalType &type, const MultiFileColumnDefiniti
 	return Value::STRUCT(std::move(values));
 }
 
+//! The leaf of a file that a statistics name of the parquet writer leads to, with where the fields of a variant begin
+static bool FindStatsField(const vector<string> &path, const vector<Identifier> &names,
+                           const vector<LogicalType> &types, const vector<MultiFileColumnDefinition> &columns,
+                           idx_t &field_id, LogicalType &field_type, optional_idx &variant_offset) {
+	reference<const vector<MultiFileColumnDefinition>> level(columns);
+	child_list_t<LogicalType> level_types;
+	for (idx_t col_idx = 0; col_idx < names.size(); col_idx++) {
+		level_types.emplace_back(names[col_idx], types[col_idx]);
+	}
+	for (idx_t depth = 0; depth < path.size(); depth++) {
+		optional_idx child_idx;
+		for (idx_t idx = 0; idx < level_types.size(); idx++) {
+			if (StringUtil::CIEquals(level_types[idx].first.GetIdentifierName(), path[depth])) {
+				child_idx = idx;
+				break;
+			}
+		}
+		if (!child_idx.IsValid()) {
+			return false;
+		}
+		auto &column = level.get()[child_idx.GetIndex()];
+		if (column.identifier.IsNull()) {
+			return false;
+		}
+		field_id = column.identifier.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
+		field_type = level_types[child_idx.GetIndex()].second;
+		if (field_type.id() == LogicalTypeId::VARIANT) {
+			variant_offset = depth + 1;
+			return depth + 1 < path.size();
+		}
+		if (depth + 1 == path.size()) {
+			return !IsNestedType(field_type);
+		}
+		if (!IsNestedType(field_type)) {
+			return false;
+		}
+		level_types = LogicalType::GetNamedChildTypes(field_type);
+		level = column.children;
+		if (field_type.id() == LogicalTypeId::MAP && level.get().size() == 1) {
+			level = level.get()[0].children;
+		}
+		if (level.get().size() != level_types.size()) {
+			return false;
+		}
+	}
+	return false;
+}
+
 DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
                                                const DuckLakeMergedDataFile &data_file, idx_t fork, idx_t offset,
                                                const std::function<void(const string &)> &on_create) {
@@ -697,6 +745,45 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 		written_file.row_group_count = row_group_count->second.GetValue<idx_t>();
 	}
 	written_file.encryption_key = data_file.encryption_key;
+	// the catalog holds the size of each column in its file and the fields a variant is shredded into
+	set<string> stats_names;
+	for (auto &entry : stats.column_statistics) {
+		stats_names.insert(entry.first);
+	}
+	map<idx_t, PartialVariantStats> variant_stats;
+	// the names come in their order, the metadata of a variant ahead of the fields it types
+	for (auto &stats_name : stats_names) {
+		auto &column_stats = stats.column_statistics[stats_name];
+		auto column_size = column_stats.find("column_size_bytes");
+		if (column_size == column_stats.end()) {
+			continue;
+		}
+		idx_t field_id;
+		LogicalType field_type;
+		optional_idx variant_offset;
+		auto path = DuckLakeUtil::ParseQuotedList(stats_name, '.');
+		if (!FindStatsField(path, names, written_types, columns, field_id, field_type, variant_offset)) {
+			continue;
+		}
+		if (field_id == MultiFileReader::ROW_ID_FIELD_ID ||
+		    field_id == MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID) {
+			continue;
+		}
+		if (!variant_offset.IsValid()) {
+			DuckLakeColumnStats field_stats(field_type);
+			field_stats.column_size_bytes = StringUtil::ToUnsigned(column_size->second.ToString());
+			written_file.column_stats.emplace(FieldIndex(field_id), std::move(field_stats));
+			continue;
+		}
+		vector<Value> stats_list;
+		for (auto &stat : column_stats) {
+			stats_list.push_back(Value::STRUCT({{"key", Value(stat.first)}, {"value", Value(stat.second.ToString())}}));
+		}
+		variant_stats[field_id].ParseVariantStats(path, variant_offset.GetIndex(), stats_list);
+	}
+	for (auto &entry : variant_stats) {
+		written_file.column_stats.emplace(FieldIndex(entry.first), entry.second.Finalize());
+	}
 	return written_file;
 }
 
