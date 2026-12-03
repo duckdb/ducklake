@@ -26,7 +26,7 @@ include test/template/id_counter_concurrent_setup.test_template
 # two threads commit by hand as the branches dev and qa, in the second stage two threads of main commit as well
 loop stage 0 2
 
-# the threads of a round end before the next round starts, so its ids lie behind those of the round before
+# the threads of a round end before the next round starts, so the first writer of a round meets no open commit
 loop round 0 8
 
 concurrentloop threadid 0 4
