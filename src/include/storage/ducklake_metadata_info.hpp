@@ -354,6 +354,14 @@ struct DuckLakeBranchStep {
 	bool has_snapshot;
 };
 
+//! The snapshot ids of a side that have no snapshot row
+struct DuckLakeExpiredBranchSteps {
+	idx_t count = 0;
+	//! The oldest and the newest of them, read when there is one
+	idx_t first_snapshot = 0;
+	idx_t last_snapshot = 0;
+};
+
 struct DuckLakeBranchInfo {
 	idx_t branch_id = 0;
 	string name;

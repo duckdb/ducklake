@@ -1243,8 +1243,20 @@ vector<DuckLakeBranchStep> DuckLakeMetadataManager::ReadBranchSteps(QueryResult 
 	return steps;
 }
 
-vector<idx_t> DuckLakeMetadataManager::ExpiredBranchSteps(const DuckLakeBranchSide &side,
-                                                          const vector<DuckLakeBranchStep> &steps) {
+//! Counts the ids above one snapshot up to another as expired
+static void CountExpiredSteps(DuckLakeExpiredBranchSteps &expired, idx_t after_snapshot, idx_t last_snapshot) {
+	if (after_snapshot >= last_snapshot) {
+		return;
+	}
+	if (expired.count == 0) {
+		expired.first_snapshot = after_snapshot + 1;
+	}
+	expired.count += last_snapshot - after_snapshot;
+	expired.last_snapshot = last_snapshot;
+}
+
+DuckLakeExpiredBranchSteps DuckLakeMetadataManager::ExpiredBranchSteps(const DuckLakeBranchSide &side,
+                                                                       const vector<DuckLakeBranchStep> &steps) {
 	set<idx_t> present;
 	for (auto &step : steps) {
 		if (step.has_snapshot) {
@@ -1252,12 +1264,15 @@ vector<idx_t> DuckLakeMetadataManager::ExpiredBranchSteps(const DuckLakeBranchSi
 		}
 	}
 	// the ids of a chain are contiguous, so an id of the side without a snapshot row was expired
-	vector<idx_t> expired;
-	for (idx_t below = side.after_snapshot; below < side.last_snapshot; below++) {
-		if (present.find(below + 1) == present.end()) {
-			expired.push_back(below + 1);
+	DuckLakeExpiredBranchSteps expired;
+	idx_t below = side.after_snapshot;
+	for (auto snapshot_id : present) {
+		if (snapshot_id > below && snapshot_id <= side.last_snapshot) {
+			CountExpiredSteps(expired, below, snapshot_id - 1);
+			below = snapshot_id;
 		}
 	}
+	CountExpiredSteps(expired, below, side.last_snapshot);
 	return expired;
 }
 

@@ -933,8 +933,9 @@ public:
 	static string BranchStepsQuery(const DuckLakeBranchSide &side);
 	//! The steps of its result
 	static vector<DuckLakeBranchStep> ReadBranchSteps(QueryResult &result);
-	//! The snapshot ids of the side without a snapshot row, in order
-	static vector<idx_t> ExpiredBranchSteps(const DuckLakeBranchSide &side, const vector<DuckLakeBranchStep> &steps);
+	//! The count of the snapshot ids of the side without a snapshot row, with the oldest and the newest of them
+	static DuckLakeExpiredBranchSteps ExpiredBranchSteps(const DuckLakeBranchSide &side,
+	                                                     const vector<DuckLakeBranchStep> &steps);
 	//! The result of the statement through the metadata connection of the transaction
 	unique_ptr<QueryResult> QueryBranchSteps(const DuckLakeBranchSide &side);
 	//! The statement that reads the newest snapshot a branch holds itself, NULL when it holds none

@@ -89,14 +89,14 @@ static unique_ptr<FunctionData> DuckLakeTableChangesSinceBind(ClientContext &con
 	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[3]);
 	auto steps = DuckLakeMetadataManager::ReadBranchSteps(*transaction.GetMetadataManager().QueryBranchSteps(side));
 	auto expired = DuckLakeMetadataManager::ExpiredBranchSteps(side, steps);
-	if (!expired.empty()) {
+	if (expired.count > 0) {
 		// the feed over a range with expired snapshots can miss changes without an error
-		auto gone = expired.size() == 1
+		auto gone = expired.count == 1
 		                ? StringUtil::Format("snapshot %llu was expired and the rows it changed are not all kept",
-		                                     expired.front())
+		                                     expired.first_snapshot)
 		                : StringUtil::Format("%llu snapshots from %llu to %llu were expired and the rows they "
 		                                     "changed are not all kept",
-		                                     expired.size(), expired.front(), expired.back());
+		                                     expired.count, expired.first_snapshot, expired.last_snapshot);
 		throw InvalidInputException("Cannot read the row changes since snapshot %llu: %s", side.after_snapshot, gone);
 	}
 	BoundAtClause end_clause("version", Value::BIGINT(NumericCast<int64_t>(side.last_snapshot)));

@@ -229,6 +229,19 @@ SELECT (SELECT count(*) FROM ducklake_snapshots_since('dl', 'edge')),
 ----
 0	0	0
 
+# far continues from a number a hundred billion above the head of main and holds one snapshot above it
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (26, 'far', 0, 100000000000)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 100000000001, NOW(), schema_version, next_catalog_id, next_file_id, 26
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes SELECT snapshot_id, NULL, NULL, NULL, NULL, branch_id
+FROM meta.ducklake_snapshot WHERE branch_id = 26
+
 statement ok
 DETACH dl
 
@@ -572,6 +585,42 @@ since snapshot 2: 44 snapshots from 7 to 50 were expired and the rows they chang
 
 statement ok
 DETACH ghost2
+
+# far answers the pair its row names too
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS far (METADATA_CATALOG 'meta', BRANCH 'far', READ_ONLY)
+
+query II
+FROM ducklake_shared_snapshot('far', 'main')
+----
+0	100000000000
+
+# its side against main is its own snapshot, which has its row, so the rows are read
+query II
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('far', 'main', 't', 'main')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('far', 'main', 't', 'main'))
+----
+0	0
+
+# against dev the listing holds the five snapshots that exist
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots_since('far', 'dev')
+----
+[3, 4, 5, 6, 100000000001]
+
+# the rows of that side are refused, the ids between two snapshots that exist are counted, however many they are
+statement error
+FROM ducklake_table_insertions_since('far', 'main', 't', 'dev')
+----
+since snapshot 2: 99999999994 snapshots from 7 to 100000000000 were expired and the rows they changed are not all kept
+
+statement error
+FROM ducklake_table_deletions_since('far', 'main', 't', 'dev')
+----
+since snapshot 2: 99999999994 snapshots from 7 to 100000000000 were expired and the rows they changed are not all kept
+
+statement ok
+DETACH far
 
 # a root that holds snapshots shares none with main, and its snapshot 1 with the branch that continues from it
 statement ok
