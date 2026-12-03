@@ -326,10 +326,9 @@ CALL ducklake_rewrite_data_files('dev')
 
 include test/template/branch_lake_state.test_template
 
-statement error
+# an expiry runs on a branch too, here the branch holds no snapshot but its head
+statement ok
 CALL ducklake_expire_snapshots('dev', older_than => now())
-----
-A DuckLake attached at a branch does not support expiring snapshots yet
 
 include test/template/branch_lake_state.test_template
 

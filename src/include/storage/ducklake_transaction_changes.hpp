@@ -69,11 +69,10 @@ struct TransactionChangeInformation {
 		       !HasRefChanges();
 	}
 
-	//! Whether the commit only adds data files, deletes their rows, ends them or compacts them
+	//! Whether the commit only adds data files, deletes their rows, ends them, compacts them or expires snapshots
 	bool OnlyWritesFiles() const {
 		return IsDataOnly() && tables_set_not_null.empty() && tables_inserted_inlined.empty() &&
-		       tables_deleted_inlined.empty() && tables_flushed_inlined.empty() && tables_compacted.empty() &&
-		       expired_snapshots.empty();
+		       tables_deleted_inlined.empty() && tables_flushed_inlined.empty() && tables_compacted.empty();
 	}
 
 	//! The tables whose data or schema the transaction changes

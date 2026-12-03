@@ -819,6 +819,7 @@
         "test/sql/branches/branch_drop_written_hand_rows.test",
         "test/sql/branches/branch_expire_dry_run.test",
         "test/sql/branches/branch_expire_inlined_end_only.test",
+        "test/sql/branches/branch_expire_snapshots.test",
         "test/sql/branches/branch_feed_full_delete_previous_file.test",
         "test/sql/branches/branch_feed_inherited_dated_deletes.test",
         "test/sql/branches/branch_feed_inherited_partial_file.test",
