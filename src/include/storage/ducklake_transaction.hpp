@@ -410,6 +410,8 @@ public:
 	void CleanupFiles();
 	//! Post-commit cleanup of empty inlined-data tables superseded by later schema versions.
 	void DropEmptySupersededInlinedTablesClientSide();
+	//! Uses a fresh transaction to observe committed flushes
+	void DeleteUnreachableInlinedRowsAfterCommit();
 	void ReportPostCommitError(const string &message);
 
 	static DuckLakeGlobalStatsInfo ConvertNewGlobalStats(TableIndex table_id,
