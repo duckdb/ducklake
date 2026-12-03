@@ -1,0 +1,72 @@
+# name: test/sql/stats/stats_of_tables_in_a_range.test
+# description: The stats of tables whose ids span a dropped table's are read by their range without the dropped id
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/stats_of_tables_in_a_range')
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+CREATE TABLE ducklake.first AS SELECT range AS id FROM range(10)
+
+statement ok
+CREATE TABLE ducklake.gone AS SELECT range AS id FROM range(10)
+
+statement ok
+CREATE TABLE ducklake.second AS SELECT range AS id FROM range(20)
+
+statement ok
+CREATE TABLE ducklake.third AS SELECT range AS id FROM range(30)
+
+statement ok
+CREATE TABLE ducklake.last AS SELECT range AS id FROM range(40)
+
+# a stats row without a table size makes its read sum the table's files, a metadata query that shows the row was read
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_table_stats SET file_size_bytes = NULL
+WHERE table_id = (SELECT table_id FROM __ducklake_metadata_ducklake.ducklake_table WHERE table_name = 'gone')
+
+statement ok
+DROP TABLE ducklake.gone
+
+statement ok
+CREATE MACRO stats_queries() AS (
+	SELECT count(*) FILTER (query LIKE '%ducklake_table_column_stats%') || ' stats, ' ||
+	       count(*) FILTER (query LIKE '%ducklake_table_column_stats%BETWEEN%NOT IN%') || ' by range, ' ||
+	       count(*) FILTER (query LIKE '%SUM(file_size_bytes)%') || ' sizes'
+	FROM duckdb_logs_parsed('DuckLakeMetadata'))
+
+# a commit moves the key of the stats cache, so the next read loads the stats of the four tables again
+statement ok
+INSERT INTO ducklake.second VALUES (20)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT stats(id) FROM ducklake.first LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'max': 9, 'min': 0}
+
+query I
+SELECT stats(id) FROM ducklake.last LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'max': 39, 'min': 0}
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT stats_queries()
+----
+1 stats, 1 by range, 0 sizes

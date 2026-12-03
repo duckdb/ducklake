@@ -1160,8 +1160,10 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 			}
 		}
 	}
-	// the ids of the snapshot's tables, which the catalog knows, spare the stats query its visibility subquery
-	auto global_stats = transaction.GetMetadataManager().GetGlobalTableStats(snapshot, cache_tables);
+	// the ids of the snapshot's tables spare the stats query its subquery, unless they take too many literals to name
+	bool name_tables = load_tables || DuckLakeMetadataManager::FewTableIdLiterals(cache_tables);
+	auto global_stats = transaction.GetMetadataManager().GetGlobalTableStats(
+	    snapshot, name_tables ? cache_tables : vector<TableIndex>());
 	auto lake_stats = ConstructStatsMap(global_stats, schema_entry->catalog_set);
 
 	shared_ptr<DuckLakeTableStatsCacheEntry> requested_entry;

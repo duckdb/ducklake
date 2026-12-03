@@ -1,0 +1,86 @@
+# name: test/sql/stats/stats_of_fragmented_tables.test
+# description: The stats of a snapshot whose table ids take too many literals to name are read with a subquery
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/stats_of_fragmented_tables')
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+CREATE TABLE ducklake.gone AS SELECT range AS id FROM range(10)
+
+# a stats row without a table size makes its read sum the table's files, a metadata query that shows the row was read
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_table_stats SET file_size_bytes = NULL
+WHERE table_id = (SELECT table_id FROM __ducklake_metadata_ducklake.ducklake_table WHERE table_name = 'gone')
+
+# a transaction gives its tables ids in no set order, so the ids of 150 kept tables and 150 dropped ones interleave:
+# naming the kept tables takes over 100 literals, their ids or the dropped ids in their range
+statement ok
+BEGIN
+
+loop i 0 150
+
+statement ok
+CREATE TABLE ducklake.kept_${i} (id INTEGER)
+
+statement ok
+CREATE TABLE ducklake.dropped_${i} (id INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+loop i 0 150
+
+statement ok
+DROP TABLE ducklake.dropped_${i}
+
+endloop
+
+statement ok
+DROP TABLE ducklake.gone
+
+statement ok
+COMMIT
+
+statement ok
+CREATE MACRO stats_queries() AS (
+	SELECT count(*) FILTER (query LIKE '%ducklake_table_column_stats%') || ' stats, ' ||
+	       count(*) FILTER (query LIKE '%ducklake_table_column_stats%FROM%ducklake_table tbl%') || ' by subquery, ' ||
+	       count(*) FILTER (query LIKE '%SUM(file_size_bytes)%') || ' sizes'
+	FROM duckdb_logs_parsed('DuckLakeMetadata'))
+
+# the stats of a table are read at its first snapshot
+statement ok
+CREATE TABLE ducklake.last AS SELECT range AS id FROM range(10)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT stats(id) FROM ducklake.last LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'max': 9, 'min': 0}
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT stats_queries()
+----
+1 stats, 1 by subquery, 0 sizes

@@ -482,6 +482,8 @@ public:
 	//! With table ids only those tables' stats are read, without them the stats of the tables of {SNAPSHOT_ID}
 	static string GlobalTableStatsQuery(bool include_exactness, bool row_visibility,
 	                                    const vector<TableIndex> &table_ids = {});
+	//! Whether a stats query names these tables in few enough literals to cost less than the subquery of the snapshot
+	static bool FewTableIdLiterals(const vector<TableIndex> &table_ids);
 	//! Pure parsers for the results of the above queries.
 	static unique_ptr<DuckLakeSnapshot> ParseSnapshot(QueryResult &result,
 	                                                  optional_ptr<string> catalog_version = nullptr);
