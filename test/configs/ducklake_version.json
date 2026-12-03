@@ -517,6 +517,7 @@
         "test/sql/branches/branch_merge_replay_data_files_encrypted.test",
         "test/sql/branches/branch_merge_replay_data_files_partitioned.test",
         "test/sql/branches/branch_merge_replay_data_files_retried.test",
+        "test/sql/branches/branch_merge_replay_data_files_retyped.test",
         "test/sql/branches/branch_merge_replay_data_files_types.test",
         "test/sql/branches/branch_merge_replay_delete_files.test",
         "test/sql/branches/branch_merge_replay_delete_files_concurrent.test",

@@ -200,6 +200,12 @@ SELECT (SELECT count(*) FROM dl.t AT (VERSION => 4)), (SELECT list(i ORDER BY i)
 ----
 0	[1, 2, 3]	[1, 3, 5]
 
+# the branch main created is as it was
+query I
+SELECT list(branch_name ORDER BY branch_name) FROM ducklake_branches('dl')
+----
+[main, other]
+
 # the change feed over the replayed snapshots names every change two snapshots later
 query I
 SELECT count(*) FROM ((SELECT snapshot_id + 2, rowid, change_type, i, s FROM want_changes

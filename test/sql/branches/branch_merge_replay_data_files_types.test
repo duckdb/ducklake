@@ -199,6 +199,16 @@ SELECT (SELECT sum(total_compressed_size) FROM parquet_metadata(getvariable('old
 ----
 true	true	true	0
 
+# column by column for the columns that are no nested type
+query II
+SELECT count(*), count(*) FILTER (WHERE s.column_size_bytes <> p.size)
+FROM meta.ducklake_file_column_stats s JOIN meta.ducklake_column c USING (table_id, column_id)
+JOIN (SELECT path_in_schema, sum(total_compressed_size) AS size FROM parquet_metadata(getvariable('new_file'))
+    GROUP BY ALL) p ON p.path_in_schema = c.column_name
+WHERE s.data_file_id = getvariable('file_id') AND c.parent_column IS NULL AND c.column_name <> 'iv'
+----
+21	0
+
 query II
 SELECT (SELECT list(_ducklake_internal_snapshot_id ORDER BY i) FROM read_parquet(getvariable('old_file'))),
     (SELECT list(_ducklake_internal_snapshot_id ORDER BY i) FROM read_parquet(getvariable('new_file')))
