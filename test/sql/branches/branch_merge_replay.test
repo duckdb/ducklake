@@ -416,6 +416,13 @@ SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'
 ----
 0
 
+# the record of the merge names every snapshot of the branch under the id it had and the id it has on main
+query IIITT
+SELECT branch_id, merge_snapshot_id, old_branch_id, list(old_snapshot_id ORDER BY old_snapshot_id),
+    list(new_snapshot_id ORDER BY old_snapshot_id) FROM meta.ducklake_snapshot_remap GROUP BY ALL
+----
+0	17	1	[5, 6, 7, 8, 9, 10, 11, 12, 13]	[8, 9, 10, 11, 12, 13, 14, 15, 16]
+
 # main goes on above the ids, the rows and the versions of both
 statement ok
 INSERT INTO dl.t VALUES (6, 60)

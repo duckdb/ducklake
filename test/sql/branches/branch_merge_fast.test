@@ -222,6 +222,15 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 2 
 5	{tables_inserted_into=[1]}
 6	{branches_merged=[dev]}
 
+# the record of the merge names the snapshots of the branch, which kept their ids
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY old_snapshot_id
+----
+0	6	1	3	3
+0	6	1	4	4
+0	6	1	5	5
+
 # no row of the catalog names the branch but its changes rows
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1),
