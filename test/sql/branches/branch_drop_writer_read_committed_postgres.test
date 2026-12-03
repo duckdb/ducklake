@@ -85,6 +85,12 @@ CALL postgres_execute('pg', 'CREATE TRIGGER hold_key BEFORE INSERT ON branch_dro
     FOR EACH ROW WHEN (NEW.branch_id = 1 AND NEW.changes_made IS NULL)
     EXECUTE FUNCTION branch_drop_writer_rc.hold_key()')
 
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 concurrentloop threadid 0 2
 
 # the drop read the head of the branch and waits at its key
@@ -116,11 +122,22 @@ CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_drop_writer_r
 
 endloop
 
+statement ok
+CALL disable_logging()
+
 # the attempt of the drop failed on its key, the next one wrote the key above the commit that landed
 query I
 SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM branch_drop_writer_rc.key_began')
 ----
 2
+
+# the branch held a snapshot in both attempts, so the one sent again lists again
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%DELETE FROM %ducklake_branch WHERE branch_id = 1;%'),
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (1)%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+2	4
 
 query IIII
 SELECT (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_branch WHERE branch_id = 1),

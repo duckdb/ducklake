@@ -30,14 +30,15 @@ DELETE FROM dl.t WHERE i = 0
 statement ok
 INSERT INTO dl.t SELECT i, 'm' FROM range(20, 30) r(i)
 
+# p is partitioned and holds a variant, so each of its files has a partition value and a variant statistics row
 statement ok
-CREATE TABLE dl.p (k INTEGER, v VARCHAR)
+CREATE TABLE dl.p (k INTEGER, v VARIANT)
 
 statement ok
 ALTER TABLE dl.p SET PARTITIONED BY (k)
 
 statement ok
-INSERT INTO dl.p VALUES (1, 'a'), (2, 'b')
+INSERT INTO dl.p VALUES (1, 21::VARIANT), (2, 42::VARIANT)
 
 # the function gives dev the id 1 and sib the id 2
 statement ok
@@ -59,7 +60,7 @@ statement ok
 INSERT INTO dev.t SELECT i, 'd' FROM range(100, 110) r(i)
 
 statement ok
-INSERT INTO dev.p VALUES (1, 'x'), (3, 'y')
+INSERT INTO dev.p VALUES (1, 30::VARIANT), (3, 60::VARIANT)
 
 # it deletes from an inherited file, then from the inherited file that holds a delete file of main
 statement ok
@@ -129,6 +130,19 @@ ducklake_file_visibility	5
 ducklake_snapshot	8
 ducklake_snapshot_changes	8
 ducklake_table_branch_stats	2
+
+# the two files dev added to p hold a variant statistics row and a partition value each, as the two of main do
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_file_variant_stats s
+        JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_file_partition_value s
+        JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_file_variant_stats s
+        JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 0),
+       (SELECT count(*) FROM meta.ducklake_file_partition_value s
+        JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 0)
+----
+2	2	2	2
 
 # no inlined table exists, so no table outside that list holds a branch column
 query I
@@ -335,6 +349,17 @@ SELECT (SELECT count(*) FROM meta.ducklake_data_file f WHERE NOT EXISTS (
             SELECT 1 FROM meta.ducklake_data_file f WHERE f.data_file_id = c.data_file_id))
 ----
 0	0	0	0	0
+
+# the variant statistics rows and the partition values left are those of the two files of main
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_file_variant_stats),
+       (SELECT count(*) FROM meta.ducklake_file_partition_value),
+       (SELECT count(*) FROM meta.ducklake_file_variant_stats s
+        JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 0),
+       (SELECT count(*) FROM meta.ducklake_file_partition_value s
+        JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 0)
+----
+2	2	2	2
 
 # the scheduled files are the files dev added and the delete files it had replaced
 statement ok

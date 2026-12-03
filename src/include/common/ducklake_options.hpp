@@ -29,7 +29,7 @@ struct DuckLakeOptions {
 	string data_path;
 	bool override_data_path = false;
 	AccessMode access_mode = AccessMode::AUTOMATIC;
-	//! Whether the ATTACH names its access mode, an attach that names none has the mode of the process
+	//! Whether the ATTACH names its access mode
 	bool names_access_mode = false;
 	OnCreateConflict on_conflict = OnCreateConflict::ERROR_ON_CONFLICT;
 	DuckLakeEncryption encryption = DuckLakeEncryption::AUTOMATIC;
