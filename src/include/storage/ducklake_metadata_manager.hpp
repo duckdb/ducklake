@@ -1023,6 +1023,8 @@ public:
 	static vector<DuckLakeMergedDataFile> ReadMergedDatedDataFiles(QueryResult &result);
 	//! The statement that reads the variant columns of such files with shredded fields in the catalog
 	static string MergedVariantColumnsQuery(idx_t branch_id);
+	//! The statement that reads the texts a branch wrote above a snapshot that can read a table at a version
+	static string MergedVersionTextsQuery(idx_t branch_id, idx_t after_snapshot);
 	//! The statements that let the rows of such files name the files a merge wrote for them
 	static string ReplaceMergedDataFilesSql(const vector<DuckLakeMergedDataFile> &files,
 	                                        const vector<DuckLakePath> &written_paths,

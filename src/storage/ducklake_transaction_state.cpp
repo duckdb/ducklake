@@ -8,6 +8,7 @@
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/parser.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_commit_state.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
@@ -999,6 +1000,48 @@ void CheckMergedSchemaConflicts(const SnapshotChangeInformation &changes,
 	check_created(changes.created_tables, other_changes.created_tables, nullptr);
 }
 
+//! Whether a text reads a table at a snapshot id above the fork or at a version that is no constant
+bool ReadsMovedVersion(const string &text, idx_t fork) {
+	// the words of the text without its comments
+	vector<string> words;
+	vector<SimplifiedTokenType> types;
+	auto tokens = Parser::Tokenize(text);
+	for (idx_t token_idx = 0; token_idx < tokens.size(); token_idx++) {
+		auto &token = tokens[token_idx];
+		if (token.type == SimplifiedTokenType::SIMPLIFIED_TOKEN_COMMENT) {
+			continue;
+		}
+		auto end = token_idx + 1 < tokens.size() ? tokens[token_idx + 1].start : text.size();
+		auto word = text.substr(token.start, end - token.start);
+		StringUtil::Trim(word);
+		words.push_back(std::move(word));
+		types.push_back(token.type);
+	}
+	for (idx_t word_idx = 0; word_idx + 4 < words.size(); word_idx++) {
+		auto unit = StringUtil::Replace(words[word_idx + 2], "\"", "");
+		if (!StringUtil::CIEquals(words[word_idx], "at") || words[word_idx + 1] != "(" ||
+		    !StringUtil::CIEquals(unit, "version") || words[word_idx + 3] != "=>") {
+			continue;
+		}
+		auto version = words[word_idx + 4];
+		auto is_string = types[word_idx + 4] == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT &&
+		                 version.size() >= 2 && version.front() == '\'' && version.back() == '\'';
+		auto is_number = types[word_idx + 4] == SimplifiedTokenType::SIMPLIFIED_TOKEN_NUMERIC_CONSTANT;
+		if (word_idx + 5 >= words.size() || words[word_idx + 5] != ")" || (!is_string && !is_number)) {
+			return true;
+		}
+		if (is_string) {
+			version = version.substr(1, version.size() - 2);
+		}
+		// a version that is no number names a tag or a branch, a tag moves with its snapshot
+		auto snapshot_id = DuckLakeUtil::TryParseSnapshotId(Value(version));
+		if (snapshot_id && !snapshot_id->IsNull() && snapshot_id->GetValue<int64_t>() > NumericCast<int64_t>(fork)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 } // namespace
 
 //! Whether other transactions deleted from or compacted one of the tables
@@ -1069,6 +1112,26 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		side.snapshot_id = snapshot.source_snapshot;
 		side.changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
 		own.push_back(std::move(side));
+	}
+	bool wrote_texts = false;
+	for (const auto &side : own) {
+		const auto &changes = side.changes;
+		wrote_texts |= !changes.created_tables.empty() || !changes.created_scalar_macros.empty() ||
+		               !changes.created_table_macros.empty() || !changes.altered_tables.empty() ||
+		               !changes.altered_views.empty();
+	}
+	if (wrote_texts) {
+		// no statement of the move renumbers a snapshot id inside the query of a view, a macro or a default
+		auto texts = read(DuckLakeMetadataManager::MergedVersionTextsQuery(source, fork),
+		                  "the views, macros and defaults of the branch");
+		for (auto &row : *texts) {
+			if (ReadsMovedVersion(row.GetValue<string>(2), fork)) {
+				throw NotImplementedException(
+				    refusal + StringUtil::Format("the %s \"%s\" of the branch reads a table at a version above that "
+				                                 "snapshot or at one that is no constant",
+				                                 row.GetValue<string>(0), row.GetValue<string>(1)));
+			}
+		}
 	}
 	auto inlined_tables = list_inlined_tables();
 	set<string> deletion_tables;
