@@ -3470,6 +3470,10 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 				                            "it continues from does not hold",
 				                            context.commit_chain.BranchId(), fork_snapshot.GetIndex());
 			}
+			if (!head_read && context.commit_chain.OnBranch()) {
+				// a branch without a parent has no fork to name
+				throw InvalidInputException("No snapshot found in DuckLake");
+			}
 			commit_snapshot.snapshot_id++;
 			// the snapshot continues the committing branch, whose ids start at its base
 			context.commit_chain.VerifyBranchIds();

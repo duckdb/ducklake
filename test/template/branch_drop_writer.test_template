@@ -134,21 +134,23 @@ CALL disable_logging()
 
 foreach catalog <variable:catalog_type>
 
-# where a transaction keeps one snapshot the first attempt of the drop fails on the key the commit took
+# where a transaction keeps one snapshot the first attempt fails on the key the commit took, both attempts list
 skipif catalog=quack
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2
+2	4
 
-# where reads show concurrent commits the one attempt of the drop reads the head behind that commit
+# where reads show concurrent commits the one attempt of the drop reads the head behind that commit and lists once
 onlyif catalog=quack
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1
+1	2
 
 endloop
 
@@ -258,6 +260,11 @@ FROM committed_files f WHERE f.name = 'first'
 ----
 1	0
 
+statement error
+INSERT INTO first.t VALUES (31)
+----
+The branch "first" that DuckLake "first" is attached at was dropped
+
 statement ok
 DETACH first
 
@@ -323,6 +330,11 @@ SELECT count(*), count(*) FILTER (WHERE NOT EXISTS (
 FROM committed_files f WHERE f.name = 'c'
 ----
 2	0
+
+statement error
+INSERT INTO c.t VALUES (43)
+----
+The branch "c" that DuckLake "c" is attached at was dropped
 
 statement ok
 DETACH c
@@ -401,6 +413,11 @@ SELECT count(*), count(*) FILTER (WHERE NOT EXISTS (
 FROM committed_files f WHERE f.name = 'd'
 ----
 2	0
+
+statement error
+INSERT INTO d.t VALUES (52)
+----
+The branch "d" that DuckLake "d" is attached at was dropped
 
 statement ok
 DETACH d

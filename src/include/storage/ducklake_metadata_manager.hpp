@@ -241,7 +241,7 @@ public:
 
 	typedef unique_ptr<DuckLakeMetadataManager> (*create_t)(DuckLakeTransaction &transaction);
 	static void Register(const string &name, create_t);
-	//! The name of the built-in metadata manager that the given name spells in any case, empty if there is none
+	//! The name of the metadata manager the given name spells in any case, empty if none
 	static string BuiltInManagerName(const string &name);
 	//! Whether a metadata manager of the given name is built in, so that no profile can be registered for it
 	static bool HasBuiltInManager(const string &name);

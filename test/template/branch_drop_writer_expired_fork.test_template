@@ -182,3 +182,77 @@ query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2, 3, 4]
+
+statement ok
+DETACH hand
+
+# island is a root, a row by hand without a parent that holds the head and the catalog rows of main under its id
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, 'island', NULL, NULL)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, 4
+    FROM meta.ducklake_snapshot WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_schema (schema_id, schema_uuid, begin_snapshot, schema_name, path, path_is_relative,
+    parent_schema_id, branch_id) SELECT 100, uuid(), begin_snapshot, schema_name, path, path_is_relative,
+    parent_schema_id, 4 FROM meta.ducklake_schema WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_table (table_id, table_uuid, begin_snapshot, schema_id, table_name, path, path_is_relative,
+    branch_id) SELECT table_id, table_uuid, begin_snapshot, 100, table_name, path, path_is_relative, 4
+    FROM meta.ducklake_table WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_column (column_id, begin_snapshot, table_id, column_order, column_name, column_type,
+    initial_default, default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, branch_id)
+    SELECT column_id, begin_snapshot, table_id, column_order, column_name, column_type, initial_default, default_value,
+    nulls_allowed, parent_column, default_value_type, default_value_dialect, 4 FROM meta.ducklake_column
+    WHERE branch_id = 0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS island (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'island', DATA_INLINING_ROW_LIMIT 0)
+
+# the root commits
+statement ok
+INSERT INTO island.t VALUES (30)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO island.t VALUES (31)
+
+# the next key of the root is taken and its snapshots go by hand while its row stands
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, branch_id)
+SELECT max(snapshot_id) + 1, 4 FROM meta.ducklake_snapshot WHERE branch_id = 4
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 4
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+6
+
+# a root has no fork to name, its commit ends with the text of a lineage without a snapshot
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nNo snapshot found in DuckLake.*
+
+# that commit left no snapshot of the root and removed its file, main reads its rows
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 4),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	5
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
