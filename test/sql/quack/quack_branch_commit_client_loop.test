@@ -58,39 +58,61 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog = 'dev' AND query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'
-  AND query LIKE '%next_file_id, branch_id) VALUES (3, %, 1, 1099511627776, 1099511627777, 1);%'
-  AND query LIKE '%ducklake_file_visibility VALUES (1, 1, 1099511627776, 3, FALSE)%'
+  AND query LIKE '%next_file_id, branch_id) VALUES (3, %, 1, 2, 2, 1);%'
+  AND query LIKE '%ducklake_file_visibility VALUES (1, 1, 1, 3, FALSE)%'
   AND query LIKE '%commit_extra_info, branch_id) VALUES (3, %inserted_into_table:1%, NULL, NULL, NULL, 1)%'
 ----
 1
 
-# the commit of the branch changed no row of main
+# the client read the id counter row and the row counter of t in calls of their own
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%quack_query_by_name(%SELECT next_catalog_id, next_file_id FROM %'),
+       count(*) FILTER (WHERE query LIKE '%quack_query_by_name(%SELECT table_id, next_row_id FROM %'
+                        AND query LIKE '%ducklake_table_stats WHERE table_id IN (1)%')
+FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS query FROM duckdb_logs_parsed('DuckLakeMetadata')
+      WHERE catalog = 'dev')
+----
+1	1
+
+# the batch moves the id counter row behind its snapshot and the row counter of t behind that, quotes are doubled
 query I
-SELECT count(DISTINCT main) FROM lake_state
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dev' AND regexp_matches(replace(query, '''''', ''''),
+    'VALUES \(3, [^;]*, 1, 2, 2, 1\); ?UPDATE \S*ducklake_id_counter SET next_catalog_id = CAST\(CASE WHEN ' ||
+    'next_catalog_id = 2 AND next_file_id = 1 THEN ''2'' ELSE [^;]* END AS BIGINT\), next_file_id = 2; ?UPDATE ' ||
+    '\S*ducklake_table_stats SET next_row_id=CAST\(CASE WHEN next_row_id = 2 THEN ''3'' ELSE [^;]* END AS BIGINT\) ' ||
+    'WHERE table_id=1;')
 ----
 1
 
-# it landed on the branch with the ids of the branch, the head of main moved by its own commit alone
+# of the rows outside the branch its commit moved the id counter row and the row counter of t, no row of main
+query III
+SELECT count(DISTINCT main), count(DISTINCT id_counter), count(DISTINCT row_counters) FROM lake_state
+----
+1	2	2
+
+# each head records the pair its commit ended at, the file of main is numbered behind the file of the branch
 query IIII
 SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE snapshot_id >= 3
 ORDER BY ALL
 ----
-0	3	2	2
-1	3	1099511627776	1099511627777
+0	3	2	3
+1	3	2	2
 
 query II
 SELECT i, rowid FROM dev.t ORDER BY i
 ----
 1	0
 2	1
-10	1099511627776
+10	2
 
+# the row of main is numbered behind the row of the branch
 query II
 SELECT i, rowid FROM dl.t ORDER BY i
 ----
 1	0
 2	1
-3	2
+3	3
 
 foreach lake dev dl
 
@@ -119,36 +141,38 @@ CALL disable_logging()
 query II
 SELECT count(*) FILTER (WHERE query LIKE '%ducklake_commit(%'),
        count(*) FILTER (WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'
-                        AND query LIKE '%ducklake_delete_file_visibility VALUES (1, 1, 1099511627777, 4, FALSE)%')
+                        AND query LIKE '%ducklake_delete_file_visibility VALUES (1, 1, 3, 4, FALSE)%')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
 ----
 0	1
 
 include test/template/branch_lake_state.test_template
 
-query I
-SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+# the delete file took a file id and numbered no row
+query III
+SELECT count(DISTINCT main), count(DISTINCT id_counter), count(DISTINCT row_counters)
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 ----
-1
+1	2	1
 
 query IIII
 SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1
 ORDER BY ALL
 ----
-1	3	1099511627776	1099511627777
-1	4	1099511627776	1099511627778
+1	3	2	2
+1	4	2	4
 
 query II
 SELECT i, rowid FROM dev.t ORDER BY i
 ----
 2	1
-10	1099511627776
+10	2
 
 query II
 SELECT i, rowid FROM dl.t ORDER BY i
 ----
 1	0
 2	1
-3	2
+3	3
 
 include test/template/branch_write_invariants.test_template
