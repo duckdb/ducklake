@@ -79,6 +79,24 @@ SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FR
 ----
 5	[1, 2, 3, 4, 30, 40, 50]
 
+# by hand the row of the id 1 takes another name, it is no row of its attach and no row holds the name dev
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = 'other' WHERE branch_id = 1
+
+statement error
+SELECT list(i ORDER BY i) FROM at_pin.t
+----
+The branch "DEV" that DuckLake "at_pin" is attached at was dropped
+
+# the name is created again and stands under a new id, the attach of the id 1 ends with the text of a reset
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement error
+SELECT list(i ORDER BY i) FROM at_pin.t
+----
+The branch "DEV" that DuckLake "at_pin" is attached at was reset: detach and attach it again
+
 statement ok
 DETACH at_dev
 
