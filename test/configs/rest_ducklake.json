@@ -38,6 +38,7 @@
         "test/sql/data_inlining/inlined_commit_append.test",
         "test/sql/data_inlining/expire_deletes_inlined_rows_at_commit.test",
         "test/sql/deletion_inlining/inlined_deletions_expire_at_commit.test",
+        "test/sql/deletion_inlining/inlined_deletions_expire_after_commit.test",
         "test/sql/data_inlining/expire_deletes_inlined_rows_after_commit.test",
         "test/sql/delete/extended_file_list_metadata_query.test",
         "test/sql/issues/issue_1146_column_insert_batches.test",
