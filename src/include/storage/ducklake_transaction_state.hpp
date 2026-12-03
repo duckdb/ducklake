@@ -320,6 +320,10 @@ public:
 	void RewriteMergedDeleteFiles(const DuckLakeCommitContext &context);
 	//! Removes the files the last attempt wrote for the merged branches
 	void RemoveMergedDeleteFiles();
+	//! Forgets the files the attempt wrote for the merged branches, the catalog names them now
+	void KeepMergedDeleteFiles();
+	//! The files this transaction wrote that no committed snapshot names yet
+	void GetWrittenFiles(vector<string> &result) const;
 	//! A delete file of the branch takes the place of the one of main it stands in for, a rewritten one of its own
 	string MergedDeleteFilesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
 	                            const DuckLakeCommitState &commit_state) const;
@@ -481,6 +485,8 @@ public:
 	set<TableIndex> merged_stats_tables;
 	//! The delete files the commit attempt wrote for the merged branches, removed unless the attempt commits
 	vector<string> merged_delete_files;
+	//! Guards the list against the listing of written files by another transaction
+	mutable mutex merged_delete_files_lock;
 	//! The schema version of main that a merge of the commit attempt left behind, unset when it kept the version
 	optional_idx merged_schema_version;
 	//! The id that the commit attempt gives the first branch it creates

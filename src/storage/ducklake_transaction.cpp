@@ -2877,7 +2877,7 @@ bool DuckLakeTransaction::HasTransactionInlinedData(TableIndex table_id) const {
 }
 
 void DuckLakeTransaction::GetWrittenFiles(vector<string> &result) const {
-	state->local_changes.GetWrittenFiles(result);
+	state->GetWrittenFiles(result);
 }
 
 vector<DuckLakeDataFile> DuckLakeTransaction::GetTransactionLocalFiles(TableIndex table_id) const {

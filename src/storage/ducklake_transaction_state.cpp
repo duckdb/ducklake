@@ -651,12 +651,24 @@ DuckLakeTransactionState::ReadMergedDeleteFiles(const DuckLakeBranchMerge &merge
 	return files;
 }
 
+void DuckLakeTransactionState::GetWrittenFiles(vector<string> &result) const {
+	local_changes.GetWrittenFiles(result);
+	lock_guard<mutex> guard(merged_delete_files_lock);
+	result.insert(result.end(), merged_delete_files.begin(), merged_delete_files.end());
+}
+
+void DuckLakeTransactionState::KeepMergedDeleteFiles() {
+	lock_guard<mutex> guard(merged_delete_files_lock);
+	merged_delete_files.clear();
+}
+
 void DuckLakeTransactionState::RemoveMergedDeleteFiles() {
 	auto &fs = FileSystem::GetFileSystem(db);
+	// only the committing thread changes the list, the files stay listed until they are gone
 	for (const auto &file_name : merged_delete_files) {
 		fs.TryRemoveFile(file_name);
 	}
-	merged_delete_files.clear();
+	KeepMergedDeleteFiles();
 }
 
 void DuckLakeTransactionState::RewriteMergedDeleteFiles(const DuckLakeCommitContext &context) {
@@ -689,6 +701,7 @@ void DuckLakeTransactionState::RewriteMergedDeleteFiles(const DuckLakeCommitCont
 			    DuckLakePath {file.data_file_path, file.data_file_path_is_relative}, table_path, separator);
 			file.rewritten = context.rewrite_merged_delete_file(committed_file, fork, merge.snapshot_offset);
 			if (!file.rewritten.file_name.empty()) {
+				lock_guard<mutex> guard(merged_delete_files_lock);
 				merged_delete_files.push_back(file.rewritten.file_name);
 				continue;
 			}
@@ -4394,7 +4407,7 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			context.flush_cache_if_pending();
 			CommitMetadata(context, error_after_commit, commit_sent);
 			// a swap cannot throw: nothing fails between the commit and the end of the attempt, which is never retried
-			merged_delete_files.clear();
+			KeepMergedDeleteFiles();
 			committed_tables.swap(commit_state.committed_tables);
 			committed_entry_oids.swap(commit_state.new_entry_oids);
 			break;
@@ -4412,7 +4425,7 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 				// sent and not rejected, as after a lost connection: the commit may have been published
 				context.report_commit_outcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
 				// a published merge names the delete files it wrote, so they stay
-				merged_delete_files.clear();
+				KeepMergedDeleteFiles();
 			}
 			// an internal error is a bug that a retry cannot fix
 			// a retryable metadata error in the conflict check is retried, a conflict that it finds is not
