@@ -1,0 +1,221 @@
+# name: test/sql/branches/branch_since_expired.test
+# description: what a branch changed since the snapshot it shares with another branch, over expired snapshots
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+INSERT INTO dl.t VALUES (3, 'c'), (4, 'd')
+
+# dev continues from snapshot 3, its creation is snapshot 4 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 3)
+
+# snapshot 5 has an author, a message and extra info
+statement ok
+BEGIN
+
+statement ok
+CALL dl.set_commit_message('ada', 'add 5', extra_info => 'ticket 5')
+
+statement ok
+INSERT INTO dl.t VALUES (5, 'e')
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# late continues from snapshot 6, its creation is snapshot 7 of main
+statement ok
+CALL ducklake_create_branch('dl', 'late', version => 6)
+
+statement ok
+INSERT INTO dl.t VALUES (6, 'f')
+
+statement ok
+UPDATE dl.t SET v = 'D' WHERE i = 4
+
+statement ok
+INSERT INTO dl.t VALUES (7, 'g')
+
+# 3 and 6 are the snapshots dev and late continue from, an expiry keeps them and takes 5 alone
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [3, 5, 6])
+----
+5
+
+# ducklake_snapshots no longer lists the expired snapshot
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl') WHERE snapshot_id > 3
+----
+[4, 6, 7, 8, 9, 10, 11]
+
+# the side of main against dev lists it with its changes, author and message, without a time and a schema version
+query IIITTTTI
+SELECT snapshot_id, snapshot_time IS NULL, schema_version, changes, author, commit_message, commit_extra_info, branch_id
+FROM ducklake_snapshots_since('dl', 'dev')
+----
+4	false	1	{branches_created=[dev]}	NULL	NULL	NULL	0
+5	true	NULL	{tables_inserted_into=[1]}	ada	add 5	ticket 5	0
+6	false	1	{tables_deleted_from=[1]}	NULL	NULL	NULL	0
+7	false	1	{branches_created=[late]}	NULL	NULL	NULL	0
+8	false	1	{tables_inserted_into=[1]}	NULL	NULL	NULL	0
+9	false	1	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	NULL	NULL	0
+10	false	1	{tables_inserted_into=[1]}	NULL	NULL	NULL	0
+11	false	1	{snapshots_expired=[5]}	NULL	NULL	NULL	0
+
+# every column of the expired step
+query IIITTTTI
+SELECT * FROM ducklake_snapshots_since('dl', 'dev') WHERE snapshot_id = 5
+----
+5	NULL	NULL	{tables_inserted_into=[1]}	ada	add 5	ticket 5	0
+
+# the steps that are not expired are the rows of ducklake_snapshots above the shared snapshot
+query II
+SELECT (SELECT count(*) FROM (SELECT * EXCLUDE (branch_id) FROM ducklake_snapshots_since('dl', 'dev')
+        WHERE snapshot_time IS NOT NULL EXCEPT SELECT * FROM ducklake_snapshots('dl') WHERE snapshot_id > 3)),
+    (SELECT count(*) FROM (SELECT * FROM ducklake_snapshots('dl') WHERE snapshot_id > 3
+        EXCEPT SELECT * EXCLUDE (branch_id) FROM ducklake_snapshots_since('dl', 'dev')))
+----
+0	0
+
+# late continues from above the expired snapshot, the side of main against it is whole
+query IIITI
+SELECT snapshot_id, snapshot_time IS NULL, schema_version, changes, branch_id
+FROM ducklake_snapshots_since('dl', 'late')
+----
+7	false	1	{branches_created=[late]}	0
+8	false	1	{tables_inserted_into=[1]}	0
+9	false	1	{tables_inserted_into=[1], tables_deleted_from=[1]}	0
+10	false	1	{tables_inserted_into=[1]}	0
+11	false	1	{snapshots_expired=[5]}	0
+
+# an expiry below the snapshot late continues from and a cleanup of old files
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4])
+----
+4
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+# the steps of the side against late are as they were, the expiry is one more step
+query IIITI
+SELECT snapshot_id, snapshot_time IS NULL, schema_version, changes, branch_id
+FROM ducklake_snapshots_since('dl', 'late')
+----
+7	false	1	{branches_created=[late]}	0
+8	false	1	{tables_inserted_into=[1]}	0
+9	false	1	{tables_inserted_into=[1], tables_deleted_from=[1]}	0
+10	false	1	{tables_inserted_into=[1]}	0
+11	false	1	{snapshots_expired=[5]}	0
+12	false	1	{snapshots_expired=[4]}	0
+
+# the side against dev holds two expired snapshots now
+query IIITI
+SELECT snapshot_id, snapshot_time IS NULL, schema_version, changes, branch_id
+FROM ducklake_snapshots_since('dl', 'dev') WHERE snapshot_id < 7
+----
+4	true	NULL	{branches_created=[dev]}	0
+5	true	NULL	{tables_inserted_into=[1]}	0
+6	false	1	{tables_deleted_from=[1]}	0
+
+query II
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('dl', 'dev')
+----
+9	7
+
+statement ok
+DETACH dl
+
+# the side of late against dev lies in the segment of main and crosses the expired snapshots
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (METADATA_CATALOG 'meta', BRANCH 'late', READ_ONLY)
+
+query II
+FROM ducklake_shared_snapshot('late', 'dev')
+----
+0	3
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('late')
+----
+[0, 1, 2, 3, 6]
+
+query IIITI
+SELECT snapshot_id, snapshot_time IS NULL, schema_version, changes, branch_id
+FROM ducklake_snapshots_since('late', 'dev')
+----
+4	true	NULL	{branches_created=[dev]}	0
+5	true	NULL	{tables_inserted_into=[1]}	0
+6	false	1	{tables_deleted_from=[1]}	0
+
+query I
+SELECT count(*) FROM ducklake_snapshots_since('late', 'main')
+----
+0
+
+statement ok
+DETACH late
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# by hand, what a release before 2.0 left of an expiry, the changes row is gone with the snapshot row
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5 AND branch_id = 0
+
+# a snapshot without either row is no step, its number is missing between the others
+query IIT
+SELECT snapshot_id, snapshot_time IS NULL, changes FROM ducklake_snapshots_since('dl', 'dev') WHERE snapshot_id < 8
+----
+4	true	{branches_created=[dev]}
+6	false	{tables_deleted_from=[1]}
+7	false	{branches_created=[late]}
+
+query I
+SELECT list(snapshot_id) FROM ducklake_snapshots_since('dl', 'dev')
+----
+[4, 6, 7, 8, 9, 10, 11, 12]
+
+# by hand, a snapshot row without its changes row is a step with no change, as in ducklake_snapshots
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 9 AND branch_id = 0
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 9
+----
+9	{}
+
+query IIITTTTI
+SELECT snapshot_id, snapshot_time IS NULL, schema_version, changes, author, commit_message, commit_extra_info, branch_id
+FROM ducklake_snapshots_since('dl', 'late')
+----
+7	false	1	{branches_created=[late]}	NULL	NULL	NULL	0
+8	false	1	{tables_inserted_into=[1]}	NULL	NULL	NULL	0
+9	false	1	{}	NULL	NULL	NULL	0
+10	false	1	{tables_inserted_into=[1]}	NULL	NULL	NULL	0
+11	false	1	{snapshots_expired=[5]}	NULL	NULL	NULL	0
+12	false	1	{snapshots_expired=[4]}	NULL	NULL	NULL	0
+
+statement ok
+DETACH dl
