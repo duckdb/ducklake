@@ -320,10 +320,15 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TE
 statement ok
 INSERT INTO dev.t VALUES (500)
 
-query II
-SELECT (SELECT list(i) FROM dev.t WHERE i > 100), (SELECT list(i) FROM dev2.t WHERE i > 100)
+query I
+SELECT i FROM dev.t WHERE i > 100
 ----
-[500]	[500]
+500
+
+query I
+SELECT i FROM dev2.t WHERE i > 100
+----
+500
 
 query II
 EXPLAIN SELECT i FROM dev2.t WHERE i > 100
