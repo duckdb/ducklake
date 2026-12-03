@@ -118,6 +118,16 @@ FROM ducklake_snapshots_since('dl', 'island')
 ----
 Branch "island" shares no snapshot with the attached branch
 
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 't', 'island')
+----
+Branch "island" shares no snapshot with the attached branch
+
+statement error
+FROM ducklake_table_deletions_since('dl', 'main', 't', 'isle2')
+----
+Branch "isle2" shares no snapshot with the attached branch
+
 # a branch that continues from a snapshot main does not hold answers the pair its row names
 query II
 FROM ducklake_shared_snapshot('dl', 'ghost')
@@ -142,6 +152,15 @@ SELECT (SELECT count(*) FROM ducklake_snapshots_since('dl', 'ghost')),
 ----
 0	0
 
+# and no row, the changes of such a side start above the head
+query IIII
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 'ghost')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'ghost')),
+    (SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 'ghost2')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'ghost2'))
+----
+0	0	0	0
+
 # a base whose chain is corrupt is refused with the text of the chain
 statement error
 FROM ducklake_shared_snapshot('dl', 'orphan')
@@ -152,6 +171,16 @@ statement error
 FROM ducklake_snapshots_since('dl', 'orphan')
 ----
 Corrupt DuckLake - branch 29 in the chain of branch 20 does not exist
+
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 't', 'orphan')
+----
+Corrupt DuckLake - branch 29 in the chain of branch 20 does not exist
+
+statement error
+FROM ducklake_table_deletions_since('dl', 'main', 't', 'loop_a')
+----
+Corrupt DuckLake - the parents of branch 21 form a cycle
 
 statement error
 FROM ducklake_shared_snapshot('dl', 'loop_a')
@@ -177,6 +206,28 @@ query I
 SELECT count(*) FROM ducklake_snapshots_since('dl', 'under')
 ----
 0
+
+query II
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 'under')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'under'))
+----
+0	0
+
+# minus one reads as the highest number there is, the side of main above it holds no step and no row either
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (25, 'edge', 0, -1)
+
+query II
+FROM ducklake_shared_snapshot('dl', 'edge')
+----
+0	-1
+
+query III
+SELECT (SELECT count(*) FROM ducklake_snapshots_since('dl', 'edge')),
+    (SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 'edge')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'edge'))
+----
+0	0	0
 
 statement ok
 DETACH dl
@@ -417,6 +468,13 @@ SELECT count(*) FROM ducklake_snapshots_since('ghost', 'main')
 ----
 0
 
+# and no row
+query II
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('ghost', 'main', 't', 'main')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('ghost', 'main', 't', 'main'))
+----
+0	0
+
 # against dev its side is the snapshots of main above the one dev continues from
 query ITI
 SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('ghost', 'dev')
@@ -425,6 +483,20 @@ SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('ghost', 'd
 4	{tables_inserted_into=[1]}	0
 5	{tables_inserted_into=[1]}	0
 6	{tables_inserted_into=[1]}	0
+
+# with the rows those snapshots inserted
+query III
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('ghost', 'main', 't', 'dev') ORDER BY ALL
+----
+3	1	3
+4	2	4
+5	3	5
+6	4	6
+
+query I
+SELECT count(*) FROM ducklake_table_deletions_since('ghost', 'main', 't', 'dev')
+----
+0
 
 statement ok
 DETACH ghost
@@ -461,6 +533,21 @@ SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('ghost2', 'ghost')
 51	10
 52	10
 
+# every id of that side has its snapshot, its rows are read, the two snapshots changed none
+query IIII
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('ghost2', 'main', 't', 'main')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('ghost2', 'main', 't', 'main')),
+    (SELECT count(*) FROM ducklake_table_insertions_since('ghost2', 'main', 't', 'ghost')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('ghost2', 'main', 't', 'ghost'))
+----
+0	0	0	0
+
+query I
+SELECT list(column_name) FROM (DESCRIBE SELECT snapshot_id, rowid, *
+    FROM ducklake_table_insertions_since('ghost2', 'main', 't', 'main'))
+----
+[snapshot_id, rowid, i]
+
 # against dev the listing holds the snapshots that exist, those of main above 2 and its own, none from 7 to 50
 query ITI
 SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('ghost2', 'dev')
@@ -471,6 +558,17 @@ SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('ghost2', '
 6	{tables_inserted_into=[1]}	0
 51	{}	10
 52	{}	10
+
+# the rows of that side are refused, the 44 ids from 7 to 50 have no snapshot and count as expired
+statement error
+FROM ducklake_table_insertions_since('ghost2', 'main', 't', 'dev')
+----
+since snapshot 2: 44 snapshots from 7 to 50 were expired and the rows they changed are not all kept
+
+statement error
+FROM ducklake_table_deletions_since('ghost2', 'main', 't', 'dev')
+----
+since snapshot 2: 44 snapshots from 7 to 50 were expired and the rows they changed are not all kept
 
 statement ok
 DETACH ghost2
@@ -542,9 +640,30 @@ FROM ducklake_snapshots_since('island', 'main')
 ----
 No snapshot found in DuckLake
 
+statement error
+FROM ducklake_table_insertions_since('island', 'main', 't', 'main')
+----
+No snapshot found in DuckLake
+
+statement error
+FROM ducklake_table_deletions_since('island', 'main', 't', 'nope')
+----
+No snapshot found in DuckLake
+
 # the name is checked ahead of the head read
 statement error
 FROM ducklake_shared_snapshot('island', NULL)
+----
+Branch name cannot be NULL or empty
+
+# as are the table and the name of a row function
+statement error
+FROM ducklake_table_insertions_since('island', 'main', NULL, 'main')
+----
+Table cannot be NULL
+
+statement error
+FROM ducklake_table_deletions_since('island', 'main', 't', NULL)
 ----
 Branch name cannot be NULL or empty
 
