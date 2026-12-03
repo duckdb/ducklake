@@ -126,7 +126,8 @@
     {
       "reason": "duckdb_columns lists every schema of the PostgreSQL database, also the catalogs of other tests",
       "paths": [
-        "test/sql/branches/branch_keyed_tables.test"
+        "test/sql/branches/branch_keyed_tables.test",
+        "test/sql/branches/branch_merge_statements.test"
       ]
     }
   ]

@@ -72,6 +72,69 @@ static void DropBranchExecute(ClientContext &context, TableFunctionInput &data_p
 	transaction.DropBranch(data.name);
 }
 
+struct DuckLakeMergeBranchData : public TableFunctionData {
+	DuckLakeMergeBranchData(DuckLakeCatalog &catalog, string name) : catalog(catalog), name(std::move(name)) {
+	}
+
+	DuckLakeCatalog &catalog;
+	string name;
+	bool dry_run = false;
+};
+
+struct DuckLakeMergeBranchState : public GlobalTableFunctionState {
+	bool merged = false;
+	idx_t offset = 0;
+	vector<vector<Value>> rows;
+};
+
+static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFunctionBindInput &input,
+                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
+	auto &catalog = GetBranchCatalog(context, input, DatabaseModificationType::DROP_CATALOG_ENTRY);
+	auto result = make_uniq<DuckLakeMergeBranchData>(
+	    catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
+	Value dry_run;
+	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "dry_run", "boolean", dry_run)) {
+		result->dry_run = BooleanValue::Get(dry_run);
+	}
+	names.emplace_back("source_snapshot");
+	return_types.emplace_back(LogicalType::BIGINT);
+	names.emplace_back("snapshot");
+	return_types.emplace_back(LogicalType::BIGINT);
+	names.emplace_back("changes");
+	return_types.emplace_back(LogicalType::MAP(LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR)));
+	names.emplace_back("conflict");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("rewritten_files");
+	return_types.emplace_back(LogicalType::BIGINT);
+	// the commit conflicts with branch changes after the snapshot the merge was validated against
+	DuckLakeTransaction::Get(context, catalog).GetSnapshot();
+	return std::move(result);
+}
+
+static unique_ptr<GlobalTableFunctionState> MergeBranchInit(ClientContext &context, TableFunctionInitInput &input) {
+	return make_uniq<DuckLakeMergeBranchState>();
+}
+
+static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &data = data_p.bind_data->Cast<DuckLakeMergeBranchData>();
+	auto &state = data_p.global_state->Cast<DuckLakeMergeBranchState>();
+	if (!state.merged) {
+		state.merged = true;
+		auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
+		for (auto &snapshot : transaction.MergeBranch(data.name, data.dry_run)) {
+			vector<Value> row;
+			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.source_snapshot)));
+			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.snapshot)));
+			row.push_back(DuckLakeSnapshotsFunction::ChangesMadeToValue(snapshot.changes_made));
+			row.push_back(snapshot.conflict.empty() ? Value(LogicalType::VARCHAR) : Value(snapshot.conflict));
+			// a branch that holds a file to rewrite is refused
+			row.push_back(Value::BIGINT(0));
+			state.rows.push_back(std::move(row));
+		}
+	}
+	DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);
+}
+
 static unique_ptr<FunctionData> BranchesBind(ClientContext &context, TableFunctionBindInput &input,
                                              vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
@@ -123,6 +186,16 @@ DuckLakeDropBranchFunction::DuckLakeDropBranchFunction()
                         .AddPositionalOnly("catalog", LogicalType::VARCHAR)
                         .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
                     DropBranchExecute, DropBranchBind) {
+}
+
+DuckLakeMergeBranchFunction::DuckLakeMergeBranchFunction()
+    : TableFunction("ducklake_merge_branch",
+                    FunctionSignature()
+                        .AddPositionalOnly("catalog", LogicalType::VARCHAR)
+                        .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
+                    MergeBranchExecute, MergeBranchBind, MergeBranchInit) {
+	GetSignature().WithTypedKwargs("options",
+	                               [&](TypedKwargs &options) { options.Add("dry_run", LogicalType::BOOLEAN); });
 }
 
 DuckLakeBranchesFunction::DuckLakeBranchesFunction() : DuckLakeBaseMetadataFunction("ducklake_branches", BranchesBind) {

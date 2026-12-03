@@ -368,6 +368,9 @@ public:
 	void CreateBranch(const string &name, idx_t parent_branch_snapshot);
 	//! Drops the branch of the name unless it is main or another branch continues from it
 	void DropBranch(const string &name);
+	//! The snapshots a merge of the branch gives main, the commit of the transaction merges unless it is a dry run.
+	//! The transaction reads main and the branch as before until it commits
+	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, bool dry_run);
 	//! The committed branches this transaction has not dropped, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 
@@ -488,6 +491,10 @@ private:
 	//! What the commit attempt expires, what the statements expired for the first attempt
 	DuckLakeExpiry ExpiredSnapshotsForCommit(idx_t attempt, idx_t latest_snapshot_id);
 	bool ChangesMadeBesidesExpiry() const;
+	//! Whether the commit holds a change besides the branches it merges and the snapshots it expires
+	bool CommitChangesMade() const;
+	//! Whether the transaction changed or is to change anything besides the branches it merges
+	bool ChangesMadeBesidesMerges() const;
 
 	void AlterEntryInternal(DuckLakeTableEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
 	void AlterEntryInternal(DuckLakeViewEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
@@ -517,6 +524,8 @@ private:
 	optional_idx expiry_snapshot_id;
 	//! Whether statements wrote to the metadata transaction, which a retried commit rolls back
 	bool metadata_written = false;
+	//! Whether statements removed files scheduled for deletion, also on a catalog that commits each statement
+	bool removed_scheduled_files = false;
 	bool snapshots_expired = false;
 	//! Whether statements removed files after expiring snapshots, which a rollback restores without their files
 	bool removed_files_after_expiry = false;

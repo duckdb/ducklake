@@ -1,0 +1,226 @@
+# name: test/sql/branches/branch_merge_written.test
+# description: a branch the function made and a branch attach wrote merges behind the snapshot of its creation
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the creation is snapshot 3 of main, the branch continues from 2 and commits its own snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (4), (5)
+
+statement ok
+DETACH dev
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	4	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+3	4	NULL
+
+# main reads the rows of the branch from snapshot 4 on, under the row ids the branch gave them
+query III
+SELECT count(*), count(DISTINCT rowid), list(i ORDER BY i) FROM dl.t
+----
+5	5	[1, 2, 3, 4, 5]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4))
+----
+[1, 2, 3]	[1, 2, 3, 4, 5]
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 2
+ORDER BY branch_id, snapshot_id
+----
+0	3	created_branch:"dev"
+0	4	inserted_into_table:1
+0	5	merged_branch:"dev"
+1	3	inserted_into_table:1
+1	4	NULL
+
+# the snapshots of main record next ids of the range of main alone, the stats of the table hold the rows of the branch
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0 AND (next_file_id > 100 OR next_catalog_id > 100)
+----
+0
+
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats
+----
+5	3
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_table_branch_stats), (SELECT count(*) FROM meta.ducklake_table_branch_column_stats)
+----
+0	0
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t WHERE i > 3
+----
+[4, 5]
+
+# main goes on with its own ids
+statement ok
+INSERT INTO dl.t VALUES (6)
+
+query II
+SELECT count(DISTINCT rowid), list(i ORDER BY i) FROM dl.t
+----
+6	[1, 2, 3, 4, 5, 6]
+
+# a second branch deletes a row of a file of main and updates a row the first branch brought
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+UPDATE dev.t SET i = 50 WHERE i = 5
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 3, 4, 6, 50]
+
+statement ok
+DETACH dev
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 5, 6]
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+7	8	NULL
+8	9	NULL
+
+query III
+SELECT count(*), count(DISTINCT rowid), list(i ORDER BY i) FROM dl.t
+----
+5	5	[2, 3, 4, 6, 50]
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 8)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 9))
+----
+[1, 2, 3, 4, 5, 6]	[2, 3, 4, 5, 6]	[2, 3, 4, 6, 50]
+
+# main commits while a third branch writes, a row of another table meets nothing
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (7)
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+statement ok
+DELETE FROM dev.t WHERE i = 6
+
+statement ok
+DETACH dev
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+12	14	NULL
+13	15	NULL
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.o)
+----
+[2, 3, 4, 7, 50]	[1]
+
+# a delete file of a branch on a data file main deleted from holds the deletions of main with their snapshots
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DETACH dev
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot merge branch "dev" yet, main has committed since snapshot 16, which the branch continues from, and the delete file \S+ of the branch holds snapshot ids.*
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+# a delete of main on the table a fifth branch inserted into is a conflict
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (8)
+
+statement ok
+DETACH dev
+
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*attempting to merge branch "dev" - but its snapshot \d+ meets snapshot \d+ of main - attempting to insert into table with index "1" - but another transaction has deleted from it.*
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 4, 7, 50]
+
+statement ok
+DETACH dl
