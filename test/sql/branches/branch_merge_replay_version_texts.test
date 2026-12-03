@@ -1,0 +1,260 @@
+# name: test/sql/branches/branch_merge_replay_version_texts.test
+# description: a replay refuses a view, a macro or a default of the branch whose text names a snapshot above the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# 3 the fork
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+CREATE TEMP TABLE fork_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE fork_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+# 4 to 13 become the commits of a branch: an insert, then texts that read t at the fork, by a tag and above the fork
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+CREATE VIEW dl.at_fork AS SELECT i FROM t AT (VERSION => 3)
+
+statement ok
+CALL ducklake_create_tag('dl', 'mark', version => 4)
+
+statement ok
+CREATE VIEW dl.tagged AS SELECT i FROM t AT (VERSION => 'mark')
+
+statement ok
+CREATE VIEW dl.above AS SELECT i FROM t AT (VERSION => 4)
+
+statement ok
+CREATE MACRO dl.rows_above() AS TABLE SELECT i FROM dl.t AT (VERSION => 4)
+
+statement ok
+CREATE MACRO dl.count_above() AS (SELECT count(*) FROM dl.t AT (VERSION => 4))
+
+statement ok
+CREATE VIEW dl.computed AS SELECT i FROM t AT (VERSION => 2 + 2)
+
+statement ok
+CREATE MACRO dl.plus(x, y := 1) AS x + y
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 3
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 3
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 3
+
+foreach kind schema table view column partition_info sort_info
+
+statement ok
+UPDATE meta.ducklake_{kind} SET branch_id = 1 WHERE begin_snapshot > 3
+
+endloop
+
+foreach kind macro tag column_tag view_column_tag snapshot_tag schema_versions
+
+statement ok
+UPDATE meta.ducklake_{kind} SET branch_id = 1 WHERE begin_snapshot > 3
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_snapshot_tag SET snapshot_branch_id = 1 WHERE snapshot_id > 3
+
+foreach kind schema table view column partition sort macro tag column_tag view_column_tag snapshot_tag
+
+statement ok
+UPDATE meta.ducklake_{kind}_visibility SET branch_id = 1 WHERE end_snapshot > 3
+
+statement ok
+UPDATE meta.ducklake_{kind}_visibility SET row_branch_id = 1 WHERE row_snapshot > 3
+
+endloop
+
+statement ok
+DELETE FROM meta.ducklake_table_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_stats SELECT * FROM fork_stats
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_column_stats SELECT * FROM fork_column_stats
+
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot),
+    next_catalog_id = (SELECT max(next_catalog_id) FROM meta.ducklake_snapshot)
+WHERE branch_id = 0 AND snapshot_id = 3
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# on the branch the view above the fork reads the snapshot of its insert
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.at_fork), (SELECT list(i ORDER BY i) FROM dev.tagged),
+    (SELECT list(i ORDER BY i) FROM dev.above)
+----
+[1, 2]	[1, 2, 3]	[1, 2, 3]
+
+statement ok
+DETACH dev
+
+# main commits its snapshot 4, which is the number the texts of the branch name
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# two defaults that only a row written by hand holds, a subquery is no default and no parameter default in DuckDB
+statement ok
+CREATE TEMP TABLE column_default AS SELECT default_value, default_value_type FROM meta.ducklake_column
+WHERE column_name = 'j'
+
+statement ok
+CREATE TEMP TABLE parameter_default AS SELECT default_value, default_value_type FROM meta.ducklake_macro_parameters
+WHERE parameter_name = 'y'
+
+statement ok
+UPDATE meta.ducklake_column SET default_value = '(SELECT max(i) FROM t AT (VERSION => 4))',
+    default_value_type = 'expression' WHERE column_name = 'j'
+
+statement ok
+UPDATE meta.ducklake_macro_parameters SET default_value = '(SELECT max(i) FROM t AT (VERSION => 4))',
+    default_value_type = 'expression' WHERE parameter_name = 'y'
+
+# each text is refused in turn, the first also by a dry run, and passes once it reads the fork
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Cannot merge branch "dev" yet, main has committed since snapshot 3, which the branch continues from, and the default of column "j" of the branch reads a table at a version above that snapshot or at one that is no constant
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+the default of column "j" of the branch reads a table at a version above that snapshot or at one that is no constant
+
+statement ok
+UPDATE meta.ducklake_column SET default_value = (SELECT default_value FROM column_default),
+    default_value_type = (SELECT default_value_type FROM column_default) WHERE column_name = 'j'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+the macro "count_above" of the branch reads a table at a version above that snapshot or at one that is no constant
+
+statement ok
+UPDATE meta.ducklake_macro_impl SET sql = replace(sql, '=> 4', '=> 3')
+WHERE macro_id = (SELECT macro_id FROM meta.ducklake_macro WHERE macro_name = 'count_above')
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+the macro "rows_above" of the branch reads a table at a version above that snapshot or at one that is no constant
+
+statement ok
+UPDATE meta.ducklake_macro_impl SET sql = replace(sql, '=> 4', '=> 3')
+WHERE macro_id = (SELECT macro_id FROM meta.ducklake_macro WHERE macro_name = 'rows_above')
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+the parameter default of macro "plus" of the branch reads a table at a version above that snapshot or at one that is no constant
+
+statement ok
+UPDATE meta.ducklake_macro_parameters SET default_value = (SELECT default_value FROM parameter_default),
+    default_value_type = (SELECT default_value_type FROM parameter_default) WHERE parameter_name = 'y'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+the view "above" of the branch reads a table at a version above that snapshot or at one that is no constant
+
+# the text is read by its words, a comment between them and a number in a string change nothing
+statement ok
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM t AT /* the insert */ (VERSION => ''4'')' WHERE view_name = 'above'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+the view "above" of the branch reads a table at a version above that snapshot or at one that is no constant
+
+statement ok
+UPDATE meta.ducklake_view SET sql = replace(sql, '''4''', '''3''') WHERE view_name = 'above'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+the view "computed" of the branch reads a table at a version above that snapshot or at one that is no constant
+
+statement ok
+UPDATE meta.ducklake_view SET sql = (SELECT sql FROM meta.ducklake_view WHERE view_name = 'at_fork')
+WHERE view_name = 'computed'
+
+# a version at the fork and a tag are no reason to refuse
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
+----
+10
+
+# the view at the fork reads the fork, the tag moved with its snapshot, the changed texts read the fork
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.at_fork), (SELECT list(i ORDER BY i) FROM dl.tagged),
+    (SELECT list(i ORDER BY i) FROM dl.above), (SELECT list(i ORDER BY i) FROM dl.computed)
+----
+[1, 2]	[1, 2, 3]	[1, 2]	[1, 2]
+
+query III
+SELECT dl.count_above(), (SELECT list(i ORDER BY i) FROM dl.rows_above()), dl.plus(41)
+----
+2	[1, 2]	42
+
+query TI
+SELECT tag_name, snapshot_id FROM ducklake_tags('dl')
+----
+mark	5
+
+statement ok
+DETACH dl
