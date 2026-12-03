@@ -123,10 +123,15 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev')
 
-query II
-SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM (SELECT i FROM dev.t WHERE i >= 0))
+query I
+SELECT count(*) FROM dl.t
 ----
-28	28
+28
+
+query I
+SELECT count(*) FROM (SELECT i FROM dev.t WHERE i >= 0)
+----
+28
 
 statement ok
 DETACH dev
