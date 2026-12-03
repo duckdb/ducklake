@@ -210,3 +210,66 @@ query I
 SELECT list(i ORDER BY i) FROM dev.t
 ----
 [1, 2, 10, 12, 13, 14, 15, 16]
+
+# a rewrite on dev takes the merged file that lies below the fork of late, late keeps reading it
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('dev', 't', delete_threshold => 0)
+----
+main	t	1	1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 12, 13, 14, 15, 16]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 8)
+----
+[1, 2, 10, 11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM late.t
+----
+[1, 2, 10, 11, 99]
+
+# dev writes two files of u, which holds one file of main: a call without a table name finds u by the files of dev
+statement ok
+INSERT INTO dev.u VALUES (200)
+
+statement ok
+INSERT INTO dev.u VALUES (201)
+
+# in t it takes the rewritten file with the file merged last, both lie above the fork of late
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dev') ORDER BY table_name
+----
+main	t	2	1
+main	u	2	1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.u
+----
+[100, 200, 201]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 12, 13, 14, 15, 16]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 8)
+----
+[1, 2, 10, 11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM late.t
+----
+[1, 2, 10, 11, 99]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.u
+----
+[100]

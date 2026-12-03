@@ -37,7 +37,7 @@ INSERT INTO dev.t VALUES (11)
 statement ok
 INSERT INTO dev.t VALUES (12)
 
-# main commits behind them: its snapshot 4 is younger than every snapshot of dev so far
+# main commits behind them, its snapshot 4 is younger than every snapshot of dev so far
 statement ok
 INSERT INTO dl.t VALUES (2)
 

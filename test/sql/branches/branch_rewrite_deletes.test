@@ -119,3 +119,30 @@ query I
 SELECT COUNT(*) FROM ducklake_rewrite_data_files('dl', delete_threshold => 0)
 ----
 0
+
+# a drop of dev takes the source, its delete file, the rewritten file and the delete file on the inherited file
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query III
+SELECT (SELECT COUNT(*) FROM meta.ducklake_data_file), (SELECT COUNT(*) FROM meta.ducklake_delete_file),
+    (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+2	0	4
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+# the two files of main are what is left
+query I
+SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+2
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]

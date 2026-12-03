@@ -851,6 +851,7 @@
         "test/sql/branches/branch_main_bounds_beside_branch_column.test",
         "test/sql/branches/branch_main_column_ids_beside_branch_columns.test",
         "test/sql/branches/branch_merge_adjacent.test",
+        "test/sql/branches/branch_merge_adjacent_conflict.test",
         "test/sql/branches/branch_merge_adjacent_forks.test",
         "test/sql/branches/branch_merge_adjacent_time_bounds.test",
         "test/sql/branches/branch_merge_first_branch_deletion.test",
