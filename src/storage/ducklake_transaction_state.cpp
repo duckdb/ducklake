@@ -1000,20 +1000,21 @@ void CheckMergedSchemaConflicts(const SnapshotChangeInformation &changes,
 	check_created(changes.created_tables, other_changes.created_tables, nullptr);
 }
 
+//! The length of the tag that opens a string in dollar quotes, zero for every other word
+idx_t DollarTagSize(const string &word) {
+	if (word.empty() || word.front() != '$') {
+		return 0;
+	}
+	auto tag_end = word.find('$', 1);
+	return tag_end == string::npos ? 0 : tag_end + 1;
+}
+
 //! The text a string constant holds between its quotes
 string StringConstantContent(const string &word) {
-	if (!word.empty() && word.front() == '$') {
+	auto tag_size = DollarTagSize(word);
+	if (tag_size > 0) {
 		// a string in dollar quotes holds its text as written between two equal tags
-		auto tag_end = word.find('$', 1);
-		if (tag_end == string::npos) {
-			return string();
-		}
-		auto tag = word.substr(0, tag_end + 1);
-		auto content = word.substr(tag.size());
-		if (StringUtil::EndsWith(content, tag)) {
-			content = content.substr(0, content.size() - tag.size());
-		}
-		return content;
+		return word.substr(tag_size, word.size() - 2 * tag_size);
 	}
 	auto first = word.find('\'');
 	if (first == string::npos) {
@@ -1039,28 +1040,39 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 	vector<string> words;
 	vector<SimplifiedTokenType> types;
 	vector<bool> continues;
-	bool new_line = false;
-	bool block_comment = false;
-	auto tokens = Parser::Tokenize(text);
-	auto holds_new_line = [&](idx_t begin, idx_t end) {
-		return std::any_of(text.begin() + NumericCast<int64_t>(begin), text.begin() + NumericCast<int64_t>(end),
-		                   StringUtil::CharacterIsNewline);
-	};
-	for (idx_t token_idx = 0; token_idx < tokens.size(); token_idx++) {
-		const auto &token = tokens[token_idx];
-		auto end = token_idx + 1 < tokens.size() ? tokens[token_idx + 1].start : text.size();
-		auto word = text.substr(token.start, end - token.start);
-		if (token.type == SimplifiedTokenType::SIMPLIFIED_TOKEN_COMMENT) {
-			block_comment |= StringUtil::StartsWith(word, "/*");
-			new_line |= holds_new_line(token.start, end);
-			continue;
+	for (idx_t offset = 0; offset < text.size();) {
+		auto rest = text.substr(offset);
+		auto holds_new_line = [&](idx_t begin, idx_t end) {
+			return std::any_of(rest.begin() + NumericCast<int64_t>(begin), rest.begin() + NumericCast<int64_t>(end),
+			                   StringUtil::CharacterIsNewline);
+		};
+		bool new_line = false;
+		bool block_comment = false;
+		offset = text.size();
+		auto tokens = Parser::Tokenize(rest);
+		for (idx_t token_idx = 0; token_idx < tokens.size(); token_idx++) {
+			const auto &token = tokens[token_idx];
+			auto end = token_idx + 1 < tokens.size() ? tokens[token_idx + 1].start : rest.size();
+			auto word = rest.substr(token.start, end - token.start);
+			if (token.type == SimplifiedTokenType::SIMPLIFIED_TOKEN_COMMENT) {
+				block_comment |= StringUtil::StartsWith(word, "/*");
+				new_line |= holds_new_line(token.start, end);
+				continue;
+			}
+			StringUtil::Trim(word);
+			auto tag_size =
+			    token.type == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT ? DollarTagSize(word) : 0;
+			if (tag_size > 0 && (word.size() < 2 * tag_size || !StringUtil::EndsWith(word, word.substr(0, tag_size)))) {
+				// a dollar quote that never closes is no string, the words behind its tag are read on
+				offset = text.size() - rest.size() + token.start + tag_size;
+				break;
+			}
+			continues.push_back(new_line && !block_comment && !word.empty() && word.front() == '\'');
+			new_line = holds_new_line(token.start + word.size(), end);
+			block_comment = false;
+			words.push_back(std::move(word));
+			types.push_back(token.type);
 		}
-		StringUtil::Trim(word);
-		continues.push_back(new_line && !block_comment && !word.empty() && word.front() == '\'');
-		new_line = holds_new_line(token.start + word.size(), end);
-		block_comment = false;
-		words.push_back(std::move(word));
-		types.push_back(token.type);
 	}
 	auto fork_snapshot = NumericCast<int64_t>(fork);
 	for (idx_t word_idx = 0; word_idx < words.size(); word_idx++) {
