@@ -46,9 +46,24 @@ DESCRIBE SELECT * FROM ducklake_shared_snapshot('dl', 'dev')
 ----
 DuckLake REST catalogs do not support branches
 
+statement error
+FROM ducklake_snapshots_since('dl', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+DESCRIBE SELECT * FROM ducklake_snapshots_since('dl', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
 # the refusal comes ahead of the check of the branch name
 statement error
 FROM ducklake_shared_snapshot('dl', NULL)
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+FROM ducklake_snapshots_since('dl', NULL)
 ----
 DuckLake REST catalogs do not support branches
 

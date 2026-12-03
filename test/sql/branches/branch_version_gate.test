@@ -91,6 +91,16 @@ FROM ducklake_shared_snapshot('dl', NULL)
 ----
 DuckLake 1.1 does not support branches
 
+statement error
+FROM ducklake_snapshots_since('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+FROM ducklake_snapshots_since('dl', NULL)
+----
+DuckLake 1.1 does not support branches
+
 statement ok
 CALL disable_logging()
 
