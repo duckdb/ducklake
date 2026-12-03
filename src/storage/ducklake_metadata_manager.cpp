@@ -1626,22 +1626,20 @@ WHERE event.branch_id = %llu AND event.is_delete = FALSE AND file.partial_max IS
 }
 
 string DuckLakeMetadataManager::MergedVersionTextsQuery(idx_t branch_id, idx_t after_snapshot) {
-	// a text without the word reads no table at a version
 	return StringUtil::Format(R"(
 SELECT 'view', view_name, sql FROM {METADATA_CATALOG}.ducklake_view
-WHERE branch_id = %llu AND begin_snapshot > %llu AND LOWER(sql) LIKE '%%version%%'
+WHERE branch_id = %llu AND begin_snapshot > %llu
 UNION ALL
 SELECT 'macro', m.macro_name, i.sql FROM {METADATA_CATALOG}.ducklake_macro m
 JOIN {METADATA_CATALOG}.ducklake_macro_impl i ON i.macro_id = m.macro_id
-WHERE m.branch_id = %llu AND m.begin_snapshot > %llu AND LOWER(i.sql) LIKE '%%version%%'
+WHERE m.branch_id = %llu AND m.begin_snapshot > %llu
 UNION ALL
 SELECT 'parameter default of macro', m.macro_name, p.default_value FROM {METADATA_CATALOG}.ducklake_macro m
 JOIN {METADATA_CATALOG}.ducklake_macro_parameters p ON p.macro_id = m.macro_id
-WHERE m.branch_id = %llu AND m.begin_snapshot > %llu AND LOWER(p.default_value) LIKE '%%version%%'
+WHERE m.branch_id = %llu AND m.begin_snapshot > %llu AND p.default_value IS NOT NULL
 UNION ALL
 SELECT 'default of column', column_name, default_value FROM {METADATA_CATALOG}.ducklake_column
 WHERE branch_id = %llu AND begin_snapshot > %llu AND default_value_type = 'expression'
-  AND LOWER(default_value) LIKE '%%version%%'
 ORDER BY 1, 2;)",
 	                          branch_id, after_snapshot, branch_id, after_snapshot, branch_id, after_snapshot,
 	                          branch_id, after_snapshot);

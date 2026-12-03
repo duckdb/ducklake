@@ -1000,15 +1000,29 @@ void CheckMergedSchemaConflicts(const SnapshotChangeInformation &changes,
 	check_created(changes.created_tables, other_changes.created_tables, nullptr);
 }
 
-//! The text between the quotes of a string constant with its doubled quotes undone
+//! The text a string constant holds between its quotes
 string StringConstantContent(const string &word) {
+	if (!word.empty() && word.front() == '$') {
+		// a string in dollar quotes holds its text as written between two equal tags
+		auto tag_end = word.find('$', 1);
+		if (tag_end == string::npos) {
+			return string();
+		}
+		auto tag = word.substr(0, tag_end + 1);
+		auto content = word.substr(tag.size());
+		if (StringUtil::EndsWith(content, tag)) {
+			content = content.substr(0, content.size() - tag.size());
+		}
+		return content;
+	}
 	auto first = word.find('\'');
 	if (first == string::npos) {
-		// a string in dollar quotes, the scan of its content takes what is left of the tags
-		return word.size() > 2 ? word.substr(1, word.size() - 2) : string();
+		return string();
 	}
-	auto last = word.rfind('\'');
-	auto content = last > first ? word.substr(first + 1, last - first - 1) : word.substr(first + 1);
+	auto content = word.substr(first + 1);
+	if (!content.empty() && content.back() == '\'') {
+		content.pop_back();
+	}
 	return StringUtil::Replace(content, "''", "'");
 }
 
@@ -1019,32 +1033,39 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork) {
 	if (!Parser::StripUnicodeSpaces(catalog_text, text)) {
 		text = catalog_text;
 	}
-	// the words of the text without its comments
+	// the words of the text without its comments, and whether the parser joins a string to the string before it
 	vector<string> words;
 	vector<SimplifiedTokenType> types;
+	vector<bool> continues;
+	bool new_line = false;
+	bool block_comment = false;
 	auto tokens = Parser::Tokenize(text);
 	for (idx_t token_idx = 0; token_idx < tokens.size(); token_idx++) {
 		const auto &token = tokens[token_idx];
-		if (token.type == SimplifiedTokenType::SIMPLIFIED_TOKEN_COMMENT) {
-			continue;
-		}
 		auto end = token_idx + 1 < tokens.size() ? tokens[token_idx + 1].start : text.size();
 		auto word = text.substr(token.start, end - token.start);
+		if (token.type == SimplifiedTokenType::SIMPLIFIED_TOKEN_COMMENT) {
+			block_comment |= StringUtil::StartsWith(word, "/*");
+			new_line |= word.find('\n') != string::npos;
+			continue;
+		}
 		StringUtil::Trim(word);
+		continues.push_back(new_line && !block_comment && !word.empty() && word.front() == '\'');
+		new_line = text.find('\n', token.start + word.size()) < end;
+		block_comment = false;
 		words.push_back(std::move(word));
 		types.push_back(token.type);
 	}
 	auto fork_snapshot = NumericCast<int64_t>(fork);
 	for (idx_t word_idx = 0; word_idx < words.size(); word_idx++) {
 		if (types[word_idx] == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT) {
-			// a string can hold a query that a function runs, and the parser joins strings that follow each other
-			string content;
-			for (; word_idx < words.size() && types[word_idx] == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT;
-			     word_idx++) {
-				content += StringConstantContent(words[word_idx]);
+			// a string can hold a query that a function runs
+			auto content = StringConstantContent(words[word_idx]);
+			while (words[word_idx].front() != '$' && word_idx + 1 < words.size() && continues[word_idx + 1] &&
+			       types[word_idx + 1] == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT) {
+				content += StringConstantContent(words[++word_idx]);
 			}
-			word_idx--;
-			if (StringUtil::Contains(StringUtil::Lower(content), "version") && ReadsMovedVersion(content, fork)) {
+			if (ReadsMovedVersion(content, fork)) {
 				return true;
 			}
 			continue;
