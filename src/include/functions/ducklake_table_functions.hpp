@@ -114,6 +114,7 @@ public:
 	static TableFunctionSet GetFunctions();
 	static TableFunction GetSinceFunction();
 	static unique_ptr<CreateMacroInfo> GetDuckLakeTableChanges();
+	static unique_ptr<CreateMacroInfo> GetDuckLakeTableChangesSince();
 };
 
 class DuckLakeTableDeletionsFunction {

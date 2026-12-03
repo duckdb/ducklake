@@ -153,6 +153,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	auto table_changes = DuckLakeTableInsertionsFunction::GetDuckLakeTableChanges();
 	loader.RegisterFunction(*table_changes);
 
+	auto table_changes_since = DuckLakeTableInsertionsFunction::GetDuckLakeTableChangesSince();
+	loader.RegisterFunction(*table_changes_since);
+
 	DuckLakeListFilesFunction list_files;
 	loader.RegisterFunction(list_files);
 

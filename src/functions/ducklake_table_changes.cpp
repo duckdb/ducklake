@@ -28,4 +28,16 @@ unique_ptr<CreateMacroInfo> DuckLakeTableInsertionsFunction::GetDuckLakeTableCha
 	return DefaultTableFunctionGenerator::CreateTableMacroInfo(ducklake_table_macros[0]);
 }
 
+unique_ptr<CreateMacroInfo> DuckLakeTableInsertionsFunction::GetDuckLakeTableChangesSince() {
+	// the text of ducklake_table_changes over the two functions of a side
+	auto macro = ducklake_table_macros[0];
+	auto text = StringUtil::Replace(macro.macro, "(catalog, schema_name, table_name, start_snapshot, end_snapshot)",
+	                                "_since(catalog, schema_name, table_name, base_branch)");
+	macro.name = "ducklake_table_changes_since";
+	macro.parameters[3] = "base_branch";
+	macro.parameters[4] = nullptr;
+	macro.macro = text.c_str();
+	return DefaultTableFunctionGenerator::CreateTableMacroInfo(macro);
+}
+
 } // namespace duckdb

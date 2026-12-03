@@ -520,6 +520,24 @@ SELECT snapshot_id, rowid, * FROM ducklake_table_deletions('dev', 'main', 't', 7
 8	2	3	c	NULL
 9	1	2	b	NULL
 
+# the macro pairs the two results, the update of snapshot 9 is the row before it and the row behind it under one row id
+query IITITI
+FROM ducklake_table_changes_since('dev', 'main', 't', 'main') ORDER BY ALL
+----
+7	1000	insert	5	e	NULL
+8	2	delete	3	c	NULL
+9	1	update_postimage	2	B	NULL
+9	1	update_preimage	2	b	NULL
+
+# as ducklake_table_changes of the attach pairs the change feeds over the same snapshots
+query IITITI
+FROM ducklake_table_changes('dev', 'main', 't', 7, 15) ORDER BY ALL
+----
+7	1000	insert	5	e	NULL
+8	2	delete	3	c	NULL
+9	1	update_postimage	2	B	NULL
+9	1	update_preimage	2	b	NULL
+
 # the columns are those of the table at the head, the column c that snapshot 12 added is NULL in the older rows
 query TT
 SELECT column_name, column_type FROM (DESCRIBE SELECT *
@@ -536,6 +554,18 @@ SELECT column_name, column_type FROM (DESCRIBE SELECT snapshot_id, rowid, *
 ----
 snapshot_id	BIGINT
 rowid	BIGINT
+i	INTEGER
+v	VARCHAR
+c	INTEGER
+
+# the macro returns the snapshot, the row id and the kind of each change ahead of the columns of the table
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT *
+    FROM ducklake_table_changes_since('dev', 'main', 't', 'main'))
+----
+snapshot_id	BIGINT
+rowid	BIGINT
+change_type	VARCHAR
 i	INTEGER
 v	VARCHAR
 c	INTEGER
@@ -586,6 +616,32 @@ FROM ducklake_table_insertions_since('dev', 's2', 't', 'main')
 ----
 Table with name t does not exist at version 15!
 
+# the macro answers for the table the side created and for the renamed one, and refuses what the two functions refuse
+query IITI
+FROM ducklake_table_changes_since('dev', 'main', 'u', 'main')
+----
+10	0	insert	7
+
+query I
+SELECT count(*) FROM ducklake_table_changes_since('dev', 'main', 'r2', 'main')
+----
+0
+
+statement error
+FROM ducklake_table_changes_since('dev', 'main', 'r', 'main')
+----
+Table with name r does not exist at version 15!
+
+statement error
+FROM ducklake_table_changes_since('dev', 'main', 'd', 'main')
+----
+Table with name d does not exist at version 15!
+
+statement error
+FROM ducklake_table_changes_since('dev', 'main', 'w', 'main')
+----
+"w" is a View, not a table. Data change feed functions only support tables.
+
 # the other side on the attach of main, what main did since dev parted from it, the creation of dev is its first step
 query II
 FROM ducklake_shared_snapshot('dl', 'dev')
@@ -629,6 +685,19 @@ query IIIT
 SELECT snapshot_id, rowid, * FROM ducklake_table_deletions('dl', 'main', 't', 7, 10)
 ----
 9	0	1	a
+
+# through the macro the insert and the delete of main are two changes of two rows, as in ducklake_table_changes
+query IITIT
+FROM ducklake_table_changes_since('dl', 'main', 't', 'dev') ORDER BY ALL
+----
+8	4	insert	6	f
+9	0	delete	1	a
+
+query IITIT
+FROM ducklake_table_changes('dl', 'main', 't', 7, 10) ORDER BY ALL
+----
+8	4	insert	6	f
+9	0	delete	1	a
 
 # main holds r under its old name and no table of dev
 query I
@@ -689,6 +758,14 @@ SELECT (SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 
 ----
 0	0
 
+# through the macro main holds its two changes against feat and none against bare and against itself
+query III
+SELECT (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'feat')),
+    (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'bare')),
+    (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'main'))
+----
+2	0	0
+
 # a side across two branches, feat against main is the snapshots 7 to 9 of dev and its own snapshot 10
 query II
 FROM ducklake_shared_snapshot('feat', 'main')
@@ -746,6 +823,25 @@ SELECT snapshot_id, rowid, * FROM ducklake_table_deletions('feat', 'main', 't', 
 8	2	3	c
 9	1	2	b
 
+# the macro over the side across two branches, the update of dev and the insert of feat
+query IITIT
+FROM ducklake_table_changes_since('feat', 'main', 't', 'main') ORDER BY ALL
+----
+7	1000	insert	5	e
+8	2	delete	3	c
+9	1	update_postimage	2	B
+9	1	update_preimage	2	b
+10	2000	insert	8	h
+
+query IITIT
+FROM ducklake_table_changes('feat', 'main', 't', 7, 10) ORDER BY ALL
+----
+7	1000	insert	5	e
+8	2	delete	3	c
+9	1	update_postimage	2	B
+9	1	update_preimage	2	b
+10	2000	insert	8	h
+
 # the table u of snapshot 10 of dev is no table of feat
 statement error
 FROM ducklake_table_insertions_since('feat', 'main', 'u', 'main')
@@ -799,6 +895,12 @@ SELECT count(*) FROM ducklake_table_deletions('feat', 'main', 't', 10, 10)
 ----
 0
 
+# the update is no change of that side through the macro either
+query IITIT
+FROM ducklake_table_changes_since('feat', 'main', 't', 'dev')
+----
+10	2000	insert	8	h
+
 # and dev against feat, its snapshots above the one feat continues from
 query II
 FROM ducklake_shared_snapshot('dev', 'feat')
@@ -839,6 +941,12 @@ SELECT (SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 10, 1
     (SELECT list(k) FROM ducklake_table_insertions('dev', 'main', 'u', 10, 15))
 ----
 0	0	[7]
+
+query II
+SELECT (SELECT count(*) FROM ducklake_table_changes_since('dev', 'main', 't', 'feat')),
+    (SELECT list(change_type) FROM ducklake_table_changes_since('dev', 'main', 'u', 'feat'))
+----
+0	[insert]
 
 # dev against bare is dev against main, bare continues from main above the snapshot dev continues from
 query III
@@ -885,6 +993,14 @@ SELECT (SELECT list(column_name) FROM (DESCRIBE SELECT snapshot_id, rowid, *
 ----
 [snapshot_id, rowid, i, v]	[snapshot_id, rowid, i, v]
 
+# the macro over the empty side returns no row and has its three columns ahead of those of the table
+query III
+SELECT (SELECT count(*) FROM ducklake_table_changes_since('bare', 'main', 't', 'main')),
+    (SELECT count(*) FROM ducklake_table_changes_since('bare', 'main', 't', 'bare')),
+    (SELECT list(column_name) FROM (DESCRIBE SELECT * FROM ducklake_table_changes_since('bare', 'main', 't', 'main')))
+----
+0	0	[snapshot_id, rowid, change_type, i, v]
+
 # the changes of an empty side start above the head, a change feed takes no such start as a version
 statement error
 FROM ducklake_table_insertions('bare', 'main', 't', 10, 9)
@@ -923,6 +1039,12 @@ query IIIT
 SELECT snapshot_id, rowid, * FROM ducklake_table_deletions('bare', 'main', 't', 7, 9)
 ----
 9	0	1	a
+
+query IITIT
+FROM ducklake_table_changes_since('bare', 'main', 't', 'dev') ORDER BY ALL
+----
+8	4	insert	6	f
+9	0	delete	1	a
 
 query ITI
 SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('bare', 'feat')
@@ -1014,6 +1136,15 @@ SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dev', 'main', 
 ----
 8	2	3	c	NULL
 9	1	2	b	NULL
+
+# and so does the macro over them
+query IITITI
+FROM ducklake_table_changes_since('dev', 'main', 't', 'main') ORDER BY ALL
+----
+7	1000	insert	5	e	NULL
+8	2	delete	3	c	NULL
+9	1	update_postimage	2	B	NULL
+9	1	update_preimage	2	b	NULL
 
 # a side that does not hold the step lists its changes
 statement ok
