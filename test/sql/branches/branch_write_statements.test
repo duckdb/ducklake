@@ -78,7 +78,6 @@ WHERE query LIKE '%INSERT INTO %ducklake_snapshot (snapshot_id, snapshot_time, s
 1
 
 # the changes are a row of branch 1, no statement of the batch behind it names a table
-
 query I
 SELECT count(*) FROM dev_statements()
 WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, %'

@@ -22,7 +22,7 @@ SELECT (SELECT count(*) FROM (SELECT branch_id, snapshot_id FROM meta.ducklake_s
 ----
 0	0	0	0
 
-# Counts ids given out twice, counters at or below an id in use or a record, and records that fall along a lineage
+# Counts ids given out twice, counters at or below an id in use or below a record, and records that fall along a lineage
 query IIIII
 WITH file_ids AS (SELECT data_file_id AS id FROM meta.ducklake_data_file
                   UNION ALL SELECT delete_file_id FROM meta.ducklake_delete_file

@@ -246,7 +246,6 @@ WHERE (branch_id = 0 AND snapshot_id = 7) OR (branch_id = 1 AND snapshot_id = 9)
 1	9	10
 
 # the row of the client is numbered behind the row of dev
-
 query II
 SELECT i, rowid FROM client.t WHERE i >= 11 ORDER BY i
 ----
