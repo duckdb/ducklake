@@ -3332,7 +3332,6 @@ void DuckLakeTransactionState::CheckColumnCounters(const DuckLakeCommitContext &
 	}
 	auto result = context.query_metadata(DuckLakeMetadataManager::ReadColumnCountersSql(table_ids));
 	auto counters = DuckLakeMetadataManager::ParseColumnCounters(*result);
-	// a row leaves with its dropped table, a row that holds another number was moved by a commit that numbered a column
 	set<TableIndex> tables_dropped_by_others;
 	set<TableIndex> tables_altered_by_others;
 	for (auto &entry : numbered_tables) {
