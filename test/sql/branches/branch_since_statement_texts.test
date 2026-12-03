@@ -1,0 +1,164 @@
+# name: test/sql/branches/branch_since_statement_texts.test
+# description: the metadata statements of the functions that describe a branch against another one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev continues from snapshot 2, its chain has two segments
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 2)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+0	2
+
+statement ok
+CALL disable_logging()
+
+# on main a call in autocommit lists the branches once, no other statement names the branch table
+query II
+SELECT count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
+
+# a transaction that has read its head
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dl.t
+----
+2
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+0	2
+
+query II
+FROM ducklake_shared_snapshot('dl', 'main')
+----
+0	4
+
+statement ok
+CALL disable_logging()
+
+statement ok
+COMMIT
+
+# every bind lists the branches once and no statement reads a snapshot
+query III
+SELECT count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
+    count(*) FILTER (WHERE query LIKE '%ducklake_snapshot%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	2	0
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+FROM ducklake_shared_snapshot('dev', 'main')
+----
+0	2
+
+statement ok
+CALL disable_logging()
+
+# on the attach of a branch the head read of the transaction lists the branches once more
+query II
+SELECT count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	2
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dev.t
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+FROM ducklake_shared_snapshot('dev', 'main')
+----
+0	2
+
+query II
+FROM ducklake_shared_snapshot('dev', 'dev')
+----
+0	2
+
+statement ok
+CALL disable_logging()
+
+statement ok
+COMMIT
+
+# behind the head read every bind lists the branches once there too and no statement reads a snapshot
+query III
+SELECT count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
+    count(*) FILTER (WHERE query LIKE '%ducklake_snapshot%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	2	0
+
+statement ok
+DETACH dev
