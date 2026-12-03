@@ -108,7 +108,7 @@ struct DuckLakeNewGlobalStats {
 	bool initialized = false;
 	//! Whether the table has a stats row, which a commit of a 2.0 catalog reads before it writes one
 	bool stats_row_exists = true;
-	//! The row counter the commit read from the stats row, set when the commit numbered rows behind it
+	//! The row counter the commit read, set when it numbers rows
 	optional_idx row_id_base;
 };
 
