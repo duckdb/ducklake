@@ -46,7 +46,7 @@ SELECT id FROM dev.current_snapshot()
 ----
 4
 
-# dev truncates and reloads t, its stats row holds the next row id of t and nothing of its rows
+# dev truncates and reloads t, the row counter of t lies behind its rows, the count and the bounds are those of main
 statement ok con2
 DELETE FROM dev.t
 
@@ -54,10 +54,10 @@ statement ok con2
 INSERT INTO dev.t VALUES (9999)
 
 query II
-SELECT (SELECT (record_count, next_row_id % 1099511627776) FROM meta.ducklake_table_branch_stats),
-       (SELECT count(*) FROM meta.ducklake_table_branch_column_stats)
+SELECT (SELECT (record_count, next_row_id) FROM meta.ducklake_table_stats),
+       (SELECT (min_value, max_value) FROM meta.ducklake_table_column_stats)
 ----
-(NULL, 2)	0
+(6, 8)	(1, 13)
 
 # the reader still reads the seven rows of its snapshot, no filter is folded by the later head
 query III con1

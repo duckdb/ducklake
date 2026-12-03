@@ -306,8 +306,10 @@ struct DuckLakeGlobalStatsInfo {
 	bool record_count_unknown = false;
 	//! The stats row has no file_size_bytes
 	bool missing_table_size = false;
-	//! The rows are of the branch that owns the read snapshot and describe that snapshot
-	bool current = true;
+	//! Whether the table has a stats row, which a commit of a 2.0 catalog reads before it writes one
+	bool stats_row_exists = true;
+	//! The row counter the commit read, set when it numbers rows
+	optional_idx row_id_base;
 	vector<DuckLakeGlobalColumnStatsInfo> column_stats;
 
 	bool MayHaveRows() const {
@@ -347,6 +349,18 @@ struct DuckLakeSnapshotInfo {
 	Value author;
 	Value commit_message;
 	Value commit_extra_info;
+};
+
+//! The row of the id counter table, the next catalog id and file id of every branch
+struct DuckLakeIdCounter {
+	idx_t next_catalog_id = 0;
+	idx_t next_file_id = 0;
+};
+
+//! The next column id of a table before and after the alters of a transaction
+struct DuckLakeColumnCounterMove {
+	idx_t read = 0;
+	idx_t ended = 0;
 };
 
 struct DuckLakeBranchInfo {
@@ -434,10 +448,8 @@ struct DuckLakeBranchMerge {
 	DuckLakeBranchInfo branch;
 	//! The newest snapshot the branch holds itself, the snapshot it continues from when it holds none
 	idx_t head = 0;
-	//! The highest schema version and next ids the snapshots of the branch recorded, zero when it holds none
+	//! The highest schema version the snapshots of the branch recorded, zero when it holds none
 	idx_t schema_version = 0;
-	idx_t next_catalog_id = 0;
-	idx_t next_file_id = 0;
 	//! How far the target has moved since the fork, its snapshots and schema versions the branch lands above
 	idx_t snapshot_offset = 0;
 	idx_t schema_version_offset = 0;

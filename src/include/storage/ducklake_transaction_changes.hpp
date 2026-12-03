@@ -118,10 +118,6 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t merged_branches;
 	set<idx_t> expired_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
-	//! The same for changes another build may have written, false where ParseChangesMade throws
-	static bool TryParseChangesMade(const string &changes_made, SnapshotChangeInformation &result);
-	//! The tables whose stats rows the changes may have written, a compaction of an older release aside
-	set<TableIndex> TablesWithChangedStats() const;
 	//! The change list with every expired snapshot above the given one moved by the offset
 	static string MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset);
 };

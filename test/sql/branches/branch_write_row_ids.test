@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_row_ids.test
-# description: the row ids of a branch start at the base of its ids and continue from the stats row of the branch
+# description: the rows of a branch are numbered from the row counter of their table, which every lineage moves
 # group: [branches]
 
 require ducklake
@@ -31,7 +31,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the first rows of the branch take the base, a second commit continues after them
+# the first rows of the branch are numbered behind the rows of main, a second commit continues after them
 include test/template/branch_lake_state.test_template
 
 statement ok
@@ -46,18 +46,18 @@ INSERT INTO dev.t VALUES (12)
 statement ok
 CALL disable_logging()
 
-# the counter is the stats row of the branch, the second commit read it and no row id of a data file
+# the counter is the stats row of the table, the second commit read it and no row id of a data file
 query II
 SELECT count(*) FILTER (WHERE query LIKE '%row_id_start%'),
-       count(*) FILTER (WHERE query LIKE '%ducklake_table_branch_stats s%')
+       count(*) FILTER (WHERE regexp_matches(query, 'SELECT table_id, next_row_id\s+FROM \S*ducklake_table_stats'))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
 ----
 0	1
 
-query IIII
-SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
 ----
-1	1	NULL	1099511627779
+1	2	5
 
 # the files of one commit advance the counter, each table has its own
 statement ok
@@ -80,17 +80,17 @@ SELECT i, rowid FROM dev.t ORDER BY i
 ----
 1	0
 2	1
-10	1099511627776
-11	1099511627777
-12	1099511627778
-13	1099511627779
-14	1099511627780
-15	1099511627781
+10	2
+11	3
+12	4
+13	5
+14	6
+15	7
 
 query II
 SELECT i, rowid FROM dev.u
 ----
-100	1099511627776
+100	0
 
 # the counter is found again by a new attach
 statement ok
@@ -106,29 +106,29 @@ INSERT INTO dev.t VALUES (16)
 query III
 SELECT max(rowid), count(*), count(DISTINCT rowid) FROM dev.t
 ----
-1099511627782	9	9
+8	9	9
 
 query III
 SELECT f.table_id, row_id_start, record_count FROM meta.ducklake_data_file f
 JOIN meta.ducklake_file_visibility USING (data_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
 ----
-1	1099511627776	2
-1	1099511627778	1
-1	1099511627779	1
-1	1099511627780	2
-1	1099511627782	1
-2	1099511627776	1
+1	2	2
+1	4	1
+1	5	1
+1	6	2
+1	8	1
+2	0	1
 
-# each table of the branch has its stats row, u had none on main and starts at the base as well
-query IIII
-SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats ORDER BY table_id
+# a table has one stats row for every lineage, the first row of u holds its counter, no count and no size
+query IIIT
+SELECT table_id, record_count, next_row_id, file_size_bytes > 0 FROM meta.ducklake_table_stats ORDER BY table_id
 ----
-1	1	NULL	1099511627783
-1	2	NULL	1099511627777
+1	2	9	true
+2	0	1	false
 
 include test/template/branch_lake_state.test_template
 
-# main keeps its rows and its own counter
+# main keeps its rows and numbers its next row behind the rows of dev
 query I
 SELECT count(DISTINCT main) FROM lake_state
 ----
@@ -142,7 +142,7 @@ SELECT i, rowid FROM dl.t ORDER BY i
 ----
 1	0
 2	1
-3	2
+3	9
 
 include test/template/branch_lake_state.test_template
 
@@ -157,18 +157,18 @@ query II
 SELECT i, rowid FROM dev.t WHERE i > 1000 ORDER BY i
 ----
 1001	0
-1010	1099511627776
+1010	2
 
 query III
 SELECT max(rowid), count(*), count(DISTINCT rowid) FROM dev.t
 ----
-1099511627782	9	9
+8	9	9
 
 query II
 SELECT row_id_start, record_count FROM meta.ducklake_data_file JOIN meta.ducklake_file_visibility USING (data_file_id)
 WHERE branch_id = 1 AND NOT is_delete AND row_id_start > getvariable('last_row_id')
 ----
-1099511627783	2
+10	2
 
 include test/template/branch_lake_state.test_template
 
@@ -177,71 +177,5 @@ query I
 SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 ----
 1
-
-# the counter of t is moved to the last row id of the range of dev, one below the base of branch 2
-statement ok
-DETACH dev
-
-statement ok
-CREATE TEMP TABLE moved_stats AS SELECT * FROM meta.ducklake_table_branch_stats WHERE table_id = 1
-
-statement ok
-DELETE FROM meta.ducklake_table_branch_stats WHERE table_id = 1
-
-statement ok
-INSERT INTO meta.ducklake_table_branch_stats SELECT * REPLACE (2199023255551 AS next_row_id) FROM moved_stats
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
-
-include test/template/branch_lake_state.test_template
-
-# two rows more need a row id of the next branch, the commit fails for good and leaves no row and no file
-statement error
-INSERT INTO dev.t VALUES (17), (18)
-----
-<REGEX>:.*transaction\.\nCannot commit on branch 1 - the next row id 2199023255553 of table 1 lies above the ids.*
-
-statement error
-INSERT INTO dev.t VALUES (17), (18)
-----
-<REGEX>:.*of table 1 lies above the ids 1099511627776 to 2199023255551 of the branch.*
-
-include test/template/branch_lake_state.test_template
-
-query I
-SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
-----
-1
-
-# one row more takes the last row id, the counter it stores is the end of the range
-statement ok
-INSERT INTO dev.t VALUES (17)
-
-query II
-SELECT i, rowid FROM dev.t WHERE i = 17
-----
-17	2199023255551
-
-query I
-SELECT next_row_id FROM meta.ducklake_table_branch_stats WHERE table_id = 1
-----
-2199023255552
-
-statement error
-INSERT INTO dev.t VALUES (18)
-----
-<REGEX>:.*transaction\.\nCannot commit on branch 1 - the next row id 2199023255553 of table 1 lies above the ids.*
-
-# the other table of dev keeps its own counter
-statement ok
-INSERT INTO dev.u VALUES (101)
-
-query II
-SELECT i, rowid FROM dev.u ORDER BY i
-----
-100	1099511627776
-101	1099511627777
 
 include test/template/branch_write_invariants.test_template

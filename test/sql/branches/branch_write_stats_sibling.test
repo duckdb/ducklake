@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_stats_sibling.test
-# description: the commits of a branch change no stats row a sibling branch holds of the same table
+# description: two branches number rows of one table in turns from its one row counter and write no other statistics
 # group: [branches]
 
 require ducklake
@@ -35,45 +35,43 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
 
-# the statements of the batches dev2 logged that update or delete a stats row, on a catalog that logs them
+# the statements of the batches dev2 logged that write a stats table, on a catalog that logs them
 statement ok
 CREATE MACRO stats_writes() AS TABLE
 SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
        count(*) AS writes,
-       count(*) FILTER (WHERE regexp_matches(statement,
-                            ' WHERE branch_id = 2 AND table_id ?= ?1( AND column_id=cid)?$')) AS of_dev2,
-       count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_table_branch_column_stats WHERE %') AS deletes
+       count(*) FILTER (WHERE regexp_matches(statement, '^UPDATE \S*ducklake_table_stats SET next_row_id=CAST\(CASE ' ||
+                            'WHEN next_row_id = \d+ THEN .* END AS BIGINT\) WHERE table_id=1$')) AS moves
 FROM (SELECT trim(unnest(string_split(regexp_replace(query, '\s+', ' ', 'g'), ';'))) AS statement
       FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev2'
           AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
-WHERE regexp_matches(statement, '(UPDATE|DELETE FROM) \S*ducklake_table_branch_(column_)?stats\b')
+WHERE regexp_matches(statement, '(INSERT INTO|UPDATE|DELETE FROM) \S*ducklake_table_(column_)?stats\b')
 
-# both branches hold a stats row of t, each with its own next row id
+# both branches number their rows from the stats row of t, the count is the one main stored
 statement ok
 INSERT INTO dev.t VALUES (10)
 
 statement ok
 INSERT INTO dev2.t VALUES (20), (21)
 
-query IIII
-SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats ORDER BY branch_id
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
 ----
-1	1	NULL	1099511627777
-2	1	NULL	2199023255554
+1	6	9
 
 include test/template/branch_lake_state.test_template
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# two inserts of dev2 update its row
+# two inserts of dev2 move the row counter
 statement ok
 INSERT INTO dev2.t VALUES (22), (23)
 
 statement ok
 INSERT INTO dev2.t VALUES (30)
 
-# dev2 ends a file it wrote and an inherited file, neither commit writes a stats row
+# dev2 ends a file it wrote and an inherited file, neither commit writes a stats table
 statement ok
 DELETE FROM dev2.t WHERE i = 30
 
@@ -91,29 +89,26 @@ SELECT count(DISTINCT branch_1), count(DISTINCT main) FROM lake_state
 ----
 1	1
 
-query IIII
-SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats ORDER BY branch_id
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
 ----
-1	1	NULL	1099511627777
-2	1	NULL	2199023255557
+1	6	12
 
 query I
-SELECT count(*) FROM meta.ducklake_table_branch_column_stats
+SELECT max_value FROM meta.ducklake_table_column_stats
 ----
-0
+6
 
-# every statement that updated or deleted a stats row ends in the filter on branch 2 and its table
-query III
-SELECT CASE WHEN counted THEN writes ELSE 4 END, CASE WHEN counted THEN of_dev2 ELSE 4 END,
-       CASE WHEN counted THEN deletes ELSE 2 END
-FROM stats_writes()
+# the two statements of dev2 that wrote a stats table are guarded moves of the row counter of t
+query II
+SELECT CASE WHEN counted THEN writes ELSE 2 END, CASE WHEN counted THEN moves ELSE 2 END FROM stats_writes()
 ----
-4	4	2
+2	2
 
 query II
-SELECT list(i ORDER BY i), count(*) FILTER (WHERE i > 30) FROM dev2.t
+SELECT list((i, rowid) ORDER BY i), count(*) FILTER (WHERE i > 30) FROM dev2.t
 ----
-[4, 5, 6, 20, 21, 22, 23]	0
+[(4, 3), (5, 4), (6, 5), (20, 7), (21, 8), (22, 9), (23, 10)]	0
 
 # dev reads its rows, a filter past the rows of main finds its own
 query III
@@ -121,10 +116,11 @@ SELECT list(i ORDER BY i), count(*) FILTER (WHERE i > 6), count(DISTINCT rowid) 
 ----
 [1, 2, 3, 4, 5, 6, 10]	1	true
 
-query II
-SELECT (SELECT i FROM dev.t WHERE i > 6), (SELECT count(*) FROM dev.t WHERE i > 10)
+query III
+SELECT (SELECT i FROM dev.t WHERE i > 6), (SELECT rowid FROM dev.t WHERE i > 6),
+       (SELECT count(*) FROM dev.t WHERE i > 10)
 ----
-10	0
+10	6	0
 
 # main reads its own rows and stats
 query II

@@ -243,30 +243,6 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 	return result;
 }
 
-bool SnapshotChangeInformation::TryParseChangesMade(const string &changes_made, SnapshotChangeInformation &result) {
-	try {
-		result = ParseChangesMade(changes_made);
-		return true;
-	} catch (InternalException &) {
-		// LCOV_EXCL_START: the parser raises no internal error for a changes text
-		throw;
-		// LCOV_EXCL_STOP
-	} catch (std::exception &) { // NOLINT
-		// a change type or a value of another build
-		return false;
-	}
-}
-
-set<TableIndex> SnapshotChangeInformation::TablesWithChangedStats() const {
-	set<TableIndex> result;
-	for (auto tables :
-	     {&altered_tables, &inserted_tables, &tables_deleted_from, &tables_inserted_inlined, &tables_deleted_inlined,
-	      &tables_flushed_inlined, &tables_merge_adjacent, &tables_rewrite_delete}) {
-		result.insert(tables->begin(), tables->end());
-	}
-	return result;
-}
-
 string SnapshotChangeInformation::MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset) {
 	string result;
 	idx_t pos = 0;
@@ -288,5 +264,4 @@ string SnapshotChangeInformation::MoveExpiredSnapshots(const string &changes_mad
 	}
 	return result;
 }
-
 } // namespace duckdb

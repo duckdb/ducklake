@@ -8,7 +8,7 @@ WHERE branch_id = 1
 
 endloop
 
-foreach table table_branch_stats table_branch_column_stats schema table view column partition_info sort_info
+foreach table schema table view column partition_info sort_info
 
 statement ok
 INSERT INTO dev_rows SELECT getvariable('stage'), 'ducklake_{table}', count(*) FROM meta.ducklake_{table}

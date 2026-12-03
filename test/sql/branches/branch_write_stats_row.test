@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_stats_row.test
-# description: a commit of a branch that numbers rows of a table stores its next row id and no count, size or bounds
+# description: a commit of a branch that numbers rows of a table moves its row counter and writes no other statistics
 # group: [branches]
 
 require ducklake
@@ -43,15 +43,22 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement ok
 INSERT INTO dl.u VALUES (4)
 
-# the statements of the commit batch dev logged last that name a stats table of the branches, in their order
+# the statements dev logged in their order, a batch of Postgres or Quack is a literal that doubles the quotes
+statement ok
+CREATE MACRO dev_statements() AS TABLE
+SELECT row_number() OVER (ORDER BY timestamp) AS position,
+       regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS query
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+
+# the statements of the commit batches of dev that name a stats table, in their order
 statement ok
 CREATE MACRO stats_statements() AS TABLE
-SELECT row_number() OVER () AS position,
-       regexp_replace(statement, '\S*(ducklake_table_branch)', '\1', 'g') AS statement
-FROM (SELECT trim(unnest(string_split(regexp_replace(query, '\s+', ' ', 'g'), ';'))) AS statement
-      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
-          AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
-WHERE statement LIKE '%ducklake_table_branch%'
+SELECT row_number() OVER (ORDER BY position, place) AS position,
+       regexp_replace(statement, '\S*(ducklake_table_(column_)?stats)', '\1', 'g') AS statement
+FROM (SELECT position, trim(unnest(string_split(query, ';'))) AS statement,
+             generate_subscripts(string_split(query, ';'), 1) AS place
+      FROM dev_statements() WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+WHERE statement LIKE '%ducklake_table_stats%' OR statement LIKE '%ducklake_table_column_stats%'
 
 statement ok
 CREATE MACRO stats_statement(p) AS (SELECT statement FROM stats_statements() WHERE position = p)
@@ -59,15 +66,21 @@ CREATE MACRO stats_statement(p) AS (SELECT statement FROM stats_statements() WHE
 statement ok
 CREATE MACRO counted() AS (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres')
 
-# the stats rows of dev, each with the offset of its next row id from the base of dev
+# the stats rows, the count is the one main stored
 statement ok
-CREATE MACRO dev_rows() AS TABLE
-SELECT table_id, record_count, next_row_id % 1099511627776 AS next_row, file_size_bytes
-FROM meta.ducklake_table_branch_stats WHERE branch_id = 1 ORDER BY table_id
+CREATE MACRO stats_rows() AS TABLE
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+
+query III
+FROM stats_rows()
+----
+1	6	6
+2	7	7
+3	6	6
 
 include test/template/branch_lake_state.test_template
 
-# the first commit of dev that numbers rows of t inserts the row of dev
+# the first commit of dev that numbers rows of t
 statement ok
 BEGIN
 
@@ -83,37 +96,51 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-query I
-SELECT CASE WHEN counted() THEN count(*) ELSE 2 END FROM stats_statements()
-----
-2
-
-query I
-SELECT NOT counted() OR stats_statement(1) =
-    'INSERT INTO ducklake_table_branch_stats VALUES (1, 1, NULL, 1099511627777, 0)'
-----
-true
-
-query I
-SELECT NOT counted() OR stats_statement(2) =
-    'DELETE FROM ducklake_table_branch_column_stats WHERE branch_id = 1 AND table_id=1'
-----
-true
-
+# the attempt reads the id counter row and behind it the row counter of t, and no other statistics
 query IIII
-FROM dev_rows()
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter;%'),
+       count(*) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %ducklake_table_stats WHERE %'
+                        AND query LIKE '%WHERE table_id IN (1)%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_table_stats%' OR query LIKE '%ducklake_table_column_stats%'),
+       min(position) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %')
+           < min(position) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %')
+FROM dev_statements()
 ----
-1	NULL	1	0
+1	1	2	true
+
+# the batch moves the row counter of t from the value read and names no other column of a stats table
+query I
+SELECT CASE WHEN counted() THEN count(*) ELSE 1 END FROM stats_statements()
+----
+1
 
 query I
-SELECT count(*) FROM meta.ducklake_table_branch_column_stats
+SELECT NOT counted() OR stats_statement(1) = 'UPDATE ducklake_table_stats SET next_row_id=CAST(CASE WHEN ' ||
+    'next_row_id = 6 THEN ''7'' ELSE ''Transaction conflict - another commit moved the row id counter of table 1'' ' ||
+    'END AS BIGINT) WHERE table_id=1'
 ----
-0
+true
+
+query III
+FROM stats_rows()
+----
+1	6	7
+2	7	7
+3	6	6
+
+include test/template/branch_lake_state.test_template
+
+# of the rows outside dev the id counter row and the row counter of t moved, the rows of main are what they were
+query IIII
+SELECT count(DISTINCT main), count(DISTINCT table_stats), count(DISTINCT id_counter), count(DISTINCT row_counters)
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1	1	2	2
 
 statement ok
 CALL truncate_duckdb_logs()
 
-# a later commit that numbers rows of t updates the next row id of that row
+# a later commit that numbers rows of t moves the counter again
 statement ok
 BEGIN
 
@@ -130,31 +157,30 @@ statement ok
 CALL disable_logging()
 
 query I
-SELECT CASE WHEN counted() THEN count(*) ELSE 2 END FROM stats_statements()
+SELECT CASE WHEN counted() THEN count(*) ELSE 1 END FROM stats_statements()
 ----
-2
+1
 
 query I
-SELECT NOT counted() OR stats_statement(1) = 'UPDATE ducklake_table_branch_stats SET record_count=NULL, ' ||
-    'file_size_bytes=0, next_row_id=1099511627779 WHERE branch_id = 1 AND table_id=1'
+SELECT NOT counted() OR stats_statement(1) = 'UPDATE ducklake_table_stats SET next_row_id=CAST(CASE WHEN ' ||
+    'next_row_id = 7 THEN ''9'' ELSE ''Transaction conflict - another commit moved the row id counter of table 1'' ' ||
+    'END AS BIGINT) WHERE table_id=1'
 ----
 true
 
-query I
-SELECT NOT counted() OR stats_statement(2) =
-    'DELETE FROM ducklake_table_branch_column_stats WHERE branch_id = 1 AND table_id=1'
+query III
+FROM stats_rows()
 ----
-true
-
-query IIII
-FROM dev_rows()
-----
-1	NULL	3	0
+1	6	9
+2	7	7
+3	6	6
 
 statement ok
 CALL truncate_duckdb_logs()
 
-# commits that end an inherited file, end a file of dev and write a delete file name no stats table
+include test/template/branch_lake_state.test_template
+
+# commits that end an inherited file, a file of dev and the files of a table take no id
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
@@ -165,88 +191,134 @@ statement ok
 DELETE FROM dev.t WHERE i = 20
 
 statement ok
-DELETE FROM dev.t WHERE i = 1
-
-statement ok
 TRUNCATE dev.u
 
 statement ok
 CALL disable_logging()
 
+# none of their statements names the id counter or a stats table
 query II
 SELECT CASE WHEN counted() THEN count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
-            ELSE 4 END,
-       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %'
-                        AND query LIKE '%ducklake_table_branch%')
-FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+            ELSE 3 END,
+       count(*) FILTER (WHERE query LIKE '%ducklake_id_counter%' OR query LIKE '%ducklake_table_stats%'
+                        OR query LIKE '%ducklake_table_column_stats%')
+FROM dev_statements()
 ----
-4	0
+3	0
 
-# dev holds the row of t alone, u has none since no commit of dev numbered a row of it
-query IIII
-FROM dev_rows()
+include test/template/branch_lake_state.test_template
+
+# no row outside dev changed
+query IIIII
+SELECT count(DISTINCT main), count(DISTINCT table_stats), count(DISTINCT id_counter), count(DISTINCT row_counters),
+       count(DISTINCT branch_1)
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 ----
-1	NULL	3	0
+1	1	1	1	2
 
 statement ok
 CALL truncate_duckdb_logs()
 
-# the first rows of u, which main named past the fork, and of e, which has no stats row on main, start at the base
+# a commit that writes a delete file takes a file id and numbers no row
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+CALL disable_logging()
+
+# it reads and moves the id counter row and names no stats table
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter;%'),
+       count(*) FILTER (WHERE query LIKE '%UPDATE %ducklake_id_counter SET next_catalog_id = %'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_table_stats%' OR query LIKE '%ducklake_table_column_stats%')
+FROM dev_statements()
+----
+1	1	0
+
+include test/template/branch_lake_state.test_template
+
+query III
+SELECT count(DISTINCT main), count(DISTINCT id_counter), count(DISTINCT row_counters)
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1	2	1
+
+query III
+FROM stats_rows()
+----
+1	6	9
+2	7	7
+3	6	6
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the first row of dev in u is numbered behind the row main added past the fork, e has no stats row
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 statement ok
 INSERT INTO dev.u VALUES (30)
 
 statement ok
 INSERT INTO dev.e VALUES (40), (41)
 
-query IIII
-FROM dev_rows()
-----
-1	NULL	3	0
-2	NULL	1	0
-4	NULL	2	0
+statement ok
+CALL disable_logging()
 
-query IIII
-SELECT (SELECT list((i, rowid % 1099511627776) ORDER BY i) FROM dev.t WHERE i > 20),
-       (SELECT list((i, rowid % 1099511627776) ORDER BY i) FROM dev.u),
-       (SELECT list((i, rowid % 1099511627776) ORDER BY i) FROM dev.e), (SELECT list(i ORDER BY i) FROM dev.t)
-----
-[(21, 1), (22, 2)]	[(30, 0)]	[(40, 0), (41, 1)]	[2, 3, 21, 22]
-
-# dev caches the stats of t at its head, then a count, a size and a column row are written into its row by hand
 query I
-SELECT count(*) FROM dev.t WHERE i > 100
+SELECT CASE WHEN counted() THEN count(*) ELSE 2 END FROM stats_statements()
+----
+2
+
+query I
+SELECT NOT counted() OR stats_statement(1) = 'UPDATE ducklake_table_stats SET next_row_id=CAST(CASE WHEN ' ||
+    'next_row_id = 7 THEN ''8'' ELSE ''Transaction conflict - another commit moved the row id counter of table 2'' ' ||
+    'END AS BIGINT) WHERE table_id=2'
+----
+true
+
+# the first stats row of a table holds the row counter behind the rows of the commit, no count and no size
+query I
+SELECT NOT counted() OR stats_statement(2) = 'INSERT INTO ducklake_table_stats VALUES (4, 0, CAST(CASE WHEN NOT ' ||
+    'EXISTS (SELECT 1 FROM ducklake_table_stats WHERE table_id = 4) THEN ''2'' ELSE ''Transaction conflict - ' ||
+    'another commit moved the row id counter of table 4'' END AS BIGINT), 0)'
+----
+true
+
+# no batch of dev wrote a count, a size or a column row
+query I
+SELECT count(*) FROM stats_statements()
+WHERE statement LIKE '%record_count%' OR statement LIKE '%file_size_bytes%' OR statement LIKE '%column_stats%'
 ----
 0
 
-statement ok
-UPDATE meta.ducklake_table_branch_stats SET record_count = 4, file_size_bytes = 100 WHERE table_id = 1
+query IIII
+SELECT table_id, record_count, next_row_id, file_size_bytes > 0 FROM meta.ducklake_table_stats
+WHERE table_id IN (2, 4) ORDER BY table_id
+----
+2	7	8	true
+4	0	2	false
+
+query IIII
+SELECT (SELECT list((i, rowid) ORDER BY i) FROM dev.t WHERE i > 20), (SELECT list((i, rowid) ORDER BY i) FROM dev.u),
+       (SELECT list((i, rowid) ORDER BY i) FROM dev.e), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[(21, 7), (22, 8)]	[(30, 7)]	[(40, 0), (41, 1)]	[2, 3, 21, 22]
 
 statement ok
-INSERT INTO meta.ducklake_table_branch_column_stats VALUES (1, 1, 1, false, NULL, '2', '22', NULL, true, true)
+CALL truncate_duckdb_logs()
 
-# a second attach reads the row at this head and folds a filter past the hand written bounds
+# a branch attach plans without the bounds main stored, a filter past them finds the rows of dev
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-query II
-EXPLAIN SELECT i FROM dev2.t WHERE i > 100
-----
-physical_plan	<REGEX>:.*Empty Result.*
-
-# a commit that numbers rows resets the row whatever the attach holds of it, a filter past the bounds finds its rows
 statement ok
 INSERT INTO dev.t VALUES (500)
-
-query IIII
-SELECT * FROM dev_rows() WHERE table_id = 1
-----
-1	NULL	4	0
-
-query I
-SELECT count(*) FROM meta.ducklake_table_branch_column_stats
-----
-0
 
 query I
 SELECT i FROM dev.t WHERE i > 100
@@ -263,44 +335,7 @@ EXPLAIN SELECT i FROM dev2.t WHERE i > 100
 ----
 physical_plan	<!REGEX>:.*Empty Result.*
 
-# the same hand written values in front of a commit of the attach that read them
-statement ok
-UPDATE meta.ducklake_table_branch_stats SET record_count = 5, file_size_bytes = 100 WHERE table_id = 1
-
-statement ok
-INSERT INTO meta.ducklake_table_branch_column_stats VALUES (1, 1, 1, false, NULL, '2', '500', NULL, true, true)
-
-statement ok
-DETACH dev2
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
-
-query II
-EXPLAIN SELECT i FROM dev2.t WHERE i > 500
-----
-physical_plan	<REGEX>:.*Empty Result.*
-
-statement ok
-INSERT INTO dev2.t VALUES (900)
-
-query IIII
-SELECT * FROM dev_rows() WHERE table_id = 1
-----
-1	NULL	5	0
-
-query I
-SELECT count(*) FROM meta.ducklake_table_branch_column_stats
-----
-0
-
-query I
-SELECT list(i ORDER BY i) FROM dev2.t WHERE i > 100
-----
-[500, 900]
-
-# dev2 reads w at the head of dev, then dev ends a whole file of w, which takes no file id and writes no stats row
+# dev2 reads w at the head of dev, then dev ends a whole file of w, which takes no file id
 query I
 SELECT count(*) FROM dev2.w WHERE i > 100
 ----
@@ -315,7 +350,7 @@ SELECT count(DISTINCT next_file_id), count(*) FROM (SELECT next_file_id FROM met
 ----
 1	2
 
-# the first rows of w through dev2 insert the row of dev once, the next ones through dev update it
+# each attach reads the row counter of w in its own attempt, a commit behind the other needs no retry
 statement ok
 SET ducklake_max_retry_count = 0
 
@@ -325,15 +360,18 @@ INSERT INTO dev2.w VALUES (20)
 statement ok
 INSERT INTO dev.w VALUES (21)
 
-query IIII
-SELECT * FROM dev_rows() WHERE table_id = 3
+statement ok
+RESET ducklake_max_retry_count
+
+query III
+SELECT * FROM stats_rows() WHERE table_id = 3
 ----
-3	NULL	2	0
+3	6	8
 
 query I
-SELECT list(i ORDER BY i) FROM dev.w
+SELECT list((i, rowid) ORDER BY i) FROM dev.w
 ----
-[1, 2, 3, 20, 21]
+[(1, 0), (2, 1), (3, 2), (20, 6), (21, 7)]
 
 # every row of every table of dev has its own row id
 foreach tbl t u w e
@@ -358,5 +396,79 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM dl.u), (SELE
        (SELECT count(*) FROM dl.e)
 ----
 [1, 2, 3, 11, 12, 13]	7	6	0
+
+# main numbers its next rows behind those of dev and stores the count and the size of its own rows
+statement ok
+INSERT INTO dl.t VALUES (100)
+
+statement ok
+INSERT INTO dl.e VALUES (50)
+
+query II
+SELECT (SELECT rowid FROM dl.t WHERE i = 100), (SELECT rowid FROM dl.e)
+----
+10	2
+
+query IIII
+SELECT table_id, record_count, next_row_id, file_size_bytes > 0 FROM meta.ducklake_table_stats
+WHERE table_id IN (1, 4) ORDER BY table_id
+----
+1	7	11	true
+4	1	3	true
+
+# a commit of main that ends its file of e writes the count and the size and leaves the row counter where it is
+statement ok
+DELETE FROM dl.e
+
+query IIII
+SELECT table_id, record_count, next_row_id, file_size_bytes > 0 FROM meta.ducklake_table_stats WHERE table_id = 4
+----
+4	0	3	false
+
+# dev wrote the first stats row of e, an attach of main made behind that commit stores no column statistics for e
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dl2.e VALUES (60)
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 4
+----
+0
+
+statement ok
+INSERT INTO dl2.e VALUES (NULL), (70)
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 4
+----
+0
+
+# the stats row counts the rows of main and holds the size of the two files main added
+query III
+SELECT record_count, next_row_id,
+       file_size_bytes = (SELECT sum(file_size_bytes) FROM (SELECT file_size_bytes FROM meta.ducklake_data_file
+                                                            WHERE table_id = 4 ORDER BY data_file_id DESC LIMIT 2))
+FROM meta.ducklake_table_stats WHERE table_id = 4
+----
+3	6	true
+
+# each attach of main reads the rows right under aggregates, a filter past them and a filter on NULL
+foreach lake dl2 dl
+
+query IIII
+SELECT min(i), max(i), count(*), count(i) FROM {lake}.e
+----
+60	70	3	2
+
+query III
+SELECT (SELECT count(*) FROM {lake}.e WHERE i > 100), (SELECT count(*) FROM {lake}.e WHERE i > 65),
+       (SELECT count(*) FROM {lake}.e WHERE i IS NULL)
+----
+0	1	1
+
+endloop
 
 include test/template/branch_write_invariants.test_template

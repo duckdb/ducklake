@@ -79,7 +79,7 @@ read committed	repeatable read
 statement ok
 INSERT INTO held_key.t VALUES (10)
 
-# the key of a drop is a changes row without a change, the first statement of the block of its branch
+# the key of a drop is a changes row without a change, the last statement of the changes of its commit
 statement ok
 CALL postgres_execute('pg', 'CREATE TRIGGER hold_key BEFORE INSERT ON branch_drop_writer_rc.ducklake_snapshot_changes
     FOR EACH ROW WHEN (NEW.branch_id = 1 AND NEW.changes_made IS NULL)
@@ -93,7 +93,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 concurrentloop threadid 0 2
 
-# the drop read the head of the branch and waits at its key
+# the drop read the head of the branch, deleted the rows of the branch and waits at its key
 onlyif threadid=0
 statement ok
 CALL ducklake_drop_branch('dl', 'held_key')
@@ -233,7 +233,7 @@ SELECT (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_snapshot WHERE 
 statement ok
 DETACH held_first
 
-# held_row has the id 3, the drop holds its key and waits at the last statement of its block, the branch row
+# held_row has the id 3, the drop holds its key and waits at the statement behind it, the changes row of main
 statement ok
 CALL ducklake_create_branch('dl', 'held_row')
 
@@ -246,8 +246,8 @@ statement ok
 INSERT INTO held_row.t VALUES (30)
 
 statement ok
-CALL postgres_execute('pg', 'CREATE TRIGGER hold_row BEFORE DELETE ON branch_drop_writer_rc.ducklake_branch
-    FOR EACH ROW WHEN (OLD.branch_id = 3)
+CALL postgres_execute('pg', 'CREATE TRIGGER hold_row BEFORE INSERT ON branch_drop_writer_rc.ducklake_snapshot_changes
+    FOR EACH ROW WHEN (NEW.branch_id = 0 AND NEW.changes_made LIKE ''dropped_branch:%'')
     EXECUTE FUNCTION branch_drop_writer_rc.hold_row()')
 
 statement ok
@@ -270,7 +270,7 @@ BEGIN
         END IF;
         PERFORM pg_sleep(0.05);
     END LOOP;
-    RAISE EXCEPTION ''the drop never deleted the row of its branch'';
+    RAISE EXCEPTION ''the drop never wrote its changes row of main'';
 END $w$')
 
 onlyif threadid=1

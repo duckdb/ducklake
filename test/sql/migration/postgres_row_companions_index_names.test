@@ -84,17 +84,6 @@ ducklake_tag_visibility_pkey
 ducklake_view_column_tag_visibility_pkey
 ducklake_view_visibility_pkey
 
-# the stats tables of the branches carry the key names of a fresh catalog as well
-query II
-SELECT schemaname, indexname FROM postgres_query('pg', 'SELECT schemaname, indexname FROM pg_indexes
-    WHERE schemaname IN (''row_companion_indexes'', ''row_companion_indexes_fresh'')
-    AND tablename LIKE ''ducklake_table_branch%'' ORDER BY schemaname, indexname')
-----
-row_companion_indexes	ducklake_table_branch_column_stats_pkey
-row_companion_indexes	ducklake_table_branch_stats_pkey
-row_companion_indexes_fresh	ducklake_table_branch_column_stats_pkey
-row_companion_indexes_fresh	ducklake_table_branch_stats_pkey
-
 query I
 SELECT i FROM dl.t
 ----

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branchless_file_event_list_texts.test
-# description: a commit of main writes the add events of 1500 files in one statement, a branch writes them as its rows
+# description: a commit of main and a commit of a branch write the add events of 1500 files in one statement
 # group: [branches]
 
 require ducklake
@@ -31,12 +31,12 @@ endloop
 statement ok
 COMMIT
 
-# the statements of main that insert add events into a table and the tuples they hold
+# the statements of an attach that insert add events into a table and the tuples they hold
 statement ok
-CREATE MACRO event_inserts(event_table) AS TABLE
+CREATE MACRO event_inserts(attach, event_table) AS TABLE
 SELECT count(*) AS statements, coalesce(sum(len(regexp_extract_all(statement, 'FALSE\)'))), 0) AS tuples
 FROM (SELECT unnest(regexp_extract_all(query, 'INSERT INTO \S+\.' || event_table || ' VALUES [^;]*;')) AS statement
-      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl')
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach)
 
 # a Postgres catalog writes the rows of a data file as text, a DuckDB or SQLite catalog appends them
 statement ok
@@ -54,7 +54,8 @@ CALL disable_logging()
 
 # where the rows of a data file are text the add events of the 1500 files are one statement, else none
 query II
-SELECT statements - text_file_rows(), tuples - 1500 * text_file_rows() FROM event_inserts('ducklake_file_visibility')
+SELECT statements - text_file_rows(), tuples - 1500 * text_file_rows()
+FROM event_inserts('dl', 'ducklake_file_visibility')
 ----
 0	0
 
@@ -73,7 +74,7 @@ CALL disable_logging()
 
 # the add events of the 1500 delete files are one statement
 query II
-SELECT statements, tuples FROM event_inserts('ducklake_delete_file_visibility')
+SELECT statements, tuples FROM event_inserts('dl', 'ducklake_delete_file_visibility')
 ----
 1	1500
 
@@ -95,7 +96,8 @@ statement ok
 CALL disable_logging()
 
 query II
-SELECT statements - text_file_rows(), tuples - 1500 * text_file_rows() FROM event_inserts('ducklake_file_visibility')
+SELECT statements - text_file_rows(), tuples - 1500 * text_file_rows()
+FROM event_inserts('dl', 'ducklake_file_visibility')
 ----
 0	0
 
@@ -113,23 +115,59 @@ statement ok
 CALL disable_logging()
 
 query II
-SELECT statements, tuples FROM event_inserts('ducklake_delete_file_visibility')
+SELECT statements, tuples FROM event_inserts('dl', 'ducklake_delete_file_visibility')
 ----
 1	1500
 
 statement ok
 CALL truncate_duckdb_logs()
 
-# the same insert and the same delete through an attach of dev
+# the same insert through an attach of dev, its files take the ids behind those of main
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
 INSERT INTO dev.dev_own SELECT range % 1500, range FROM range(3000)
 
 statement ok
+CALL disable_logging()
+
+query II
+SELECT statements - text_file_rows(), tuples - 1500 * text_file_rows()
+FROM event_inserts('dev', 'ducklake_file_visibility')
+----
+0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the same delete through the attach of dev
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
 DELETE FROM dev.dev_own WHERE v < 1500
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT statements, tuples FROM event_inserts('dev', 'ducklake_delete_file_visibility')
+----
+1	1500
+
+# the ids of the files of dev have as many digits as those of main
+query IIII
+SELECT (SELECT min(data_file_id) FROM meta.ducklake_file_visibility WHERE branch_id = 1),
+       (SELECT max(data_file_id) FROM meta.ducklake_file_visibility WHERE branch_id = 1),
+       (SELECT min(delete_file_id) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1),
+       (SELECT max(delete_file_id) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1)
+----
+6000	7499	7500	8999
 
 # dev reads the row its delete left in each of its files, main reads none of them
 query IIIII

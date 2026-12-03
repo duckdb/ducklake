@@ -69,7 +69,7 @@ void DuckLakeInlinedDataReader::GetColumnToRead(const DuckLakeFunctionInfo &read
 shared_ptr<DuckLakeCommittedInlinedRows>
 DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, const Identifier &table_name,
                                              const vector<MultiFileColumnDefinition> &columns,
-                                             map<idx_t, idx_t> &next_file_ids) {
+                                             optional_idx &next_file_id) {
 	auto transaction = read_info.GetTransaction();
 	auto &metadata_manager = transaction->GetMetadataManager();
 	auto col_names = metadata_manager.InlinedColNames();
@@ -82,34 +82,21 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 		result->columns.push_back(std::move(column));
 		types.push_back(std::move(type));
 	}
-	// a flush since the read writes files at or above the file counter of its branch
-	auto &catalog = transaction->GetCatalog();
-	vector<idx_t> counter_branches;
-	if (catalog.SupportsBranching()) {
-		for (auto &segment : catalog.AttachedChain().Segments()) {
-			result->columns.push_back(StringUtil::Format(
-			    "(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu)",
-			    segment.branch_id));
-			counter_branches.push_back(segment.branch_id);
-		}
+	if (transaction->GetCatalog().SupportsBranching()) {
+		// a flush of main since the read takes its file id from the id counter row, at or above this counter
+		result->columns.push_back(
+		    "(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = 0)");
 	} else {
 		result->columns.push_back("(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot)");
-		counter_branches.push_back(0);
 	}
-	types.insert(types.end(), counter_branches.size(), LogicalType::BIGINT);
+	types.push_back(LogicalType::BIGINT);
 	auto query_result = metadata_manager.ReadInlinedData(read_info.snapshot, table_name, result->columns);
 	result->rows = metadata_manager.TransformInlinedData(*query_result, types, table_name);
 	auto &rows = *result->rows->data;
 	if (rows.Count() > 0) {
-		// the earliest read of the tables decides, a segment without a snapshot counts its files from 0
-		idx_t first_counter = types.size() - counter_branches.size();
-		for (idx_t i = 0; i < counter_branches.size(); i++) {
-			auto counter = rows.GetValue(first_counter + i, 0);
-			idx_t file_id = counter.IsNull() ? 0 : counter.GetValue<idx_t>();
-			auto entry = next_file_ids.find(counter_branches[i]);
-			if (entry == next_file_ids.end() || file_id < entry->second) {
-				next_file_ids[counter_branches[i]] = file_id;
-			}
+		auto file_id = rows.GetValue(types.size() - 1, 0).GetValue<idx_t>();
+		if (!next_file_id.IsValid() || file_id < next_file_id.GetIndex()) {
+			next_file_id = file_id;
 		}
 	}
 	return result;

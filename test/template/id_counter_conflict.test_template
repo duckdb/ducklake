@@ -1,0 +1,436 @@
+# Commits of a branch by hand inside transactions of main on dl and meta, needs {conflict_text} and {file_conflict_text}
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+3	2
+
+# dev forks main at its head
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+
+# the files dev adds to u, one row each
+loop k 1 4
+
+statement ok
+COPY (SELECT {k}0 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_{k}.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+endloop
+
+statement ok con1
+SET ducklake_retry_wait_ms = 1
+
+# main creates a table and is not retried
+statement ok con1
+SET ducklake_max_retry_count = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE dl.a (i INTEGER)
+
+# dev commits a view beside it, it reads the id counter row and takes the catalog id 3
+statement ok
+BEGIN
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+3	2
+
+# its snapshot with the pair it ends at, the move, the row of its catalog id and its changes
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (5, NOW(), 3, 4, 2, 1)
+
+statement ok
+UPDATE meta.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 3 AND next_file_id = 2 THEN '4' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_view VALUES (3, '00000000-0000-0000-0000-000000000001', 5, 0, 'w1', 'duckdb',
+    'SELECT 42 AS a', '', 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (5, 'created_view:"main"."w1"', NULL, NULL, NULL, 1)
+
+statement ok
+COMMIT
+
+# main read the row before dev moved it, so its attempt fails with the text of its catalog
+statement error con1
+COMMIT
+----
+{conflict_text}
+
+# nothing of main stays
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_table WHERE table_name = 'a'), next_catalog_id, next_file_id
+FROM meta.ducklake_id_counter
+----
+0	4	2
+
+# with the default retry count main lands behind the next commit of dev
+statement ok con1
+RESET ducklake_max_retry_count
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+BEGIN
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+4	2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (6, NOW(), 4, 5, 2, 1)
+
+statement ok
+UPDATE meta.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 4 AND next_file_id = 2 THEN '5' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_view VALUES (4, '00000000-0000-0000-0000-000000000002', 6, 0, 'w2', 'duckdb',
+    'SELECT 42 AS a', '', 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (6, 'created_view:"main"."w2"', NULL, NULL, NULL, 1)
+
+statement ok
+COMMIT
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the table of main takes the catalog id behind the views of dev, the head of main records the pair it ended at
+query II
+SELECT table_id, table_name FROM meta.ducklake_table WHERE table_name = 'a'
+----
+5	a
+
+query IIII
+SELECT s.snapshot_id, s.next_catalog_id, s.next_file_id,
+    s.next_catalog_id = c.next_catalog_id AND s.next_file_id = c.next_file_id
+FROM meta.ducklake_snapshot s, meta.ducklake_id_counter c WHERE s.branch_id = 0 ORDER BY s.snapshot_id DESC LIMIT 1
+----
+5	6	2	true
+
+# each of the two attempts read the row, the second one after dev moved it
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE 'SELECT next^_catalog^_id, next^_file^_id FROM %ducklake^_id^_counter;' ESCAPE '^'
+----
+2
+
+# the move of each attempt names the pair it read, a Postgres batch is a literal that doubles the quotes
+query I
+SELECT regexp_extract(replace(query, '''''', ''''),
+    'SET next_catalog_id = CAST\(CASE WHEN (next_catalog_id = \d+ AND next_file_id = \d+ THEN ''\d+'')', 1)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_id_counter SET') ORDER BY timestamp
+----
+next_catalog_id = 4 AND next_file_id = 2 THEN '5'
+next_catalog_id = 5 AND next_file_id = 2 THEN '6'
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# main takes a file id while dev takes a catalog id, the move of main names both counters, so the two meet
+statement ok con1
+SET ducklake_max_retry_count = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+BEGIN
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+6	2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (7, NOW(), 5, 7, 2, 1)
+
+statement ok
+UPDATE meta.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 6 AND next_file_id = 2 THEN '7' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_view VALUES (6, '00000000-0000-0000-0000-000000000003', 7, 0, 'w3', 'duckdb',
+    'SELECT 42 AS a', '', 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (7, 'created_view:"main"."w3"', NULL, NULL, NULL, 1)
+
+statement ok
+COMMIT
+
+statement error con1
+COMMIT
+----
+{conflict_text}
+
+# main takes a catalog id while dev takes a file id and the row id of u behind the row main inserted
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE VIEW dl.mv AS SELECT 1 AS a
+
+statement ok
+BEGIN
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+7	2
+
+query II
+SELECT table_id, next_row_id FROM meta.ducklake_table_stats WHERE table_id IN (2)
+----
+2	1
+
+# its snapshot, the move, the guarded row counter, its file with the add event and its changes
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (8, NOW(), 5, 7, 3, 1)
+
+statement ok
+UPDATE meta.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 7 AND next_file_id = 2 THEN '7' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 3
+
+statement ok
+UPDATE meta.ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 1 THEN '2' ELSE 'Transaction conflict - another commit moved the row id counter of table 2' END AS BIGINT) WHERE table_id=2
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 2, 2, '{TEST_DIR}/{BASE_TEST_NAME}_dev_1.parquet', false, 'parquet', 1,
+    file_size_bytes, 1 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_1.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 2, 2, 8, false)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (8, 'inserted_into_table:2', NULL, NULL, NULL, 1)
+
+statement ok
+COMMIT
+
+statement error con1
+COMMIT
+----
+{conflict_text}
+
+# main inserts a file while dev adds one, both read the file id 3
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+BEGIN
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+7	3
+
+query II
+SELECT table_id, next_row_id FROM meta.ducklake_table_stats WHERE table_id IN (2)
+----
+2	2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (9, NOW(), 5, 7, 4, 1)
+
+statement ok
+UPDATE meta.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 7 AND next_file_id = 3 THEN '7' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 4
+
+statement ok
+UPDATE meta.ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 2 THEN '3' ELSE 'Transaction conflict - another commit moved the row id counter of table 2' END AS BIGINT) WHERE table_id=2
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 3, 2, '{TEST_DIR}/{BASE_TEST_NAME}_dev_2.parquet', false, 'parquet', 1,
+    file_size_bytes, 2 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_2.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 2, 3, 9, false)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (9, 'inserted_into_table:2', NULL, NULL, NULL, 1)
+
+statement ok
+COMMIT
+
+statement error con1
+COMMIT
+----
+{file_conflict_text}
+
+# no failed attempt of main left a row or moved the row
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_view WHERE view_name = 'mv'),
+    (SELECT count(*) FROM meta.ducklake_data_file WHERE table_id = 1), next_catalog_id, next_file_id
+FROM meta.ducklake_id_counter
+----
+0	1	7	4
+
+# with the default retry count the insert of main lands behind the next file of dev
+statement ok con1
+RESET ducklake_max_retry_count
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+BEGIN
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+7	4
+
+query II
+SELECT table_id, next_row_id FROM meta.ducklake_table_stats WHERE table_id IN (2)
+----
+2	3
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (10, NOW(), 5, 7, 5, 1)
+
+statement ok
+UPDATE meta.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 7 AND next_file_id = 4 THEN '7' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 5
+
+statement ok
+UPDATE meta.ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 3 THEN '4' ELSE 'Transaction conflict - another commit moved the row id counter of table 2' END AS BIGINT) WHERE table_id=2
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 4, 2, '{TEST_DIR}/{BASE_TEST_NAME}_dev_3.parquet', false, 'parquet', 1,
+    file_size_bytes, 3 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_3.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 2, 4, 10, false)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (10, 'inserted_into_table:2', NULL, NULL, NULL, 1)
+
+statement ok
+COMMIT
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# both attempts read the row, the file of main takes the file id behind the files of dev
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE 'SELECT next^_catalog^_id, next^_file^_id FROM %ducklake^_id^_counter;' ESCAPE '^'
+----
+2
+
+query III
+SELECT v.branch_id, f.table_id, f.data_file_id FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility v ON v.data_file_id = f.data_file_id ORDER BY f.data_file_id
+----
+0	1	0
+0	2	1
+1	2	2
+1	2	3
+1	2	4
+0	1	5
+
+# no catalog id and no file id stands twice
+query II
+SELECT (SELECT count(*) FROM (SELECT id FROM (SELECT table_id AS id FROM meta.ducklake_table
+        UNION ALL SELECT view_id FROM meta.ducklake_view UNION ALL SELECT schema_id FROM meta.ducklake_schema) ids
+        GROUP BY id HAVING count(*) > 1) doubles),
+    (SELECT count(*) FROM (SELECT data_file_id FROM meta.ducklake_data_file GROUP BY data_file_id
+        HAVING count(*) > 1) doubles)
+----
+0	0
+
+# the snapshots record the pairs their commits ended at, main holds its own snapshots only
+query IIII
+SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+ORDER BY branch_id, snapshot_id
+----
+0	0	1	0
+0	1	2	0
+0	2	2	1
+0	3	3	1
+0	4	3	2
+0	5	6	2
+0	6	7	6
+1	5	4	2
+1	6	5	2
+1	7	7	2
+1	8	7	3
+1	9	7	4
+1	10	7	5
+
+query II
+SELECT branch_id, count(*) FROM meta.ducklake_snapshot_changes GROUP BY branch_id ORDER BY branch_id
+----
+0	7
+1	6
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+7	6
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+1
+2
+3
+
+statement ok
+DETACH dl

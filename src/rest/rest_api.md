@@ -1427,8 +1427,8 @@ A snapshot of the DuckLake, which identifies the state of the catalog to read.
 |-------|------|-------------|
 | `snapshot_id` | `uint64` | The id of the snapshot. |
 | `schema_version` | `uint64` | The schema version of the snapshot, which changes with every change of the catalog. |
-| `next_catalog_id` | `uint64` | The next free id of a catalog entry. |
-| `next_file_id` | `uint64` | The next free id of a file. |
+| `next_catalog_id` | `uint64` | The id counter the snapshot recorded for catalog entries. |
+| `next_file_id` | `uint64` | The id counter the snapshot recorded for files. |
 
 ### `SnapshotBound`
 
@@ -1470,7 +1470,7 @@ A snapshot, with its commit information.
 | `snapshot_id` | `uint64` | The id of the snapshot. |
 | `snapshot_time` | `timestamp` | When the snapshot was committed. |
 | `schema_version` | `uint64` | The schema version of the snapshot. |
-| `next_file_id` | `uint64` | The next free file id of the snapshot. |
+| `next_file_id` | `uint64` | The id counter the snapshot recorded for files. |
 | `changes_made` | `string` (default `""`) | The changes of the snapshot, as in `ducklake_snapshot_changes`. |
 | `author` | `text` (optional) | The author of the commit. |
 | `commit_message` | `text` (optional) | The commit message. |
@@ -1549,7 +1549,7 @@ A table of the catalog.
 | `path` | `path` (default `""`) | The data path of the table. |
 | `columns` | list of [`ColumnInfo`](#columninfo) (default `[]`) | The columns of the table. |
 | `tags` | list of [`Tag`](#tag) (default `[]`) | The tags of the table. |
-| `next_column_id` | `uint64` (optional) | The next free column (field) id of the table on the served branch, which is larger than every id that branch gave the table, including dropped columns. Other branches number the columns they add in other id blocks. Clients that add columns use it for the ids of the new columns. |
+| `next_column_id` | `uint64` (optional) | The next free column (field) id of the table, which is larger than the id of every column the table ever had, including dropped columns. Clients that add columns use it for the ids of the new columns. |
 
 ### `TableSetting`
 

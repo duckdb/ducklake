@@ -43,11 +43,11 @@ public:
 	//! Scan rows read before instead of querying the inlined table
 	void SetCommittedRows(shared_ptr<DuckLakeCommittedInlinedRows> rows);
 
-	//! Read the columns of a committed inlined table, and the file counter of each branch of the chain when it has rows
+	//! Read the columns of a committed inlined table, and the highest file counter main recorded when it has rows
 	static shared_ptr<DuckLakeCommittedInlinedRows> ReadCommittedRows(DuckLakeFunctionInfo &read_info,
 	                                                                  const Identifier &table_name,
 	                                                                  const vector<MultiFileColumnDefinition> &columns,
-	                                                                  map<idx_t, idx_t> &next_file_ids);
+	                                                                  optional_idx &next_file_id);
 
 private:
 	static void GetColumnToRead(const DuckLakeFunctionInfo &read_info, DuckLakeMetadataManager &metadata_manager,
