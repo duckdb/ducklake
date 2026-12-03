@@ -11,7 +11,7 @@ struct DuckLakeBranchData : public TableFunctionData {
 
 	DuckLakeCatalog &catalog;
 	string name;
-	//! The snapshot the new branch of ducklake_create_branch continues from
+	//! The snapshot the branch continues from behind ducklake_create_branch and ducklake_reset_branch
 	idx_t parent_branch_snapshot = DConstants::INVALID_INDEX;
 };
 
@@ -68,6 +68,29 @@ static void DropBranchExecute(ClientContext &context, TableFunctionInput &data_p
 	transaction.DropBranch(data.name);
 }
 
+static unique_ptr<FunctionData> ResetBranchBind(ClientContext &context, TableFunctionBindInput &input,
+                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
+	auto &catalog = GetBranchCatalog(
+	    context, input, DatabaseModificationType::DROP_CATALOG_ENTRY | DatabaseModificationType::CREATE_CATALOG_ENTRY);
+	auto result =
+	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
+	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
+	Value version;
+	if (!DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "version", "integer", version)) {
+		throw BinderException("ducklake_reset_branch: specify version or timestamp");
+	}
+	result->parent_branch_snapshot = version.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
+	// the commit conflicts with branch changes after the snapshot the reset was validated against
+	DuckLakeTransaction::Get(context, catalog).GetSnapshot();
+	return std::move(result);
+}
+
+static void ResetBranchExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &data = data_p.bind_data->Cast<DuckLakeBranchData>();
+	auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
+	transaction.ResetBranch(data.name, data.parent_branch_snapshot);
+}
+
 static unique_ptr<FunctionData> BranchesBind(ClientContext &context, TableFunctionBindInput &input,
                                              vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
@@ -119,6 +142,16 @@ DuckLakeDropBranchFunction::DuckLakeDropBranchFunction()
                         .AddPositionalOnly("catalog", LogicalType::VARCHAR)
                         .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
                     DropBranchExecute, DropBranchBind) {
+}
+
+DuckLakeResetBranchFunction::DuckLakeResetBranchFunction()
+    : TableFunction("ducklake_reset_branch",
+                    FunctionSignature()
+                        .AddPositionalOnly("catalog", LogicalType::VARCHAR)
+                        .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
+                    ResetBranchExecute, ResetBranchBind) {
+	GetSignature().WithTypedKwargs("options",
+	                               [&](TypedKwargs &options) { options.Add("version", LogicalType::BIGINT); });
 }
 
 DuckLakeBranchesFunction::DuckLakeBranchesFunction() : DuckLakeBaseMetadataFunction("ducklake_branches", BranchesBind) {

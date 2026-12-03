@@ -985,6 +985,7 @@ void DuckLakeTransaction::Rollback() {
 	state->expired_snapshot_tags.clear();
 	state->new_branches.clear();
 	state->dropped_branches.clear();
+	state->reset_branch_heads.clear();
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
@@ -2213,11 +2214,15 @@ void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_s
 		throw InvalidInputException("A branch with the name \"%s\" already exists", name);
 	}
 	CheckNotExpiredInTransaction(parent_branch_snapshot, "branch from");
+	QueueNewBranch(name, ducklake_catalog.AttachedChain().OwnerOf(parent_branch_snapshot), parent_branch_snapshot);
+}
+
+void DuckLakeTransaction::QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot) {
 	// the commit gives the branch its id
 	DuckLakeBranchInfo branch;
 	branch.branch_id = DConstants::INVALID_INDEX;
 	branch.name = name;
-	branch.parent_id = ducklake_catalog.AttachedChain().OwnerOf(parent_branch_snapshot);
+	branch.parent_id = parent_id;
 	branch.parent_branch_snapshot = parent_branch_snapshot;
 	state->new_branches.push_back(std::move(branch));
 }
@@ -2266,6 +2271,66 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 		                            child->name);
 	}
 	// what the branch kept from an expiry is released by the commit of the drop, not inside this transaction
+	state->dropped_branches.push_back(*committed);
+}
+
+void DuckLakeTransaction::ResetBranch(const string &name, idx_t snapshot_id) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	if (StringUtil::CIEquals(name, "main")) {
+		throw InvalidInputException("The main branch cannot be reset");
+	}
+	auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, name);
+	if (pending) {
+		// the row a reset dropped held the name of its pending row
+		auto dropped = DuckLakeBranchChain::FindBranch(state->dropped_branches, name);
+		if (dropped && state->reset_branch_heads.count(dropped->branch_id)) {
+			throw InvalidInputException(
+			    "Branch \"%s\" is reset by this transaction and can be reset again after its commit", pending->name);
+		}
+		throw InvalidInputException("Branch \"%s\" is created by this transaction and can be reset after its commit",
+		                            pending->name);
+	}
+	auto &metadata_manager = GetMetadataManager();
+	auto branches = metadata_manager.LoadBranches();
+	auto committed = DuckLakeBranchChain::FindBranch(branches, name, state->dropped_branches);
+	if (!committed) {
+		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
+	}
+	if (committed->branch_id == 0) {
+		// the row of main under another name
+		throw InvalidInputException("The main branch cannot be reset");
+	}
+	// the snapshot cache answers for the attached chain, so the chain of the branch is read past it
+	auto chain = DuckLakeBranchChain::Resolve(branches, committed->branch_id);
+	auto head = metadata_manager.GetHeadSnapshot(chain);
+	unique_ptr<DuckLakeSnapshot> target;
+	if (head) {
+		BoundAtClause version("version", Value::UBIGINT(snapshot_id));
+		target = metadata_manager.FindSnapshot(version, SnapshotBound::TIME_TRAVEL, head->snapshot_id, chain);
+	}
+	if (!target) {
+		throw InvalidInputException("No snapshot found at version %d of branch \"%s\"", snapshot_id, committed->name);
+	}
+	if (target->snapshot_id == head->snapshot_id) {
+		throw InvalidInputException("Branch \"%s\" is at snapshot %d already", committed->name, snapshot_id);
+	}
+	if (target->branch_id == ducklake_catalog.AttachedBranchId()) {
+		// an expiry of this transaction removes snapshots of the attached branch alone
+		CheckNotExpiredInTransaction(snapshot_id, "reset to");
+	}
+	if (target->branch_id == committed->branch_id) {
+		throw NotImplementedException("Branch \"%s\" cannot be reset to its own snapshot %d yet, only to the snapshot "
+		                              "it continues from or to an older one",
+		                              committed->name, snapshot_id);
+	}
+	auto child = DuckLakeBranchChain::FindChild(branches, committed->branch_id, state->dropped_branches);
+	if (child) {
+		throw NotImplementedException("Branch \"%s\" cannot be reset yet while branch \"%s\" continues from it",
+		                              committed->name, child->name);
+	}
+	// the new row continues from the branch that owns the snapshot, the commit drops the row that held the name
+	QueueNewBranch(committed->name, target->branch_id, target->snapshot_id);
+	state->reset_branch_heads[committed->branch_id] = head->snapshot_id;
 	state->dropped_branches.push_back(*committed);
 }
 

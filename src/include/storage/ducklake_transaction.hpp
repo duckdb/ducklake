@@ -372,6 +372,8 @@ public:
 	void CreateBranch(const string &name, idx_t parent_branch_snapshot);
 	//! Drops the branch of the name unless it is main or another branch continues from it
 	void DropBranch(const string &name);
+	//! Moves the name of a branch to a new branch that continues from the snapshot in the lineage of the old one
+	void ResetBranch(const string &name, idx_t snapshot_id);
 	//! The committed branches this transaction has not dropped, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 
@@ -474,6 +476,8 @@ private:
 	optional_idx ResolveChangedSnapshotName(const string &name);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
+	//! Queues a branch that continues from the snapshot of its parent
+	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none

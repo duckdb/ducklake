@@ -402,6 +402,8 @@ public:
 	vector<DuckLakeBranchInfo> new_branches;
 	//! The committed branches this transaction drops
 	vector<DuckLakeBranchInfo> dropped_branches;
+	//! The head a reset read for the branch it drops, by the id of the branch
+	map<idx_t, idx_t> reset_branch_heads;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;
 	//! The snapshot key that the commit attempt takes for every branch it drops, by the id of the branch
