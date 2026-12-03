@@ -35,7 +35,7 @@ SELECT CASE WHEN counted THEN conflict_reads ELSE 1 END AS conflict_reads,
        CASE WHEN counted THEN own_changes ELSE 1 END AS own_changes,
        CASE WHEN counted THEN main_stats ELSE 1 END AS main_stats,
        CASE WHEN counted THEN last_read < id_read AND id_read < row_read AND row_read < batch ELSE true END AS in_order
-FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
+FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres', 'quack') AS counted,
              count(*) FILTER (WHERE conflict_read) AS conflict_reads,
              count(*) FILTER (WHERE conflict_read AND q LIKE '%c.snapshot_id > % AND c.branch_id = 1 %') AS own_changes,
              count(*) FILTER (WHERE conflict_read AND q LIKE '%FROM %ducklake_table_stats LEFT JOIN %'

@@ -63,7 +63,7 @@ FROM retry_reads()
 query III
 SELECT CASE WHEN counted THEN batches ELSE 1 END, CASE WHEN counted THEN first_rows ELSE 0 END,
        CASE WHEN counted THEN moves ELSE 1 END
-FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
+FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres', 'quack') AS counted,
              count(*) AS batches,
              count(*) FILTER (WHERE q LIKE '%INSERT INTO %ducklake_table_stats VALUES%') AS first_rows,
              count(*) FILTER (WHERE q LIKE '%CASE WHEN next_catalog_id = 2 AND next_file_id = 2 THEN ''2'' ELSE %'
