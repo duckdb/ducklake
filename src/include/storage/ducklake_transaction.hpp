@@ -440,6 +440,8 @@ private:
 	bool ConfigOptionsWrittenByOthers();
 	//! Writes the options of the transaction again, after a failed commit attempt rolled them back
 	void RewriteConfigOptions();
+	//! Runs a cleanup in a fresh transaction after the commit, a failure is logged and the commit stays
+	void RunPostCommitCleanup(const std::function<void()> &cleanup);
 	void ClearMaintenanceChanges();
 	static DuckLakePartitionInfo GetNewPartitionKey(DuckLakeCommitState &commit_state, DuckLakeTableEntry &table);
 	static DuckLakeSortInfo GetNewSortKey(DuckLakeCommitState &commit_state, DuckLakeTableEntry &table);

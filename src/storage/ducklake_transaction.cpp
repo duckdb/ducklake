@@ -1651,12 +1651,12 @@ void DuckLakeTransaction::DropEmptySupersededInlinedTablesClientSide() {
 	}
 }
 
-void DuckLakeTransaction::DeleteUnreachableInlinedRowsAfterCommit() {
+void DuckLakeTransaction::RunPostCommitCleanup(const std::function<void()> &cleanup) {
 	try {
 		connection->BeginTransaction();
-		// the rows are deleted by their snapshot columns so the catalog version must be current
+		// a cleanup deletes by the columns of the attached version, so the catalog version must be current
 		metadata_manager->GetSnapshot();
-		metadata_manager->DeleteUnreachableInlinedRows();
+		cleanup();
 		connection->Commit();
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
@@ -1667,6 +1667,14 @@ void DuckLakeTransaction::DeleteUnreachableInlinedRowsAfterCommit() {
 		} catch (std::exception &) { // NOLINT
 		}
 		ReportPostCommitError(error.Message());
+	}
+}
+
+void DuckLakeTransaction::DeleteUnreachableInlinedRowsAfterCommit() {
+	RunPostCommitCleanup([&]() { metadata_manager->DeleteUnreachableInlinedRows(); });
+	if (metadata_manager->ExpiryRemovedDataFiles()) {
+		// a transaction of its own, the delete of the inlined rows fails when a flush commits meanwhile
+		RunPostCommitCleanup([&]() { metadata_manager->DeleteExpiredFileDeletions(); });
 	}
 }
 
@@ -1702,6 +1710,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		context.cleanup_expired_snapshots = [&](const vector<DuckLakeSnapshotInfo> &expired) {
 			if (expired_by_statements) {
 				metadata_manager->DeleteUnreachableInlinedRows();
+				metadata_manager->DeleteExpiredFileDeletions();
 				return;
 			}
 			for (auto &snapshot : expired) {

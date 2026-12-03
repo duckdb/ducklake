@@ -8286,6 +8286,9 @@ WHERE e.branch_id = 0 AND e.row_branch_id = 0 AND NOT EXISTS (
 		                                       main_filter));
 		ends->ThrowIfError("Failed to delete from ducklake_inlined_data_visibility in DuckLake: ");
 	}
+}
+
+void DuckLakeMetadataManager::DeleteExpiredFileDeletions() {
 	if (expired_file_tables.empty()) {
 		return;
 	}
@@ -8560,6 +8563,7 @@ WHERE scope = 'schema' AND NOT EXISTS(
 	// after the drop block, so the inlined tables of dropped tables are unregistered and need no table_id filter
 	if (!keep_inlined_rows) {
 		DeleteUnreachableInlinedRows();
+		DeleteExpiredFileDeletions();
 	}
 
 	// clean up macro implementation and parameters for deleted macros

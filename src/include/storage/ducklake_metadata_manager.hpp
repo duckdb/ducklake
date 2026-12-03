@@ -823,8 +823,14 @@ public:
 	virtual void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
 	//! Deletes the metadata that only the deleted snapshots referenced, once the caller checked the catalog version
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
-	//! Deletes the inlined rows no snapshot reads any more, their ends and the inlined deletions of removed data files
+	//! Deletes the versions of inlined rows that no snapshot reads any more, and their ends
 	void DeleteUnreachableInlinedRows();
+	//! Deletes the inlined deletions of the data files that an expiry of this transaction removed
+	void DeleteExpiredFileDeletions();
+	//! Whether an expiry of this transaction removed data files
+	bool ExpiryRemovedDataFiles() const {
+		return !expired_file_tables.empty();
+	}
 	//! Deletes the ends of a kind whose version row is gone
 	void DeleteOrphanRowEnds(const RowVisibilityKind &kind);
 	virtual vector<DuckLakeTableSizeInfo> GetTableSizes(DuckLakeSnapshot snapshot);
