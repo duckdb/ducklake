@@ -378,6 +378,12 @@ SELECT (SELECT count(*) FROM scheduled),
 ----
 9	0	0
 
+# the drop stores a path in the form the commits of dev stored the paths of the delete files they replaced
+query I
+SELECT count(DISTINCT path_is_relative) FROM scheduled
+----
+1
+
 # the file of main that dev had ended has its row and no end, the delete file of main has its row
 statement ok
 CREATE TEMP TABLE live_files AS
