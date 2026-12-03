@@ -217,6 +217,7 @@
         "test/sql/branches/branch_expire_snapshots.test",
         "test/sql/branches/branch_expire_snapshots_forks.test",
         "test/sql/branches/branch_maintenance_concurrent.test",
+        "test/sql/branches/branch_maintenance_counters.test",
         "test/sql/branches/branch_maintenance_transaction.test",
         "test/sql/branches/branch_feed_full_delete_previous_file.test",
         "test/sql/branches/branch_feed_inherited_dated_deletes.test",
