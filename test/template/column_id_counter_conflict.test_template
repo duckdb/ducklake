@@ -363,6 +363,15 @@ onlyif threadid=0
 statement ok
 COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_commit.csv'
 
+# dev commits once main has read the row for its ALTER
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_read.csv', 1, {wait})
+
+endloop
+
 onlyif threadid=0
 statement ok
 {hold}
@@ -379,6 +388,10 @@ BEGIN
 onlyif threadid=1
 statement ok
 ALTER TABLE dl.t ADD COLUMN m INTEGER
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS row_read) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_read.csv'
 
 # its commit comes once the batch of dev is open
 loop wait 0 60
