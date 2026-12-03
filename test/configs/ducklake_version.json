@@ -493,7 +493,9 @@
         "test/sql/branches/sqlite_wal_branch_write_concurrent_main.test",
         "test/sql/branches/sqlite_wal_branch_write_two_branches.test",
         "test/sql/branches/branch_write_concurrent_branches.test",
-        "test/sql/branches/sqlite_wal_branch_write_concurrent_branches.test"
+        "test/sql/branches/branch_write_main_maintenance_frame.test",
+        "test/sql/branches/sqlite_wal_branch_write_concurrent_branches.test",
+        "test/sql/branches/sqlite_wal_branch_write_main_maintenance_frame.test"
       ]
     }
   ]
