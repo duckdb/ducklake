@@ -1,0 +1,119 @@
+# name: test/sql/branches/branch_merge_replay_delete_files_concurrent.test
+# description: a merge writes a delete file for the head of main its commit meets, not the one its call saw
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT * FROM range(10)
+
+# 4 the delete file of main on the data file, the fork
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+CREATE TEMP TABLE fork_delete_file AS SELECT * FROM meta.ducklake_delete_file
+
+statement ok
+CREATE TEMP TABLE fork_delete_event AS SELECT * FROM meta.ducklake_delete_file_visibility
+
+# 5 becomes the commit of a branch, its delete file holds the deletion of main and its own with their snapshots
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 4
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 4
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1, snapshot_id = 5
+
+# the catalog names no newest snapshot for the file, the delete file of main on the data file alone marks it
+statement ok
+UPDATE meta.ducklake_delete_file SET partial_max = NULL
+
+statement ok
+INSERT INTO meta.ducklake_delete_file SELECT * FROM fork_delete_file
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility SELECT * FROM fork_delete_event
+
+statement ok
+DELETE FROM meta.ducklake_files_scheduled_for_deletion
+
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot)
+WHERE branch_id = 0 AND snapshot_id = 4
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the call plans the merge while main stands at the fork, where no file is written again, then main commits
+statement ok con1
+BEGIN
+
+query III con1
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+5	5	0
+
+statement ok con2
+INSERT INTO dl.o VALUES (1)
+
+statement ok con1
+COMMIT
+
+# the commit planned again, the snapshot of the branch landed behind that commit and its delete file was written for it
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	inserted_into_table:2
+6	deleted_from_table:1
+7	merged_branch:"dev"
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)),
+    (SELECT list(partial_max) FROM meta.ducklake_delete_file)
+----
+[1, 2, 3, 4, 5, 6, 7, 8, 9]	[2, 3, 4, 5, 6, 7, 8, 9]	[6]
+
+query II
+SELECT snapshot_id, i FROM dl.table_changes('t', 4, 7) ORDER BY snapshot_id
+----
+4	0
+6	1
+
+statement ok
+DETACH dl
