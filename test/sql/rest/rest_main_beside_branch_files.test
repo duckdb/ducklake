@@ -155,7 +155,7 @@ SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM client.t
 query IIII
 FROM client.table_changes('t', 5, 6) ORDER BY ALL
 ----
-5	4	insert	11
+5	7	insert	11
 6	2	delete	3
 
 # the branch keeps every row of its own and its lineage
@@ -174,9 +174,9 @@ SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM dev.t
 query IIII rest_db:rest_server_con
 FROM dev.table_changes('t', 4, 7) ORDER BY ALL
 ----
-4	1099511627776	insert	20
+4	4	insert	20
 5	1	delete	2
-6	1099511627777	insert	21
+6	5	insert	21
 7	2	update_postimage	30
 7	2	update_preimage	3
 
@@ -210,6 +210,62 @@ query I
 SELECT list(i ORDER BY i) FROM client.t
 ----
 [2, 10, 11]
+
+# the client inserts in a transaction, dev commits a file through its attach of the server database while it is open
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO client.t VALUES (12)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (22)
+
+# the server commits in a transaction of its own that begins behind dev, so it reads the moved row
+statement ok
+COMMIT
+
+# the commit of the client is the next snapshot of main and records the pair the id counter row holds
+query IIII rest_db:rest_server_con
+SELECT s.snapshot_id, s.next_catalog_id, s.next_file_id,
+       s.next_catalog_id = c.next_catalog_id AND s.next_file_id = c.next_file_id
+FROM meta.ducklake_snapshot s, meta.ducklake_id_counter c WHERE s.branch_id = 0 ORDER BY s.snapshot_id DESC LIMIT 1
+----
+7	2	10	true
+
+# dev took the file id 8 for its file, the inlined insert of the client the one behind it, as their records tell
+query III rest_db:rest_server_con
+SELECT branch_id, snapshot_id, next_file_id FROM meta.ducklake_snapshot
+WHERE (branch_id = 0 AND snapshot_id = 7) OR (branch_id = 1 AND snapshot_id = 9) ORDER BY ALL
+----
+0	7	10
+1	9	9
+
+# the row of the client is numbered behind the row of dev
+
+query II
+SELECT i, rowid FROM client.t WHERE i >= 11 ORDER BY i
+----
+11	7
+12	9
+
+query II rest_db:rest_server_con
+SELECT i, rowid FROM dev.t ORDER BY i
+----
+21	5
+22	8
+30	2
+
+# no file id stands twice and no two files of the table share a row id
+query II rest_db:rest_server_con
+SELECT (SELECT count(*) FROM (SELECT id FROM (SELECT data_file_id AS id FROM meta.ducklake_data_file
+                                              UNION ALL SELECT delete_file_id FROM meta.ducklake_delete_file)
+                              GROUP BY id HAVING count(*) > 1)),
+       (SELECT count(*) FROM meta.ducklake_data_file a JOIN meta.ducklake_data_file b
+        ON a.data_file_id < b.data_file_id AND a.row_id_start < b.row_id_start + b.record_count
+           AND b.row_id_start < a.row_id_start + a.record_count)
+----
+0	0
 
 # no row of the branch is dated at or below its fork, every file is added once, no branch ended a delete file of another
 query IIII rest_db:rest_server_con
