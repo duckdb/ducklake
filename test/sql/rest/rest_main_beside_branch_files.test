@@ -10,6 +10,10 @@ statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
+# the lake stores the limit, so a client of the server writes every row to a file as well
+statement ok rest_db:rest_server_con
+CALL dl.set_option('data_inlining_row_limit', 0)
+
 statement ok rest_db:rest_server_con
 CREATE TABLE dl.t(i INTEGER)
 
@@ -231,15 +235,15 @@ SELECT s.snapshot_id, s.next_catalog_id, s.next_file_id,
        s.next_catalog_id = c.next_catalog_id AND s.next_file_id = c.next_file_id
 FROM meta.ducklake_snapshot s, meta.ducklake_id_counter c WHERE s.branch_id = 0 ORDER BY s.snapshot_id DESC LIMIT 1
 ----
-7	2	10	true
+7	2	11	true
 
-# dev took the file id 8 for its file, the inlined insert of the client the one behind it, as their records tell
+# dev took the file id 9 for its file, the file of the client the one behind it, as their records tell
 query III rest_db:rest_server_con
 SELECT branch_id, snapshot_id, next_file_id FROM meta.ducklake_snapshot
 WHERE (branch_id = 0 AND snapshot_id = 7) OR (branch_id = 1 AND snapshot_id = 9) ORDER BY ALL
 ----
-0	7	10
-1	9	9
+0	7	11
+1	9	10
 
 # the row of the client is numbered behind the row of dev
 
