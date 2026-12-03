@@ -67,7 +67,7 @@
       ]
     },
     {
-      "reason": "A catalog pinned to 1.0 expires without a snapshot and deletes the inlined deletions in the statement",
+      "reason": "A catalog pinned to 1.0 expires without a snapshot and deletes the inlined deletions after its commit",
       "paths": [
         "test/sql/deletion_inlining/inlined_deletions_expire_at_commit.test"
       ]
