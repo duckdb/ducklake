@@ -366,13 +366,23 @@ statement ok
 CREATE OR REPLACE TEMP TABLE scheduled AS
 SELECT path, path_is_relative::BOOLEAN AS path_is_relative FROM meta.ducklake_files_scheduled_for_deletion
 
-query IIIT
+# a scheduled path that is not relative to the data path ends with the path of its file under it
+query III
 SELECT (SELECT count(*) FROM scheduled),
-       (SELECT count(*) FROM (SELECT path FROM scheduled EXCEPT SELECT path FROM dev_files)),
-       (SELECT count(*) FROM (SELECT path FROM dev_files EXCEPT SELECT path FROM scheduled)),
-       (SELECT bool_and(path_is_relative) FROM scheduled)
+       (SELECT count(*) FROM scheduled s WHERE NOT EXISTS (
+            SELECT 1 FROM dev_files d
+            WHERE s.path = d.path OR NOT s.path_is_relative AND ends_with(s.path, '/' || d.path))),
+       (SELECT count(*) FROM dev_files d WHERE NOT EXISTS (
+            SELECT 1 FROM scheduled s
+            WHERE s.path = d.path OR NOT s.path_is_relative AND ends_with(s.path, '/' || d.path)))
 ----
-9	0	0	true
+9	0	0
+
+# the drop stores a path in the form the commits of dev stored the paths of the delete files they replaced
+query I
+SELECT count(DISTINCT path_is_relative) FROM scheduled
+----
+1
 
 # the file of main that dev had ended has its row and no end, the delete file of main has its row
 statement ok
@@ -457,9 +467,10 @@ SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 ----
 0
 
+# a file on storage is found by its name, which holds on either path separator
 query I
-SELECT count(*) FROM dev_files d
-WHERE EXISTS (SELECT 1 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g WHERE ends_with(g.file, d.path))
+SELECT count(*) FROM dev_files d WHERE EXISTS (
+    SELECT 1 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g WHERE parse_filename(g.file) = parse_filename(d.path))
 ----
 0
 
@@ -542,8 +553,9 @@ CREATE TEMP TABLE gone_file AS
 SELECT path, path_is_relative::BOOLEAN AS path_is_relative FROM meta.ducklake_files_scheduled_for_deletion
 
 query II
-SELECT count(*), count(*) FILTER (WHERE path LIKE 'main/gone/%' AND path_is_relative AND EXISTS (
-    SELECT 1 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g WHERE ends_with(g.file, path)))
+SELECT count(*), count(*) FILTER (WHERE (path LIKE 'main/gone/%' OR NOT path_is_relative AND path LIKE '%/main/gone/%')
+    AND EXISTS (SELECT 1 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g
+                WHERE parse_filename(g.file) = parse_filename(path)))
 FROM gone_file
 ----
 1	1
@@ -557,8 +569,8 @@ SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 0
 
 query I
-SELECT count(*) FROM gone_file f
-WHERE EXISTS (SELECT 1 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g WHERE ends_with(g.file, f.path))
+SELECT count(*) FROM gone_file f WHERE EXISTS (
+    SELECT 1 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g WHERE parse_filename(g.file) = parse_filename(f.path))
 ----
 0
 
