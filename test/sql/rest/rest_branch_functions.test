@@ -56,6 +56,26 @@ DESCRIBE SELECT * FROM ducklake_snapshots_since('dl', 'dev')
 ----
 DuckLake REST catalogs do not support branches
 
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+DESCRIBE SELECT * FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+DESCRIBE SELECT * FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
 # the refusal comes ahead of the check of the branch name
 statement error
 FROM ducklake_shared_snapshot('dl', NULL)
@@ -64,6 +84,17 @@ DuckLake REST catalogs do not support branches
 
 statement error
 FROM ducklake_snapshots_since('dl', NULL)
+----
+DuckLake REST catalogs do not support branches
+
+# and ahead of the checks of the schema and the table
+statement error
+FROM ducklake_table_insertions_since('dl', NULL, NULL, NULL)
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+FROM ducklake_table_deletions_since('dl', NULL, NULL, NULL)
 ----
 DuckLake REST catalogs do not support branches
 
