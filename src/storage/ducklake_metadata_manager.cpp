@@ -1437,7 +1437,7 @@ WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIM
 		tagged_in_view(chain, "");
 	}
 	if (branch_id != 0) {
-		// main is no chain of that list
+		// LoadBranchChains excludes main
 		tagged_in_view(DuckLakeBranchChain::Main(), "");
 	}
 	// a branch this transaction creates reads the tags of the attached chain up to the snapshot it continues from
@@ -9410,16 +9410,16 @@ static string BranchReferenceGuard(const string &source, const string &reference
 string DuckLakeMetadataManager::FileVisibilityGuard(const string &visibility_table, const string &file_id_column,
                                                     const string &alias, bool include_inherited) {
 	vector<string> conjuncts;
-	auto &chain = transaction.GetCatalog().AttachedChain();
-	if (chain.OnBranch()) {
-		// an expiry of a branch removes the files that began on it, also once its branch row is gone
-		conjuncts.push_back(StringUtil::Format("%s.begin_segment = %llu", alias, chain.Segments().size() - 1));
+	// an expiry of a branch removes the files that began on it, also once its branch row is gone
+	auto own_segment = OwnSegmentFilter(alias + ".begin_segment");
+	if (!own_segment.empty()) {
+		conjuncts.push_back("TRUE" + own_segment);
 	}
 	if (!HasBranches()) {
 		// the guard starts from the branch table, without branches it keeps nothing
 		return StringUtil::Join(conjuncts, " AND ");
 	}
-	auto branch_id = chain.BranchId();
+	auto branch_id = transaction.GetCatalog().AttachedBranchId();
 	conjuncts.push_back(BranchReferenceGuard(StringUtil::Format("{METADATA_CATALOG}.%s v", visibility_table),
 	                                         StringUtil::Format("v.%s = %s.%s", file_id_column, alias, file_id_column),
 	                                         branch_id));

@@ -53,17 +53,34 @@ DELETE FROM dev.t WHERE i = 2
 statement ok
 INSERT INTO dev.t VALUES (12)
 
-# a tag of main names snapshot 6 of dev, only a row written by hand makes such a tag
+# a tag of main names snapshot 6 of dev and a tag past its time snapshot 5, only rows written by hand make such tags
 statement ok
 INSERT INTO meta.ducklake_snapshot_tag
 SELECT 'pin', 6, MAX(snapshot_id), NULL, 0, 1 FROM meta.ducklake_snapshot WHERE branch_id = 0
 
-# the fork of child and the snapshot the tag names stay
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag
+SELECT 'old', 5, MAX(snapshot_id), TIMESTAMPTZ '2000-01-01 00:00:00+00', 0, 1
+FROM meta.ducklake_snapshot WHERE branch_id = 0
+
+# the fork of child and the snapshot the live tag names stay, the tag past its time keeps nothing
 query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3, 4, 5, 6]) ORDER BY snapshot_id
 ----
 3
 5
+
+# the expiry of a branch ends no tag, the row of the tag past its time waits for an expiry of main
+query I
+SELECT tag_name FROM meta.ducklake_snapshot_tag ORDER BY tag_name
+----
+old
+pin
+
+query I
+SELECT COUNT(*) FROM meta.ducklake_snapshot_tag_visibility
+----
+0
 
 # the file dev ended at 5 began at 3, child reads it through its fork at 4, so it stays
 query II
