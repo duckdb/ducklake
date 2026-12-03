@@ -1027,7 +1027,9 @@ string StringConstantContent(const string &word) {
 }
 
 //! Whether a text reads a table at a snapshot id above the fork or at a version that cannot be judged
-bool ReadsMovedVersion(const string &catalog_text, idx_t fork) {
+bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) {
+	// no text a user writes holds a query in a string in a string this often
+	static constexpr idx_t MAXIMUM_STRING_DEPTH = 16;
 	// the parser reads the spaces of unicode as spaces before it cuts a text into tokens
 	string text;
 	if (!Parser::StripUnicodeSpaces(catalog_text, text)) {
@@ -1040,18 +1042,22 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork) {
 	bool new_line = false;
 	bool block_comment = false;
 	auto tokens = Parser::Tokenize(text);
+	auto holds_new_line = [&](idx_t begin, idx_t end) {
+		return std::any_of(text.begin() + NumericCast<int64_t>(begin), text.begin() + NumericCast<int64_t>(end),
+		                   StringUtil::CharacterIsNewline);
+	};
 	for (idx_t token_idx = 0; token_idx < tokens.size(); token_idx++) {
 		const auto &token = tokens[token_idx];
 		auto end = token_idx + 1 < tokens.size() ? tokens[token_idx + 1].start : text.size();
 		auto word = text.substr(token.start, end - token.start);
 		if (token.type == SimplifiedTokenType::SIMPLIFIED_TOKEN_COMMENT) {
 			block_comment |= StringUtil::StartsWith(word, "/*");
-			new_line |= word.find('\n') != string::npos;
+			new_line |= holds_new_line(token.start, end);
 			continue;
 		}
 		StringUtil::Trim(word);
 		continues.push_back(new_line && !block_comment && !word.empty() && word.front() == '\'');
-		new_line = text.find('\n', token.start + word.size()) < end;
+		new_line = holds_new_line(token.start + word.size(), end);
 		block_comment = false;
 		words.push_back(std::move(word));
 		types.push_back(token.type);
@@ -1065,7 +1071,11 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork) {
 			       types[word_idx + 1] == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT) {
 				content += StringConstantContent(words[++word_idx]);
 			}
-			if (ReadsMovedVersion(content, fork)) {
+			// a content without the second character of the arrow holds no clause, however it is cut into strings
+			if (content.find('>') == string::npos) {
+				continue;
+			}
+			if (depth >= MAXIMUM_STRING_DEPTH || ReadsMovedVersion(content, fork, depth + 1)) {
 				return true;
 			}
 			continue;
