@@ -4,8 +4,7 @@ statement ok
 CREATE TEMP TABLE IF NOT EXISTS lake_state (meta VARCHAR, main VARCHAR, branch_1 VARCHAR, table_stats VARCHAR,
     id_counter VARCHAR, row_counters VARCHAR, files BIGINT)
 
-# a row without a branch column belongs to the branch that added its file, the rest to main
-# a scheduled file, the id counter row and the row counter of a table belong to no branch
+# a row without a branch column belongs to the branch of its file, a scheduled file and a counter to none, else main
 statement ok
 INSERT INTO lake_state (meta, main, branch_1, table_stats, id_counter, row_counters)
 SELECT md5(string_agg(r, chr(10) ORDER BY r)), md5(string_agg(r, chr(10) ORDER BY r) FILTER (WHERE b = 0)),

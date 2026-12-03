@@ -28,8 +28,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the statements an attach logged in their order, with the capped segments of its chain replaced by a token
-# a batch of a Quack catalog is a literal that doubles the quotes
+# the statements an attach logged in their order, quotes undoubled and the capped segments of its chain as a token
 statement ok
 CREATE MACRO attach_statements(attach, fork) AS TABLE
 SELECT row_number() OVER (ORDER BY timestamp) AS position,
