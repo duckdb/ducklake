@@ -53,9 +53,9 @@ CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
 statement ok
 CALL ducklake_delete_orphaned_files('dl', cleanup_all => true)
 
-# no branch and no snapshot reads the file any more
+# no branch and no snapshot reads the file any more, an object store lists only for a pattern with a wildcard
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_data_file WHERE data_file_id = 1000),
-    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/dev_3.parquet'))
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/dev_3*.parquet'))
 ----
 0	0
