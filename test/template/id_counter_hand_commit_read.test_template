@@ -265,7 +265,7 @@ statement ok
 INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
     next_file_id, branch_id) VALUES (4, NOW(), 2, 4, 4, 1);
 UPDATE {batch_tables}ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 4 AND next_file_id = 3 THEN '4' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 4;
-INSERT INTO {batch_tables}ducklake_table_stats VALUES (2, 0, CAST(CASE WHEN EXISTS (SELECT 1 FROM {batch_tables}ducklake_table_stats WHERE table_id = 2) THEN 'Transaction conflict - another commit moved the row id counter of table 2' ELSE '2' END AS BIGINT), 0);
+INSERT INTO {batch_tables}ducklake_table_stats VALUES (2, 0, CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM {batch_tables}ducklake_table_stats WHERE table_id = 2) THEN '2' ELSE 'Transaction conflict - another commit moved the row id counter of table 2' END AS BIGINT), 0);
 INSERT INTO {batch_tables}ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format,
     record_count, file_size_bytes, row_id_start) VALUES (3, 2, '{TEST_DIR}/{BASE_TEST_NAME}_dev_d.parquet', false,
     'parquet', 2, {size_dev_d}, 0);

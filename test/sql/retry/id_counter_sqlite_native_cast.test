@@ -43,7 +43,7 @@ Conversion Error: Could not convert string 'Transaction conflict - another commi
 
 # and the first stats row of a table that has one
 statement error
-INSERT INTO meta.ducklake_table_stats VALUES (1, 0, CAST(CASE WHEN EXISTS (SELECT 1 FROM meta.ducklake_table_stats WHERE table_id = 1) THEN 'Transaction conflict - another commit moved the row id counter of table 1' ELSE '2' END AS BIGINT), 0)
+INSERT INTO meta.ducklake_table_stats VALUES (1, 0, CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM meta.ducklake_table_stats WHERE table_id = 1) THEN '2' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT), 0)
 ----
 Conversion Error: Could not convert string 'Transaction conflict - another commit moved the row id counter of table 1' to INT64
 

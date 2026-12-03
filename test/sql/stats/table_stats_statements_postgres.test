@@ -46,7 +46,7 @@ INSERT INTO dl.t VALUES (1), (2), (3)
 query I
 SELECT statement FROM server_stats_writes()
 ----
-INSERT INTO ducklake_table_stats VALUES (1, 3, CAST(CASE WHEN EXISTS (SELECT 1 FROM ducklake_table_stats WHERE table_id = 1) THEN 'Transaction conflict - another commit moved the row id counter of table 1' ELSE '3' END AS BIGINT), N)
+INSERT INTO ducklake_table_stats VALUES (1, 3, CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM ducklake_table_stats WHERE table_id = 1) THEN '3' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT), N)
 INSERT INTO ducklake_table_column_stats VALUES (1, 1, false, NULL, '1', '3', NULL, true, true)
 
 statement ok
@@ -169,7 +169,7 @@ SELECT statement FROM server_stats_writes()
 ----
 UPDATE ducklake_table_stats SET record_count=3, file_size_bytes=N, next_row_id=CAST(CASE WHEN next_row_id = 5 THEN '6' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1
 WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '6', '6', NULL, CAST(true AS BOOLEAN), CAST(true AS BOOLEAN))) UPDATE ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=1 AND column_id=cid
-INSERT INTO ducklake_table_stats VALUES (3, 1, CAST(CASE WHEN EXISTS (SELECT 1 FROM ducklake_table_stats WHERE table_id = 3) THEN 'Transaction conflict - another commit moved the row id counter of table 3' ELSE '1' END AS BIGINT), N)
+INSERT INTO ducklake_table_stats VALUES (3, 1, CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM ducklake_table_stats WHERE table_id = 3) THEN '1' ELSE 'Transaction conflict - another commit moved the row id counter of table 3' END AS BIGINT), N)
 INSERT INTO ducklake_table_column_stats VALUES (3, 1, false, NULL, '3', '3', NULL, true, true)
 UPDATE ducklake_table_stats SET record_count=2, file_size_bytes=N, next_row_id=CAST(CASE WHEN next_row_id = 1 THEN '2' ELSE 'Transaction conflict - another commit moved the row id counter of table 4' END AS BIGINT) WHERE table_id=4
 WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '1', '2', NULL, CAST(true AS BOOLEAN), CAST(true AS BOOLEAN))) UPDATE ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=4 AND column_id=cid

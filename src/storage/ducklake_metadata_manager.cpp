@@ -8535,9 +8535,9 @@ string DuckLakeMetadataManager::GuardedRowCounterSql(TableIndex table_id, idx_t 
 }
 
 string DuckLakeMetadataManager::GuardedFirstRowCounterSql(TableIndex table_id, idx_t next_row_id) {
-	return StringUtil::Format("CAST(CASE WHEN EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_table_stats WHERE "
-	                          "table_id = %d) THEN %s ELSE '%d' END AS BIGINT)",
-	                          table_id.index, RowCounterConflictText(table_id), next_row_id);
+	auto no_stats_row = StringUtil::Format(
+	    "NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_table_stats WHERE table_id = %d)", table_id.index);
+	return GuardedCounterSql(no_stats_row, next_row_id, RowCounterConflictText(table_id));
 }
 
 string DuckLakeMetadataManager::UpdateGlobalTableStatsSql(const DuckLakeGlobalStatsInfo &stats,

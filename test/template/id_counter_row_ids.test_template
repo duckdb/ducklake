@@ -690,7 +690,7 @@ statement ok
 UPDATE meta.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 4 AND next_file_id = 20 THEN '4' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 21
 
 statement ok
-INSERT INTO meta.ducklake_table_stats VALUES (2, 0, CAST(CASE WHEN EXISTS (SELECT 1 FROM meta.ducklake_table_stats WHERE table_id = 2) THEN 'Transaction conflict - another commit moved the row id counter of table 2' ELSE '2' END AS BIGINT), 0)
+INSERT INTO meta.ducklake_table_stats VALUES (2, 0, CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM meta.ducklake_table_stats WHERE table_id = 2) THEN '2' ELSE 'Transaction conflict - another commit moved the row id counter of table 2' END AS BIGINT), 0)
 
 statement ok
 INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
@@ -762,7 +762,7 @@ statement ok
 UPDATE meta.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 4 AND next_file_id = 22 THEN '4' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 23
 
 statement ok
-INSERT INTO meta.ducklake_table_stats VALUES (3, 0, CAST(CASE WHEN EXISTS (SELECT 1 FROM meta.ducklake_table_stats WHERE table_id = 3) THEN 'Transaction conflict - another commit moved the row id counter of table 3' ELSE '2' END AS BIGINT), 0)
+INSERT INTO meta.ducklake_table_stats VALUES (3, 0, CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM meta.ducklake_table_stats WHERE table_id = 3) THEN '2' ELSE 'Transaction conflict - another commit moved the row id counter of table 3' END AS BIGINT), 0)
 
 statement ok
 INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
@@ -840,7 +840,7 @@ UPDATE meta.ducklake_table_stats SET record_count=3, file_size_bytes=file_size_b
 
 # the third inserts the first stats row of a table and fails when the table has one
 statement error
-INSERT INTO meta.ducklake_table_stats VALUES (2, 0, CAST(CASE WHEN EXISTS (SELECT 1 FROM meta.ducklake_table_stats WHERE table_id = 2) THEN 'Transaction conflict - another commit moved the row id counter of table 2' ELSE '2' END AS BIGINT), 0)
+INSERT INTO meta.ducklake_table_stats VALUES (2, 0, CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM meta.ducklake_table_stats WHERE table_id = 2) THEN '2' ELSE 'Transaction conflict - another commit moved the row id counter of table 2' END AS BIGINT), 0)
 ----
 Could not convert string 'Transaction conflict - another commit moved the row id counter of table 2' to INT64
 
@@ -849,7 +849,7 @@ statement ok
 CREATE TABLE dl.w (i INTEGER)
 
 statement ok
-INSERT INTO meta.ducklake_table_stats VALUES (4, 0, CAST(CASE WHEN EXISTS (SELECT 1 FROM meta.ducklake_table_stats WHERE table_id = 4) THEN 'Transaction conflict - another commit moved the row id counter of table 4' ELSE '2' END AS BIGINT), 0)
+INSERT INTO meta.ducklake_table_stats VALUES (4, 0, CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM meta.ducklake_table_stats WHERE table_id = 4) THEN '2' ELSE 'Transaction conflict - another commit moved the row id counter of table 4' END AS BIGINT), 0)
 
 query III
 SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id

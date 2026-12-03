@@ -28,7 +28,7 @@ invalid input syntax for type bigint: "Transaction conflict - another commit mov
 
 # the third form for a table that has a stats row
 statement error
-CALL postgres_execute('meta', 'INSERT INTO ducklake_table_stats VALUES (2, 0, CAST(CASE WHEN EXISTS (SELECT 1 FROM ducklake_table_stats WHERE table_id = 2) THEN ''Transaction conflict - another commit moved the row id counter of table 2'' ELSE ''2'' END AS BIGINT), 0)', prepare=FALSE)
+CALL postgres_execute('meta', 'INSERT INTO ducklake_table_stats VALUES (2, 0, CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM ducklake_table_stats WHERE table_id = 2) THEN ''2'' ELSE ''Transaction conflict - another commit moved the row id counter of table 2'' END AS BIGINT), 0)', prepare=FALSE)
 ----
 invalid input syntax for type bigint: "Transaction conflict - another commit moved the row id counter of table 2"
 
