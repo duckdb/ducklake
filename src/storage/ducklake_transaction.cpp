@@ -2308,15 +2308,15 @@ void DuckLakeTransaction::ResetBranch(const string &name, idx_t snapshot_id) {
 		BoundAtClause version("version", Value::UBIGINT(snapshot_id));
 		target = metadata_manager.FindSnapshot(version, SnapshotBound::TIME_TRAVEL, head->snapshot_id, chain);
 	}
+	if (chain.OwnerOf(snapshot_id) == ducklake_catalog.AttachedBranchId()) {
+		// an expiry of this transaction removes snapshots of the attached branch alone, at once unless deferred
+		CheckNotExpiredInTransaction(snapshot_id, "reset to");
+	}
 	if (!target) {
 		throw InvalidInputException("No snapshot found at version %d of branch \"%s\"", snapshot_id, committed->name);
 	}
 	if (target->snapshot_id == head->snapshot_id) {
 		throw InvalidInputException("Branch \"%s\" is at snapshot %d already", committed->name, snapshot_id);
-	}
-	if (target->branch_id == ducklake_catalog.AttachedBranchId()) {
-		// an expiry of this transaction removes snapshots of the attached branch alone
-		CheckNotExpiredInTransaction(snapshot_id, "reset to");
 	}
 	if (target->branch_id == committed->branch_id) {
 		throw NotImplementedException("Branch \"%s\" cannot be reset to its own snapshot %d yet, only to the snapshot "

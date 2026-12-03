@@ -526,7 +526,7 @@ ROLLBACK
 statement ok
 CALL ducklake_create_branch('dl', 'x', version => 3)
 
-# a branch is not reset to a snapshot its transaction expired, Quack keeps the snapshot until the commit
+# a branch is not reset to a snapshot of main its transaction expired
 statement ok
 BEGIN
 
@@ -538,7 +538,7 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
 statement error
 CALL ducklake_reset_branch('dl', 'x', version => 2)
 ----
-<REGEX>:.*(No snapshot found at version 2 of branch "x"|Cannot reset to snapshot 2, it is expired by this transaction).*
+Cannot reset to snapshot 2, it is expired by this transaction
 
 statement ok
 ROLLBACK
@@ -678,6 +678,27 @@ statement error
 CALL ducklake_reset_branch('dl', 'dev', version => 1)
 ----
 Branch "dev" cannot be reset yet while branch "tip" continues from it
+
+statement ok
+ROLLBACK
+
+# main expires its snapshot 2, snapshot 2 of the lineage of tip is the one of dev and tip is reset to it
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement ok
+CALL ducklake_reset_branch('dl', 'tip', version => 2)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name = 'tip'
+----
+NULL	tip	7	2
 
 statement ok
 ROLLBACK
