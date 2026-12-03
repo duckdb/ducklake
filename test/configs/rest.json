@@ -271,7 +271,9 @@
         "test/sql/alter/add_col/test_add_col_transactions.test",
         "test/sql/alter/drop_col/test_drop_col_transactions.test",
         "test/sql/transactions/transaction_insert_mixed_deletes.test",
-        "test/sql/transactions/transaction_insert_delete_chunks.test"
+        "test/sql/transactions/transaction_insert_delete_chunks.test",
+        "test/sql/json/table/json_table_in_out_threads.test",
+        "test/sql/table_function/range_lateral_threads.test"
       ]
     },
     {
@@ -392,7 +394,10 @@
         "test/sql/storage/temp_directory/test_default_temp_directory.test",
         "test/sql/transactions/test_commit_cleanup_oom.test",
         "test/sql/transactions/test_commit_cleanup_oom_index_retry.test",
-        "test/sql/storage/partial_blocks/partial_block_tail_memory.test"
+        "test/sql/storage/partial_blocks/partial_block_tail_memory.test",
+        "test/sql/storage/update/update_out_of_memory_statistics.test",
+        "test/sql/storage/temp_directory/offload_small_transient_segments.test",
+        "test/sql/storage/temp_directory/offload_small_transient_segments_no_optimistic_write.test"
       ]
     },
     {
