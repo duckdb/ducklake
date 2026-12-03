@@ -3,7 +3,7 @@
 # two threads commit by hand as the branches dev and qa, in the second stage two threads of main commit as well
 loop stage 0 2
 
-# the threads of a round end before the next round starts, so the first writer of a round meets no open commit
+# the threads of a round end before the next round starts, so a round starts with no commit open
 loop round 0 8
 
 concurrentloop threadid 0 4
