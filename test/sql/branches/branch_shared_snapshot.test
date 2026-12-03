@@ -128,6 +128,11 @@ FROM ducklake_table_deletions_since('dl', 'main', 't', 'isle2')
 ----
 Branch "isle2" shares no snapshot with the attached branch
 
+statement error
+FROM ducklake_table_changes_since('dl', 'main', 't', 'isle')
+----
+Branch "isle" shares no snapshot with the attached branch
+
 # a branch that continues from a snapshot main does not hold answers the pair its row names
 query II
 FROM ducklake_shared_snapshot('dl', 'ghost')
@@ -192,6 +197,11 @@ FROM ducklake_shared_snapshot('dl', 'unforked')
 ----
 Corrupt DuckLake - branch 23 has a parent but no parent snapshot
 
+statement error
+FROM ducklake_table_changes_since('dl', 'main', 't', 'unforked')
+----
+Corrupt DuckLake - branch 23 has a parent but no parent snapshot
+
 # a row by hand that continues from below zero answers that number
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (24, 'under', 0, -5)
@@ -228,6 +238,15 @@ SELECT (SELECT count(*) FROM ducklake_snapshots_since('dl', 'edge')),
     (SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'edge'))
 ----
 0	0	0
+
+# the macro over a side of main that begins above its head or below zero returns no row either
+query IIII
+SELECT (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'ghost')),
+    (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'ghost2')),
+    (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'under')),
+    (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'edge'))
+----
+0	0	0	0
 
 # far continues from the number a hundred billion, far above the head of main, and holds one snapshot above it
 statement ok
@@ -511,6 +530,14 @@ SELECT count(*) FROM ducklake_table_deletions_since('ghost', 'main', 't', 'dev')
 ----
 0
 
+query IITI
+FROM ducklake_table_changes_since('ghost', 'main', 't', 'dev') ORDER BY ALL
+----
+3	1	insert	3
+4	2	insert	4
+5	3	insert	5
+6	4	insert	6
+
 statement ok
 DETACH ghost
 
@@ -619,6 +646,11 @@ FROM ducklake_table_deletions_since('far', 'main', 't', 'dev')
 ----
 since snapshot 2: 99999999994 snapshots from 7 to 100000000000 were expired and the rows they changed are not all kept
 
+statement error
+FROM ducklake_table_changes_since('far', 'main', 't', 'dev')
+----
+since snapshot 2: 99999999994 snapshots from 7 to 100000000000 were expired and the rows they changed are not all kept
+
 statement ok
 DETACH far
 
@@ -696,6 +728,11 @@ No snapshot found in DuckLake
 
 statement error
 FROM ducklake_table_deletions_since('island', 'main', 't', 'nope')
+----
+No snapshot found in DuckLake
+
+statement error
+FROM ducklake_table_changes_since('island', 'main', 't', 'main')
 ----
 No snapshot found in DuckLake
 
