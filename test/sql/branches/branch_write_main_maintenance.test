@@ -83,7 +83,7 @@ query IIT
 SELECT data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE branch_id = 1 ORDER BY ALL
 ----
 1	10	true
-1099511627776	8	false
+8	8	false
 
 query III
 SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file

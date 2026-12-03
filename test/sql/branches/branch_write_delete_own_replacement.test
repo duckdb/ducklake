@@ -62,7 +62,7 @@ query III
 SELECT delete_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
 JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
 ----
-1099511627776	2	4
+2	2	4
 
 statement ok
 BEGIN
@@ -90,21 +90,21 @@ query III
 SELECT delete_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
 JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
 ----
-1099511627777	3	5
+3	3	5
 
 query IIT
 FROM dev_delete_events()
 ----
-1099511627777	4	false
+3	4	false
 
 query I
 SELECT data_file_id FROM meta.ducklake_files_scheduled_for_deletion
 ----
-1099511627776
+2
 
 # the commit deleted the row and the event of the replaced file and scheduled the file
 query I
-FROM commit_log(1099511627776)
+FROM commit_log(2)
 ----
 true
 
@@ -193,22 +193,22 @@ query III
 SELECT delete_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
 JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
 ----
-1099511627778	4	6
+4	4	6
 
 query IIT
 FROM dev_delete_events()
 ----
-1099511627778	4	false
+4	4	false
 
 query I
 SELECT data_file_id FROM meta.ducklake_files_scheduled_for_deletion ORDER BY ALL
 ----
-1099511627776
-1099511627777
+2
+3
 
 # the commit deleted the row and the event of the file kid read and scheduled the file
 query I
-FROM commit_log(1099511627777)
+FROM commit_log(3)
 ----
 true
 
@@ -258,19 +258,19 @@ query III
 SELECT delete_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
 JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
 ----
-1099511627779	5	7
+5	5	7
 
 query IIT
 FROM dev_delete_events()
 ----
-1099511627779	4	false
+5	4	false
 
 query I
 SELECT data_file_id FROM meta.ducklake_files_scheduled_for_deletion ORDER BY ALL
 ----
-1099511627776
-1099511627777
-1099511627778
+2
+3
+4
 
 query III
 SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)),

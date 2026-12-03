@@ -189,7 +189,7 @@ FROM behind.table_changes('t', 3, 5) ORDER BY ALL
 query IIII
 FROM ahead.table_changes('t', 50, 52) ORDER BY ALL
 ----
-50	2199023255598	insert	246
+50	98	insert	246
 51	2	delete	3
 52	8	delete	13
 
