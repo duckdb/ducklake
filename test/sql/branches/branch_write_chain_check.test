@@ -173,38 +173,6 @@ SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC L
 ----
 1
 
-# low has a lower id than high, which it forks from after high wrote, so it inherits ids beyond its own range
-statement ok
-INSERT INTO meta.ducklake_branch VALUES (6, 'high', 0, 3)
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS high (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'high', DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-INSERT INTO high.t VALUES (60)
-
-statement ok
-INSERT INTO meta.ducklake_branch VALUES (5, 'low', 6, 4)
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
-
-include test/template/branch_lake_state.test_template
-
-statement error
-INSERT INTO low.t VALUES (50)
-----
-<REGEX>:.*transaction\.\nCannot commit on branch 5 - the commit continues snapshot 4 of branch 6 with the next file id.*
-
-include test/template/branch_lake_state.test_template
-
-query I
-SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
-----
-1
-
 # keyed is named like a key of a metadata table, which a catalog reports in the conflicts a commit retries
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (7, 'ducklake_dev_pkey', 0, 3)
@@ -249,16 +217,11 @@ SELECT list(i ORDER BY i) FROM feature.t
 [1, 2, 30]
 
 query I
-SELECT list(i ORDER BY i) FROM low.t
-----
-[1, 2, 60]
-
-query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2]
 
-foreach branch dev feature high
+foreach branch dev feature
 
 query I
 SELECT count(DISTINCT rowid) = count(*) FROM {branch}.t

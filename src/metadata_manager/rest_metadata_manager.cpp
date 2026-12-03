@@ -606,6 +606,11 @@ optional_idx RESTMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, Duck
 	return NumericCast<idx_t>(result.value.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>());
 }
 
+idx_t RESTMetadataManager::GetNextColumnId(TableIndex table_id) {
+	// the server sends the number of every table that has a row of the column id counter
+	throw TransactionException(MissingColumnCounterRowText(table_id));
+}
+
 vector<DuckLakeInlinedTableInfo> RESTMetadataManager::GetInlinedDataTables(const DuckLakeTableEntry &table,
                                                                            DuckLakeSnapshot snapshot) {
 	auto table_id = table.GetTableId();

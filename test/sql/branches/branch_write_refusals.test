@@ -408,7 +408,7 @@ query IIITT
 SELECT branch_id, snapshot_id, next_file_id, author, commit_message FROM meta.ducklake_snapshot
 JOIN meta.ducklake_snapshot_changes USING (branch_id, snapshot_id) WHERE branch_id = 1
 ----
-1	9	1099511627777	author	message
+1	9	3	author	message
 
 include test/template/branch_lake_state.test_template
 

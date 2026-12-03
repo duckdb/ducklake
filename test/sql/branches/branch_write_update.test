@@ -44,7 +44,7 @@ query IIII
 SELECT delete_file_id, data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
 JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete
 ----
-1099511627778	0	2	5
+4	0	2	5
 
 query IIITT
 FROM dev.table_changes('t', 5, 5) ORDER BY ALL
@@ -59,8 +59,8 @@ UPDATE dev.t SET j = 'X' WHERE i = 10
 query IIITT
 FROM dev.table_changes('t', 6, 6) ORDER BY ALL
 ----
-6	1099511627776	update_postimage	10	X
-6	1099511627776	update_preimage	10	x
+6	4	update_postimage	10	X
+6	4	update_preimage	10	x
 
 query ITI
 SELECT i, j, rowid FROM dev.t ORDER BY i
@@ -68,8 +68,8 @@ SELECT i, j, rowid FROM dev.t ORDER BY i
 1	a	0
 2	B	1
 3	c	2
-10	X	1099511627776
-11	y	1099511627777
+10	X	4
+11	y	5
 
 # a merge updates an inherited and an own row and inserts a row
 statement ok
@@ -82,8 +82,8 @@ FROM dev.table_changes('t', 7, 7) ORDER BY i, change_type
 ----
 7	2	update_postimage	3	C
 7	2	update_preimage	3	c
-7	1099511627777	update_postimage	11	Y
-7	1099511627777	update_preimage	11	y
+7	5	update_postimage	11	Y
+7	5	update_preimage	11	y
 7	12	insert	12	z
 
 # a merge deletes an inherited and an own row, the last row of the inherited file ends the file
@@ -107,7 +107,7 @@ query IIITT
 FROM dev.table_changes('t', 8, 8) ORDER BY ALL
 ----
 8	0	delete	1	a
-8	1099511627776	delete	10	X
+8	4	delete	10	X
 
 query IIT
 SELECT branch_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE data_file_id = 0 ORDER BY ALL
@@ -120,7 +120,7 @@ SELECT i, j, CASE WHEN i = 12 THEN 12 ELSE rowid END FROM dev.t ORDER BY i
 ----
 2	B	1
 3	C	2
-11	Y	1099511627777
+11	Y	5
 12	z	12
 
 query III

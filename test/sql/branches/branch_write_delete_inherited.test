@@ -71,7 +71,7 @@ query IIIT
 SELECT branch_id, delete_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility
 WHERE branch_id = 1
 ----
-1	1099511627776	9	false
+1	9	9	false
 
 # main deletes another row of the file, each attach reads the delete file of its own lineage
 statement ok
@@ -329,9 +329,9 @@ JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id
 query II
 SELECT snapshot_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id >= 11 ORDER BY ALL
 ----
-11	1099511627779
-12	1099511627779
-13	1099511627779
+11	15
+12	15
+13	15
 
 query II
 SELECT (SELECT count(*) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 12))

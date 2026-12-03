@@ -702,7 +702,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 	}
 	// every query sees the latest commits, so the inlined rows are read first and again if a file was written since
 	for (idx_t attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-		map<idx_t, idx_t> next_file_ids;
+		optional_idx next_file_id;
 		inlined_rows.clear();
 		if (attempt > 0) {
 			// the flush can have dropped an inlined table it emptied
@@ -727,15 +727,16 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 				              columns.end());
 			}
 			inlined_rows[table.table_name] =
-			    DuckLakeInlinedDataReader::ReadCommittedRows(read_info, table.table_name, columns, next_file_ids);
+			    DuckLakeInlinedDataReader::ReadCommittedRows(read_info, table.table_name, columns, next_file_id);
 		}
 		auto result = metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
 		                                                read_info.include_local_changes, scan_projection);
-		// without inlined rows a flush cannot move any of them, a file written since reaches the counter of its branch
-		bool written_since = std::any_of(result.begin(), result.end(), [&](const DuckLakeFileListEntry &entry) {
-			auto counter = next_file_ids.find(entry.snapshot_branch_id);
-			return entry.file_id.IsValid() && counter != next_file_ids.end() && entry.file_id.index >= counter->second;
-		});
+		// without inlined rows a flush cannot move any of them, and a file of a branch is not one main wrote since
+		bool written_since = next_file_id.IsValid() &&
+		                     std::any_of(result.begin(), result.end(), [&](const DuckLakeFileListEntry &entry) {
+			                     return entry.file_id.IsValid() && entry.snapshot_branch_id == 0 &&
+			                            entry.file_id.index >= next_file_id.GetIndex();
+		                     });
 		if (!written_since) {
 			return result;
 		}

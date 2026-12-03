@@ -41,10 +41,10 @@ statement ok
 DELETE FROM meta.ducklake_snapshot
 WHERE branch_id = 0 AND snapshot_id <= (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id = 1)
 
-query II
-SELECT (SELECT count(*) FROM meta.ducklake_table_stats), (SELECT count(*) FROM meta.ducklake_table_branch_stats)
+query I
+SELECT count(*) FROM meta.ducklake_table_stats
 ----
-0	0
+0
 
 # the read of the lineage returns no row at all, the commit ends at the fork check
 statement error con_writer

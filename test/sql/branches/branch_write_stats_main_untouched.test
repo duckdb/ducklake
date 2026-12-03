@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_stats_main_untouched.test
-# description: the commits of a branch write the stats row of the branch and leave the stats rows of main as they are
+# description: the commits of a branch move the row counter of a table and leave its count, size and bounds to main
 # group: [branches]
 
 require ducklake
@@ -28,17 +28,18 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the statements of the batches a catalog logged, those that write a stats table of main or of the branches
+# the statements of the batches a catalog logged, those that write a stats table and the guarded moves of a counter
 statement ok
 CREATE MACRO logged(name) AS TABLE
 SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
        count(*) FILTER (WHERE regexp_matches(statement, '(INTO|UPDATE|FROM) \S*ducklake_table_(column_)?stats\b')
-                       ) AS main_writes,
-       count(*) FILTER (WHERE regexp_matches(statement, '(INTO|UPDATE|FROM) \S*ducklake_table_branch_(column_)?stats')
-                       ) AS branch_writes,
-       count(*) FILTER (WHERE statement LIKE '%ducklake_table_branch%') AS branch_tables,
+                       ) AS stats_writes,
+       count(*) FILTER (WHERE regexp_matches(statement, '^UPDATE \S*ducklake_table_stats SET next_row_id=CAST\(CASE ' ||
+                            'WHEN next_row_id = \d+ THEN .* END AS BIGINT\) WHERE table_id=1$')) AS counter_moves,
+       count(*) FILTER (WHERE regexp_matches(statement, 'branch_id = [1-9]')) AS branch_names,
        count(*) FILTER (WHERE statement LIKE '%UPDATE %' AND NOT regexp_matches(statement,
-                            ' WHERE branch_id = 1 AND table_id ?= ?1( AND column_id=cid)?$')) AS other_updates,
+                            '^UPDATE \S*ducklake_(id_counter SET next_catalog_id|table_stats SET next_row_id) ?= ?CAST')
+                       ) AS other_updates,
        count(*) AS statements
 FROM (SELECT trim(unnest(string_split(regexp_replace(query, '\s+', ' ', 'g'), ';'))) AS statement
       FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = name
@@ -58,7 +59,7 @@ INSERT INTO dev.t SELECT range, 'y' FROM range(100, 200)
 statement ok
 CALL disable_logging()
 
-# the stats rows of main are what main wrote, the batches of dev wrote the tables of the branches alone
+# the count, the size and the bounds are what main wrote, each batch of dev moved the row counter and no more
 include test/template/branch_lake_state.test_template
 
 query II
@@ -67,27 +68,22 @@ SELECT count(DISTINCT table_stats), count(DISTINCT main) FROM lake_state
 1	1
 
 query IIII
-SELECT CASE WHEN counted THEN main_writes ELSE 0 END, CASE WHEN counted THEN branch_writes > 0 ELSE true END,
+SELECT CASE WHEN counted THEN stats_writes ELSE 2 END, CASE WHEN counted THEN counter_moves ELSE 2 END,
        CASE WHEN counted THEN other_updates ELSE 0 END, CASE WHEN counted THEN statements > 0 ELSE true END
 FROM logged('dev')
 ----
-0	true	0	true
+2	2	0	true
 
-# dev holds one row of t with its next row id, without a count and without a column row
-query IIII
-SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats
+# the row counter of t lies behind the 102 rows of dev, the count is the one main stored
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
 ----
-1	1	NULL	1099511627878
-
-query I
-SELECT count(*) FROM meta.ducklake_table_branch_column_stats
-----
-0
+1	2	104
 
 statement ok
 CALL truncate_duckdb_logs()
 
-# a commit of main reads and updates its rows as before and names no table of the branches
+# a commit of main writes its count, size and bounds as before and names no branch
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
@@ -100,7 +96,7 @@ CALL disable_logging()
 include test/template/branch_lake_state.test_template
 
 query III
-SELECT CASE WHEN counted THEN main_writes > 0 ELSE true END, CASE WHEN counted THEN branch_tables ELSE 0 END,
+SELECT CASE WHEN counted THEN stats_writes > 0 ELSE true END, CASE WHEN counted THEN branch_names ELSE 0 END,
        (SELECT count(DISTINCT table_stats) FROM lake_state)
 FROM logged('dl')
 ----
@@ -136,18 +132,18 @@ FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 ----
 1	1	true
 
-query III
-SELECT CASE WHEN counted THEN main_writes ELSE 0 END, CASE WHEN counted THEN other_updates ELSE 0 END,
-       CASE WHEN counted THEN statements > 0 ELSE true END
+query IIII
+SELECT CASE WHEN counted THEN stats_writes ELSE 1 END, CASE WHEN counted THEN counter_moves ELSE 1 END,
+       CASE WHEN counted THEN other_updates ELSE 0 END, CASE WHEN counted THEN statements > 0 ELSE true END
 FROM logged('dev')
 ----
-0	0	true
+1	1	0	true
 
-# the commit that ended the inherited file wrote no stats row, the update numbered one row more
-query IIII
-SELECT branch_id, table_id, record_count, next_row_id FROM meta.ducklake_table_branch_stats
+# the commit that ended the inherited file wrote no stats table, the update moved the row counter by its one row
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
 ----
-1	1	NULL	1099511627879
+1	3	106
 
 # every commit of dev names the table it changed
 query IT
@@ -177,6 +173,6 @@ SELECT count(*) FILTER (WHERE i >= 100), count(*) FILTER (WHERE i < 10), count(*
 query II
 SELECT record_count, next_row_id FROM meta.ducklake_table_stats
 ----
-3	3
+3	106
 
 include test/template/branch_write_invariants.test_template

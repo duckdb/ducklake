@@ -1,0 +1,215 @@
+# name: test/sql/migration/postgres_id_counter_retried_attach.test
+# description: an attach that runs the id counter step again behind its rolled back attempts leaves the row on Postgres
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS id_counter_retried_attach CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/id_counter_retried_attach',
+    METADATA_SCHEMA 'id_counter_retried_attach', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+DETACH dl
+
+# the catalog as a 2.0-dev1 build without the id counter leaves it, the head of main records 2 and 1
+statement ok
+CALL postgres_execute('pg', 'DROP TABLE id_counter_retried_attach.ducklake_id_counter')
+
+# the version update behind the step fails, so every attempt of the attach creates the table and is rolled back
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE id_counter_retried_attach.ducklake_metadata
+    ADD CONSTRAINT reject_version_update CHECK (key <> ''version'') NOT VALID')
+
+statement ok
+SET ducklake_max_retry_count = 2
+
+statement ok
+SET ducklake_retry_wait_ms = 10
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'id_counter_retried_attach', AUTOMATIC_MIGRATION TRUE)
+----
+reject_version_update
+
+statement ok
+CALL disable_logging()
+
+# the attach and its two retries each started the step over with the drop of the pending table
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query,
+    'DROP TABLE IF EXISTS \S+ducklake_id_counter_pending;\s+CREATE TABLE \S+ducklake_id_counter_pending AS SELECT ')
+----
+3
+
+query I
+SELECT * FROM postgres_query('pg', 'SELECT count(*) FROM pg_tables
+    WHERE schemaname = ''id_counter_retried_attach'' AND tablename LIKE ''ducklake_id_counter%''')
+----
+0
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE id_counter_retried_attach.ducklake_metadata
+    DROP CONSTRAINT reject_version_update')
+
+# the next attach of the process runs the step once more and the table holds its row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'id_counter_retried_attach', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT * FROM postgres_query('pg', 'SELECT tablename FROM pg_tables
+    WHERE schemaname = ''id_counter_retried_attach'' AND tablename LIKE ''ducklake_id_counter%''')
+----
+ducklake_id_counter
+
+query II
+SELECT * FROM postgres_query('pg', 'SELECT next_catalog_id, next_file_id
+    FROM id_counter_retried_attach.ducklake_id_counter')
+----
+2	1
+
+# the table has no key, so the rename left no index under the pending name
+query I
+SELECT * FROM postgres_query('pg', 'SELECT count(*) FROM pg_indexes
+    WHERE schemaname = ''id_counter_retried_attach'' AND tablename LIKE ''ducklake_id_counter%''')
+----
+0
+
+statement ok
+DETACH dl
+
+# a table of the final name without the counters stops every attempt inside the step, at its rename
+statement ok
+CALL postgres_execute('pg', 'DROP TABLE id_counter_retried_attach.ducklake_id_counter')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TABLE id_counter_retried_attach.ducklake_id_counter(stopper INTEGER)')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'id_counter_retried_attach', AUTOMATIC_MIGRATION TRUE)
+----
+relation "ducklake_id_counter" already exists
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query,
+    'DROP TABLE IF EXISTS \S+ducklake_id_counter_pending;\s+CREATE TABLE \S+ducklake_id_counter_pending AS SELECT ')
+----
+3
+
+# the three attempts were rolled back, the server holds the table that stopped them and no pending table
+query I
+SELECT * FROM postgres_query('pg', 'SELECT tablename FROM pg_tables
+    WHERE schemaname = ''id_counter_retried_attach'' AND tablename LIKE ''ducklake_id_counter%''')
+----
+ducklake_id_counter
+
+statement ok
+CALL postgres_execute('pg', 'DROP TABLE id_counter_retried_attach.ducklake_id_counter')
+
+# the next attach of the process runs the step behind the stopped attempts and the table holds its row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'id_counter_retried_attach', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT * FROM postgres_query('pg', 'SELECT tablename FROM pg_tables
+    WHERE schemaname = ''id_counter_retried_attach'' AND tablename LIKE ''ducklake_id_counter%''')
+----
+ducklake_id_counter
+
+query II
+SELECT * FROM postgres_query('pg', 'SELECT next_catalog_id, next_file_id
+    FROM id_counter_retried_attach.ducklake_id_counter')
+----
+2	1
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP TABLE id_counter_retried_attach.ducklake_id_counter')
+
+# the first version update fails and a sequence keeps that across the rollback, so the retry of one attach succeeds
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE id_counter_retried_attach.version_updates')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION id_counter_retried_attach.fail_first_version_update() RETURNS trigger
+    LANGUAGE plpgsql AS $$ BEGIN
+        IF nextval(''id_counter_retried_attach.version_updates'') = 1 THEN
+            RAISE EXCEPTION ''stop behind the step'';
+        END IF;
+        RETURN NEW;
+    END $$')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER fail_first_version_update BEFORE UPDATE
+    ON id_counter_retried_attach.ducklake_metadata FOR EACH ROW
+    EXECUTE FUNCTION id_counter_retried_attach.fail_first_version_update()')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'id_counter_retried_attach', AUTOMATIC_MIGRATION TRUE)
+
+# two attempts reached the version update and the second one committed the table with its row
+query I
+SELECT * FROM postgres_query('pg', 'SELECT last_value FROM id_counter_retried_attach.version_updates')
+----
+2
+
+query II
+SELECT * FROM postgres_query('pg', 'SELECT next_catalog_id, next_file_id
+    FROM id_counter_retried_attach.ducklake_id_counter')
+----
+2	1
+
+# the migrated catalog commits on main
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+1
+2
+3
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA id_counter_retried_attach CASCADE')
+
+statement ok
+DETACH pg

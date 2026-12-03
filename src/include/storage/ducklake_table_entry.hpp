@@ -37,8 +37,6 @@ struct ColumnChangeInfo {
 	vector<FieldIndex> dropped_fields;
 	//! Fields retyped to a finer timestamp unit
 	vector<FieldIndex> refined_timestamp_fields;
-	//! The next column id after the new fields, unset when the change adds none
-	optional_idx next_column_id;
 
 	void DropField(const DuckLakeFieldId &field_id);
 };
@@ -141,7 +139,7 @@ public:
 	void SetTableOptions(map<string, string> options);
 	shared_ptr<DuckLakeTableStats> GetTableStats(ClientContext &context);
 	shared_ptr<DuckLakeTableStats> GetTableStats(DuckLakeTransaction &transaction);
-	idx_t GetNetDataFileRowCount(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
+	idx_t GetNetDataFileRowCount(DuckLakeTransaction &transaction);
 	idx_t GetNetInlinedRowCount(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
 
 	//! Gets the top-level not-null fields
@@ -153,8 +151,6 @@ public:
 
 public:
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, column_t column_id) override;
-	//! The statistics for a scan of the snapshot the transaction reads
-	unique_ptr<BaseStatistics> GetScanStatistics(ClientContext &context, column_t column_id);
 
 	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) override;
 	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data,
@@ -177,11 +173,11 @@ public:
 
 	static DuckLakeColumnInfo ConvertColumn(const Identifier &name, const LogicalType &type,
 	                                        const DuckLakeFieldId &field_id);
-	//! The column ids the attached branch gives the fields it adds to this table
-	DuckLakeColumnIdBlock ColumnIdBlock() const;
-	void RequireNextColumnId(DuckLakeTransaction &transaction);
-	//! The column id of the next added column, every column id this branch gave the table is below it
+	//! The column id of the next added column, every column id the table gave out is below it
 	idx_t GetNextColumnId(DuckLakeTransaction &transaction);
+	optional_idx LocalNextColumnId() const {
+		return next_column_id;
+	}
 
 	const string &DataPath() const;
 	virtual_column_map_t GetVirtualColumns() const override;
@@ -238,25 +234,25 @@ private:
 	//! The entry of a column type change, which starts a new partition spec when bucket hashes change
 	unique_ptr<CatalogEntry> AlterColumnType(DuckLakeTransaction &transaction, CreateTableInfo &info,
 	                                         unique_ptr<ColumnChangeInfo> change_info,
-	                                         shared_ptr<DuckLakeFieldData> new_field_data);
+	                                         shared_ptr<DuckLakeFieldData> new_field_data,
+	                                         optional_idx next_column_id = optional_idx());
 
+	//! The fields a nested target adds are numbered from the next column id, which moves behind them
 	unique_ptr<DuckLakeFieldId> GetNestedEvolution(const DuckLakeFieldId &source_id, const LogicalType &target,
-	                                               ColumnChangeInfo &result, optional_idx parent_idx);
+	                                               ColumnChangeInfo &result, optional_idx parent_idx,
+	                                               optional_idx &next_column_id);
 	unique_ptr<DuckLakeFieldId> TypePromotion(const DuckLakeFieldId &source_id, const LogicalType &target,
-	                                          ColumnChangeInfo &result, optional_idx parent_idx);
+	                                          ColumnChangeInfo &result, optional_idx parent_idx,
+	                                          optional_idx &next_column_id);
 
 	void CheckSupportedType(const LogicalType &type);
-	//! The first id of the fields an ALTER adds, which lies above every field of the table
-	idx_t FirstNewColumnId() const;
-	//! Sets the next column id, refused past the ids of the block
-	void SetNextColumnId(idx_t next_id);
 
 public:
 	// ! Create a DuckLakeTableEntry from an ALTER
 	DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, LocalChange local_change);
 	// ! Create a DuckLakeTableEntry from an ADD COLUMN, the context reads the default of the existing rows
 	DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, LocalChange local_change,
-	                   ClientContext &context, const Value &initial_default = Value());
+	                   ClientContext &context, idx_t next_column_id, const Value &initial_default = Value());
 	DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, SetDefaultLocalChange local_change,
 	                   ClientContext &context);
 
@@ -266,9 +262,10 @@ public:
 	// ! Create a DuckLakeTableEntry from a REMOVE COLUMN
 	DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, LocalChange local_change,
 	                   unique_ptr<ColumnChangeInfo> changed_fields);
-	// ! Create a DuckLakeTableEntry from a CHANGE COLUMN TYPE
+	// ! Create a DuckLakeTableEntry from a CHANGE COLUMN TYPE, a change that numbered fields passes the id behind them
 	DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, LocalChange local_change,
-	                   unique_ptr<ColumnChangeInfo> changed_fields, shared_ptr<DuckLakeFieldData> new_field_data);
+	                   unique_ptr<ColumnChangeInfo> changed_fields, shared_ptr<DuckLakeFieldData> new_field_data,
+	                   optional_idx next_column_id);
 	// ! Create a DuckLakeTableEntry from a SET PARTITION KEY
 	DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, unique_ptr<DuckLakePartition> partition_data);
 	// ! Create a DuckLakeTableEntry from a SET SORT KEY

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_nested.test
-# description: siblings and children of written and unwritten branches all write, each in its own lineage and id range
+# description: siblings and children of written and unwritten branches all write, each in its own lineage
 # group: [branches]
 
 require ducklake
@@ -136,54 +136,54 @@ GROUP BY ALL ORDER BY ALL
 4	[4, 5]
 5	[3, 4]
 
-# the files and the delete files each branch added, the row ids of its files come from its own range
+# the files and the delete files each branch added, their ids and row ids follow the order of all commits
 query III
-SELECT branch_id, count(*), min(row_id_start) // 1099511627776 FROM meta.ducklake_data_file
+SELECT branch_id, count(*), min(row_id_start) FROM meta.ducklake_data_file
 JOIN meta.ducklake_file_visibility USING (data_file_id) WHERE NOT is_delete GROUP BY ALL ORDER BY ALL
 ----
 0	2	0
-1	1	1
-2	1	2
-3	1	3
-4	1	4
-5	1	5
+1	1	6
+2	1	8
+3	1	7
+4	1	9
+5	1	10
 
 query IIIII
-SELECT branch_id, delete_file_id % 1099511627776, data_file_id, delete_count, partial_max
+SELECT branch_id, delete_file_id, data_file_id, delete_count, partial_max
 FROM meta.ducklake_delete_file JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE NOT is_delete
 ORDER BY ALL
 ----
-1	1	0	1	NULL
-1	2	1	1	NULL
-2	1	1	1	NULL
-3	1	0	2	7
-4	1	1	1	NULL
-5	1	0	1	NULL
+1	3	0	1	NULL
+1	12	1	1	NULL
+2	7	1	1	NULL
+3	5	0	2	7
+4	9	1	1	NULL
+5	11	0	1	NULL
 
 query I
 SELECT max(rowid) FILTER (WHERE i = 10) FROM dev1.t
 ----
-1099511627776
+6
 
 query I
 SELECT max(rowid) FILTER (WHERE i = 20) FROM dev2.t
 ----
-2199023255552
+8
 
 query I
 SELECT max(rowid) FILTER (WHERE i = 30) FROM feature_own.t
 ----
-3298534883328
+7
 
 query I
 SELECT max(rowid) FILTER (WHERE i = 40) FROM feature_at.t
 ----
-4398046511104
+9
 
 query I
 SELECT max(rowid) FILTER (WHERE i = 50) FROM feature_below.t
 ----
-5497558138880
+10
 
 foreach lake dev1 dev2 feature_own feature_at feature_below
 
@@ -214,9 +214,9 @@ SELECT list(i ORDER BY i) FROM feature_below.t AT (VERSION => 2)
 query IIII
 FROM feature_own.table_changes('t', 4, 7) ORDER BY ALL
 ----
-4	1099511627776	insert	10
+4	6	insert	10
 5	0	delete	1
-6	3298534883328	insert	30
+6	7	insert	30
 7	1	delete	2
 
 query IIII
@@ -225,7 +225,7 @@ FROM feature_below.table_changes('t', 2, 4) ORDER BY ALL
 2	0	insert	1
 2	1	insert	2
 2	2	insert	3
-3	5497558138880	insert	50
+3	10	insert	50
 4	2	delete	3
 
 query IIII
@@ -234,7 +234,7 @@ FROM dev2.table_changes('t', 3, 5) ORDER BY ALL
 3	3	insert	4
 3	4	insert	5
 3	5	insert	6
-4	2199023255552	insert	20
+4	8	insert	20
 5	4	delete	5
 
 query IIII

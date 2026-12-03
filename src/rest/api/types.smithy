@@ -26,11 +26,11 @@ structure Snapshot {
     @required
     schema_version: UInt64
 
-    /// The next free id of a catalog entry.
+    /// The id counter the snapshot recorded for catalog entries.
     @required
     next_catalog_id: UInt64
 
-    /// The next free id of a file.
+    /// The id counter the snapshot recorded for files.
     @required
     next_file_id: UInt64
 }
@@ -200,9 +200,8 @@ structure TableInfo {
     /// The tags of the table.
     tags: TagList = []
 
-    /// The next free column (field) id of the table on the served branch, which is larger than every id that branch
-    /// gave the table, including dropped columns. Other branches number the columns they add in other id blocks.
-    /// Clients that add columns use it for the ids of the new columns.
+    /// The next free column (field) id of the table, which is larger than the id of every column the table ever had,
+    /// including dropped columns. Clients that add columns use it for the ids of the new columns.
     next_column_id: UInt64
 }
 
@@ -890,7 +889,7 @@ structure SnapshotInfo {
     @required
     schema_version: UInt64
 
-    /// The next free file id of the snapshot.
+    /// The id counter the snapshot recorded for files.
     @required
     next_file_id: UInt64
 

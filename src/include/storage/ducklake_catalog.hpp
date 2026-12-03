@@ -53,23 +53,15 @@ class LogicalGet;
 struct DuckLakeTableStatsCacheEntry : public ObjectCacheEntry {
 	static constexpr idx_t ESTIMATED_BYTES_PER_COLUMN_STATS = 256;
 
-	DuckLakeTableStatsCacheEntry(idx_t schema_version, idx_t snapshot_branch, optional_idx branch_snapshot,
-	                             DuckLakeTableStats stats_p)
-	    : schema_version(schema_version), snapshot_branch(snapshot_branch), branch_snapshot(branch_snapshot),
-	      stats(std::move(stats_p)), has_stats(true) {
+	DuckLakeTableStatsCacheEntry(idx_t schema_version, DuckLakeTableStats stats_p)
+	    : schema_version(schema_version), stats(std::move(stats_p)), has_stats(true) {
 	}
 	//! Negative entry: table has no stats at this snapshot.
-	DuckLakeTableStatsCacheEntry(idx_t schema_version, idx_t snapshot_branch, optional_idx branch_snapshot)
-	    : schema_version(schema_version), snapshot_branch(snapshot_branch), branch_snapshot(branch_snapshot),
-	      has_stats(false) {
+	explicit DuckLakeTableStatsCacheEntry(idx_t schema_version) : schema_version(schema_version), has_stats(false) {
 	}
 
 	//! Schema version that stamped the stats types
 	idx_t schema_version;
-	//! The branch that owns the snapshot the stats were loaded at
-	idx_t snapshot_branch;
-	//! The snapshot a branch attach loaded the stats at, a commit of a branch can keep the file counter
-	optional_idx branch_snapshot;
 	DuckLakeTableStats stats;
 	bool has_stats;
 
@@ -423,7 +415,6 @@ public:
 		return attached_chain;
 	}
 	void SetAttachedChain(DuckLakeBranchChain chain) {
-		chain.VerifyBranchIds();
 		attached_chain = std::move(chain);
 	}
 	//! The row of the attached branch among the rows, fails when the branch was dropped
@@ -560,8 +551,8 @@ private:
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
 	                                                         DuckLakeSnapshot snapshot);
 	void LoadNameMaps(DuckLakeTransaction &transaction);
-	//! Adds the name maps whose id is not loaded yet, requires name_maps_lock
-	void AddMissingNameMaps(vector<DuckLakeColumnMappingInfo> column_mappings);
+	//! Requires name_maps_lock
+	void AddNameMapsInternal(vector<DuckLakeColumnMappingInfo> column_mappings);
 	string StatsCacheKey(idx_t next_file_id, TableIndex table_id) const;
 	string RecordCountCacheKey(idx_t snapshot_id) const;
 	string NetRowCountCacheKey(TableIndex table_id) const;

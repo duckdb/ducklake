@@ -575,19 +575,11 @@ string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnaps
 	// one statement reads the latest snapshot and the table stats from the same state at any isolation level
 	auto &catalog = transaction.GetCatalog();
 	auto remote_query =
-	    SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(), catalog.AttachedChain());
+	    SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(),
+	                                    catalog.AttachedChain().Predicate(""), catalog.AttachedBranchId());
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	SubstituteSnapshotPlaceholders(snapshot, remote_query);
-	return PostgresQuery(remote_query);
-}
-
-string PostgresMetadataManager::GetLineageTableStatsQuery(DuckLakeSnapshot head,
-                                                          const vector<TableIndex> &table_ids) const {
-	// one statement reads the rows of a branch and what it committed past the head or its cap from the same state
-	auto remote_query = DuckLakeMetadataManager::GetLineageTableStatsQuery(head, table_ids);
-	SubstituteCatalogPlaceholders(remote_query,
-	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	return PostgresQuery(remote_query);
 }
 

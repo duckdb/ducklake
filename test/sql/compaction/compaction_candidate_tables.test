@@ -96,8 +96,7 @@ FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 's
 # the read sums the events of main alone, a catalog without events counts its live files
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%GROUP BY table_id HAVING%'
-      AND query NOT LIKE '%HAVING SUM(CASE WHEN branch_id <> 0 THEN 0 WHEN is_delete THEN -1 ELSE 1 END) >%'
+WHERE query LIKE '%GROUP BY table_id HAVING%' AND query NOT LIKE '%WHERE branch_id = 0 GROUP BY table_id HAVING%'
       AND query NOT LIKE '%WHERE end_snapshot IS NULL GROUP BY table_id HAVING%'
 ----
 0

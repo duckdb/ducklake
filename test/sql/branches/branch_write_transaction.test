@@ -63,7 +63,7 @@ SELECT s.branch_id, s.snapshot_id, s.next_file_id, c.changes_made, c.author, c.c
 FROM meta.ducklake_snapshot s JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
 WHERE s.branch_id = 1
 ----
-1	4	1099511627779	inserted_into_table:1,inserted_into_table:2	the author	three inserts
+1	4	4	inserted_into_table:1,inserted_into_table:2	the author	three inserts
 
 query IIII
 SELECT branch_id, table_id, snapshot_id, count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1
@@ -162,8 +162,8 @@ query IIII
 FROM dev.table_changes('t', 7, 7) ORDER BY ALL
 ----
 7	0	delete	1
-7	1099511627776	delete	10
-7	1099511627784	insert	41
+7	2	delete	10
+7	10	insert	41
 
 # a rollback of deletes leaves no row of the branch and no delete file
 include test/template/branch_lake_state.test_template
@@ -208,10 +208,10 @@ statement ok
 COMMIT
 
 query IIII
-SELECT (SELECT snapshot_id FROM meta.ducklake_file_visibility WHERE data_file_id = 1099511627779 AND is_delete),
+SELECT (SELECT snapshot_id FROM meta.ducklake_file_visibility WHERE data_file_id = 4 AND is_delete),
        delete_count, partial_max,
        (SELECT snapshot_id FROM meta.ducklake_delete_file_visibility v WHERE v.delete_file_id = d.delete_file_id)
-FROM meta.ducklake_delete_file d WHERE data_file_id = 1099511627779
+FROM meta.ducklake_delete_file d WHERE data_file_id = 4
 ----
 8	1	NULL	8
 
@@ -223,9 +223,9 @@ SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM d
 query IIII
 FROM dev.table_changes('t', 8, 8) ORDER BY ALL
 ----
-8	1099511627780	delete	30
-8	1099511627781	delete	31
-8	1099511627782	delete	32
+8	6	delete	30
+8	7	delete	31
+8	8	delete	32
 
 # the listing of dev holds neither the ended file nor its delete file
 query II
@@ -264,12 +264,12 @@ COMMIT
 # the delete file of the first statement replaces the file kid reads in place, the commit ends the data file
 query IIIT
 SELECT delete_count, partial_max, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file
-JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE data_file_id = 1099511627777 ORDER BY ALL
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE data_file_id = 2 ORDER BY ALL
 ----
 2	10	9	false
 
 query II
-SELECT (SELECT snapshot_id FROM meta.ducklake_file_visibility WHERE data_file_id = 1099511627777 AND is_delete),
+SELECT (SELECT snapshot_id FROM meta.ducklake_file_visibility WHERE data_file_id = 2 AND is_delete),
        (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
 ----
 10	1
@@ -287,16 +287,16 @@ SELECT (SELECT list(i ORDER BY i) FROM kid.t), (SELECT list(i ORDER BY i) FROM k
 query IIII
 FROM dev.table_changes('t', 9, 10) ORDER BY ALL
 ----
-9	1099511627777	delete	11
-10	1099511627778	delete	12
-10	1099511627779	delete	13
+9	3	delete	11
+10	4	delete	12
+10	5	delete	13
 
 # every row of the branch has its own row id, main holds what it held
 query III
 SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), (SELECT count(DISTINCT rowid) = count(*) FROM dev.u),
        (SELECT min(rowid) FROM dev.u)
 ----
-true	true	1099511627776
+true	true	0
 
 include test/template/branch_lake_state.test_template
 
