@@ -502,6 +502,13 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	}
 }
 
+optional_ptr<const DuckLakeBranchInfo>
+DuckLakeTransactionState::FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) const {
+	auto child = DuckLakeBranchChain::FindChild(branches, branch_id, dropped_branches);
+	// a new branch holds no id yet, so none of them is among the dropped ones
+	return child ? child : DuckLakeBranchChain::FindChild(new_branches, branch_id, dropped_branches);
+}
+
 void DuckLakeTransactionState::CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const {
 	for (auto &branch : dropped_branches) {
 		if (!DuckLakeBranchChain::FindBranch(branches, branch.branch_id)) {

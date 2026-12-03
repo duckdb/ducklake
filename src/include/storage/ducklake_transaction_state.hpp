@@ -246,6 +246,9 @@ public:
 	                                                 const vector<pair<idx_t, idx_t>> &targets);
 	//! Validates the branch changes against the committed branches, takes the ids of new and the keys of dropped ones
 	void PrepareBranchChanges(const DuckLakeCommitContext &context);
+	//! The first branch that continues from the branch behind this commit, a committed row it keeps or one it creates
+	optional_ptr<const DuckLakeBranchInfo> FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches,
+	                                                            idx_t branch_id) const;
 	//! Fails when a committed branch conflicts with a branch this commit creates or drops
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const;
 	//! Fails when a new branch continues from a snapshot that was expired meanwhile

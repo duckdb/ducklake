@@ -629,3 +629,92 @@ statement error
 CALL ducklake_reset_branch('dl', 'o''k "q",c:{SNAPSHOT_ID}', version => 3)
 ----
 Branch "o'k "q",c:{SNAPSHOT_ID}" is at snapshot 3 already
+
+# dev holds the snapshots 2 and 3 by hand, tip is a row by hand that continues from snapshot 3 of dev
+loop k 2 4
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 7
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 7)
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (60, 'tip', 7, 3)
+
+# the new row of a reset continues from dev, which its transaction then does not drop
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'tip', version => 2)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name IN ('dev', 'tip')
+----
+7	dev	0	1
+NULL	tip	7	2
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+Cannot drop branch "dev", branch "tip" continues from it
+
+statement ok
+ROLLBACK
+
+# nor does it reset dev to the snapshot dev continues from
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'tip', version => 2)
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 1)
+----
+Branch "dev" cannot be reset yet while branch "tip" continues from it
+
+statement ok
+ROLLBACK
+
+# moved to a snapshot of main tip no longer continues from dev, the same transaction drops dev
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'tip', version => 1)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name IN ('dev', 'tip')
+----
+NULL	tip	0	1
+
+statement ok
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name IN ('dev', 'tip')
+----
+61	tip	0	1
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 17
+----
+{branches_created=[tip], branches_dropped=[dev, tip]}
+
+# every branch row names a parent that exists
+query I
+SELECT count(*) FROM meta.ducklake_branch
+WHERE parent_id IS NOT NULL AND parent_id NOT IN (SELECT branch_id FROM meta.ducklake_branch)
+----
+0

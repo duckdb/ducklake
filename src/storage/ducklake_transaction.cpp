@@ -2265,7 +2265,7 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 		// the row of main under another name
 		throw InvalidInputException("The main branch cannot be dropped");
 	}
-	auto child = DuckLakeBranchChain::FindChild(branches, committed->branch_id, state->dropped_branches);
+	auto child = state->FindContinuingBranch(branches, committed->branch_id);
 	if (child) {
 		throw InvalidInputException("Cannot drop branch \"%s\", branch \"%s\" continues from it", committed->name,
 		                            child->name);
@@ -2323,7 +2323,7 @@ void DuckLakeTransaction::ResetBranch(const string &name, idx_t snapshot_id) {
 		                              "it continues from or to an older one",
 		                              committed->name, snapshot_id);
 	}
-	auto child = DuckLakeBranchChain::FindChild(branches, committed->branch_id, state->dropped_branches);
+	auto child = state->FindContinuingBranch(branches, committed->branch_id);
 	if (child) {
 		throw NotImplementedException("Branch \"%s\" cannot be reset yet while branch \"%s\" continues from it",
 		                              committed->name, child->name);
