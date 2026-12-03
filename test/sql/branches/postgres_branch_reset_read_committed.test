@@ -1,0 +1,81 @@
+# name: test/sql/branches/postgres_branch_reset_read_committed.test
+# description: under READ COMMITTED a reset whose new row continues from a branch its transaction drops does not commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1 and continues from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# nothing commits on a branch yet, dev holds the snapshots 3 and 4 by hand
+loop k 3 5
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 1)
+
+endloop
+
+# the drop finds no branch that continues from dev
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'dev')
+
+# no function creates a branch on a branch yet, another connection writes kid on snapshot 4 of dev by hand
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (5, 'kid', 1, 4)
+
+# the reset reads the row of kid, its new row continues from the branch its transaction drops
+statement ok con1
+CALL ducklake_reset_branch('dl', 'kid', version => 3)
+
+query IIII con1
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+NULL	kid	1	3
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*drop branch with name dev - but another transaction has created a branch that continues from it.*
+
+# the commit wrote nothing, every branch row names a parent that exists
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	dev	0	2
+5	kid	1	4
+
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+----
+3	[3, 4]

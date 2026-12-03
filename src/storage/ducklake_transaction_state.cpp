@@ -514,7 +514,7 @@ void DuckLakeTransactionState::CheckBranchConflicts(const vector<DuckLakeBranchI
 		if (!DuckLakeBranchChain::FindBranch(branches, branch.branch_id)) {
 			ThrowNameConflict(branch.name, "drop branch", "dropped it already");
 		}
-		if (DuckLakeBranchChain::FindChild(branches, branch.branch_id, dropped_branches)) {
+		if (FindContinuingBranch(branches, branch.branch_id)) {
 			ThrowNameConflict(branch.name, "drop branch", "created a branch that continues from it");
 		}
 	}
