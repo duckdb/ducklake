@@ -1,5 +1,5 @@
 # name: test/sql/deletion_inlining/inlined_deletions_expire_after_commit.test
-# description: an expiry on a 1.1 catalog deletes the inlined deletions of a removed file after it committed
+# description: an expiry on a 1.1 catalog deletes the inlined deletions of a removed file when it commits, not before
 # group: [deletion_inlining]
 
 require ducklake
