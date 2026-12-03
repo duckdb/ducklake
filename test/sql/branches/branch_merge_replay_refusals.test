@@ -85,24 +85,19 @@ SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run
 4	4
 5	5
 
-# main commits its snapshot 3, the delete file of the branch would have to name the snapshots 7 and 8
+# main commits its snapshot 3, the delete file of the branch would have to name the snapshots 5 and 6
 statement ok
 INSERT INTO dl.o VALUES (1)
 
-statement error
-CALL ducklake_merge_branch('dl', 'dev')
+# the merge would write that file again, the dry run counts it for the snapshot that added it
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-<REGEX>:.*Cannot merge branch "dev" yet, main has committed since snapshot 2, which the branch continues from, and the delete file \S+ of the branch holds snapshot ids.*
-
-statement error
-CALL ducklake_merge_branch('dl', 'dev', dry_run => true)
-----
-<REGEX>:.*the delete file \S+ of the branch holds snapshot ids.*
+3	4	0
+4	5	1
+5	6	0
 
 # a snapshot of the branch that flushed inlined data wrote files that hold its snapshots
-statement ok
-UPDATE meta.ducklake_delete_file SET partial_max = NULL
-
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'flushed_inlined:1' WHERE branch_id = 1 AND snapshot_id = 4
 
