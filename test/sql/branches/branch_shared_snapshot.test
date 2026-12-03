@@ -229,7 +229,7 @@ SELECT (SELECT count(*) FROM ducklake_snapshots_since('dl', 'edge')),
 ----
 0	0	0
 
-# far continues from a number a hundred billion above the head of main and holds one snapshot above it
+# far continues from the number a hundred billion, far above the head of main, and holds one snapshot above it
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (26, 'far', 0, 100000000000)
 
