@@ -15,6 +15,12 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
     DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
+CALL dl.set_option('expire_older_than', '1 millisecond')
+
+statement ok
+CALL dl.set_option('rewrite_delete_threshold', 0)
+
+statement ok
 CREATE TABLE dl.t (i INTEGER)
 
 statement ok
@@ -36,16 +42,27 @@ INSERT INTO dev.t VALUES (11)
 statement ok
 INSERT INTO dl.t VALUES (2)
 
-# the checkpoint of dev merges the two files dev wrote and commits nothing on main
+# the checkpoint of dev expires the snapshot below its head and merges the two files dev wrote
+sleep 10 milliseconds
+
 statement ok
 CHECKPOINT dev
 
 query IT
-SELECT snapshot_id, changes_made LIKE 'merge_adjacent:%' FROM meta.ducklake_snapshot_changes
-WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1
+SELECT snapshot_id, regexp_replace(changes_made, ':.*', '') FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 AND snapshot_id > 4 ORDER BY snapshot_id
 ----
-5	true
+5	expired_snapshot
+6	merge_adjacent
 
+query I
+SELECT snapshot_id FROM meta.ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id
+----
+4
+5
+6
+
+# it commits nothing on main
 query III
 SELECT (SELECT MAX(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
     (SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1),
@@ -58,17 +75,30 @@ SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
 5
 
-# the queue of scheduled files is the catalog's, the cleanup deletes from an attach of a branch as from main
+# main schedules two files of its own
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement ok
+INSERT INTO dl.u VALUES (2)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'u')
+
+# the queue of scheduled files is the catalog's, the cleanup on an attach of a branch deletes what any branch scheduled
 query I
 SELECT COUNT(*) FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
 ----
-2
+4
 
 query II
 SELECT (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion),
     (SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 ----
-0	3
+0	4
 
 # so does the deletion of files no row of the catalog names
 statement ok
@@ -82,23 +112,86 @@ SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dev', cleanup_all => true)
 query I
 SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
-3
+4
+
+# a file an open transaction of main wrote is no orphan on the attach of the branch
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (3)
+
+query I con2
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dev', cleanup_all => true)
+----
+0
+
+statement ok con1
+COMMIT
+
+# nor is a file an open transaction of the branch wrote on the attach of main
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (12)
+
+query I con2
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+statement ok con1
+COMMIT
 
 query I
 SELECT list(i ORDER BY i) FROM dev.t
 ----
-[1, 10, 11]
+[1, 10, 11, 12]
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
-[1, 2]
+[1, 2, 3]
 
-# the checkpoint of main works as before beside the branch
+# a second checkpoint of dev expires again and rewrites the file dev deleted from
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+sleep 10 milliseconds
+
+statement ok
+CHECKPOINT dev
+
+query IT
+SELECT snapshot_id, regexp_replace(changes_made, ':.*', '') FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 AND snapshot_id > 8 ORDER BY snapshot_id
+----
+9	expired_snapshot
+10	rewrite_delete
+
+query I
+SELECT snapshot_id FROM meta.ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id
+----
+8
+9
+10
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 11, 12]
+
+# the checkpoint of main runs beside the branch and keeps what the branch reads
 statement ok
 CHECKPOINT dl
 
 query I
 SELECT list(i ORDER BY i) FROM dev.t
 ----
-[1, 10, 11]
+[1, 11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
