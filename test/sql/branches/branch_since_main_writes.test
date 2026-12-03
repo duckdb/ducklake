@@ -203,6 +203,22 @@ WHERE snapshot_id > 25
 28	{inlined_delete=[1]}	NULL	NULL	NULL
 29	{inlined_insert=[1]}	NULL	NULL	NULL
 
+# the rows of t the side inserted and deleted, the update of row 101 is one row in each function under one row id
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev') ORDER BY ALL
+----
+26	20	100	a
+26	21	101	b
+27	21	101	B
+29	22	103	d
+
+# row 100 is inserted and deleted in two snapshots, row 102 in one transaction and so in neither result
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev') ORDER BY ALL
+----
+27	21	101	b
+28	20	100	a
+
 # a flush of inlined rows alone
 statement ok
 CALL ducklake_flush_inlined_data('dl', table_name => 't')
@@ -240,6 +256,27 @@ SELECT snapshot_id, changes FROM ducklake_snapshots_since('dl', 'dev') WHERE sna
 34	{inlined_delete=[1]}
 35	{tables_deleted_from=[1]}
 36	{rewrite_delete=[1]}
+
+# the three flushes and the rewrite insert and delete no row, the flush of deletions alone at 35 among them
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev') WHERE snapshot_id > 29
+----
+31	23	104	e
+
+query IIIT
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev') WHERE snapshot_id > 29
+ORDER BY ALL
+----
+32	3	3	f
+34	4	4	f
+
+# the rows of the snapshots before the flushes and the rewrite are still those of their snapshots
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id, rowid)
+        FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev')),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev'))
+----
+[26, 26, 27, 29, 31]	[27, 28, 32, 34]
 
 # a column with a default, two files, a merge of adjacent files and a deletion of fifteen rows of the merged file
 statement ok
@@ -288,6 +325,102 @@ SELECT snapshot_id, changes FROM ducklake_snapshots_since('dl', 'dev') WHERE sna
 45	{tables_created=[main.g]}
 46	{inlined_insert=[12]}
 
+# the column z arrived at 37 with a default, the rows of the older snapshots show that default
+query IIITI
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev') WHERE snapshot_id < 38
+ORDER BY ALL
+----
+26	20	100	a	7
+26	21	101	b	7
+27	21	101	B	7
+29	22	103	d	7
+31	23	104	e	7
+
+query IIITI
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev') WHERE snapshot_id < 38
+ORDER BY ALL
+----
+27	21	101	b	7
+28	20	100	a	7
+32	3	3	f	7
+34	4	4	f	7
+
+# the rows of the two files that were merged keep the snapshot that inserted them, the merge at 40 inserts no row
+query IIIIIII
+SELECT snapshot_id, count(*), min(rowid), max(rowid), min(i), max(i), sum(z)
+FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev') WHERE snapshot_id > 37 GROUP BY ALL ORDER BY ALL
+----
+38	20	24	43	200	219	4190
+39	20	44	63	300	319	6190
+
+# the fifteen rows deleted from the merged file
+query IIIIIII
+SELECT snapshot_id, count(*), min(rowid), max(rowid), min(i), max(i), sum(z)
+FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev') WHERE snapshot_id > 37 GROUP BY ALL ORDER BY ALL
+----
+41	15	24	38	200	214	3105
+
+# no snapshot of the side is expired, so its rows are those of the change feeds of main above the shared snapshot
+query IIIIII
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev')),
+    (SELECT count(*) FROM (SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev')
+        EXCEPT SELECT snapshot_id, rowid, * FROM ducklake_table_insertions('dl', 'main', 't', 7, 46))),
+    (SELECT count(*) FROM (SELECT snapshot_id, rowid, * FROM ducklake_table_insertions('dl', 'main', 't', 7, 46)
+        EXCEPT SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev'))),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev')),
+    (SELECT count(*) FROM (SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev')
+        EXCEPT SELECT snapshot_id, rowid, * FROM ducklake_table_deletions('dl', 'main', 't', 7, 46))),
+    (SELECT count(*) FROM (SELECT snapshot_id, rowid, * FROM ducklake_table_deletions('dl', 'main', 't', 7, 46)
+        EXCEPT SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev')))
+----
+45	0	0	19	0	0
+
+# the table g that was dropped and created again is the new table alone, the row of the dropped one is in no result
+query III
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 'g', 'dev')
+----
+46	0	2
+
+query I
+SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 'g', 'dev')
+----
+0
+
+# a table that was created, renamed and truncated inside the side answers to its name at the head, with its columns
+query IIIIIII
+SELECT snapshot_id, count(*), min(rowid), max(rowid), min(a), max(b), count(c)
+FROM ducklake_table_insertions_since('dl', 'main', 'both2', 'dev') GROUP BY ALL
+----
+21	20	0	19	0	19	0
+
+query IIII
+SELECT snapshot_id, count(*), min(rowid), max(rowid) FROM ducklake_table_deletions_since('dl', 'main', 'both2', 'dev')
+GROUP BY ALL
+----
+23	20	0	19
+
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 'both_', 'dev')
+----
+Table with name both_ does not exist at version 46!
+
+# a table and a schema that were dropped inside the side are no tables of the head, the listing reports the drops
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 'd', 'dev')
+----
+Table with name d does not exist at version 46!
+
+statement error
+FROM ducklake_table_deletions_since('dl', 's2', 'k', 'dev')
+----
+Table with name k does not exist at version 46!
+
+# the view that was renamed inside the side
+statement error
+FROM ducklake_table_deletions_since('dl', 'main', 'w2', 'dev')
+----
+"w2" is a View, not a table. Data change feed functions only support tables.
+
 # no snapshot of the side is expired, so its seven columns are the rows ducklake_snapshots lists above the shared one
 query III
 SELECT (SELECT count(*) FROM ducklake_snapshots_since('dl', 'dev')),
@@ -308,6 +441,13 @@ SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('dl', 'old'
 6	{views_created=[main.w]}	0
 7	{branches_created=[dev]}	0
 
+# the four snapshots between old and dev changed no row of t, the rows of the side against old are the same
+query IIII
+SELECT * FROM (SELECT count(*), min(snapshot_id) FROM ducklake_table_insertions_since('dl', 'main', 't', 'old')),
+    (SELECT count(*), min(snapshot_id) FROM ducklake_table_deletions_since('dl', 'main', 't', 'old'))
+----
+45	26	19	27
+
 # a transaction with changes of its own lists the committed snapshots
 statement ok
 BEGIN
@@ -320,6 +460,15 @@ SELECT count(*), max(snapshot_id) FROM ducklake_snapshots_since('dl', 'dev')
 ----
 40	46
 
+# the rows are the committed ones too, the table of the transaction holds its own row
+query IIII
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev')),
+    (SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev') WHERE i = 700),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev')),
+    (SELECT count(*) FROM dl.t WHERE i = 700)
+----
+45	0	19	1
+
 statement ok
 COMMIT
 
@@ -328,12 +477,25 @@ SELECT snapshot_id, changes FROM ducklake_snapshots_since('dl', 'dev') WHERE sna
 ----
 47	{inlined_insert=[1]}
 
+query IIITI
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev') WHERE snapshot_id > 46
+----
+47	64	700	p	1
+
 # a prepared call is bound again at every execution, also with the base as a parameter
 statement ok
 PREPARE side_of_main AS SELECT count(*), max(snapshot_id) FROM ducklake_snapshots_since('dl', 'dev')
 
 statement ok
 PREPARE side_since AS SELECT count(*), max(snapshot_id) FROM ducklake_snapshots_since('dl', $1)
+
+statement ok
+PREPARE deleted_of_main AS SELECT count(*), max(snapshot_id)
+FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev')
+
+statement ok
+PREPARE deleted_since AS SELECT count(*), max(snapshot_id)
+FROM ducklake_table_deletions_since('dl', 'main', 't', $1)
 
 query II
 EXECUTE side_of_main
@@ -344,6 +506,21 @@ query II
 EXECUTE side_since('old')
 ----
 45	47
+
+query II
+EXECUTE deleted_of_main
+----
+19	41
+
+query II
+EXECUTE deleted_since('old')
+----
+19	41
+
+query II
+EXECUTE deleted_since('main')
+----
+0	NULL
 
 # an inlined deletion of a row of the merged file
 statement ok
@@ -364,6 +541,27 @@ EXECUTE side_since('b2')
 ----
 24	48
 
+# the deletion of 48 is in the rows of the prepared calls
+query II
+EXECUTE deleted_of_main
+----
+20	48
+
+query II
+EXECUTE deleted_since('old')
+----
+20	48
+
+query II
+EXECUTE deleted_since('main')
+----
+0	NULL
+
+query IIITI
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev') WHERE snapshot_id > 41
+----
+48	44	300	h	300
+
 # tip continues from the head of main, its creation is snapshot 49
 statement ok
 CALL ducklake_create_branch('dl', 'tip', version => 48)
@@ -378,6 +576,24 @@ query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots_since('dl', 'tip')
 ----
 49	{branches_created=[tip]}
+
+# the empty side holds no row of t, which holds a merged file with a delete file, an inlined deletion and an inlined row
+query IIII
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 'main')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'main')),
+    (SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 'tip')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'tip'))
+----
+0	0	0	0
+
+# the table is bound with its columns at the head
+query II
+SELECT (SELECT list(column_name) FROM (DESCRIBE SELECT snapshot_id, rowid, *
+        FROM ducklake_table_insertions_since('dl', 'main', 't', 'main'))),
+    (SELECT list(column_name) FROM (DESCRIBE SELECT snapshot_id, rowid, *
+        FROM ducklake_table_deletions_since('dl', 'main', 't', 'main')))
+----
+[snapshot_id, rowid, i, v, z]	[snapshot_id, rowid, i, v, z]
 
 statement ok
 DETACH dl
@@ -396,11 +612,33 @@ SELECT count(*) FROM ducklake_snapshots_since('tip', 'main')
 ----
 0
 
+query IIII
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('tip', 'main', 't', 'main')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('tip', 'main', 't', 'main')),
+    (SELECT count(*) FROM ducklake_table_insertions_since('tip', 'main', 't', 'tip')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('tip', 'main', 't', 'tip'))
+----
+0	0	0	0
+
+query I
+SELECT list(column_name) FROM (DESCRIBE SELECT snapshot_id, rowid, *
+    FROM ducklake_table_deletions_since('tip', 'main', 't', 'main'))
+----
+[snapshot_id, rowid, i, v, z]
+
 # against dev its side is the side of main up to the snapshot tip continues from
 query IIII
 SELECT count(*), min(snapshot_id), max(snapshot_id), max(branch_id) FROM ducklake_snapshots_since('tip', 'dev')
 ----
 42	7	48	0
+
+# and its rows are the rows of that side
+query IIIIII
+SELECT * FROM (SELECT count(*), min(snapshot_id), max(snapshot_id)
+        FROM ducklake_table_insertions_since('tip', 'main', 't', 'dev')),
+    (SELECT count(*), min(snapshot_id), max(snapshot_id) FROM ducklake_table_deletions_since('tip', 'main', 't', 'dev'))
+----
+46	26	47	20	27	48
 
 statement ok
 DETACH tip
@@ -421,6 +659,30 @@ query I
 SELECT count(*) FROM ducklake_snapshots_since('dev', 'main')
 ----
 0
+
+# the insert of snapshot 2 is shared with old, above it the side of dev changed no row of t
+query II
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('dev', 'main', 't', 'old')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dev', 'main', 't', 'old'))
+----
+0	0
+
+# the tables are those of snapshot 6, t without the column z and r under its first name
+query I
+SELECT list(column_name) FROM (DESCRIBE SELECT snapshot_id, rowid, *
+    FROM ducklake_table_insertions_since('dev', 'main', 't', 'old'))
+----
+[snapshot_id, rowid, i, v]
+
+query I
+SELECT count(*) FROM ducklake_table_insertions_since('dev', 'main', 'r', 'old')
+----
+0
+
+statement error
+FROM ducklake_table_insertions_since('dev', 'main', 'r2', 'old')
+----
+Table with name r2 does not exist at version 6!
 
 statement ok
 DETACH dev
@@ -454,6 +716,33 @@ query I
 SELECT count(*) FROM ducklake_snapshots_since('pinned', 'main')
 ----
 0
+
+# the rows are read up to the head too
+query IIIIII
+SELECT * FROM (SELECT count(*), min(snapshot_id), max(snapshot_id)
+        FROM ducklake_table_insertions_since('pinned', 'main', 't', 'dev')),
+    (SELECT count(*), min(snapshot_id), max(snapshot_id)
+        FROM ducklake_table_deletions_since('pinned', 'main', 't', 'dev'))
+----
+46	26	47	20	27	48
+
+# with the columns t has at the head, at the pin it holds the column c that snapshot 10 dropped
+query II
+SELECT (SELECT list(column_name) FROM (DESCRIBE SELECT * FROM ducklake_table_insertions_since('pinned', 'main', 't',
+        'dev'))), (SELECT list(column_name) FROM (DESCRIBE pinned.t))
+----
+[i, v, z]	[i, v, c]
+
+# a table of the head that the pin does not hold yet
+query III
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('pinned', 'main', 'g', 'dev')
+----
+46	0	2
+
+statement error
+FROM pinned.g
+----
+Table with name g does not exist
 
 statement ok
 DETACH pinned
@@ -490,6 +779,18 @@ query I
 SELECT count(*) FROM ducklake_snapshots_since('devpin', 'dev')
 ----
 0
+
+# the tables are those of the head of the chain, d of snapshot 5 is none of the pin
+query II
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('devpin', 'main', 't', 'old')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('devpin', 'main', 'd', 'old'))
+----
+0	0
+
+statement error
+FROM devpin.d
+----
+Table with name d does not exist
 
 statement ok
 DETACH devpin
