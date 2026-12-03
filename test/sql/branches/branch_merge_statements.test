@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_statements.test
-# description: a merge moves every branch column but two, a table that gains a branch column fails here
+# description: a merge moves every branch column but four, a table that gains a branch column fails here
 # group: [branches]
 
 require ducklake
