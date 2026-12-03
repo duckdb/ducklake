@@ -1112,8 +1112,9 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 			}
 			continue;
 		}
-		if (types[word_idx + 4] != SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT || version.size() < 2 ||
-		    version.front() != '\'' || version.back() != '\'') {
+		// a dollar string among the words is a closed one, a prefixed or an unclosed string is not judged
+		if (types[word_idx + 4] != SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT ||
+		    (version.front() != '$' && (version.size() < 2 || version.front() != '\'' || version.back() != '\''))) {
 			return true;
 		}
 		// a string that is no number names a tag or a branch, a tag moves with its snapshot
