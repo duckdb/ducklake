@@ -57,6 +57,12 @@ INSERT INTO dl.t VALUES (3)
 statement ok
 INSERT INTO dl.t VALUES (4)
 
+# an expiry on dev names no snapshot of its parent
+query I
+SELECT COUNT(*) FROM ducklake_expire_snapshots('dev', versions => [1, 2])
+----
+0
+
 query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3, 4], dry_run => true) ORDER BY snapshot_id
 ----
