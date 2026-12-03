@@ -161,9 +161,10 @@ statement ok
 UPDATE meta.ducklake_column SET default_value = '(SELECT max(i) FROM t AT (VERSION => 4))',
     default_value_type = 'expression' WHERE column_name = 'j'
 
+# the default of a parameter can be a query in a string that the macro hands to a function, its type stays
 statement ok
-UPDATE meta.ducklake_macro_parameters SET default_value = '(SELECT max(i) FROM t AT (VERSION => 4))',
-    default_value_type = 'expression' WHERE parameter_name = 'y'
+UPDATE meta.ducklake_macro_parameters SET default_value = 'SELECT max(i) FROM t AT (VERSION => 4)'
+WHERE parameter_name = 'y'
 
 # each text is refused in turn, the first also by a dry run, and passes once it reads the fork
 statement error
@@ -238,6 +239,16 @@ CALL ducklake_merge_branch('dl', 'dev')
 ----
 the view "above" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
 
+# two strings that follow each other are one string to the parser
+statement ok
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM query(''SELECT i FROM t AT (VERSION ''' || chr(10) ||
+    '''=> 4)'')' WHERE view_name = 'above'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+the view "above" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
+
 # the text is read by its words, a comment between them and a number in a string change nothing
 statement ok
 UPDATE meta.ducklake_view SET sql = 'SELECT i FROM t AT /* the insert */ (VERSION => ''4'')' WHERE view_name = 'above'
@@ -255,8 +266,9 @@ CALL ducklake_merge_branch('dl', 'dev')
 ----
 the view "computed" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
 
+# a string that only holds the word and an apostrophe is no reason to refuse
 statement ok
-UPDATE meta.ducklake_view SET sql = (SELECT sql FROM meta.ducklake_view WHERE view_name = 'at_fork')
+UPDATE meta.ducklake_view SET sql = 'SELECT i, ''the application''''s version'' AS label FROM t AT (VERSION => 3)'
 WHERE view_name = 'computed'
 
 # a version at the fork and a tag are no reason to refuse
