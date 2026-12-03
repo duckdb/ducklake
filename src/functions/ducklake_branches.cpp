@@ -87,6 +87,23 @@ static unique_ptr<FunctionData> BranchesBind(ClientContext &context, TableFuncti
 	return std::move(result);
 }
 
+static unique_ptr<FunctionData> SharedSnapshotBind(ClientContext &context, TableFunctionBindInput &input,
+                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
+	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
+	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1]);
+	auto result = make_uniq<MetadataBindData>();
+	names.emplace_back("branch_id");
+	return_types.emplace_back(LogicalType::BIGINT);
+	names.emplace_back("snapshot_id");
+	return_types.emplace_back(LogicalType::BIGINT);
+	vector<Value> row;
+	row.push_back(Value::BIGINT(NumericCast<int64_t>(side.chain.OwnerOf(side.after_snapshot))));
+	// the snapshot lists as the branch rows name it, a row written by hand can name one below zero
+	row.push_back(Value::BIGINT(static_cast<int64_t>(side.after_snapshot)));
+	result->rows.push_back(std::move(row));
+	return std::move(result);
+}
+
 DuckLakeCreateBranchFunction::DuckLakeCreateBranchFunction()
     : TableFunction("ducklake_create_branch",
                     FunctionSignature()
@@ -107,6 +124,11 @@ DuckLakeDropBranchFunction::DuckLakeDropBranchFunction()
 }
 
 DuckLakeBranchesFunction::DuckLakeBranchesFunction() : DuckLakeBaseMetadataFunction("ducklake_branches", BranchesBind) {
+}
+
+DuckLakeSharedSnapshotFunction::DuckLakeSharedSnapshotFunction()
+    : DuckLakeBaseMetadataFunction("ducklake_shared_snapshot", SharedSnapshotBind) {
+	GetSignature().AddPositionalOnly("base_branch", LogicalType::VARCHAR);
 }
 
 } // namespace duckdb

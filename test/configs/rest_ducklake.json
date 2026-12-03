@@ -823,6 +823,7 @@
         "test/sql/branches/branch_root_without_parent.test",
         "test/sql/branches/branch_same_snapshot_id.test",
         "test/sql/branches/branch_schema_versions_lineage.test",
+        "test/sql/branches/branch_shared_snapshot.test",
         "test/sql/branches/branch_snapshot_changes_key.test",
         "test/sql/branches/branch_snapshot_tag_rows.test",
         "test/sql/branches/branch_spec_rows.test",

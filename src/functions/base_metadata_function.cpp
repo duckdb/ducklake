@@ -170,6 +170,34 @@ DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &cont
 	return catalog;
 }
 
+DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
+                                                                  const Value &base_branch) {
+	auto name = NameFromInput(base_branch, "Branch");
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	// the side ends at the head the transaction reads
+	auto head = transaction.GetNewestVisibleSnapshotId();
+	auto branches = transaction.GetBranches();
+	idx_t base_id = 0;
+	if (!StringUtil::CIEquals(name, "main")) {
+		auto base = DuckLakeBranchChain::FindBranch(branches, name);
+		if (!base) {
+			throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
+		}
+		if (base->branch_id == DConstants::INVALID_INDEX) {
+			throw InvalidInputException(
+			    "Branch \"%s\" is created by this transaction and can be compared after its commit", name);
+		}
+		base_id = base->branch_id;
+	}
+	auto &chain = catalog.AttachedChain();
+	optional_idx shared;
+	if (!DuckLakeBranchChain::SharedSnapshot(chain, DuckLakeBranchChain::Resolve(branches, base_id), shared)) {
+		throw InvalidInputException("Branch \"%s\" shares no snapshot with the attached branch", name);
+	}
+	// one branch shares its head
+	return DuckLakeBranchSide(chain, shared.IsValid() ? shared.GetIndex() : head, head);
+}
+
 DuckLakeCatalog &DuckLakeBaseMetadataFunction::GetCatalog(ClientContext &context, TableFunctionBindInput &input) {
 	if (input.binder) {
 		// the bind result depends on the transaction so prepared statements are rebound on every execution

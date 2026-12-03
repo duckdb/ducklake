@@ -1,0 +1,485 @@
+# name: test/sql/branches/branch_shared_snapshot.test
+# description: the snapshot the branch of an attach shares with another branch, for every shape of two chains
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# every insert adds the id of its snapshot, main holds the snapshots 0 to 6
+loop i 2 7
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+# dev, bare and late continue from main at 2, 3 and 4, feature and twin from dev at 4 and 3, deep from feature at 5
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2), (2, 'late', 0, 4), (3, 'feature', 1, 4), (6, 'bare', 0, 3),
+    (7, 'deep', 3, 5), (8, 'twin', 1, 3)
+
+# below continues from dev at 1, under the snapshot dev continues from, below2 from below and kid from bare
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, 'below', 1, 1), (12, 'kid', 6, 3), (13, 'below2', 4, 1)
+
+# island and isle are roots, isle2 continues from isle, ghost and ghost2 from snapshots that main does not hold
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (5, 'island', NULL, NULL), (11, 'isle', NULL, NULL), (14, 'isle2', 11, 1),
+    (9, 'ghost', 0, 99), (10, 'ghost2', 0, 50)
+
+# the parent of orphan does not exist, the loops are each other's parent, unforked names no snapshot of its parent
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (20, 'orphan', 29, 2), (21, 'loop_a', 22, 2), (22, 'loop_b', 21, 2),
+    (23, 'unforked', 0, NULL)
+
+# the snapshots the branches hold themselves, the first of a branch one above the snapshot it continues from
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT own.snapshot_id, NOW(), s.schema_version, s.next_catalog_id, s.next_file_id, own.branch_id
+    FROM meta.ducklake_snapshot s, (VALUES (1, 3), (1, 4), (2, 5), (3, 5), (3, 6), (4, 2), (7, 6), (10, 51), (10, 52),
+        (11, 0), (11, 1), (12, 4), (12, 5), (13, 2), (13, 3), (14, 2)) own(branch_id, snapshot_id)
+    WHERE s.branch_id = 0 AND s.snapshot_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes SELECT snapshot_id, NULL, NULL, NULL, NULL, branch_id
+FROM meta.ducklake_snapshot WHERE branch_id <> 0
+
+# the snapshot the attach shares with each of ten branches, the attached branch among them
+statement ok
+CREATE TEMP MACRO shared(lake) AS TABLE
+    SELECT 'main' AS base, * FROM ducklake_shared_snapshot(lake, 'main') UNION ALL
+    SELECT 'dev', * FROM ducklake_shared_snapshot(lake, 'dev') UNION ALL
+    SELECT 'late', * FROM ducklake_shared_snapshot(lake, 'late') UNION ALL
+    SELECT 'feature', * FROM ducklake_shared_snapshot(lake, 'feature') UNION ALL
+    SELECT 'below', * FROM ducklake_shared_snapshot(lake, 'below') UNION ALL
+    SELECT 'bare', * FROM ducklake_shared_snapshot(lake, 'bare') UNION ALL
+    SELECT 'deep', * FROM ducklake_shared_snapshot(lake, 'deep') UNION ALL
+    SELECT 'twin', * FROM ducklake_shared_snapshot(lake, 'twin') UNION ALL
+    SELECT 'kid', * FROM ducklake_shared_snapshot(lake, 'kid') UNION ALL
+    SELECT 'below2', * FROM ducklake_shared_snapshot(lake, 'below2')
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_shared_snapshot('dl', 'dev'))
+----
+branch_id	BIGINT
+snapshot_id	BIGINT
+
+# main shares with a branch the snapshot the chain of that branch reads of main last, and with itself its head
+query TII
+FROM shared('dl') ORDER BY base
+----
+bare	0	3
+below	0	1
+below2	0	1
+deep	0	2
+dev	0	2
+feature	0	2
+kid	0	3
+late	0	4
+main	0	6
+twin	0	2
+
+# the snapshot it shares with late is a version of the attach
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)
+----
+[2, 3, 4]
+
+# two roots share no snapshot, whether the other root holds snapshots or not
+statement error
+FROM ducklake_shared_snapshot('dl', 'island')
+----
+Branch "island" shares no snapshot with the attached branch
+
+statement error
+FROM ducklake_shared_snapshot('dl', 'isle')
+----
+Branch "isle" shares no snapshot with the attached branch
+
+statement error
+FROM ducklake_shared_snapshot('dl', 'isle2')
+----
+Branch "isle2" shares no snapshot with the attached branch
+
+# a branch that continues from a snapshot main does not hold answers the pair its row names
+query II
+FROM ducklake_shared_snapshot('dl', 'ghost')
+----
+0	99
+
+query II
+FROM ducklake_shared_snapshot('dl', 'ghost2')
+----
+0	50
+
+# no snapshot has that id
+statement error
+SELECT * FROM dl.t AT (VERSION => 99)
+----
+No snapshot found at version 99
+
+# a base whose chain is corrupt is refused with the text of the chain
+statement error
+FROM ducklake_shared_snapshot('dl', 'orphan')
+----
+Corrupt DuckLake - branch 29 in the chain of branch 20 does not exist
+
+statement error
+FROM ducklake_shared_snapshot('dl', 'loop_a')
+----
+Corrupt DuckLake - the parents of branch 21 form a cycle
+
+statement error
+FROM ducklake_shared_snapshot('dl', 'unforked')
+----
+Corrupt DuckLake - branch 23 has a parent but no parent snapshot
+
+# a row by hand that continues from below zero answers that number
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (24, 'under', 0, -5)
+
+query II
+FROM ducklake_shared_snapshot('dl', 'under')
+----
+0	-5
+
+statement ok
+DETACH dl
+
+# dev holds 3 and 4 above snapshot 2 of main, feature and deep read it up to its head and twin up to 3
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
+
+query TII
+FROM shared('dev') ORDER BY base
+----
+bare	0	2
+below	0	1
+below2	0	1
+deep	1	4
+dev	1	4
+feature	1	4
+kid	0	2
+late	0	2
+main	0	2
+twin	1	3
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 2)
+----
+[2]
+
+statement error
+FROM ducklake_shared_snapshot('dev', 'island')
+----
+Branch "island" shares no snapshot with the attached branch
+
+statement ok
+DETACH dev
+
+# late holds 5 above snapshot 4 of main, two branches that continue from main share the older of their two snapshots
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (METADATA_CATALOG 'meta', BRANCH 'late', READ_ONLY)
+
+query TII
+FROM shared('late') ORDER BY base
+----
+bare	0	3
+below	0	1
+below2	0	1
+deep	0	2
+dev	0	2
+feature	0	2
+kid	0	3
+late	2	5
+main	0	4
+twin	0	2
+
+query I
+SELECT list(i ORDER BY i) FROM late.t AT (VERSION => 3)
+----
+[2, 3]
+
+statement ok
+DETACH late
+
+# feature holds 5 and 6 above snapshot 4 of dev
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS feature (METADATA_CATALOG 'meta', BRANCH 'feature', READ_ONLY)
+
+query TII
+FROM shared('feature') ORDER BY base
+----
+bare	0	2
+below	0	1
+below2	0	1
+deep	3	5
+dev	1	4
+feature	3	6
+kid	0	2
+late	0	2
+main	0	2
+twin	1	3
+
+statement ok
+DETACH feature
+
+# below holds 2 above snapshot 1 of main, it reads no snapshot of dev, whose own ones begin at 3
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS below (METADATA_CATALOG 'meta', BRANCH 'below', READ_ONLY)
+
+query TII
+FROM shared('below') ORDER BY base
+----
+bare	0	1
+below	4	2
+below2	0	1
+deep	0	1
+dev	0	1
+feature	0	1
+kid	0	1
+late	0	1
+main	0	1
+twin	0	1
+
+statement ok
+DETACH below
+
+# bare holds no snapshot of its own, its head is snapshot 3 of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS bare (METADATA_CATALOG 'meta', BRANCH 'bare', READ_ONLY)
+
+query TII
+FROM shared('bare') ORDER BY base
+----
+bare	0	3
+below	0	1
+below2	0	1
+deep	0	2
+dev	0	2
+feature	0	2
+kid	0	3
+late	0	3
+main	0	3
+twin	0	2
+
+statement ok
+DETACH bare
+
+# deep holds 6 above snapshot 5 of feature
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS deep (METADATA_CATALOG 'meta', BRANCH 'deep', READ_ONLY)
+
+query TII
+FROM shared('deep') ORDER BY base
+----
+bare	0	2
+below	0	1
+below2	0	1
+deep	7	6
+dev	1	4
+feature	3	5
+kid	0	2
+late	0	2
+main	0	2
+twin	1	3
+
+# snapshot 4 of this attach is the snapshot of dev, which holds the rows of main up to 2
+query I
+SELECT list(i ORDER BY i) FROM deep.t AT (VERSION => 4)
+----
+[2]
+
+statement ok
+DETACH deep
+
+# twin holds no snapshot of its own, its head is snapshot 3 of dev
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS twin (METADATA_CATALOG 'meta', BRANCH 'twin', READ_ONLY)
+
+query TII
+FROM shared('twin') ORDER BY base
+----
+bare	0	2
+below	0	1
+below2	0	1
+deep	1	3
+dev	1	3
+feature	1	3
+kid	0	2
+late	0	2
+main	0	2
+twin	1	3
+
+statement ok
+DETACH twin
+
+# kid holds 4 and 5 above snapshot 3 of main, which it reads through bare
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (METADATA_CATALOG 'meta', BRANCH 'kid', READ_ONLY)
+
+query TII
+FROM shared('kid') ORDER BY base
+----
+bare	0	3
+below	0	1
+below2	0	1
+deep	0	2
+dev	0	2
+feature	0	2
+kid	12	5
+late	0	3
+main	0	3
+twin	0	2
+
+statement ok
+DETACH kid
+
+# below2 holds 2 and 3 above snapshot 1 of main, which it reads through below and dev
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS below2 (METADATA_CATALOG 'meta', BRANCH 'below2', READ_ONLY)
+
+query TII
+FROM shared('below2') ORDER BY base
+----
+bare	0	1
+below	0	1
+below2	13	3
+deep	0	1
+dev	0	1
+feature	0	1
+kid	0	1
+late	0	1
+main	0	1
+twin	0	1
+
+statement ok
+DETACH below2
+
+# a branch that continues from a snapshot main does not hold answers the pair main answers for it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ghost (METADATA_CATALOG 'meta', BRANCH 'ghost', READ_ONLY)
+
+query II
+FROM ducklake_shared_snapshot('ghost', 'main')
+----
+0	99
+
+# it shares with itself its head, the head of main
+query II
+FROM ducklake_shared_snapshot('ghost', 'ghost')
+----
+0	6
+
+query II
+FROM ducklake_shared_snapshot('ghost', 'ghost2')
+----
+0	50
+
+statement ok
+DETACH ghost
+
+# ghost2 holds 51 and 52 above the number it continues from
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ghost2 (METADATA_CATALOG 'meta', BRANCH 'ghost2', READ_ONLY)
+
+query II
+FROM ducklake_shared_snapshot('ghost2', 'main')
+----
+0	50
+
+query II
+FROM ducklake_shared_snapshot('ghost2', 'ghost2')
+----
+10	52
+
+query II
+FROM ducklake_shared_snapshot('ghost2', 'ghost')
+----
+0	50
+
+statement ok
+DETACH ghost2
+
+# a root that holds snapshots shares none with main, and its snapshot 1 with the branch that continues from it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS isle (METADATA_CATALOG 'meta', BRANCH 'isle', READ_ONLY)
+
+statement error
+FROM ducklake_shared_snapshot('isle', 'main')
+----
+Branch "main" shares no snapshot with the attached branch
+
+statement error
+FROM ducklake_shared_snapshot('isle', 'island')
+----
+Branch "island" shares no snapshot with the attached branch
+
+query II
+FROM ducklake_shared_snapshot('isle', 'isle')
+----
+11	1
+
+query II
+FROM ducklake_shared_snapshot('isle', 'isle2')
+----
+11	1
+
+statement ok
+DETACH isle
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS isle2 (METADATA_CATALOG 'meta', BRANCH 'isle2', READ_ONLY)
+
+query II
+FROM ducklake_shared_snapshot('isle2', 'isle')
+----
+11	1
+
+query II
+FROM ducklake_shared_snapshot('isle2', 'isle2')
+----
+14	2
+
+statement error
+FROM ducklake_shared_snapshot('isle2', 'main')
+----
+Branch "main" shares no snapshot with the attached branch
+
+statement ok
+DETACH isle2
+
+# a root without a snapshot has no head to read, which answers ahead of the lookup of the base
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS island (METADATA_CATALOG 'meta', BRANCH 'island', READ_ONLY)
+
+statement error
+FROM ducklake_shared_snapshot('island', 'main')
+----
+No snapshot found in DuckLake
+
+statement error
+FROM ducklake_shared_snapshot('island', 'nope')
+----
+No snapshot found in DuckLake
+
+# the name is checked ahead of the head read
+statement error
+FROM ducklake_shared_snapshot('island', NULL)
+----
+Branch name cannot be NULL or empty
+
+statement ok
+DETACH island

@@ -17,6 +17,7 @@ namespace duckdb {
 class BoundAtClause;
 class DuckLakeCatalog;
 class DuckLakeTableEntry;
+struct DuckLakeBranchSide;
 struct DuckLakeSnapshotInfo;
 
 class DuckLakeTableFunctionUtil {
@@ -56,6 +57,9 @@ public:
 	static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog);
 	//! The catalog of a branch function, no REST client and no catalog before 2.0
 	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input);
+	//! What the attached branch holds above the snapshot it shares with the branch the value names
+	static DuckLakeBranchSide BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
+	                                              const Value &base_branch);
 };
 
 struct MetadataBindData : public TableFunctionData {
@@ -194,6 +198,11 @@ public:
 class DuckLakeBranchesFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeBranchesFunction();
+};
+
+class DuckLakeSharedSnapshotFunction : public DuckLakeBaseMetadataFunction {
+public:
+	DuckLakeSharedSnapshotFunction();
 };
 
 class DuckLakeOptionsFunction : public DuckLakeBaseMetadataFunction {

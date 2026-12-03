@@ -31,6 +31,9 @@ public:
 	static DuckLakeBranchChain Main();
 	//! Walks the parents of the branch to the root, fails on a cycle or a missing parent
 	static DuckLakeBranchChain Resolve(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id);
+	//! The newest snapshot both chains read, unset for one branch, false when they share no root
+	static bool SharedSnapshot(const DuckLakeBranchChain &left, const DuckLakeBranchChain &right,
+	                           optional_idx &snapshot_id);
 	//! The branch with the id, if any
 	static optional_ptr<const DuckLakeBranchInfo> FindBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                         idx_t branch_id);
@@ -70,6 +73,17 @@ private:
 	const DuckLakeBranchSegment &SegmentOf(idx_t snapshot_id) const;
 
 	vector<DuckLakeBranchSegment> segments;
+};
+
+//! The snapshots a chain reads above one snapshot up to another
+struct DuckLakeBranchSide {
+	DuckLakeBranchSide(DuckLakeBranchChain chain_p, idx_t after_snapshot_p, idx_t last_snapshot_p);
+
+	DuckLakeBranchChain chain;
+	//! The side starts above this snapshot
+	idx_t after_snapshot;
+	//! The newest snapshot of the side
+	idx_t last_snapshot;
 };
 
 } // namespace duckdb
