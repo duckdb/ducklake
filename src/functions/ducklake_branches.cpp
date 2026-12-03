@@ -127,8 +127,7 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.snapshot)));
 			row.push_back(DuckLakeSnapshotsFunction::ChangesMadeToValue(snapshot.changes_made));
 			row.push_back(snapshot.conflict.empty() ? Value(LogicalType::VARCHAR) : Value(snapshot.conflict));
-			// a branch that holds a file to rewrite is refused
-			row.push_back(Value::BIGINT(0));
+			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.rewritten_files)));
 			state.rows.push_back(std::move(row));
 		}
 	}

@@ -277,6 +277,42 @@ void DuckLakeDeleteFileWriter::SetCommitSnapshot(ClientContext &context, DuckLak
 	delete_file = std::move(written_file);
 }
 
+DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
+                                                           const DuckLakeMergedDeleteFile &delete_file, idx_t fork,
+                                                           idx_t offset) {
+	DuckLakeFileData committed_file;
+	committed_file.path = delete_file.path;
+	committed_file.encryption_key = delete_file.encryption_key;
+	committed_file.file_size_bytes = delete_file.file_size_bytes;
+	committed_file.footer_size = delete_file.footer_size;
+	committed_file.format = delete_file.format;
+	auto deletes = DuckLakeDeleteFilter::ScanDeleteFile(context, committed_file, optional_idx(), optional_idx());
+	if (deletes.snapshot_ids.empty()) {
+		// the deletes of such a file are dated by its event alone
+		return DuckLakeDeleteFile();
+	}
+	for (auto &snapshot_id : deletes.snapshot_ids) {
+		if (snapshot_id > fork) {
+			snapshot_id += offset;
+		}
+	}
+	auto &fs = FileSystem::GetFileSystem(context);
+	WriteDeleteFileWithSnapshotsInput input {context,
+	                                         transaction,
+	                                         fs,
+	                                         StringUtil::GetFilePath(delete_file.path),
+	                                         delete_file.encryption_key,
+	                                         delete_file.data_file_path,
+	                                         {},
+	                                         DeleteFileSource::REGULAR};
+	MergeDeletesWithSnapshots(deletes, 0, input.positions);
+	auto max_snapshot = MaxSnapshotId(input.positions);
+	auto written_file = Write(context, input, delete_file.format == DeleteFileFormat::PUFFIN);
+	written_file.data_file_id = delete_file.data_file_id;
+	written_file.max_snapshot = max_snapshot;
+	return written_file;
+}
+
 //===--------------------------------------------------------------------===//
 // DuckLakeDelete
 //===--------------------------------------------------------------------===//

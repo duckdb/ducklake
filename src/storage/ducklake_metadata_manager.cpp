@@ -1482,9 +1482,11 @@ string DuckLakeMetadataManager::MergedDeleteFilesQuery(idx_t branch_id) {
 	return StringUtil::Format(R"(
 SELECT own.delete_file_id, own_file.table_id, own_file.data_file_id, own.snapshot_id,
        theirs.delete_file_id, theirs.path, theirs.path_is_relative, theirs.snapshot_id,
-       own_file.path, own_file.partial_max
+       own_file.path, own_file.partial_max, own_file.path_is_relative, own_file.format, own_file.file_size_bytes,
+       own_file.footer_size, own_file.encryption_key, own_data.path, own_data.path_is_relative
 FROM {METADATA_CATALOG}.ducklake_delete_file_visibility own
 JOIN {METADATA_CATALOG}.ducklake_delete_file own_file ON own_file.delete_file_id = own.delete_file_id
+JOIN {METADATA_CATALOG}.ducklake_data_file own_data ON own_data.data_file_id = own_file.data_file_id
 LEFT JOIN (
     SELECT their_file.delete_file_id, their_file.data_file_id, their_file.path, their_file.path_is_relative,
            their_event.snapshot_id
@@ -1516,7 +1518,20 @@ vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadMergedDeleteFiles(
 			file.replaced_begin_snapshot = row.GetValue<idx_t>(7);
 		}
 		file.path = row.GetValue<string>(8);
-		file.dated = !row.IsNull(9);
+		if (!row.IsNull(9)) {
+			file.partial_max = row.GetValue<idx_t>(9);
+		}
+		file.path_is_relative = row.GetValue<bool>(10);
+		if (!row.IsNull(11)) {
+			file.format = DeleteFileFormatFromString(row.GetValue<string>(11));
+		}
+		file.file_size_bytes = row.GetValue<idx_t>(12);
+		if (!row.IsNull(13)) {
+			file.footer_size = row.GetValue<idx_t>(13);
+		}
+		ReadEncryptionKey(row, 14, file.encryption_key);
+		file.data_file_path = row.GetValue<string>(15);
+		file.data_file_path_is_relative = row.GetValue<bool>(16);
 		files.push_back(std::move(file));
 	}
 	return files;
