@@ -968,6 +968,7 @@ public:
 	static string GetBranchTableStatement();
 	//! The stats rows of the branches other than main, whose rows stay in the stats tables of 1.x
 	static string GetTableBranchStatsTableStatement(bool if_not_exists = false);
+	static string GetSnapshotRemapTableStatement(bool if_not_exists = false);
 	static string GetTableBranchColumnStatsTableStatement(bool if_not_exists = false);
 	//! Inserts the row of the main branch unless the table has it
 	static string GetMainBranchRowStatement();
@@ -1045,6 +1046,8 @@ public:
 	static string MergedDataFilesQuery(idx_t branch_id);
 	//! The statement that reads the column stats of the given data files in the columns of the stats of a table
 	static string FileColumnStatsQuery(const set<DataFileIndex> &file_ids, bool include_exactness);
+	//! The statement that records the snapshots of a merged branch with the ids they had and the ids they get
+	static string RecordMergedSnapshotsSql(const DuckLakeBranchMerge &merge);
 	//! The statement that gives the snapshots of a merged branch to the branch it continues from
 	static string MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge);
 	//! The statements that give it the other rows of the merged branch, the changes rows as copies
@@ -1169,6 +1172,13 @@ public:
 	V2_0BranchStats ProbeV2_0BranchStats();
 	//! Creates the stats tables of the branches the catalog lacks
 	static string V2_0BranchStatsSql(const V2_0BranchStats &branch_stats);
+	//! The record of the snapshots that merges renumbered, probed so an interrupted step resumes
+	struct V2_0SnapshotRemap {
+		bool has_table = false;
+	};
+	V2_0SnapshotRemap ProbeV2_0SnapshotRemap();
+	//! Creates the record of the merged snapshots when the catalog lacks it
+	static string V2_0SnapshotRemapSql(const V2_0SnapshotRemap &remap);
 	//! The shape of the catalog against the steps of 2.0, one probe of the metadata schema
 	struct V2_0Layout {
 		V2_0SnapshotAdditions additions;
@@ -1177,6 +1187,7 @@ public:
 		V2_0LineageColumns lineage;
 		V2_0InlinedCompanion inlined;
 		V2_0BranchStats branch_stats;
+		V2_0SnapshotRemap remap;
 	};
 	V2_0Layout ProbeV2_0Layout();
 	//! Refuses the names and columns the inlined step cannot take and the inlined rows it does not convert

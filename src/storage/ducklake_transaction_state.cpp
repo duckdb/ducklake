@@ -869,6 +869,12 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		                            "behind the snapshot it continues from",
 		                            name, fork + 1);
 	}
+	if (MaxValue(merge.next_file_id, merge.next_catalog_id) > DuckLakeIdRange(target).end) {
+		// main reads a file as committed while its id lies below its next file id, which never reaches such a range
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, it numbered its files from a range of its "
+		                              "own, above the next file id of main",
+		                              name);
+	}
 	if (merge.snapshot_offset == 0) {
 		return;
 	}
@@ -2572,8 +2578,10 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 			}
 		}
 	}
-	// the snapshot rows come first, a commit of main that took one of their keys fails the batch on them
-	auto result = DuckLakeMetadataManager::MoveBranchSnapshotsSql(merge);
+	// the record of the ids names the snapshot rows of the branch, so it is written before they move
+	auto result = DuckLakeMetadataManager::RecordMergedSnapshotsSql(merge);
+	// the snapshot rows come first of the rows, a commit of main that took one of their keys fails the batch on them
+	result += DuckLakeMetadataManager::MoveBranchSnapshotsSql(merge);
 	// the delete files and the stats name the branch, so they come before its other rows move
 	result += MergedDeleteFilesSql(merge, context);
 	result += MergedStatsSql(merge, stats, context, commit_state);

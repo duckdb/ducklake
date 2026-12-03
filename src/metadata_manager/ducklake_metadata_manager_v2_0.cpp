@@ -21,6 +21,7 @@ string DuckLakeMetadataManagerV2_0<Base>::GetCreateTableStatements() {
 	          "\n";
 	result += DuckLakeMetadataManager::GetTableBranchStatsTableStatement() + "\n";
 	result += DuckLakeMetadataManager::GetTableBranchColumnStatsTableStatement() + "\n";
+	result += DuckLakeMetadataManager::GetSnapshotRemapTableStatement() + "\n";
 	return result;
 }
 

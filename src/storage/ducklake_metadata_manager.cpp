@@ -1247,6 +1247,14 @@ string DuckLakeMetadataManager::GetTableBranchColumnStatsTableStatement(bool if_
 	    if_not_exists ? "IF NOT EXISTS " : "", DuckLakeStatsRows::BRANCH_COLUMN_STATS);
 }
 
+string DuckLakeMetadataManager::GetSnapshotRemapTableStatement(bool if_not_exists) {
+	// a snapshot of branch_id was the snapshot old_snapshot_id of the branch a merge ended
+	return StringUtil::Format("CREATE TABLE %s{METADATA_CATALOG}.ducklake_snapshot_remap(branch_id BIGINT, "
+	                          "merge_snapshot_id BIGINT, old_branch_id BIGINT, old_snapshot_id BIGINT, new_snapshot_id "
+	                          "BIGINT, PRIMARY KEY(branch_id, new_snapshot_id));",
+	                          if_not_exists ? "IF NOT EXISTS " : "");
+}
+
 string DuckLakeMetadataManager::GetMainBranchRowStatement() {
 	return "INSERT INTO {METADATA_CATALOG}.ducklake_branch SELECT 0, 'main', NULL, NULL "
 	       "WHERE NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_branch WHERE branch_id = 0);";
@@ -1307,6 +1315,7 @@ vector<DuckLakeMetadataManager::BranchKeyedTable> DuckLakeMetadataManager::Branc
 	tables.push_back({"ducklake_schema_versions", {"branch_id"}, {"begin_snapshot"}});
 	tables.push_back({DuckLakeStatsRows::BRANCH_TABLE_STATS, {"branch_id"}, {}});
 	tables.push_back({DuckLakeStatsRows::BRANCH_COLUMN_STATS, {"branch_id"}, {}});
+	tables.push_back({"ducklake_snapshot_remap", {"branch_id"}, {}});
 	tables.push_back({"ducklake_snapshot_changes", {"branch_id"}, {"snapshot_id"}});
 	tables.push_back({"ducklake_snapshot", {"branch_id"}, {"snapshot_id"}});
 	tables.push_back({"ducklake_branch", {"branch_id"}, {}});
@@ -1650,6 +1659,14 @@ static string MovedSnapshotColumn(const string &column, const DuckLakeBranchMerg
 	                          merge.branch.parent_branch_snapshot.GetIndex(), column, merge.snapshot_offset, column);
 }
 
+string DuckLakeMetadataManager::RecordMergedSnapshotsSql(const DuckLakeBranchMerge &merge) {
+	return StringUtil::Format(
+	    "INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_remap (branch_id, merge_snapshot_id, old_branch_id, "
+	    "old_snapshot_id, new_snapshot_id) SELECT %llu, {SNAPSHOT_ID}, branch_id, snapshot_id, snapshot_id + %llu FROM "
+	    "{METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu;\n",
+	    merge.branch.parent_id.GetIndex(), merge.snapshot_offset, merge.branch.branch_id);
+}
+
 string DuckLakeMetadataManager::MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge) {
 	auto source = merge.branch.branch_id;
 	auto target = merge.branch.parent_id.GetIndex();
@@ -1837,6 +1854,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	                     V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
 	migrate_query += V2_0BranchStatsSql(layout.branch_stats);
+	migrate_query += V2_0SnapshotRemapSql(layout.remap);
 	migrate_query += "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '2.0-dev1' WHERE key = 'version';\n";
 	ExecuteMigration(migrate_query, false, from_version, "2.0-dev1");
 }
@@ -2118,6 +2136,17 @@ string DuckLakeMetadataManager::V2_0BranchStatsSql(const V2_0BranchStats &branch
 		query += GetTableBranchColumnStatsTableStatement(true) + "\n";
 	}
 	return query;
+}
+
+DuckLakeMetadataManager::V2_0SnapshotRemap DuckLakeMetadataManager::ProbeV2_0SnapshotRemap() {
+	V2_0SnapshotRemap remap;
+	remap.has_table = HasMetadataColumn("ducklake_snapshot_remap", "branch_id");
+	return remap;
+}
+
+string DuckLakeMetadataManager::V2_0SnapshotRemapSql(const V2_0SnapshotRemap &remap) {
+	// the table starts empty, so the statement leaves a state the probe recognizes
+	return remap.has_table ? string() : GetSnapshotRemapTableStatement(true) + "\n";
 }
 
 bool DuckLakeMetadataManager::V2_0InlinedPayload::Incomplete() const {
@@ -2494,6 +2523,7 @@ DuckLakeMetadataManager::V2_0Layout DuckLakeMetadataManager::ProbeV2_0Layout() {
 	layout.lineage = ProbeV2_0LineageColumns();
 	layout.inlined = ProbeV2_0InlinedCompanion();
 	layout.branch_stats = ProbeV2_0BranchStats();
+	layout.remap = ProbeV2_0SnapshotRemap();
 	return layout;
 }
 
@@ -2513,6 +2543,7 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 	complete_layout.emplace_back(RowVisibilityTableName("inlined_data"), "branch_id");
 	complete_layout.emplace_back(DuckLakeStatsRows::BRANCH_TABLE_STATS, "branch_id");
 	complete_layout.emplace_back(DuckLakeStatsRows::BRANCH_COLUMN_STATS, "branch_id");
+	complete_layout.emplace_back("ducklake_snapshot_remap", "branch_id");
 	if (!Query(ColumnProbeSql(complete_layout))->HasError()) {
 		return string();
 	}
@@ -2542,6 +2573,9 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 	}
 	if (!layout.branch_stats.has_table_stats || !layout.branch_stats.has_column_stats) {
 		return "the table stats of the branches";
+	}
+	if (!layout.remap.has_table) {
+		return "the record of merged snapshots";
 	}
 	return string();
 }
