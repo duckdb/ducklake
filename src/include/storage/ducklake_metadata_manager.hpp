@@ -1004,7 +1004,7 @@ public:
 	bool BranchHoldsInlinedRows(idx_t branch_id);
 	//! The statement that tells whether the branch added a data file that numbers its rows inside the file
 	static string BranchUnnumberedFilesQuery(idx_t branch_id);
-	//! Whether the branch added such a data file
+	//! Whether the branch added such a data file to a table it holds no stats row for
 	bool BranchHoldsUnnumberedFiles(idx_t branch_id);
 	//! The statement that counts the data files of a table that main reads at its head
 	static string LiveDataFileCountQuery(TableIndex table_id);
@@ -1018,8 +1018,14 @@ public:
 	static vector<DuckLakeMergedSnapshot> ReadMergedSnapshots(QueryResult &result, idx_t offset);
 	//! The statement that reads the schema version and the next file id a snapshot recorded
 	static string SnapshotRecordQuery(idx_t branch_id, idx_t snapshot_id);
-	//! The statement that reads the path of a data file the branch added that numbers its rows by snapshot
-	static string BranchDatedDataFileQuery(idx_t branch_id);
+	//! The statement that reads the data files a branch added that hold the snapshot of each of their rows
+	static string MergedDatedDataFilesQuery(idx_t branch_id);
+	static vector<DuckLakeMergedDataFile> ReadMergedDatedDataFiles(QueryResult &result);
+	//! The statements that let the rows of such files name the files a merge wrote for them
+	static string ReplaceMergedDataFilesSql(const vector<DuckLakeMergedDataFile> &files,
+	                                        const vector<DuckLakePath> &written_paths,
+	                                        const vector<DuckLakePath> &scheduled_paths,
+	                                        const vector<idx_t> &scheduled_ids, idx_t offset);
 	//! The statement that reads the version rows of tables or views a branch wrote, on the target above the fork
 	static string MergedVersionRowsQuery(const string &table, const string &id_column, idx_t branch_id, idx_t target,
 	                                     idx_t fork);
@@ -1043,6 +1049,7 @@ public:
 	static string ReplaceMergedDeleteFilesSql(const vector<DuckLakeMergedDeleteFile> &files, idx_t branch_id,
 	                                          idx_t fork, const string &data_path, const string &separator);
 	//! The statement that reads the data file events of a branch with the row count, size and first row id of a file
+	//! and the next row id the branch recorded for its table
 	static string MergedDataFilesQuery(idx_t branch_id);
 	//! The statement that reads the column stats of the given data files in the columns of the stats of a table
 	static string FileColumnStatsQuery(const set<DataFileIndex> &file_ids, bool include_exactness);

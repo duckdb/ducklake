@@ -398,6 +398,8 @@ struct DuckLakeMergedDeleteFile {
 	optional_idx replaced_begin_snapshot;
 	//! The earliest inlined deletion of the target on the data file that the file of the branch carries
 	optional_idx folded_begin_snapshot;
+	//! Whether the merge writes the data file again, its delete file then names the new file
+	bool data_file_moved = false;
 	//! The file the merge wrote in place of this one, without a name when the merge keeps the file
 	DuckLakeDeleteFile rewritten {};
 
@@ -405,6 +407,22 @@ struct DuckLakeMergedDeleteFile {
 	bool HoldsSnapshots() const {
 		return partial_max.IsValid() || replaced_begin_snapshot.IsValid() || folded_begin_snapshot.IsValid();
 	}
+};
+
+//! A data file of a merged branch that holds the snapshot of each of its rows
+struct DuckLakeMergedDataFile {
+	DataFileIndex data_file_id;
+	TableIndex table_id;
+	SchemaIndex schema_id;
+	string path;
+	bool path_is_relative = false;
+	//! The snapshot of the add event of the file
+	idx_t begin_snapshot = 0;
+	idx_t file_size_bytes = 0;
+	idx_t footer_size = 0;
+	string encryption_key;
+	//! The file the merge wrote in place of this one
+	DuckLakeDataFile rewritten {};
 };
 
 //! A branch that a commit merges into the branch it continues from
@@ -423,6 +441,8 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergedSnapshot> snapshots;
 	//! The delete files of the branch, read where the snapshots of the branch move
 	vector<DuckLakeMergedDeleteFile> delete_files;
+	//! The data files of the branch that hold snapshot ids
+	vector<DuckLakeMergedDataFile> data_files;
 };
 
 struct DuckLakeSnapshotTagInfo {

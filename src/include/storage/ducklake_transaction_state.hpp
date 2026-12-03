@@ -52,6 +52,8 @@ struct DuckLakeCommitContext {
 	bool check_conflicts_first = false;
 	//! Writes a delete file of a merged branch again with its snapshots above the fork moved by the offset
 	std::function<DuckLakeDeleteFile(const DuckLakeMergedDeleteFile &, idx_t, idx_t)> rewrite_merged_delete_file;
+	//! Writes a data file of a merged branch again with the snapshots of its rows above the fork moved by the offset
+	std::function<DuckLakeDataFile(const DuckLakeMergedDataFile &, idx_t, idx_t)> rewrite_merged_data_file;
 	//! Rewrites the delete files whose new deletes are not dated to the commit snapshot.
 	std::function<void(idx_t)> set_delete_commit_snapshot = [](idx_t) {
 	};
@@ -239,6 +241,8 @@ struct DuckLakeConflictChecks {
 	std::function<void()> renames;
 	//! The tables whose inlined rows the commit deleted
 	set<TableIndex> tables_deleted_inlined_rows;
+	//! Whether a branch created meanwhile can read the files a compaction merged
+	bool branches_read_merged_files = true;
 };
 
 //! Holds the per-transaction mutable change state (new/dropped/renamed catalog entries, local file
@@ -316,14 +320,17 @@ public:
 	string WriteBranchMerge(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                        const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,
 	                        DuckLakeCommitState &commit_state);
-	//! Writes the delete files of the merged branches that hold snapshot ids again with the ids they have on main
-	void RewriteMergedDeleteFiles(const DuckLakeCommitContext &context);
+	//! Writes the files of the merged branches that hold snapshot ids again with the ids they have on main
+	void RewriteMergedFiles(const DuckLakeCommitContext &context);
 	//! Removes the files the last attempt wrote for the merged branches
-	void RemoveMergedDeleteFiles();
+	void RemoveMergedFiles();
 	//! Forgets the files the attempt wrote for the merged branches, the catalog names them now
-	void KeepMergedDeleteFiles();
+	void KeepMergedFiles();
 	//! The files this transaction wrote that no committed snapshot names yet
 	void GetWrittenFiles(vector<string> &result) const;
+	//! The rows of the data files a merge wrote again name the new files, the old files are scheduled for deletion
+	string MergedDataFilesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
+	                          const DuckLakeCommitState &commit_state) const;
 	//! A delete file of the branch takes the place of the one of main it stands in for, a rewritten one of its own
 	string MergedDeleteFilesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
 	                            const DuckLakeCommitState &commit_state) const;
@@ -483,10 +490,10 @@ public:
 	map<idx_t, DuckLakeBranchChain> merged_chains;
 	//! The tables whose stats the merges of the commit attempt changed
 	set<TableIndex> merged_stats_tables;
-	//! The delete files the commit attempt wrote for the merged branches, removed unless the attempt commits
-	vector<string> merged_delete_files;
+	//! The files the commit attempt wrote for the merged branches, removed unless the attempt commits
+	vector<string> merged_files;
 	//! Guards the list against the listing of written files by another transaction
-	mutable mutex merged_delete_files_lock;
+	mutable mutex merged_files_lock;
 	//! The schema version of main that a merge of the commit attempt left behind, unset when it kept the version
 	optional_idx merged_schema_version;
 	//! The id that the commit attempt gives the first branch it creates

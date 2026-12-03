@@ -543,6 +543,135 @@ unique_ptr<CopyInfo> DuckLakeInsert::GetParquetCopyInfo(const string &file_path,
 	return info;
 }
 
+void DuckLakeInsert::AddParquetOptions(const DuckLakeCatalog &catalog, SchemaIndex schema_id, TableIndex table_id,
+                                       optional_ptr<const map<string, string>> table_options, CopyInfo &info) {
+	static const pair<const char *, const char *> PARQUET_OPTIONS[] = {
+	    {"parquet_compression", "compression"},
+	    {"parquet_version", "parquet_version"},
+	    {"parquet_compression_level", "compression_level"}};
+	for (auto &option : PARQUET_OPTIONS) {
+		string option_value;
+		if (catalog.TryGetConfigOption(option.first, option_value, schema_id, table_id, table_options)) {
+			info.options[option.second].emplace_back(option_value);
+		}
+	}
+	// the writer accepts a compression level only for ZSTD, which a table can override
+	auto compression = info.options.find("compression");
+	if (compression == info.options.end() || !StringUtil::CIEquals(compression->second[0].ToString(), "zstd")) {
+		info.options.erase("compression_level");
+	}
+	// Always use native parquet geometry for writing
+	info.options["geoparquet_version"].emplace_back("NONE");
+}
+
+//! The field ids of a column as its file holds them, in the form the parquet writer takes
+static Value FileFieldIds(const LogicalType &type, const MultiFileColumnDefinition &column, const string &path) {
+	if (column.identifier.IsNull()) {
+		throw InvalidInputException("Cannot write the data file %s again, its column \"%s\" holds no field id", path,
+		                            column.name.GetIdentifierName());
+	}
+	auto field_id = column.identifier.DefaultCastAs(LogicalType::BIGINT);
+	bool nested = type.id() == LogicalTypeId::STRUCT || type.id() == LogicalTypeId::LIST ||
+	              type.id() == LogicalTypeId::MAP || type.id() == LogicalTypeId::ARRAY;
+	if (!nested) {
+		return field_id;
+	}
+	auto child_types = LogicalType::GetNamedChildTypes(type);
+	// the reader holds the entries of a MAP as one child above its keys and values
+	reference<const vector<MultiFileColumnDefinition>> children(column.children);
+	if (type.id() == LogicalTypeId::MAP && children.get().size() == 1) {
+		children = children.get()[0].children;
+	}
+	if (children.get().size() != child_types.size()) {
+		throw InvalidInputException("Cannot write the data file %s again, its column \"%s\" holds %d nested fields "
+		                            "where its type %s has %d",
+		                            path, column.name.GetIdentifierName(), children.get().size(), type.ToString(),
+		                            child_types.size());
+	}
+	child_list_t<Value> values;
+	values.emplace_back("__duckdb_field_id", std::move(field_id));
+	for (idx_t child_idx = 0; child_idx < child_types.size(); child_idx++) {
+		values.emplace_back(child_types[child_idx].first,
+		                    FileFieldIds(child_types[child_idx].second, children.get()[child_idx], path));
+	}
+	return Value::STRUCT(std::move(values));
+}
+
+DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
+                                               const DuckLakeMergedDataFile &data_file, idx_t fork, idx_t offset) {
+	DuckLakeFileData committed_file;
+	committed_file.path = data_file.path;
+	committed_file.encryption_key = data_file.encryption_key;
+	committed_file.file_size_bytes = data_file.file_size_bytes;
+	committed_file.footer_size = data_file.footer_size;
+	ParquetFileScanner scanner(context, committed_file, true);
+	auto &types = scanner.GetTypes();
+	auto &names = scanner.GetNames();
+	auto &columns = scanner.GetColumns();
+	// the file is written with the columns and the field ids it holds, the reader finds its columns by them
+	child_list_t<Value> field_ids;
+	optional_idx snapshot_column;
+	for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
+		auto &column = columns[col_idx];
+		field_ids.emplace_back(names[col_idx], FileFieldIds(types[col_idx], column, data_file.path));
+		if (types[col_idx].id() == LogicalTypeId::BIGINT &&
+		    column.identifier.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>() ==
+		        MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID) {
+			snapshot_column = col_idx;
+		}
+	}
+	if (!snapshot_column.IsValid()) {
+		throw InvalidInputException("Cannot write the data file %s again, it holds no snapshot of its rows",
+		                            data_file.path);
+	}
+	auto &fs = FileSystem::GetFileSystem(context);
+	auto file_name = DuckLakeUtil::JoinPath(fs, StringUtil::GetFilePath(data_file.path),
+	                                        "ducklake-" + transaction.GenerateUUID() + ".parquet");
+	auto info = GetParquetCopyInfo(file_name, Value::STRUCT(std::move(field_ids)), data_file.encryption_key);
+	AddParquetOptions(transaction.GetCatalog(), data_file.schema_id, data_file.table_id, nullptr, *info);
+
+	auto &copy_fun = DuckLakeFunctions::GetCopyFunction(context, "parquet");
+	CopyFunctionBindInput bind_input(*info);
+	auto function_data = copy_fun.function.copy_to_bind(context, bind_input, names, types);
+	auto copy_global_state = copy_fun.function.copy_to_initialize_global(context, *function_data, file_name);
+	CopyFunctionFileStatistics stats;
+	copy_fun.function.copy_to_get_written_statistics(context, *function_data, *copy_global_state, stats);
+	ThreadContext thread_context(context);
+	ExecutionContext execution_context(context, thread_context, nullptr);
+	auto copy_local_state = copy_fun.function.copy_to_initialize_local(execution_context, *function_data);
+
+	auto fork_snapshot = NumericCast<int64_t>(fork);
+	auto snapshot_offset = NumericCast<int64_t>(offset);
+	DataChunk chunk;
+	chunk.Initialize(context, types);
+	while (scanner.Scan(chunk)) {
+		auto &snapshot_vector = chunk.data[snapshot_column.GetIndex()];
+		snapshot_vector.Flatten(chunk.size());
+		auto snapshot_ids = FlatVector::GetDataMutable<int64_t>(snapshot_vector);
+		auto &validity = FlatVector::Validity(snapshot_vector);
+		for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++) {
+			if (validity.RowIsValid(row_idx) && snapshot_ids[row_idx] > fork_snapshot) {
+				snapshot_ids[row_idx] += snapshot_offset;
+			}
+		}
+		copy_fun.function.copy_to_sink(execution_context, *function_data, *copy_global_state, *copy_local_state, chunk);
+	}
+	copy_fun.function.copy_to_combine(execution_context, *function_data, *copy_global_state, *copy_local_state);
+	copy_fun.function.copy_to_finalize(context, *function_data, *copy_global_state);
+
+	DuckLakeDataFile written_file;
+	written_file.file_name = file_name;
+	written_file.row_count = stats.row_count;
+	written_file.file_size_bytes = stats.file_size_bytes;
+	written_file.footer_size = stats.footer_size_bytes.GetValue<idx_t>();
+	auto row_group_count = stats.extra_info.find("row_group_count");
+	if (row_group_count != stats.extra_info.end() && !row_group_count->second.IsNull()) {
+		written_file.row_group_count = row_group_count->second.GetValue<idx_t>();
+	}
+	written_file.encryption_key = data_file.encryption_key;
+	return written_file;
+}
+
 DuckLakeCopyOptions DuckLakeInsert::GetCopyOptions(ClientContext &context, DuckLakeCopyInput &copy_input) {
 	auto &catalog = copy_input.catalog;
 	// generate the field ids to be written by the parquet writer
@@ -551,21 +680,7 @@ DuckLakeCopyOptions DuckLakeInsert::GetCopyOptions(ClientContext &context, DuckL
 	                       copy_input.encryption_key);
 	auto &schema_id = copy_input.schema_id;
 	auto &table_id = copy_input.table_id;
-	static const pair<const char *, const char *> PARQUET_OPTIONS[] = {
-	    {"parquet_compression", "compression"},
-	    {"parquet_version", "parquet_version"},
-	    {"parquet_compression_level", "compression_level"}};
-	for (auto &option : PARQUET_OPTIONS) {
-		string option_value;
-		if (catalog.TryGetConfigOption(option.first, option_value, schema_id, table_id, &copy_input.table_options)) {
-			info->options[option.second].emplace_back(option_value);
-		}
-	}
-	// the writer accepts a compression level only for ZSTD, which a table can override
-	auto compression = info->options.find("compression");
-	if (compression == info->options.end() || !StringUtil::CIEquals(compression->second[0].ToString(), "zstd")) {
-		info->options.erase("compression_level");
-	}
+	AddParquetOptions(catalog, schema_id, table_id, &copy_input.table_options, *info);
 	string per_thread_output_str;
 	bool per_thread_output = false;
 	if (catalog.TryGetConfigOption("per_thread_output", per_thread_output_str, schema_id, table_id,
@@ -573,9 +688,6 @@ DuckLakeCopyOptions DuckLakeInsert::GetCopyOptions(ClientContext &context, DuckL
 		per_thread_output = per_thread_output_str == "true";
 	}
 	idx_t target_file_size = catalog.GetTargetFileSize(context, schema_id, table_id, &copy_input.table_options);
-
-	// Always use native parquet geometry for writing
-	info->options["geoparquet_version"].emplace_back("NONE");
 
 	// Get Parquet Copy function
 	auto &copy_fun = DuckLakeFunctions::GetCopyFunction(context, "parquet");

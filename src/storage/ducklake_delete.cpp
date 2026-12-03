@@ -287,16 +287,30 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &contex
 	committed_file.footer_size = delete_file.footer_size;
 	committed_file.format = delete_file.format;
 	auto deletes = DuckLakeDeleteFilter::ScanDeleteFile(context, committed_file, optional_idx(), optional_idx());
+	auto &fs = FileSystem::GetFileSystem(context);
 	if (deletes.snapshot_ids.empty()) {
 		// the deletes of such a file are dated by its event alone
-		return DuckLakeDeleteFile();
+		if (!delete_file.data_file_moved) {
+			return DuckLakeDeleteFile();
+		}
+		WriteDeleteFileInput undated_input {context,
+		                                    transaction,
+		                                    fs,
+		                                    StringUtil::GetFilePath(delete_file.path),
+		                                    delete_file.encryption_key,
+		                                    delete_file.data_file_path,
+		                                    {},
+		                                    DeleteFileSource::REGULAR};
+		undated_input.positions.insert(deletes.deleted_rows.begin(), deletes.deleted_rows.end());
+		auto undated_file = Write(context, undated_input, delete_file.format == DeleteFileFormat::PUFFIN);
+		undated_file.data_file_id = delete_file.data_file_id;
+		return undated_file;
 	}
 	for (auto &snapshot_id : deletes.snapshot_ids) {
 		if (snapshot_id > fork) {
 			snapshot_id += offset;
 		}
 	}
-	auto &fs = FileSystem::GetFileSystem(context);
 	WriteDeleteFileWithSnapshotsInput input {context,
 	                                         transaction,
 	                                         fs,
