@@ -1000,6 +1000,18 @@ void CheckMergedSchemaConflicts(const SnapshotChangeInformation &changes,
 	check_created(changes.created_tables, other_changes.created_tables, nullptr);
 }
 
+//! The text between the quotes of a string constant with its doubled quotes undone
+string StringConstantContent(const string &word) {
+	auto first = word.find('\'');
+	if (first == string::npos) {
+		// a string in dollar quotes, the scan of its content takes what is left of the tags
+		return word.size() > 2 ? word.substr(1, word.size() - 2) : string();
+	}
+	auto last = word.rfind('\'');
+	auto content = last > first ? word.substr(first + 1, last - first - 1) : word.substr(first + 1);
+	return StringUtil::Replace(content, "''", "'");
+}
+
 //! Whether a text reads a table at a snapshot id above the fork or at a version that cannot be judged
 bool ReadsMovedVersion(const string &catalog_text, idx_t fork) {
 	// the parser reads the spaces of unicode as spaces before it cuts a text into tokens
@@ -1012,7 +1024,7 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork) {
 	vector<SimplifiedTokenType> types;
 	auto tokens = Parser::Tokenize(text);
 	for (idx_t token_idx = 0; token_idx < tokens.size(); token_idx++) {
-		auto &token = tokens[token_idx];
+		const auto &token = tokens[token_idx];
 		if (token.type == SimplifiedTokenType::SIMPLIFIED_TOKEN_COMMENT) {
 			continue;
 		}
@@ -1023,23 +1035,16 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork) {
 		types.push_back(token.type);
 	}
 	auto fork_snapshot = NumericCast<int64_t>(fork);
-	auto string_content = [&](idx_t word_idx, string &content) {
-		auto &word = words[word_idx];
-		if (types[word_idx] != SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT || word.size() < 2 ||
-		    word.front() != '\'' || word.back() != '\'') {
-			return false;
-		}
-		content = StringUtil::Replace(word.substr(1, word.size() - 2), "''", "'");
-		return true;
-	};
 	for (idx_t word_idx = 0; word_idx < words.size(); word_idx++) {
-		string content;
 		if (types[word_idx] == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT) {
-			// a string can hold a query that a function runs
-			if (!StringUtil::Contains(StringUtil::Lower(words[word_idx]), "version")) {
-				continue;
+			// a string can hold a query that a function runs, and the parser joins strings that follow each other
+			string content;
+			for (; word_idx < words.size() && types[word_idx] == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT;
+			     word_idx++) {
+				content += StringConstantContent(words[word_idx]);
 			}
-			if (!string_content(word_idx, content) || ReadsMovedVersion(content, fork)) {
+			word_idx--;
+			if (StringUtil::Contains(StringUtil::Lower(content), "version") && ReadsMovedVersion(content, fork)) {
 				return true;
 			}
 			continue;
@@ -1053,9 +1058,9 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork) {
 		if (word_idx + 5 >= words.size() || words[word_idx + 5] != ")") {
 			return true;
 		}
-		auto &version = words[word_idx + 4];
+		const auto &version = words[word_idx + 4];
 		if (types[word_idx + 4] == SimplifiedTokenType::SIMPLIFIED_TOKEN_NUMERIC_CONSTANT) {
-			// the binder reads a number with a fraction or an exponent as a decimal and rounds it
+			// the binder reads a number with a fraction or an exponent as another type than an integer
 			auto snapshot_id = std::all_of(version.begin(), version.end(), StringUtil::CharacterIsDigit)
 			                       ? DuckLakeUtil::TryParseSnapshotId(Value(version))
 			                       : optional<Value>();
@@ -1064,11 +1069,12 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork) {
 			}
 			continue;
 		}
-		if (!string_content(word_idx + 4, content)) {
+		if (types[word_idx + 4] != SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT || version.size() < 2 ||
+		    version.front() != '\'' || version.back() != '\'') {
 			return true;
 		}
 		// a string that is no number names a tag or a branch, a tag moves with its snapshot
-		auto snapshot_id = DuckLakeUtil::TryParseSnapshotId(Value(content));
+		auto snapshot_id = DuckLakeUtil::TryParseSnapshotId(Value(StringConstantContent(version)));
 		if (snapshot_id && !snapshot_id->IsNull() && snapshot_id->GetValue<int64_t>() > fork_snapshot) {
 			return true;
 		}

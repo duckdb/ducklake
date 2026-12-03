@@ -1637,8 +1637,7 @@ WHERE m.branch_id = %llu AND m.begin_snapshot > %llu AND LOWER(i.sql) LIKE '%%ve
 UNION ALL
 SELECT 'parameter default of macro', m.macro_name, p.default_value FROM {METADATA_CATALOG}.ducklake_macro m
 JOIN {METADATA_CATALOG}.ducklake_macro_parameters p ON p.macro_id = m.macro_id
-WHERE m.branch_id = %llu AND m.begin_snapshot > %llu AND p.default_value_type = 'expression'
-  AND LOWER(p.default_value) LIKE '%%version%%'
+WHERE m.branch_id = %llu AND m.begin_snapshot > %llu AND LOWER(p.default_value) LIKE '%%version%%'
 UNION ALL
 SELECT 'default of column', column_name, default_value FROM {METADATA_CATALOG}.ducklake_column
 WHERE branch_id = %llu AND begin_snapshot > %llu AND default_value_type = 'expression'
