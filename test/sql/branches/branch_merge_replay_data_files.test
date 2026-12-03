@@ -252,7 +252,7 @@ FROM meta.ducklake_table_stats WHERE table_id = 1
 ----
 5	true
 
-# main deletes and compacts on top
+# main deletes and inserts on top
 statement ok
 DELETE FROM dl.t WHERE i = 5
 

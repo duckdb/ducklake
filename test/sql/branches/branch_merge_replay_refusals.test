@@ -162,6 +162,28 @@ SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run
 4	snapshot 3 of main - attempting to delete from table with index "1" - but another transaction has dropped it
 5	snapshot 3 of main - attempting to delete from table with index "1" - but another transaction has dropped it
 
+# a compaction of the branch meets the drop as its other commits do
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'merge_adjacent:1' WHERE branch_id = 1 AND snapshot_id = 5
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	snapshot 3 of main - attempting to insert into table with index "1" - but another transaction has dropped it
+4	snapshot 3 of main - attempting to delete from table with index "1" - but another transaction has dropped it
+5	snapshot 3 of main - attempting to compact table with index "1" - but another transaction has dropped it
+
+# a branch main created since the fork is no conflict for it, the files a branch merged lie above that branch
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_branch:"other"' WHERE branch_id = 0 AND snapshot_id = 3
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	NULL
+4	NULL
+5	NULL
+
 statement ok
 CALL ducklake_drop_branch('dl', 'dev')
 
