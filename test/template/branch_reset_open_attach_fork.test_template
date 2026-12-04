@@ -74,13 +74,17 @@ SELECT list(i ORDER BY i) FROM at_new.t
 ----
 The branch "dev" that DuckLake "at_new" is attached at was dropped
 
-# the dry run of an expiry reads no head, behind a drop of the name it answers for the row of its attach if one stands
-query II
-SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('at_pin', dry_run => true,
-        versions => [3, 4, 5, 6, 7])),
-    (SELECT count(*) FROM ducklake_expire_snapshots('at_new', dry_run => true, versions => [3, 4, 5, 6, 7]))
+# a transaction that begins with the dry run of an expiry ends where the row of its attach stands without the name
+statement error
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_pin', dry_run => true, versions => [3, 4, 5, 6, 7])
 ----
-[3, 4, 6]	0
+The branch "DEV" that DuckLake "at_pin" is attached at was dropped
+
+# where the row of its attach is gone the dry run lists no snapshot, as on the attach of a dropped branch
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('at_new', dry_run => true, versions => [3, 4, 5, 6, 7])
+----
+0
 
 query II
 SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t)
@@ -93,12 +97,24 @@ SELECT (SELECT id FROM at_long.current_snapshot()), (SELECT list(i ORDER BY i) F
 ----
 7	[1, 2, 3, 4, 30, 40, 50, 60, 70]
 
+# the dry run of an expiry answers in the open transaction, kid keeps snapshot 5 of the row and the row its head
+query I con2
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('at_long', dry_run => true,
+    versions => [3, 4, 5, 6, 7])
+----
+[3, 4, 6]
+
 # by hand the row of the id 1 takes another name, it is no row of its attach and no row holds the name dev
 statement ok
 UPDATE meta.ducklake_branch SET branch_name = 'other' WHERE branch_id = 1
 
 statement error
 SELECT list(i ORDER BY i) FROM at_pin.t
+----
+The branch "DEV" that DuckLake "at_pin" is attached at was dropped
+
+statement error
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_pin', dry_run => true, versions => [3, 4, 5, 6, 7])
 ----
 The branch "DEV" that DuckLake "at_pin" is attached at was dropped
 

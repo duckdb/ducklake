@@ -1311,7 +1311,7 @@ vector<DuckLakeBranchInfo> DuckLakeMetadataManager::LoadBranches() {
 }
 
 void DuckLakeMetadataManager::VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches,
-                                                   bool allow_dropped) const {
+                                                   bool allow_missing) const {
 	auto &catalog = transaction.GetCatalog();
 	if (!catalog.OnBranch()) {
 		return;
@@ -1327,7 +1327,8 @@ void DuckLakeMetadataManager::VerifyAttachedBranch(const vector<DuckLakeBranchIn
 		                            "and attach it again",
 		                            branch_name, catalog.GetName().GetIdentifierName());
 	}
-	if (!allow_dropped) {
+	// a branch whose row is gone holds no snapshot, the listing of an expiry passes it
+	if (branch || !allow_missing) {
 		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped", branch_name,
 		                            catalog.GetName().GetIdentifierName());
 	}
