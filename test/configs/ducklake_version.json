@@ -274,6 +274,7 @@
         "test/sql/concurrent/id_counter_concurrent.test",
         "test/sql/rest/rest_column_id_counter.test",
         "test/sql/rest/rest_column_id_counter_moved_row.test",
+        "test/sql/rest/rest_column_id_counter_relay.test",
         "test/sql/rest/rest_conflict_read_branch_events.test",
         "test/sql/rest/rest_flush_rehomes_branch_end.test",
         "test/sql/rest/rest_id_counter.test",
