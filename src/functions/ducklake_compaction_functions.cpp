@@ -582,7 +582,9 @@ DuckLakeTableEntry &DuckLakeCompactor::GetLatestTableEntry(DuckLakeTransaction &
 	// by id, since the table can have been renamed and its old name taken by another table
 	auto latest_entry = transaction.GetLatestEntryById(table.GetTableId());
 	if (!latest_entry) {
+		// LCOV_EXCL_START
 		throw InternalException("DuckLakeCompactor: failed to find latest table entry");
+		// LCOV_EXCL_STOP
 	}
 	return latest_entry->Cast<DuckLakeTableEntry>();
 }
