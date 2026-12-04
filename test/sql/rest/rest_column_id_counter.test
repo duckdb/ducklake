@@ -764,8 +764,7 @@ SELECT count(*) FROM dl.a
 ----
 2
 
-statement ok rest_db:rest_server_con
-SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))
+include test/template/rest_teardown.test_template
 
 statement ok
 ALTER TABLE dl.a RENAME COLUMN j TO j2
@@ -781,5 +780,3 @@ ROLLBACK
 
 statement ok
 DETACH dl
-
-include test/template/rest_teardown.test_template
