@@ -165,6 +165,7 @@
         "test/sql/branches/column_id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/postgres_branch_cherry_pick_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_feed_chain_read_committed.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
         "test/sql/concurrent/id_counter_concurrent_postgres.test"
       ]

@@ -1,0 +1,20 @@
+# name: test/sql/branches/branch_cherry_pick_feed_chain.test
+# description: a cherry pick reads the commit of a branch over its chain, also where main holds the same numbers
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_cherry_pick_feed_chain.test_template
+
+statement ok
+DETACH lake
