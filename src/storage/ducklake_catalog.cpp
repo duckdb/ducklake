@@ -1295,6 +1295,17 @@ string DuckLakeCatalog::GetDBPath() {
 	return options.metadata_path;
 }
 
+bool DuckLakeCatalog::HasConflictingAttachOptions(const string &path, const AttachOptions &attach_options) {
+	if (Catalog::HasConflictingAttachOptions(path, attach_options) || OnBranch()) {
+		return true;
+	}
+	// a statement that names a branch resolves the name again
+	if (DuckLakeUtil::FindAttachOption(attach_options.options, "branch")) {
+		return true;
+	}
+	return false;
+}
+
 optional_ptr<BoundAtClause> DuckLakeCatalog::CatalogSnapshot() const {
 	return options.at_clause.get();
 }

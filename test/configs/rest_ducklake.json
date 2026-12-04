@@ -766,6 +766,7 @@
         "test/sql/branches/branch_attach_compacted.test",
         "test/sql/branches/branch_attach_inlined.test",
         "test/sql/branches/branch_attach_read.test",
+        "test/sql/branches/branch_attach_replace_old_catalog.test",
         "test/sql/branches/branch_bare_inheritance.test",
         "test/sql/branches/branch_catalog_rows.test",
         "test/sql/branches/branch_chain_corrupt.test",
@@ -855,6 +856,10 @@
     {
       "reason": "Creates, drops or lists branches, which a REST client cannot",
       "paths": [
+        "test/sql/branches/branch_attach_replace.test",
+        "test/sql/branches/branch_attach_replace_mode.test",
+        "test/sql/branches/branch_attach_replace_stale.test",
+        "test/sql/branches/branch_attach_replace_transactions.test",
         "test/sql/branches/branch_concurrent_commits.test",
         "test/sql/branches/branch_conflict.test",
         "test/sql/branches/branch_create_beside_cleanup.test",

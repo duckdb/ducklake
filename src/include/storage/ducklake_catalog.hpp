@@ -321,6 +321,7 @@ public:
 
 	bool InMemory() override;
 	string GetDBPath() override;
+	bool HasConflictingAttachOptions(const string &path, const AttachOptions &attach_options) override;
 
 	bool SupportsTimeTravel() const override {
 		return true;

@@ -1,0 +1,307 @@
+# name: test/sql/branches/branch_attach_replace_transactions.test
+# description: an alias moved by ATTACH OR REPLACE with a BRANCH, in and beside the transactions that use the alias
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 2)
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+CALL ducklake_create_branch('lake', 'other', version => 4)
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+# a transaction of another connection that read the alias keeps the attach it read until it ends
+statement ok con2
+BEGIN
+
+query I con2
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3]
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+# a connection without a transaction follows at once
+query I con3
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
+
+# the options name the branch of the alias, the transaction reads the attach it began on
+query II con2
+SELECT options['branch'], (SELECT list(i ORDER BY i) FROM lake.t) FROM duckdb_databases()
+WHERE database_name = 'lake'
+----
+dev	[1, 2, 3]
+
+statement ok con2
+COMMIT
+
+query I con2
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+# a transaction that has not used the alias reads the new attach at its first use and keeps it from there
+statement ok con2
+BEGIN
+
+query I con2
+SELECT 42
+----
+42
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+query I con2
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'other')
+
+query II con2
+SELECT options['branch'], (SELECT list(i ORDER BY i) FROM lake.t) FROM duckdb_databases()
+WHERE database_name = 'lake'
+----
+other	[1]
+
+statement ok con2
+COMMIT
+
+query I con2
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2]
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+# a commit that began before a move lands on the branch it began on
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO lake.t VALUES (4)
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+query I con2
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3, 4]
+
+statement ok con2
+COMMIT
+
+query I con2
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3, 4]
+
+# a move in a transaction that has not used the alias is in effect at once, for every connection
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+query I con2
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
+
+statement ok con1
+COMMIT
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement ok con1
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# a transaction that read the alias is refused the move, the alias stays as it is
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3, 4]
+
+statement error con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok con1
+ROLLBACK
+
+query III con1
+SELECT database_oid = getvariable('oid'), (SELECT list(i ORDER BY i) FROM lake.t), lower('A')
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	[1, 2, 3, 4]	a
+
+# a pending insert is a use of the alias, it is gone with the refused transaction
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (5)
+
+statement error con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok con1
+ROLLBACK
+
+query III con1
+SELECT database_oid = getvariable('oid'), (SELECT list(i ORDER BY i) FROM lake.t), lower('A')
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	[1, 2, 3, 4]	a
+
+# the bind of a DuckLake function on the alias is a use of it
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_branches('lake')
+----
+3
+
+statement error con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok con1
+ROLLBACK
+
+query III con1
+SELECT database_oid = getvariable('oid'), (SELECT list(i ORDER BY i) FROM lake.t), lower('A')
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	[1, 2, 3, 4]	a
+
+statement ok con1
+USE lake
+
+# while the alias is the default database a function looked up by its plain name is a use of it
+statement ok con1
+BEGIN
+
+query I con1
+SELECT lower('A')
+----
+a
+
+statement error con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok con1
+ROLLBACK
+
+query III con1
+SELECT database_oid = getvariable('oid'), (SELECT list(i ORDER BY i) FROM t), lower('A')
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	[1, 2, 3, 4]	a
+
+# and so is an option that is an expression, without a transaction as well
+statement ok con1
+SET VARIABLE target = 'dev'
+
+statement error con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH getvariable('target'))
+----
+Database name "lake" was already used by a different database in this transaction
+
+query III con1
+SELECT database_oid = getvariable('oid'), (SELECT list(i ORDER BY i) FROM t), lower('A')
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	[1, 2, 3, 4]	a
+
+# the statement with the literal moves the default database
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+query II con1
+SELECT current_database(), (SELECT list(i ORDER BY i) FROM t)
+----
+lake	[1]
+
+# a move that is rolled back, the statement with literal options attaches the alias again
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'other')
+
+query I con2
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2]
+
+statement ok con1
+ROLLBACK
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query III con1
+SELECT current_database(), (SELECT list(i ORDER BY i) FROM t), lower('A')
+----
+lake	[1, 2, 3, 4]	a
+
+query I con2
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3, 4]
