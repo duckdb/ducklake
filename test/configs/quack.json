@@ -342,7 +342,12 @@
     {
       "reason": "Quack starts no commit batch beside the transaction a second connection holds open on its catalog",
       "paths": [
-        "test/sql/branches/branch_drop_commit_concurrent.test",
+        "test/sql/branches/branch_drop_commit_concurrent.test"
+      ]
+    },
+    {
+      "reason": "Quack starts no commit batch beside the transaction a second connection holds open on its catalog, test/sql/quack/branch_reset_fence.test covers the catalog with one call of the server for each commit of the branch",
+      "paths": [
         "test/sql/branches/branch_reset_commit_concurrent.test"
       ]
     },
