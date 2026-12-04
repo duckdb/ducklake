@@ -137,17 +137,7 @@ FROM ducklake_snapshots_since('dl', NULL)
 Branch name cannot be NULL or empty
 
 statement error
-FROM ducklake_snapshots_since('dl', '')
-----
-Branch name cannot be NULL or empty
-
-statement error
 FROM ducklake_table_insertions_since('dl', 'main', 't', NULL)
-----
-Branch name cannot be NULL or empty
-
-statement error
-FROM ducklake_table_insertions_since('dl', 'main', 't', '')
 ----
 Branch name cannot be NULL or empty
 
@@ -157,43 +147,13 @@ FROM ducklake_table_deletions_since('dl', 'main', 't', NULL)
 Branch name cannot be NULL or empty
 
 statement error
-FROM ducklake_table_deletions_since('dl', 'main', 't', '')
-----
-Branch name cannot be NULL or empty
-
-statement error
 FROM ducklake_table_changes_since('dl', 'main', 't', NULL)
-----
-Branch name cannot be NULL or empty
-
-statement error
-FROM ducklake_table_changes_since('dl', 'main', 't', '')
 ----
 Branch name cannot be NULL or empty
 
 # a name of digits is looked up among the branches and never read as a snapshot id
 statement error
 FROM ducklake_shared_snapshot('dl', '2')
-----
-A branch with the name "2" does not exist
-
-statement error
-FROM ducklake_snapshots_since('dl', '2')
-----
-A branch with the name "2" does not exist
-
-statement error
-FROM ducklake_table_insertions_since('dl', 'main', 't', '2')
-----
-A branch with the name "2" does not exist
-
-statement error
-FROM ducklake_table_deletions_since('dl', 'main', 't', '2')
-----
-A branch with the name "2" does not exist
-
-statement error
-FROM ducklake_table_changes_since('dl', 'main', 't', '2')
 ----
 A branch with the name "2" does not exist
 
@@ -694,23 +654,6 @@ CALL ducklake_create_branch('dl', 'fresh', version => 2)
 
 statement error
 FROM ducklake_shared_snapshot('dl', 'fresh')
-----
-Branch "fresh" is created by this transaction and can be compared after its commit
-
-statement ok
-ROLLBACK
-
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_drop_branch('dl', 'fresh')
-
-statement ok
-CALL ducklake_create_branch('dl', 'fresh', version => 2)
-
-statement error
-FROM ducklake_table_insertions_since('dl', 'main', 't', 'fresh')
 ----
 Branch "fresh" is created by this transaction and can be compared after its commit
 

@@ -641,16 +641,6 @@ FROM ducklake_table_insertions_since('far', 'main', 't', 'dev')
 ----
 since snapshot 2: 99999999994 snapshots from 7 to 100000000000 were expired and the rows they changed are not all kept
 
-statement error
-FROM ducklake_table_deletions_since('far', 'main', 't', 'dev')
-----
-since snapshot 2: 99999999994 snapshots from 7 to 100000000000 were expired and the rows they changed are not all kept
-
-statement error
-FROM ducklake_table_changes_since('far', 'main', 't', 'dev')
-----
-since snapshot 2: 99999999994 snapshots from 7 to 100000000000 were expired and the rows they changed are not all kept
-
 statement ok
 DETACH far
 

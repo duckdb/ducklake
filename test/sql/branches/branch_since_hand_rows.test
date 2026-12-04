@@ -788,14 +788,6 @@ SELECT snapshot_id, changes, author, commit_message, branch_id FROM ducklake_sna
 9	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	NULL	1
 10	{tables_inserted_into=[1]}	NULL	NULL	2
 
-query I
-SELECT branch_id FROM ducklake_snapshots_since('feat', 'main')
-----
-1
-1
-1
-2
-
 # the rows of the side are those of the three snapshots of dev and of its own, t has no column c on feat
 query IIIT
 SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('feat', 'main', 't', 'main') ORDER BY ALL

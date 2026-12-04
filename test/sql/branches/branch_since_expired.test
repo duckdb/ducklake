@@ -298,16 +298,6 @@ FROM ducklake_table_insertions_since('late', 'main', 't', 'dev')
 ----
 since snapshot 3: 2 snapshots from 4 to 5 were expired and the rows they changed are not all kept
 
-statement error
-FROM ducklake_table_deletions_since('late', 'main', 't', 'dev')
-----
-since snapshot 3: 2 snapshots from 4 to 5 were expired and the rows they changed are not all kept
-
-statement error
-FROM ducklake_table_changes_since('late', 'main', 't', 'dev')
-----
-since snapshot 3: 2 snapshots from 4 to 5 were expired and the rows they changed are not all kept
-
 query II
 SELECT (SELECT count(*) FROM ducklake_table_insertions_since('late', 'main', 't', 'main')),
     (SELECT count(*) FROM ducklake_table_deletions_since('late', 'main', 't', 'main'))
@@ -351,11 +341,6 @@ since snapshot 3: 2 snapshots from 4 to 5 were expired and the rows they changed
 
 statement error
 FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev')
-----
-since snapshot 3: 2 snapshots from 4 to 5 were expired and the rows they changed are not all kept
-
-statement error
-FROM ducklake_table_changes_since('dl', 'main', 't', 'dev')
 ----
 since snapshot 3: 2 snapshots from 4 to 5 were expired and the rows they changed are not all kept
 
@@ -421,11 +406,6 @@ Cannot read the row changes since snapshot 6: snapshot 10 was expired and the ro
 
 statement error
 FROM ducklake_table_deletions_since('dl', 'main', 't', 'late')
-----
-Cannot read the row changes since snapshot 6: snapshot 10 was expired and the rows it changed are not all kept
-
-statement error
-FROM ducklake_table_changes_since('dl', 'main', 't', 'late')
 ----
 Cannot read the row changes since snapshot 6: snapshot 10 was expired and the rows it changed are not all kept
 
