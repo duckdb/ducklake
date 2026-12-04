@@ -1,0 +1,170 @@
+# name: test/sql/attach/attach_name_used_in_transaction.test
+# description: ATTACH under a name the transaction used for another database is refused, the connection stays usable
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_name_used_first.db' AS lake
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_name_used_second.db' AS prep
+
+statement ok
+CREATE TABLE prep.t (i INTEGER)
+
+statement ok
+INSERT INTO prep.t VALUES (2)
+
+statement ok
+DETACH prep
+
+# a transaction that read the DuckLake keeps its name after another connection detached it
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM lake.t
+----
+1
+
+statement ok con2
+DETACH lake
+
+statement error con1
+ATTACH 'ducklake:{TEST_DIR}/attach_name_used_first.db' AS lake
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok con1
+ROLLBACK
+
+query I con1
+SELECT lower('A')
+----
+a
+
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/attach_name_used_first.db' AS lake
+
+query I con1
+SELECT i FROM lake.t
+----
+1
+
+# the bind of a DuckLake function uses the name as a read does
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_settings('lake')
+----
+1
+
+statement ok con2
+DETACH lake
+
+statement error con1
+ATTACH 'ducklake:{TEST_DIR}/attach_name_used_first.db' AS lake
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok con1
+ROLLBACK
+
+query I con1
+SELECT lower('A')
+----
+a
+
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/attach_name_used_first.db' AS lake
+
+query I con1
+SELECT i FROM lake.t
+----
+1
+
+# another DuckLake does not replace the one that the transaction read
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM lake.t
+----
+1
+
+statement error con1
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_name_used_second.db' AS lake
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok con1
+ROLLBACK
+
+query I con1
+SELECT lower('A')
+----
+a
+
+query I con1
+SELECT i FROM lake.t
+----
+1
+
+# an attach without REPLACE under an attached name answers as it does outside of a transaction
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM lake.t
+----
+1
+
+statement error con1
+ATTACH 'ducklake:{TEST_DIR}/attach_name_used_first.db' AS lake
+----
+database with name "lake" already exists
+
+statement ok con1
+ROLLBACK
+
+query I con1
+SELECT lower('A')
+----
+a
+
+# an option that is an expression is bound through the default database, which uses its name
+statement ok con1
+USE lake
+
+statement error con1
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_name_used_second.db' AS lake (DATA_INLINING_ROW_LIMIT 2 + 3)
+----
+Database name "lake" was already used by a different database in this transaction
+
+query I con1
+SELECT lower('A')
+----
+a
+
+query I con1
+SELECT i FROM t
+----
+1
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_name_used_second.db' AS lake (DATA_INLINING_ROW_LIMIT 5)
+
+query I con1
+SELECT i FROM t
+----
+2
