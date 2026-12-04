@@ -102,6 +102,12 @@ DESCRIBE SELECT * FROM ducklake_merge_branch('dev', 'dev', dry_run => true)
 ----
 A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
 
+# the refusal answers ahead of the check of the name
+statement error
+CALL ducklake_merge_branch('dev', NULL)
+----
+A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
+
 statement ok
 DETACH dev
 
@@ -268,6 +274,42 @@ query IT
 SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main
+
+# a merge is a commit of main, where the lake asks for a commit message it needs one in its transaction
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+CALL dl.set_option('require_commit_message', true)
+
+statement error
+CALL ducklake_merge_branch('dl', 'late')
+----
+Commit Information for the snapshot is required but has not been provided
+
+query I
+SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'late'
+----
+1
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', 'late')
+
+statement ok
+CALL ducklake_set_commit_message('dl', 'the merger', 'late is merged')
+
+statement ok
+COMMIT
+
+query ITTT
+SELECT snapshot_id, author, commit_message, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 5
+ORDER BY snapshot_id
+----
+6	NULL	NULL	{branches_created=[late]}
+7	the merger	late is merged	{branches_merged=[late]}
 
 statement ok
 DETACH dl
