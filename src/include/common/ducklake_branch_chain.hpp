@@ -80,9 +80,7 @@ struct DuckLakeBranchSide {
 	DuckLakeBranchSide(DuckLakeBranchChain chain_p, idx_t after_snapshot_p, idx_t last_snapshot_p);
 
 	DuckLakeBranchChain chain;
-	//! The side starts above this snapshot
 	idx_t after_snapshot;
-	//! The newest snapshot of the side
 	idx_t last_snapshot;
 
 	//! Selects the rows of the side by branch_id and snapshot_id
