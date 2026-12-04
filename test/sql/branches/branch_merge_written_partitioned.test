@@ -138,6 +138,9 @@ SELECT count(*) FROM ducklake_list_files('dl', 't')
 ----
 3
 
+# every file an event of main names has its row and stands on disk behind the merges
+include test/template/branch_merge_named_files.test_template
+
 # no id stands twice, no counter lies below an id in use and no record falls along a lineage behind the merge
 include test/template/branch_write_invariants.test_template
 
