@@ -118,10 +118,15 @@ DROP SCHEMA dl.s3
 statement ok
 CALL ducklake_replace_tag('dl', 'mark', version => 9)
 
-query II
-SELECT id, schema_version FROM dl.current_snapshot() JOIN meta.ducklake_snapshot ON snapshot_id = id
+query I
+SELECT id FROM dl.current_snapshot()
 ----
-32	26
+32
+
+query I
+SELECT schema_version FROM meta.ducklake_snapshot WHERE snapshot_id = 32
+----
+26
 
 statement ok
 CREATE TEMP TABLE want_table_stats AS SELECT * FROM meta.ducklake_table_stats
@@ -256,11 +261,15 @@ SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
 28
 
 # main reads the catalog and the rows of the branch
-query II
-SELECT id, schema_version FROM dl.current_snapshot() JOIN meta.ducklake_snapshot ON snapshot_id = id
-    AND branch_id = 0
+query I
+SELECT id FROM dl.current_snapshot()
 ----
-33	26
+33
+
+query I
+SELECT schema_version FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 33
+----
+26
 
 query T
 SELECT list(schema_name || '.' || table_name ORDER BY schema_name, table_name) FROM duckdb_tables()

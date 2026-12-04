@@ -116,10 +116,15 @@ SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME
 0	0
 
 # main and the branch are as they were
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+query I
+SELECT list(i ORDER BY i) FROM dl.t
 ----
-[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	5
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+5
 
 query III
 SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
