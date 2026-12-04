@@ -827,6 +827,126 @@ SELECT id, s FROM lake.t ORDER BY id, rowid
 10	x
 11	y
 
+# the table q of main holds two rows, upd continues from here with two updates to NULL, an insert and its delete
+statement ok
+CREATE TABLE lake.q (k INTEGER, p STRUCT(a INTEGER), d INTERVAL)
+
+statement ok
+INSERT INTO lake.q VALUES (1, {'a': 1}, INTERVAL 1 DAY), (2, {'a': 2}, INTERVAL 2 DAY)
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'q')
+----
+22	4
+
+statement ok
+SET VARIABLE fork_bytes = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE seed.q SET p = NULL WHERE k = 1
+
+statement ok
+UPDATE seed.q SET d = NULL WHERE k = 2
+
+statement ok
+INSERT INTO seed.q VALUES (3, {'a': 3}, INTERVAL 3 DAY)
+
+statement ok
+DELETE FROM seed.q WHERE k = 3
+
+statement ok
+DETACH seed
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 4 WHERE snapshot_id > 22 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 4 WHERE snapshot_id > 22 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 4 WHERE snapshot_id > 22 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 4 WHERE snapshot_id > 22 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, 'upd', 0, 22)
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 2, file_size_bytes = getvariable('fork_bytes') WHERE table_id = 4
+
+# a NULL that a picked update writes into a struct main set NOT NULL behind the fork is refused by the write
+statement ok
+ALTER TABLE lake.q ALTER COLUMN p SET NOT NULL
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement error
+CALL ducklake_cherry_pick('lake', 'upd', 23)
+----
+NOT NULL constraint failed: q.p
+
+# the delete of the old version ran ahead of the write, its delete file is removed and nothing is committed
+query II
+SELECT count(*) = getvariable('files_before'), count(*) > 0 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true	true
+
+query IIIT
+SELECT rowid, k, p.a, d FROM lake.q ORDER BY rowid
+----
+0	1	1	1 day
+1	2	2	2 days
+
+query I
+SELECT id FROM lake.current_snapshot()
+----
+23
+
+# so is a NULL in an interval
+statement ok
+ALTER TABLE lake.q ALTER COLUMN p DROP NOT NULL
+
+statement ok
+ALTER TABLE lake.q ALTER COLUMN d SET NOT NULL
+
+statement error
+CALL ducklake_cherry_pick('lake', 'upd', 24)
+----
+NOT NULL constraint failed: q.d
+
+statement ok
+ALTER TABLE lake.q ALTER COLUMN d DROP NOT NULL
+
+# without the constraint the update lands under the row id of its row
+query TTIII
+CALL ducklake_cherry_pick('lake', 'upd', 23)
+----
+main	q	0	1	0
+
+query IIIT
+SELECT rowid, k, p.a, d FROM lake.q ORDER BY rowid
+----
+0	1	NULL	1 day
+1	2	2	2 days
+
+# the file of snapshot 25 numbers its row from 10^18 by hand, as a file that kept the row ids of its transaction does
+statement ok
+SET VARIABLE local_file = (SELECT data_file_id FROM meta.ducklake_file_visibility
+    WHERE branch_id = 4 AND snapshot_id = 25 AND NOT is_delete)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 1000000000000000001 WHERE data_file_id = getvariable('local_file')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'upd', 26)
+----
+Cannot cherry pick snapshot 26 of branch "upd": row 1000000000000000001 of table "q" has a transaction local row id
+
 statement ok
 DETACH dev_at
 
