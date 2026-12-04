@@ -484,38 +484,32 @@ WHERE branch_id >= 30
 ----
 [30 10, 31 10, 31 11, 31 12, 32 11]
 
-# rows by hand, main without its name, two rows without a name that continue from each other and one from itself
-statement ok
-UPDATE meta.ducklake_branch SET branch_name = NULL WHERE branch_id = 0
-
+# rows by hand, two rows without a name that continue from each other and one that continues from itself
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (40, NULL, 41, 9), (41, NULL, 40, 9), (42, NULL, 42, 9), (43, 'hang', 40, 9)
 
-# the drop of next sweeps the row that continues from itself, hang keeps the two it continues from, main stays
+# the drop of next sweeps the row that continues from itself, hang keeps the two it continues from
 statement ok
 CALL ducklake_drop_branch('dl', 'next')
 
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
-0	NULL	NULL	NULL
+0	main	NULL	NULL
 10	kid	0	9
 40	NULL	41	9
 41	NULL	40	9
 43	hang	40	9
 
-# the drop of hang takes both of them, the row of main is no row a sweep takes
+# the drop of hang takes both of them
 statement ok
 CALL ducklake_drop_branch('dl', 'hang')
 
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
-0	NULL	NULL	NULL
+0	main	NULL	NULL
 10	kid	0	9
-
-statement ok
-UPDATE meta.ducklake_branch SET branch_name = 'main' WHERE branch_id = 0
 
 # kid holds a snapshot 10 by hand that ends the second inlined row of t, a row without a name ends the first
 statement ok
@@ -584,6 +578,30 @@ SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FR
 
 statement ok
 DETACH at_kid
+
+# by hand the row of main has no name, the drops of last and of kid leave no named branch that continues from it
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = NULL WHERE branch_id = 0
+
+statement ok
+CALL ducklake_drop_branch('dl', 'last')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+# the row of main is no row a sweep takes, main reads what it read
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	NULL	NULL	NULL
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM dl.f)
+----
+[1, 2, 3, 4]	99
+
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = 'main' WHERE branch_id = 0
 
 # every branch row names a parent that exists
 query I
