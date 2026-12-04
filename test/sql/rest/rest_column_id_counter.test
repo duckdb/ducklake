@@ -1,10 +1,12 @@
 # name: test/sql/rest/rest_column_id_counter.test
-# description: a REST server sends the column id counter rows, a client asks for them in the transaction that numbers
+# description: a REST server sends the column id counter rows, a client asks for them where a statement reads the number
 # group: [rest]
 
 require json
 
 include test/template/rest_setup.test_template
+
+include test/template/rest_column_id_counter_statements.test_template
 
 statement ok rest_db:rest_server_con
 CALL rest_lake.set_option('data_inlining_row_limit', 0)
@@ -102,11 +104,7 @@ CALL disable_logging()
 
 # two lookups of the head, one with its catalog and every row for the number, the commit read the row of a and moved it
 query IIII rest_db:rest_server_con
-SELECT count(*) FILTER (WHERE contains(query, '(SELECT MAX(value) FROM')),
-    count(*) FILTER (WHERE query LIKE 'SELECT table^_id, next^_column^_id FROM %^_counter;' ESCAPE '^'),
-    count(*) FILTER (WHERE query LIKE '%ducklake^_column^_id^_counter WHERE table^_id IN (1);' ESCAPE '^'),
-    count(*) FILTER (WHERE contains(query, 'ducklake_column_id_counter SET'))
-FROM duckdb_logs_parsed('DuckLakeMetadata')
+SELECT * FROM number_statements()
 ----
 2	1	2	1
 
@@ -142,12 +140,75 @@ COMMIT
 statement ok rest_db:rest_server_con
 CALL disable_logging()
 
-query II rest_db:rest_server_con
-SELECT count(*) FILTER (WHERE contains(query, '(SELECT MAX(value) FROM')),
-    count(*) FILTER (WHERE query LIKE 'SELECT table^_id, next^_column^_id FROM %' ESCAPE '^')
-FROM duckdb_logs_parsed('DuckLakeMetadata')
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
 ----
-1	0
+1	0	0	0
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# the client loads the catalog of the head again
+query I
+SELECT count(*) FROM dl.g
+----
+1
+
+statement ok
+COPY (SELECT 5 AS i, 6 AS j2, {'p': 7} AS s) TO '{TEST_DIR}/{BASE_TEST_NAME}_g.parquet' (FORMAT PARQUET)
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a field that exists added again reads the number and numbers nothing, the client asks for one catalog all the same
+statement ok
+ALTER TABLE dl.g ADD COLUMN IF NOT EXISTS s.p INTEGER
+
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+2	1	0	0
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# so does a field under a column that is no struct, the statement fails behind the read
+statement error
+ALTER TABLE dl.g ADD COLUMN i.x INTEGER
+----
+Fields can only be added to structs
+
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+2	1	0	0
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# and a file added to a table, which takes the number as the bound of the field ids the table gave out
+statement ok
+CALL ducklake_add_data_files('dl', 'g', '{TEST_DIR}/{BASE_TEST_NAME}_g.parquet')
+
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+2	1	0	0
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# and a nested type change that adds no field, which the server reads the row of b for when it replays it
+statement ok
+ALTER TABLE dl.b ALTER s TYPE STRUCT(p BIGINT, q INTEGER)
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+2	1	1	0
 
 statement ok rest_db:rest_server_con
 CALL truncate_duckdb_logs()

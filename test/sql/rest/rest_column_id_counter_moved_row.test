@@ -4,6 +4,8 @@
 
 include test/template/rest_setup.test_template
 
+include test/template/rest_column_id_counter_statements.test_template
+
 statement ok rest_db:rest_server_con
 CALL rest_lake.set_option('data_inlining_row_limit', 0)
 
@@ -114,12 +116,10 @@ statement ok rest_db:rest_server_con
 CALL disable_logging()
 
 # it asked for the head at its first statement and once with its catalog for each table
-query II rest_db:rest_server_con
-SELECT count(*) FILTER (WHERE contains(query, '(SELECT MAX(value) FROM')),
-    count(*) FILTER (WHERE query LIKE 'SELECT table^_id, next^_column^_id FROM %^_counter;' ESCAPE '^')
-FROM duckdb_logs_parsed('DuckLakeMetadata')
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
 ----
-3	2
+3	2	3	2
 
 statement ok rest_db:rest_server_con
 CALL truncate_duckdb_logs()
@@ -171,12 +171,10 @@ statement ok rest_db:rest_server_con
 CALL disable_logging()
 
 # the second column went on from the number of the first, the client asked for one catalog
-query II rest_db:rest_server_con
-SELECT count(*) FILTER (WHERE contains(query, '(SELECT MAX(value) FROM')),
-    count(*) FILTER (WHERE query LIKE 'SELECT table^_id, next^_column^_id FROM %^_counter;' ESCAPE '^')
-FROM duckdb_logs_parsed('DuckLakeMetadata')
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
 ----
-2	1
+2	1	2	1
 
 statement ok rest_db:rest_server_con
 CALL truncate_duckdb_logs()
@@ -387,12 +385,10 @@ COMMIT
 statement ok rest_db:rest_server_con
 CALL disable_logging()
 
-query II rest_db:rest_server_con
-SELECT count(*) FILTER (WHERE contains(query, '(SELECT MAX(value) FROM')),
-    count(*) FILTER (WHERE query LIKE 'SELECT table^_id, next^_column^_id FROM %' ESCAPE '^')
-FROM duckdb_logs_parsed('DuckLakeMetadata')
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
 ----
-1	0
+1	0	0	0
 
 query II
 SELECT i, j FROM dl.made

@@ -6,6 +6,8 @@ require json
 
 include test/template/rest_setup.test_template
 
+include test/template/rest_column_id_counter_statements.test_template
+
 statement ok rest_db:rest_server_con
 CALL rest_lake.set_option('data_inlining_row_limit', 0)
 
@@ -77,12 +79,10 @@ statement ok rest_db:rest_server_con
 CALL disable_logging()
 
 # the relay asked the first server for the head when its replay began and once with its catalog for the number
-query II rest_db:rest_server_con
-SELECT count(*) FILTER (WHERE contains(query, '(SELECT MAX(value) FROM')),
-    count(*) FILTER (WHERE query LIKE 'SELECT table^_id, next^_column^_id FROM %^_counter;' ESCAPE '^')
-FROM duckdb_logs_parsed('DuckLakeMetadata')
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
 ----
-2	1
+2	1	2	1
 
 # the statistic the relay adds for the new column of the file stands under the number the first server gave it
 query II rest_db:rest_server_con
