@@ -197,7 +197,7 @@ CHECKPOINT dev
 
 query II
 SELECT (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion JOIN scheduled_before USING (path)),
-    (SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray_two.parquet'))
+    (SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray*'))
 ----
 0	0
 
