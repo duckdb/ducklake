@@ -1,0 +1,247 @@
+# name: test/sql/rest/rest_column_id_counter_versions.test
+# description: a REST client of a served 1.0 or 1.1 catalog numbers from the number its server sent with the table
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+# a 1.0 catalog has no counter and no branch, its server sends the two maxima of a table as its next column id
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v10.db' AS lake10 (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v10_files',
+    DUCKLAKE_VERSION '1.0')
+
+statement ok rest_db:rest_server_con
+CALL lake10.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE uri10 = (SELECT listen_uri FROM ducklake_rest_serve('lake10',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable server10 <variable:rest_server_con:uri10>
+
+statement ok
+ATTACH 'ducklake:rest:{server10}' AS old10
+
+statement ok
+CREATE TABLE old10.t AS SELECT 1 AS k, {'a': 1, 'z': 10::BIGINT} AS s
+
+statement ok
+COPY (SELECT 9 AS k, {'a': 9, 'z': 90::BIGINT} AS s) TO '{TEST_DIR}/{BASE_TEST_NAME}_v10.parquet' (FORMAT PARQUET)
+
+# the client loads the catalog of the head with the number of t
+query III
+SELECT k, s.a, s.z FROM old10.t
+----
+1	1	10
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT t->>'$.table_name', t->>'$.next_column_id'
+FROM (SELECT unnest(from_json(response->'$.catalog.tables', '["JSON"]')) AS t
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/lake10/snapshots/latest?include_catalog=true', ''))
+----
+t	5
+
+# statements that read the number, one rolled back, one failed, one that numbers nothing and an added file
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE old10.t ADD COLUMN s.b INTEGER
+
+statement ok
+ROLLBACK
+
+statement error
+ALTER TABLE old10.t ALTER s TYPE STRUCT(a INTEGER, n INTEGER, z INTEGER)
+----
+only widening type promotions are allowed
+
+statement ok
+ALTER TABLE old10.t ADD COLUMN IF NOT EXISTS s.a INTEGER
+
+statement ok
+CALL ducklake_add_data_files('old10', 't', '{TEST_DIR}/{BASE_TEST_NAME}_v10.parquet')
+
+# a column and a field of one transaction go on from the number the server sent
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE old10.t ADD COLUMN c INTEGER
+
+statement ok
+ALTER TABLE old10.t ADD COLUMN s.b INTEGER
+
+statement ok
+INSERT INTO old10.t VALUES (2, {'a': 2, 'z': 20, 'b': 3}, 42)
+
+statement ok
+COMMIT
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the one catalog the server sent is that of the request by hand, the client asked for none
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'MAX(column_id) + 1')
+----
+1
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query IIIII
+SELECT k, s.a, s.z, s.b, c FROM old10.t ORDER BY k
+----
+1	1	10	NULL	NULL
+2	2	20	3	42
+9	9	90	NULL	NULL
+
+query IIIII rest_db:rest_server_con
+SELECT k, s.a, s.z, s.b, c FROM lake10.t ORDER BY k
+----
+1	1	10	NULL	NULL
+2	2	20	3	42
+9	9	90	NULL	NULL
+
+# the server gave the column and the field the numbers under which the file of the client holds them
+query II rest_db:rest_server_con
+SELECT column_id, column_name FROM __ducklake_metadata_lake10.ducklake_column ORDER BY column_id
+----
+1	k
+2	s
+3	a
+4	z
+5	c
+6	b
+
+query II rest_db:rest_server_con
+SELECT column_id, min_value FROM __ducklake_metadata_lake10.ducklake_file_column_stats WHERE column_id >= 5
+ORDER BY column_id
+----
+5	42
+6	3
+
+statement ok
+DETACH old10
+
+# the same on a 1.1 catalog
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v11.db' AS lake11 (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v11_files',
+    DUCKLAKE_VERSION '1.1')
+
+statement ok rest_db:rest_server_con
+CALL lake11.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE uri11 = (SELECT listen_uri FROM ducklake_rest_serve('lake11',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable server11 <variable:rest_server_con:uri11>
+
+statement ok
+ATTACH 'ducklake:rest:{server11}' AS old11
+
+statement ok
+CREATE TABLE old11.t AS SELECT 1 AS k, {'a': 1, 'z': 10::BIGINT} AS s
+
+statement ok
+COPY (SELECT 9 AS k, {'a': 9, 'z': 90::BIGINT} AS s) TO '{TEST_DIR}/{BASE_TEST_NAME}_v11.parquet' (FORMAT PARQUET)
+
+query III
+SELECT k, s.a, s.z FROM old11.t
+----
+1	1	10
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT t->>'$.table_name', t->>'$.next_column_id'
+FROM (SELECT unnest(from_json(response->'$.catalog.tables', '["JSON"]')) AS t
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/lake11/snapshots/latest?include_catalog=true', ''))
+----
+t	5
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE old11.t ADD COLUMN s.b INTEGER
+
+statement ok
+ROLLBACK
+
+statement error
+ALTER TABLE old11.t ALTER s TYPE STRUCT(a INTEGER, n INTEGER, z INTEGER)
+----
+only widening type promotions are allowed
+
+statement ok
+ALTER TABLE old11.t ADD COLUMN IF NOT EXISTS s.a INTEGER
+
+statement ok
+CALL ducklake_add_data_files('old11', 't', '{TEST_DIR}/{BASE_TEST_NAME}_v11.parquet')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE old11.t ADD COLUMN c INTEGER
+
+statement ok
+ALTER TABLE old11.t ADD COLUMN s.b INTEGER
+
+statement ok
+INSERT INTO old11.t VALUES (2, {'a': 2, 'z': 20, 'b': 3}, 42)
+
+statement ok
+COMMIT
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'MAX(column_id) + 1')
+----
+1
+
+query IIIII
+SELECT k, s.a, s.z, s.b, c FROM old11.t ORDER BY k
+----
+1	1	10	NULL	NULL
+2	2	20	3	42
+9	9	90	NULL	NULL
+
+query IIIII rest_db:rest_server_con
+SELECT k, s.a, s.z, s.b, c FROM lake11.t ORDER BY k
+----
+1	1	10	NULL	NULL
+2	2	20	3	42
+9	9	90	NULL	NULL
+
+query II rest_db:rest_server_con
+SELECT column_id, column_name FROM __ducklake_metadata_lake11.ducklake_column ORDER BY column_id
+----
+1	k
+2	s
+3	a
+4	z
+5	c
+6	b
+
+query II rest_db:rest_server_con
+SELECT column_id, min_value FROM __ducklake_metadata_lake11.ducklake_file_column_stats WHERE column_id >= 5
+ORDER BY column_id
+----
+5	42
+6	3
+
+statement ok
+DETACH old11
+
+include test/template/rest_teardown.test_template
