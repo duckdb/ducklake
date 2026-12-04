@@ -28,7 +28,7 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) F
 
 # dev forks from main at the insert
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -144,9 +144,9 @@ SELECT count(*) FROM meta.ducklake_inlined_delete_1
 ----
 1
 
-# dev2 forks from main at 5, it inherits two inlined rows and the data file with its inlined deletion
+# dev2 forks from main at 6, it inherits two inlined rows and the data file with its inlined deletion
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (2, 'dev2', 0, 5)
+CALL ducklake_create_branch('dl', 'dev2')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -284,7 +284,7 @@ SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
 ----
 [1, 10, 11, 12]
 
-# main inlines the rows of a second table, dev3 forks from main at 8 and main drops the table past the fork
+# main inlines the rows of a second table, dev3 forks from main at 10 and main drops the table past the fork
 statement ok
 CREATE TABLE dl.c (i INTEGER)
 
@@ -292,7 +292,7 @@ statement ok
 INSERT INTO dl.c VALUES (1), (2), (3)
 
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (3, 'dev3', 0, 8)
+CALL ducklake_create_branch('dl', 'dev3')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev3 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

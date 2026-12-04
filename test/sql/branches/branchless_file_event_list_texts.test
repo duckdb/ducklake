@@ -83,7 +83,7 @@ CALL truncate_duckdb_logs()
 
 # dev forks from main at the creation of the tables
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 1)
+CALL ducklake_create_branch('dl', 'dev', version => 1)
 
 # the same insert of main beside the branch row
 statement ok

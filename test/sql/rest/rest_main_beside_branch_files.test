@@ -25,7 +25,7 @@ DELETE FROM dl.t WHERE i = 1
 
 # dev forks at 3 and is written through an attach of the server database
 statement ok rest_db:rest_server_con
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+CALL ducklake_create_branch('dl', 'dev')
 
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
@@ -74,7 +74,7 @@ query III rest_db:rest_server_con
 SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
        (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0), main_rows() = getvariable('main_rows')
 ----
-7	4	true
+7	5	true
 
 # no commit of dev scheduled a file for deletion
 query I rest_db:rest_server_con
@@ -116,7 +116,7 @@ SELECT list(i ORDER BY i), count(*) FROM client.t
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('client')
 ----
-[0, 1, 2, 3, 4]
+[0, 1, 2, 3, 4, 5]
 
 query II
 SELECT (SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 3)),
@@ -131,13 +131,13 @@ SELECT * FROM client.t AT (VERSION => 7)
 <REGEX>:.*No snapshot found at version 7.*
 
 query IIII
-FROM client.table_changes('t', 2, 4) ORDER BY ALL
+FROM client.table_changes('t', 2, 5) ORDER BY ALL
 ----
 2	0	insert	1
 2	1	insert	2
 2	2	insert	3
 3	0	delete	1
-4	3	insert	10
+5	3	insert	10
 
 query II
 SELECT file_count, delete_file_count FROM ducklake_table_info('client')
@@ -157,10 +157,10 @@ SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM client.t
 [2, 10, 11]	3
 
 query IIII
-FROM client.table_changes('t', 5, 6) ORDER BY ALL
+FROM client.table_changes('t', 6, 7) ORDER BY ALL
 ----
-5	7	insert	11
-6	2	delete	3
+6	7	insert	11
+7	2	delete	3
 
 # the branch keeps every row of its own and its lineage
 query III rest_db:rest_server_con
@@ -168,7 +168,7 @@ SELECT branch_rows() = getvariable('branch_rows'),
        (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
        (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
 ----
-true	7	6
+true	7	7
 
 query II rest_db:rest_server_con
 SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM dev.t
@@ -235,14 +235,14 @@ SELECT s.snapshot_id, s.next_catalog_id, s.next_file_id,
        s.next_catalog_id = c.next_catalog_id AND s.next_file_id = c.next_file_id
 FROM meta.ducklake_snapshot s, meta.ducklake_id_counter c WHERE s.branch_id = 0 ORDER BY s.snapshot_id DESC LIMIT 1
 ----
-7	2	11	true
+8	2	11	true
 
 # dev took the file id 9 for its file, the file of the client the one behind it, as their records tell
 query III rest_db:rest_server_con
 SELECT branch_id, snapshot_id, next_file_id FROM meta.ducklake_snapshot
-WHERE (branch_id = 0 AND snapshot_id = 7) OR (branch_id = 1 AND snapshot_id = 9) ORDER BY ALL
+WHERE (branch_id = 0 AND snapshot_id = 8) OR (branch_id = 1 AND snapshot_id = 9) ORDER BY ALL
 ----
-0	7	11
+0	8	11
 1	9	10
 
 # the row of the client is numbered behind the row of dev

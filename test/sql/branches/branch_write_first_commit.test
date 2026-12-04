@@ -25,7 +25,7 @@ INSERT INTO dl.t VALUES (2)
 
 # dev forks from main at its head and has no snapshot of its own, the head of its chain is a row of main
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+CALL ducklake_create_branch('dl', 'dev')
 
 include test/template/branch_lake_state.test_template
 
@@ -65,7 +65,7 @@ SELECT id FROM dev.current_snapshot()
 query I
 SELECT id FROM dl.current_snapshot()
 ----
-3
+4
 
 query II
 SELECT i, rowid FROM dev.t ORDER BY i
@@ -178,7 +178,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(DISTINCT main) FROM lake_state)
 ----
-3	1
+4	1
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t

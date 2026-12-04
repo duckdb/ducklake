@@ -22,7 +22,7 @@ INSERT INTO dl.t VALUES (1), (2), (3)
 
 # dev forks from main at the insert
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -388,7 +388,7 @@ statement ok
 CREATE TABLE dl.u (i INTEGER)
 
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (2, 'dev2', 0, 3)
+CALL ducklake_create_branch('dl', 'dev2')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -418,14 +418,14 @@ query II
 SELECT count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter;%'),
        count(*) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %ducklake_table_stats WHERE %'
                         AND query LIKE '%WHERE table_id IN (1, 2)%')
-FROM attach_statements('dev2', 3)
+FROM attach_statements('dev2', 4)
 ----
 1	1
 
 # one move over the ids of both files
 query I
-SELECT count(*) FROM attach_statements('dev2', 3)
-WHERE query LIKE '%next_file_id, branch_id) VALUES (4, %, 2, 3, 10, 2);%'
+SELECT count(*) FROM attach_statements('dev2', 4)
+WHERE query LIKE '%next_file_id, branch_id) VALUES (5, %, 2, 3, 10, 2);%'
   AND query LIKE '%SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 3 AND next_file_id = 8 THEN ''3'' ELSE %'
   AND query LIKE '%another commit moved the id counter'' END AS BIGINT), next_file_id = 10;%'
 ----
@@ -433,7 +433,7 @@ WHERE query LIKE '%next_file_id, branch_id) VALUES (4, %, 2, 3, 10, 2);%'
 
 # the two stats statements stand by table id, the guarded update of t ahead of the guarded first row of u
 query I
-SELECT count(*) FROM attach_statements('dev2', 3)
+SELECT count(*) FROM attach_statements('dev2', 4)
 WHERE regexp_matches(query, 'next_file_id = 10; ?UPDATE \S*ducklake_table_stats SET next_row_id=CAST\(CASE WHEN ' ||
     'next_row_id = 8 THEN ''9'' ELSE [^;]* END AS BIGINT\) WHERE table_id=1; ?INSERT INTO \S*ducklake_table_stats ' ||
     'VALUES \(2, 0, CAST\(CASE WHEN NOT EXISTS \(SELECT 1 FROM \S*ducklake_table_stats WHERE table_id = 2\) ' ||
@@ -446,7 +446,7 @@ SELECT count(*) FILTER (WHERE statement LIKE '%ducklake_id_counter%'),
        count(*) FILTER (WHERE statement LIKE '%ducklake_table_stats%'
                         OR statement LIKE '%ducklake_table_column_stats%'),
        count(*) FILTER (WHERE statement LIKE '%UPDATE %')
-FROM batch_statements('dev2', 3)
+FROM batch_statements('dev2', 4)
 ----
 1	2	2
 

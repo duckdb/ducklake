@@ -25,7 +25,10 @@ INSERT INTO dl.t VALUES (4), (5), (6)
 
 # dev1 and dev2 fork from main at 3
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev1', 0, 3), (2, 'dev2', 0, 3)
+CALL ducklake_create_branch('dl', 'dev1')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev2', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev1 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
