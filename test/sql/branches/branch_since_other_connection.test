@@ -197,3 +197,34 @@ statement error con1
 FROM ducklake_table_changes_since('dl', 'main', 't', 'dev')
 ----
 Cannot read the row changes since snapshot 4: snapshot 5 was expired and the rows it changed are not all kept
+
+# an expiry of its own the transaction reads at once, the refusal of the rows ends it and its expiry with it
+statement ok con1
+BEGIN
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [8])
+----
+8
+
+query II con1
+SELECT snapshot_id, snapshot_time IS NULL FROM ducklake_snapshots_since('dl', 'newer')
+----
+7	false
+8	true
+9	false
+
+statement error con1
+FROM ducklake_table_changes_since('dl', 'main', 't', 'newer')
+----
+Cannot read the row changes since snapshot 6: snapshot 8 was expired and the rows it changed are not all kept
+
+statement ok con1
+COMMIT
+
+query II con1
+SELECT snapshot_id, snapshot_time IS NULL FROM ducklake_snapshots_since('dl', 'newer')
+----
+7	false
+8	false
+9	false
