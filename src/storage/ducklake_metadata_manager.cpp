@@ -1439,7 +1439,7 @@ vector<DuckLakeBranchChain> DuckLakeMetadataManager::LoadBranchChains() {
 	// the clamp of a chain decides how far the branch reads each of its parents
 	auto branches = LoadBranches();
 	if (!transaction.HasLatestSnapshot()) {
-		// the head read ends the attach of a branch that was reset, a transaction that has not read it ends here
+		// a transaction that has read its head goes on to its end, one that lists the chains first is checked here
 		VerifyAttachedBranch(branches, true);
 	}
 	vector<DuckLakeBranchChain> chains;
