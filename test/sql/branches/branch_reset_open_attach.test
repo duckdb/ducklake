@@ -14,14 +14,6 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-include test/template/hand_batch.test_template
-
-# the catalog keeps the snapshot of a transaction, behind a reset the name of the branch still reads its head
-statement ok
-SET VARIABLE open_name_read = '[1, 2, 3, 4, 30, 40, 50, 60, 70]'
-
-set variable open_name_read <variable:open_name_read>
-
 include test/template/branch_reset_open_attach_own_snapshot.test_template
 
 # the catalog keeps the snapshot of the open transaction, it reads the dropped commit on to its end, also by the name

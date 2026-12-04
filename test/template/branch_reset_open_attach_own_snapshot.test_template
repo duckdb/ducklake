@@ -1,4 +1,4 @@
-# Open attaches up to a reset to the fork on dl and meta, needs {DUCKLAKE_CONNECTION}, {open_name_read}, the batch frame
+# Open attaches up to a reset to the fork on dl and meta, needs {DUCKLAKE_CONNECTION}
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -51,6 +51,10 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (METADATA_CATALOG 'meta', BRAN
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_CATALOG 'meta', BRANCH 'kid')
+
+# one more attach of dev holds the transaction that stays open to the end of the second part
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_long (METADATA_CATALOG 'meta', BRANCH 'dev')
 
 query III
 SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t),
@@ -107,18 +111,18 @@ SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FR
 ----
 7	[1, 2, 3, 4, 30, 40, 50, 60, 70]
 
-# no reset goes to a snapshot of the branch itself yet, the batch of one to snapshot 4 of dev is written by hand
+# so does the transaction that stays open
+statement ok con2
+BEGIN
+
+query II con2
+SELECT (SELECT id FROM at_long.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_long.t)
+----
+7	[1, 2, 3, 4, 30, 40, 50, 60, 70]
+
+# the reset of dev to its own snapshot 4
 statement ok
-{batch_begin}
-INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
-    next_file_id, branch_id) VALUES (4, NOW(), 1, 2, 1, 0);
-UPDATE {batch_tables}ducklake_branch SET branch_name = NULL WHERE branch_id = 1;
-INSERT INTO {batch_tables}ducklake_branch (branch_id, branch_name, parent_id, parent_branch_snapshot)
-    VALUES (3, 'dev', 1, 4);
-INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (8, 1);
-INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
-    commit_extra_info, branch_id) VALUES (4, 'created_branch:"dev",dropped_branch:"dev"', NULL, NULL, NULL, 0);
-{batch_end}
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
 
 # the row of the id 1 keeps its commits and has no name, the name stands under the id 3
 query IIII
@@ -142,11 +146,11 @@ SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FR
 ----
 7	[1, 2, 3, 4, 30, 40, 50, 60, 70]	[0, 1, 2, 3, 4, 5, 6, 7]
 
-# the name of its branch reads as the catalog reads a name inside a transaction, the including file holds the answer
+# the name of its branch reads the head of the transaction while the row of its branch id stands
 query I con1
 SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'dev')
 ----
-{open_name_read}
+[1, 2, 3, 4, 30, 40, 50, 60, 70]
 
 # the read by name moves neither the head nor the table of the transaction
 query II con1
@@ -288,6 +292,13 @@ INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relat
 
 statement ok
 INSERT INTO meta.ducklake_file_visibility VALUES (3, 1, 1008, 5, false)
+
+# behind the commit of the new id the transaction that stayed open reads its head on, also by the name of its branch
+query III con2
+SELECT (SELECT id FROM at_long.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_long.t),
+    (SELECT list(i ORDER BY i) FROM at_long.t AT (VERSION => 'dev'))
+----
+7	[1, 2, 3, 4, 30, 40, 50, 60, 70]	[1, 2, 3, 4, 30, 40, 50, 60, 70]
 
 # a transaction of the new attach reads its head, then the function resets dev to snapshot 2 of main
 statement ok con1

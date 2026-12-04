@@ -16,14 +16,6 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-include test/template/hand_batch.test_template
-
-# a statement reads the branch rows that stand when it runs, behind a reset the name reads the snapshot it was reset to
-statement ok
-SET VARIABLE open_name_read = '[1, 2, 3, 4, 30, 40]'
-
-set variable open_name_read <variable:open_name_read>
-
 include test/template/branch_reset_open_attach_own_snapshot.test_template
 
 # a statement reads what is committed when it runs, the dropped commit is gone and the name reads snapshot 2 of main

@@ -79,6 +79,12 @@ SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FR
 ----
 5	[1, 2, 3, 4, 30, 40, 50]
 
+# the row of the id 1 stands, the transaction that stayed open reads its head by the name no row holds
+query II con2
+SELECT (SELECT id FROM at_long.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_long.t AT (VERSION => 'dev'))
+----
+7	[1, 2, 3, 4, 30, 40, 50, 60, 70]
+
 # by hand the row of the id 1 takes another name, it is no row of its attach and no row holds the name dev
 statement ok
 UPDATE meta.ducklake_branch SET branch_name = 'other' WHERE branch_id = 1
@@ -97,6 +103,20 @@ SELECT list(i ORDER BY i) FROM at_pin.t
 ----
 The branch "DEV" that DuckLake "at_pin" is attached at was reset: detach and attach it again
 
+# the transaction that stayed open reads its head by the name to its end, its next transaction ends
+query II con2
+SELECT (SELECT id FROM at_long.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_long.t AT (VERSION => 'dev'))
+----
+7	[1, 2, 3, 4, 30, 40, 50, 60, 70]
+
+statement ok con2
+COMMIT
+
+statement error con2
+SELECT list(i ORDER BY i) FROM at_long.t
+----
+The branch "dev" that DuckLake "at_long" is attached at was reset: detach and attach it again
+
 # a second row of the name kid by hand, the attach of kid finds the row of its id with the name and reads on
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (9, 'kid', 0, 2)
@@ -114,6 +134,9 @@ DETACH at_pin
 
 statement ok
 DETACH at_new
+
+statement ok
+DETACH at_long
 
 statement ok
 DETACH at_kid

@@ -9295,10 +9295,15 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 	if (!StringUtil::CIEquals(name, "main")) {
 		branches = LoadBranches();
 		auto branch = DuckLakeBranchChain::FindBranch(branches, name);
-		if (!branch) {
+		if (catalog.OnBranch() && StringUtil::CIEquals(name, catalog.AttachedBranchName()) &&
+		    DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId())) {
+			// the name of the attach reads its head while the row of its id stands
+			branch_id = catalog.AttachedBranchId();
+		} else if (!branch) {
 			return optional_idx();
+		} else {
+			branch_id = branch->branch_id;
 		}
-		branch_id = branch->branch_id;
 	}
 	auto &attached_chain = catalog.AttachedChain();
 	if (branch_id == attached_chain.BranchId()) {
