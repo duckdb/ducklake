@@ -2727,6 +2727,11 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 		resolved = tag->second;
 	}
 	if (!resolved.IsValid() && pending) {
+		// the new row of a reset can continue from a snapshot the attached chain does not read
+		auto &attached_chain = ducklake_catalog.AttachedChain();
+		if (!attached_chain.Contains(pending->parent_id.GetIndex(), pending->parent_branch_snapshot.GetIndex())) {
+			DuckLakeMetadataManager::ThrowBranchNotAttached(name);
+		}
 		resolved = pending->parent_branch_snapshot;
 	}
 	if (!resolved.IsValid() && !branch_gone) {

@@ -882,6 +882,8 @@ public:
 	optional_idx ResolveSnapshotTagName(const string &name);
 	//! The snapshot a branch of the name reads or a live tag if the tags are asked again, unset when no branch has it
 	optional_idx ResolveBranchName(const string &name, idx_t newest_snapshot_id, bool ask_tags_again);
+	//! Fails for the name of a branch that reads a snapshot outside the attached chain
+	[[noreturn]] static void ThrowBranchNotAttached(const string &name);
 	//! Fails for a name that neither a live snapshot tag nor a branch has
 	[[noreturn]] void ThrowUnknownSnapshotName(const string &name);
 	static string WriteSnapshotTagChanges(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &created,

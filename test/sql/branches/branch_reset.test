@@ -682,6 +682,21 @@ Cannot drop branch "dev", branch "tip" continues from it
 statement ok
 ROLLBACK
 
+# main holds no snapshot 2 of dev, inside that transaction it does not read tip by its name
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'tip', version => 2)
+
+statement error
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'tip')
+----
+Reading branch "tip" requires attaching it with the BRANCH option
+
+statement ok
+ROLLBACK
+
 # nor does it reset dev to the snapshot dev continues from
 statement ok
 BEGIN

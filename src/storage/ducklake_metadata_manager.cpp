@@ -9328,6 +9328,10 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 			return head->snapshot_id;
 		}
 	}
+	ThrowBranchNotAttached(name);
+}
+
+void DuckLakeMetadataManager::ThrowBranchNotAttached(const string &name) {
 	throw NotImplementedException("Reading branch \"%s\" requires attaching it with the BRANCH option", name);
 }
 
