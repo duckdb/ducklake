@@ -20,6 +20,12 @@ SELECT list(i ORDER BY i) FROM at_pin.t
 ----
 The branch "DEV" that DuckLake "at_pin" is attached at was reset: detach and attach it again
 
+# the row of the id 3 is gone and the name stands under the id 4, a transaction that begins with a dry run ends too
+statement error
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_new', dry_run => true, versions => [3, 4, 5])
+----
+The branch "dev" that DuckLake "at_new" is attached at was reset: detach and attach it again
+
 query III
 SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t),
     (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_kid.snapshots())
