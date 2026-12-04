@@ -121,7 +121,13 @@ endloop
 
 # feature forks from main at 12 and holds the snapshot 13, nested forks from feature at 13 and old from main at 2
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (3, 'feature', 0, 12), (4, 'nested', 3, 13), (5, 'old', 0, 2)
+CALL ducklake_create_branch('dl', 'feature', version => 12)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, 'nested', 3, 13)
+
+statement ok
+CALL ducklake_create_branch('dl', 'old', version => 2)
 
 statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
