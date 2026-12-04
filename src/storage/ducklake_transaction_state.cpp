@@ -438,15 +438,16 @@ string DuckLakeTransactionState::TaggedSnapshotIdList(const case_insensitive_map
 }
 // LCOV_EXCL_STOP
 
-set<pair<idx_t, idx_t>> DuckLakeTransactionState::ExistingSnapshots(const DuckLakeCommitContext &context,
-                                                                    const vector<pair<idx_t, idx_t>> &targets) {
+set<pair<idx_t, idx_t>>
+DuckLakeTransactionState::ExistingSnapshots(const std::function<unique_ptr<QueryResult>(string)> &executor,
+                                            const vector<pair<idx_t, idx_t>> &targets) {
 	vector<string> filters;
 	for (auto &target : targets) {
 		filters.push_back(StringUtil::Format("(branch_id = %llu AND snapshot_id = %llu)", target.first, target.second));
 	}
-	auto result = context.conflict_query_executor(
-	    StringUtil::Format("SELECT snapshot_id, branch_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE %s",
-	                       StringUtil::Join(filters, " OR ")));
+	auto result =
+	    executor(StringUtil::Format("SELECT snapshot_id, branch_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE %s",
+	                                StringUtil::Join(filters, " OR ")));
 	set<pair<idx_t, idx_t>> existing;
 	for (auto &row : *result) {
 		existing.emplace(row.GetValue<idx_t>(1), row.GetValue<idx_t>(0));
@@ -465,7 +466,7 @@ void DuckLakeTransactionState::CheckTaggedSnapshotsExist(const DuckLakeCommitCon
 		for (auto &tag : new_snapshot_tags) {
 			targets.emplace_back(tag.second.snapshot_branch_id, tag.second.snapshot_id);
 		}
-		existing = ExistingSnapshots(context, targets);
+		existing = ExistingSnapshots(context.conflict_query_executor, targets);
 	} else {
 		// LCOV_EXCL_START
 		auto result = context.conflict_query_executor(
@@ -575,7 +576,7 @@ void DuckLakeTransactionState::CheckBranchForksExist(const DuckLakeCommitContext
 	for (auto &branch : new_branches) {
 		forks.emplace_back(branch.parent_id.GetIndex(), branch.parent_branch_snapshot.GetIndex());
 	}
-	auto existing = ExistingSnapshots(context, forks);
+	auto existing = ExistingSnapshots(context.conflict_query_executor, forks);
 	for (auto &branch : new_branches) {
 		auto fork = make_pair(branch.parent_id.GetIndex(), branch.parent_branch_snapshot.GetIndex());
 		if (existing.find(fork) == existing.end()) {

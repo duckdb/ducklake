@@ -8077,6 +8077,52 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetHeadSnapshot(const Duck
 	return ParseSnapshot(*result);
 }
 
+bool DuckLakeMetadataManager::ReadPickedCommit(DuckLakePickedCommit &commit) {
+	// an expiry removes the snapshot row of a commit and keeps its changes row
+	auto result = Query(StringUtil::Format(R"(
+SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,
+       s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id
+FROM {METADATA_CATALOG}.ducklake_snapshot_changes c
+LEFT JOIN {METADATA_CATALOG}.ducklake_snapshot s ON s.branch_id = c.branch_id AND s.snapshot_id = c.snapshot_id
+WHERE c.branch_id = %llu AND c.snapshot_id = %llu;)",
+	                                       commit.snapshot.branch_id, commit.snapshot.snapshot_id));
+	result->ThrowIfError("Failed to read the commit of a cherry pick from DuckLake: ");
+	bool found = false;
+	for (auto &row : *result) {
+		found = true;
+		if (!row.IsNull(0)) {
+			commit.changes_made = row.GetValue<string>(0);
+		}
+		commit.commit_info.author = row.GetBaseValue(1);
+		commit.commit_info.commit_message = row.GetBaseValue(2);
+		commit.commit_info.commit_extra_info = row.GetBaseValue(3);
+		commit.snapshot_expired = row.IsNull(4);
+		if (!commit.snapshot_expired) {
+			commit.snapshot.schema_version = row.GetValue<idx_t>(5);
+			commit.snapshot.next_catalog_id = row.GetValue<idx_t>(6);
+			commit.snapshot.next_file_id = row.GetValue<idx_t>(7);
+		}
+	}
+	return found;
+}
+
+map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableIndex table_id,
+                                                                          DuckLakeSnapshot snapshot,
+                                                                          const DuckLakeBranchChain &chain) {
+	auto row_visibility = transaction.GetCatalog().SupportsRowVisibility();
+	auto result = Query(snapshot, GetTableColumnSchemaSql(table_id, row_visibility, chain));
+	result->ThrowIfError("Failed to read the columns of a table from DuckLake: ");
+	map<idx_t, DuckLakeColumnRow> columns;
+	for (auto &row : *result) {
+		DuckLakeColumnRow column;
+		column.name = row.GetValue<Identifier>(1);
+		column.type = DuckLakeTypes::FromString(row.GetValue<string>(2));
+		column.parent_column = OptIdx(row, 3);
+		columns.emplace(row.GetValue<idx_t>(0), std::move(column));
+	}
+	return columns;
+}
+
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	auto result = Query(GetLatestSnapshotQuery());
 	result->ThrowIfError("Failed to query most recent snapshot for DuckLake: ");

@@ -105,6 +105,7 @@
         "test/sql/branches/branch_reset_open_attach_sqlite.test",
         "test/sql/branches/column_id_counter_hand_commit_read_sqlite.test",
         "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_sqlite.test",
         "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test"
       ]

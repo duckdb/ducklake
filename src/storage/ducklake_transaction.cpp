@@ -986,6 +986,7 @@ void DuckLakeTransaction::Rollback() {
 	state->new_branches.clear();
 	state->dropped_branches.clear();
 	state->reset_branch_heads.clear();
+	state->picked_commits.clear();
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
@@ -2227,21 +2228,27 @@ void DuckLakeTransaction::QueueNewBranch(const string &name, idx_t parent_id, id
 	state->new_branches.push_back(std::move(branch));
 }
 
-const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string &name, const char *change,
-                                                                   vector<DuckLakeBranchInfo> &branches) {
-	if (StringUtil::CIEquals(name, "main")) {
-		throw InvalidInputException("The main branch cannot be %s", change);
-	}
+const DuckLakeBranchInfo &DuckLakeTransaction::LoadNamedBranch(const string &name,
+                                                               vector<DuckLakeBranchInfo> &branches) {
 	branches = GetMetadataManager().LoadBranches();
 	auto committed = DuckLakeBranchChain::FindBranch(branches, name, state->dropped_branches);
 	if (!committed) {
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 	}
-	if (committed->branch_id == 0) {
+	return *committed;
+}
+
+const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string &name, const char *change,
+                                                                   vector<DuckLakeBranchInfo> &branches) {
+	if (StringUtil::CIEquals(name, "main")) {
+		throw InvalidInputException("The main branch cannot be %s", change);
+	}
+	auto &committed = LoadNamedBranch(name, branches);
+	if (committed.branch_id == 0) {
 		// the row of main under another name
 		throw InvalidInputException("The main branch cannot be %s", change);
 	}
-	return *committed;
+	return committed;
 }
 
 void DuckLakeTransaction::DropBranch(const string &name) {
@@ -2321,6 +2328,69 @@ void DuckLakeTransaction::ResetBranch(const string &name, idx_t snapshot_id) {
 	QueueNewBranch(committed.name, target->branch_id, target->snapshot_id);
 	state->reset_branch_heads[committed.branch_id] = head->snapshot_id;
 	state->dropped_branches.push_back(committed);
+}
+
+void DuckLakeTransaction::ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason) {
+	throw InvalidInputException("Cannot cherry pick snapshot %d of branch \"%s\": %s", commit.snapshot.snapshot_id,
+	                            commit.branch_name, reason);
+}
+
+DuckLakePickedCommit DuckLakeTransaction::ReadPickedCommit(const string &branch_name, idx_t snapshot_id) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, branch_name);
+	if (pending) {
+		throw InvalidInputException("Branch \"%s\" is %s by this transaction and can be picked from after its commit",
+		                            pending->name, state->ResetsBranch(branch_name) ? "reset" : "created");
+	}
+	vector<DuckLakeBranchInfo> branches;
+	auto &branch = LoadNamedBranch(branch_name, branches);
+	auto &metadata_manager = GetMetadataManager();
+	DuckLakePickedCommit commit;
+	commit.branch_name = branch.name;
+	// the snapshot cache answers for the attached chain, so the chain of the branch is read past it
+	commit.chain = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
+	commit.snapshot.snapshot_id = snapshot_id;
+	commit.snapshot.branch_id = commit.chain.OwnerOf(snapshot_id);
+	if (!metadata_manager.ReadPickedCommit(commit)) {
+		throw InvalidInputException("No snapshot found at version %d of branch \"%s\"", snapshot_id, branch.name);
+	}
+	if (commit.snapshot_expired) {
+		ThrowCannotCherryPick(commit, "the snapshot was expired");
+	}
+	if (ducklake_catalog.AttachedChain().Contains(commit.snapshot.branch_id, snapshot_id)) {
+		ThrowCannotCherryPick(commit, "the attached branch holds it already");
+	}
+	if (snapshot_id == 0) {
+		// the first snapshot of a lineage has none before it
+		return commit;
+	}
+	// an expiry of the snapshot before a commit can remove files the commit emptied, so its feed is whole no longer
+	commit.previous_branch_id = commit.chain.OwnerOf(snapshot_id - 1);
+	auto previous = make_pair(commit.previous_branch_id.GetIndex(), snapshot_id - 1);
+	auto existing = DuckLakeTransactionState::ExistingSnapshots(
+	    [&](string query) {
+		    auto result = metadata_manager.Query(query);
+		    result->ThrowIfError("Failed to read the snapshots of a cherry pick from DuckLake: ");
+		    return result;
+	    },
+	    {make_pair(commit.snapshot.branch_id, snapshot_id), previous});
+	if (existing.find(previous) == existing.end()) {
+		ThrowCannotCherryPick(commit,
+		                      StringUtil::Format("snapshot %d, the snapshot before it, was expired", snapshot_id - 1));
+	}
+	return commit;
+}
+
+void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	state->picked_commits.push_back(commit);
+	if (state->commit_info.is_commit_info_set) {
+		return;
+	}
+	// the info counts as set by the user when the picked commit holds an author or a message
+	auto commit_info = commit.commit_info;
+	commit_info.is_commit_info_set = !commit_info.author.IsNull() || !commit_info.commit_message.IsNull();
+	SetCommitMessage(commit_info);
 }
 
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
@@ -3358,6 +3428,14 @@ optional_ptr<CatalogEntry> DuckLakeTransaction::GetLocalEntryById(SchemaIndex sc
 		return nullptr;
 	}
 	return state->new_schemas->GetEntryById(schema_id);
+}
+
+optional_ptr<CatalogEntry> DuckLakeTransaction::GetLatestEntryById(TableIndex table_id) {
+	auto local_entry = GetLocalEntryById(table_id);
+	if (local_entry) {
+		return local_entry;
+	}
+	return ducklake_catalog.GetEntryById(*this, GetSnapshot(), table_id);
 }
 
 optional_ptr<CatalogEntry> DuckLakeTransaction::GetLocalEntryById(TableIndex table_id) {

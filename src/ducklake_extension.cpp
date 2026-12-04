@@ -141,6 +141,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	DuckLakeBranchesFunction branches;
 	loader.RegisterFunction(branches);
 
+	DuckLakeCherryPickFunction cherry_pick;
+	loader.RegisterFunction(cherry_pick);
+
 	auto table_changes = DuckLakeTableInsertionsFunction::GetDuckLakeTableChanges();
 	loader.RegisterFunction(*table_changes);
 

@@ -1,0 +1,30 @@
+# name: test/sql/branches/postgres_branch_cherry_pick_read_committed.test
+# description: under READ COMMITTED a cherry pick writes the rows a commit of a branch inserted as one commit of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, META_ISOLATION_LEVEL 'READ COMMITTED')
+
+# a statement through meta runs under the level of the attach
+query I
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+include test/template/branch_cherry_pick.test_template
+
+statement ok
+DETACH lake

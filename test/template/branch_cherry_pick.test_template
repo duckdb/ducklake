@@ -1,0 +1,409 @@
+# Picks of commits that insert on lake and meta, needs {DUCKLAKE_CONNECTION} and lake attached with inlining limit 0
+
+# the commits of dev are made as commits of main through an attach of their own and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE seed.t (id INTEGER, a INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO seed.t VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c'), (4, 4, 'd')
+
+# the size the statistics of main hold at the fork
+statement ok
+SET VARIABLE fork_bytes = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 1)
+
+# snapshot 3 by ann, 5 by bob with extra info, 7 with extra info alone, 4, 6 and 8 without any, 8 with twelve rows
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('seed', 'ann', 'first')
+
+statement ok
+INSERT INTO seed.t VALUES (12, 12, 'z')
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO seed.t VALUES (20, 20, 'q'), (21, 21, 'r')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('seed', 'bob', 'third', extra_info => '{"ticket": 7}')
+
+statement ok
+INSERT INTO seed.t VALUES (30, 30, 'u')
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO seed.t VALUES (40, 40, 'v')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('seed', NULL, NULL, extra_info => 'no author')
+
+statement ok
+INSERT INTO seed.t VALUES (50, 50, 'w')
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO seed.t SELECT 100 + k, k, 'bulk' FROM range(12) r(k)
+
+statement ok
+DETACH seed
+
+# the snapshots above 2 with their changes and their files become those of dev, which continues from snapshot 2
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+# main counts the rows and bytes of its own files again, the row counter stays behind the rows of dev
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 4, file_size_bytes = getvariable('fork_bytes') WHERE table_id = 1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_at (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# main commits on its own, its snapshot 3 holds another row than snapshot 3 of dev
+statement ok
+INSERT INTO lake.t VALUES (5, 5, 'e')
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3))
+----
+schema_name	VARCHAR
+table_name	VARCHAR
+rows_inserted	BIGINT
+rows_updated	BIGINT
+rows_deleted	BIGINT
+
+# a bound call writes nothing
+query I
+SELECT id FROM lake.current_snapshot()
+----
+3
+
+# the pick of snapshot 3 of dev returns one row for its table
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	1	0	0
+
+# the row arrives under a new row id of main, behind the row main inserted
+query IIIT
+SELECT rowid, id, a, s FROM lake.t ORDER BY rowid
+----
+0	1	1	a
+1	2	2	b
+2	3	3	c
+3	4	4	d
+22	5	5	e
+23	12	12	z
+
+# the pick is one snapshot of main with the changes of an insert and the author and message of the picked commit
+query ITTTT
+SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
+WHERE snapshot_id >= 3 ORDER BY snapshot_id
+----
+3	{tables_inserted_into=[1]}	NULL	NULL	NULL
+4	{tables_inserted_into=[1]}	ann	first	NULL
+
+query IT
+SELECT branch_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 4 ORDER BY branch_id
+----
+0	inserted_into_table:1
+1	inserted_into_table:1
+
+# its feed on main reads an insert under the new row id
+query IITIIT
+SELECT snapshot_id, rowid, change_type, id, a, s FROM lake.table_changes('t', 4, 4)
+----
+4	23	insert	12	12	z
+
+# the file of the pick took a new id from the id counter, which the snapshot records, and holds an event of main alone
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	9
+
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+WHERE branch_id = 0 AND snapshot_id = 4
+----
+4	1	2	9
+
+query III
+SELECT data_file_id, branch_id, snapshot_id FROM meta.ducklake_file_visibility WHERE data_file_id = 8
+----
+8	0	4
+
+# the row counter of the table moved behind the picked row
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+6	24
+
+# dev reads what it read
+query I
+SELECT list(id ORDER BY id) FROM dev_at.t WHERE id < 100
+----
+[1, 2, 3, 4, 12, 20, 21, 30, 40, 50]
+
+# two picks share a transaction and a snapshot, its info is that of the first picked commit that holds an author
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	2	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	1	0	0
+
+# the transaction reads the picked rows before its commit
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 2, 3, 4, 5, 12, 20, 21, 30]
+
+statement ok
+COMMIT
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.t WHERE rowid > 23 ORDER BY rowid
+----
+24	20	20	q
+25	21	21	r
+26	30	30	u
+
+query ITTTT
+SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
+WHERE snapshot_id >= 5 ORDER BY snapshot_id
+----
+5	{tables_inserted_into=[1]}	bob	third	{"ticket": 7}
+
+# a message the transaction set before the pick stays
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('lake', 'me', 'mine')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	1	0	0
+
+statement ok
+COMMIT
+
+# a message the transaction sets behind the pick replaces the one of the picked commit
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_set_commit_message('lake', 'late', 'after', extra_info => 'mine too')
+
+statement ok
+COMMIT
+
+# the extra info of a picked commit without an author and a message is carried as well
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+main	t	1	0	0
+
+query ITTTT
+SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
+WHERE snapshot_id >= 6 ORDER BY snapshot_id
+----
+6	{tables_inserted_into=[1]}	me	mine	NULL
+7	{tables_inserted_into=[1]}	late	after	mine too
+8	{tables_inserted_into=[1]}	NULL	NULL	no author
+
+# a commit picked a second time stands twice under row ids of its own
+query IIIT
+SELECT rowid, id, a, s FROM lake.t WHERE rowid > 26 ORDER BY rowid
+----
+27	30	30	u
+28	12	12	z
+29	50	50	w
+
+# where a commit message is required, the info of a picked commit counts when it holds an author or a message
+statement ok
+CALL lake.set_option('require_commit_message', true)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+Commit Information for the snapshot is required but has not been provided
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+Commit Information for the snapshot is required but has not been provided
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	1	0	0
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('lake', 'me', 'option off')
+
+statement ok
+CALL lake.set_option('require_commit_message', false)
+
+statement ok
+COMMIT
+
+query I
+SELECT list(id ORDER BY rowid) FROM lake.t WHERE rowid > 29
+----
+[12]
+
+# a rolled back pick leaves nothing behind
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	1	0	0
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t WHERE id = 40
+----
+[40]
+
+statement ok
+ROLLBACK
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t WHERE id = 40)
+----
+9	0
+
+# a prepared pick binds again when it is executed and lands behind the commit made since
+statement ok
+PREPARE pick_prepared AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', ?)
+
+statement ok
+INSERT INTO lake.t VALUES (6, 6, 'f')
+
+query TTIII
+EXECUTE pick_prepared(6)
+----
+main	t	1	0	0
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.t WHERE rowid > 30 ORDER BY rowid
+----
+31	6	6	f
+32	40	40	v
+
+# a pick behind a flush of its transaction reads the commit of dev without the changes of the transaction
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO inlining.t VALUES (7, 7, 'g')
+
+statement ok
+BEGIN
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('inlining')
+----
+1
+
+query TTIII
+CALL ducklake_cherry_pick('inlining', 'dev', 8)
+----
+main	t	12	0	0
+
+statement ok
+COMMIT
+
+query ITTTT
+SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('inlining')
+WHERE snapshot_id >= 13 ORDER BY snapshot_id
+----
+13	{tables_inserted_into=[1], flushed_inlined=[1]}	NULL	NULL	NULL
+
+query II
+SELECT count(*), list(DISTINCT s) FROM inlining.t WHERE id >= 100
+----
+12	[bulk]
+
+# a pick of fewer rows than the attach inlines is written as an insert of the attach is, into the inlined data table
+query TTIII
+CALL ducklake_cherry_pick('inlining', 'dev', 4)
+----
+main	t	2	0	0
+
+query ITTTT
+SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('inlining')
+WHERE snapshot_id >= 14 ORDER BY snapshot_id
+----
+14	{inlined_insert=[1]}	NULL	NULL	NULL
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.t WHERE rowid > 45 ORDER BY rowid
+----
+46	20	20	q
+47	21	21	r
+
+# every row of main has a row id of its own, dev reads what it read
+query II
+SELECT count(*), count(DISTINCT rowid) FROM lake.t
+----
+30	30
+
+query II
+SELECT (SELECT id FROM dev_at.current_snapshot()), (SELECT count(*) FROM dev_at.t)
+----
+8	22
+
+# no file holds an event of two branches
+query I
+SELECT count(*) FROM (SELECT data_file_id FROM meta.ducklake_file_visibility GROUP BY data_file_id
+    HAVING count(DISTINCT branch_id) > 1)
+----
+0
+
+statement ok
+DETACH inlining
+
+statement ok
+DETACH dev_at

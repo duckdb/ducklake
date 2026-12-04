@@ -827,6 +827,11 @@ public:
 	                                          const DuckLakeBranchChain &chain);
 	//! The newest snapshot a chain reads, unset when it reads none
 	unique_ptr<DuckLakeSnapshot> GetHeadSnapshot(const DuckLakeBranchChain &chain);
+	//! Reads the commit a pick names by the branch and the id of its snapshot, false when the branch holds none
+	bool ReadPickedCommit(DuckLakePickedCommit &commit);
+	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
+	map<idx_t, DuckLakeColumnRow> GetTableColumnRows(TableIndex table_id, DuckLakeSnapshot snapshot,
+	                                                 const DuckLakeBranchChain &chain);
 
 	virtual idx_t GetNextColumnId(TableIndex table_id);
 	//! The next free column id of every table, from the column id counter on 2.0 and from its column ids below 2.0

@@ -242,7 +242,7 @@ public:
 	//! Fails when a snapshot tagged by this transaction was expired meanwhile
 	void CheckTaggedSnapshotsExist(const DuckLakeCommitContext &context) const;
 	//! The pairs of branch and snapshot that still exist among the given ones
-	static set<pair<idx_t, idx_t>> ExistingSnapshots(const DuckLakeCommitContext &context,
+	static set<pair<idx_t, idx_t>> ExistingSnapshots(const std::function<unique_ptr<QueryResult>(string)> &executor,
 	                                                 const vector<pair<idx_t, idx_t>> &targets);
 	//! Validates the branch changes against the committed branches, takes the ids of new and the keys of dropped ones
 	void PrepareBranchChanges(const DuckLakeCommitContext &context);
@@ -411,6 +411,8 @@ public:
 	vector<DuckLakeBranchInfo> dropped_branches;
 	//! The head a reset read for the branch it resets, by the id of the branch
 	map<idx_t, idx_t> reset_branch_heads;
+	//! The commits of branches this transaction picked
+	vector<DuckLakePickedCommit> picked_commits;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;
 	//! The snapshot key that the commit attempt takes for every branch it drops or retires, by the id of the branch

@@ -251,6 +251,8 @@ public:
 	bool IsRenamed(CatalogEntry &entry);
 	optional_ptr<CatalogEntry> GetLocalEntryById(SchemaIndex schema_id);
 	optional_ptr<CatalogEntry> GetLocalEntryById(TableIndex table_id);
+	//! The table or view of the id as the transaction holds it, its own version or else the committed one
+	optional_ptr<CatalogEntry> GetLatestEntryById(TableIndex table_id);
 
 	void AlterEntry(CatalogEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
 
@@ -376,6 +378,12 @@ public:
 	void ResetBranch(const string &name, idx_t snapshot_id);
 	//! The committed branches this transaction has not dropped, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
+	//! Reads the commit a cherry pick names in the lineage of its branch, fails for a commit that is not picked
+	DuckLakePickedCommit ReadPickedCommit(const string &branch_name, idx_t snapshot_id);
+	//! Records a pick, whose commit takes the author, message and extra info of the picked commit if it has none
+	void AddPickedCommit(const DuckLakePickedCommit &commit);
+	//! Fails with the reason a commit is not picked
+	[[noreturn]] static void ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason);
 
 	//! The catalog of the attached metadata database
 	Catalog &GetMetadataCatalog();
@@ -478,6 +486,8 @@ private:
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
 	//! Queues a branch that continues from the snapshot of its parent
 	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot);
+	//! Loads the branches and returns the committed one of the name, fails for a name none has
+	const DuckLakeBranchInfo &LoadNamedBranch(const string &name, vector<DuckLakeBranchInfo> &branches);
 	//! Loads the branches and returns the committed one a drop or a reset names, fails for main and an unknown name
 	const DuckLakeBranchInfo &LoadCommittedBranch(const string &name, const char *change,
 	                                              vector<DuckLakeBranchInfo> &branches);

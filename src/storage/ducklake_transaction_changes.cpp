@@ -64,6 +64,8 @@ constexpr StringUtil::EnumStringLiteral CHANGE_TYPE_NAMES[] = {
 struct ParsedChange {
 	ChangeType change_type;
 	string change_value;
+	//! The entry as the change list holds it
+	string entry;
 };
 
 ChangeType ParseChangeType(const string &changes_made, idx_t &pos) {
@@ -101,12 +103,14 @@ string ParseChangeValue(const string &changes_made, idx_t &pos) {
 
 ParsedChange ParseChangeEntry(const string &changes_made, idx_t &pos) {
 	ParsedChange info;
+	auto start_pos = pos;
 	info.change_type = ParseChangeType(changes_made, pos);
 	if (pos >= changes_made.size() || changes_made[pos] != ':') {
 		throw InvalidInputException("Expected a colon after the change type");
 	}
 	pos++;
 	info.change_value = ParseChangeValue(changes_made, pos);
+	info.entry = changes_made.substr(start_pos, pos - start_pos);
 	return info;
 }
 
@@ -127,6 +131,15 @@ vector<ParsedChange> ParseChangesList(const string &changes_made) {
 }
 
 } // namespace
+
+string SnapshotChangeInformation::FirstChangeNotPicked(const string &changes_made) {
+	for (auto &change : ParseChangesList(changes_made)) {
+		if (change.change_type != ChangeType::INSERTED_INTO_TABLE) {
+			return change.entry;
+		}
+	}
+	return string();
+}
 
 SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const string &changes_made) {
 	auto change_list = ParseChangesList(changes_made);

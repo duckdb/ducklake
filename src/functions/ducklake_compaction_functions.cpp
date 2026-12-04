@@ -580,12 +580,9 @@ DuckLakeCompactor::ResolvePartitionSpecTable(DuckLakeTableEntry &table, const Du
 DuckLakeTableEntry &DuckLakeCompactor::GetLatestTableEntry(DuckLakeCatalog &catalog, DuckLakeTransaction &transaction,
                                                            const DuckLakeTableEntry &table) {
 	// by id, since the table can have been renamed and its old name taken by another table
-	auto latest_entry = transaction.GetLocalEntryById(table.GetTableId());
+	auto latest_entry = transaction.GetLatestEntryById(table.GetTableId());
 	if (!latest_entry) {
-		latest_entry = catalog.GetEntryById(transaction, transaction.GetSnapshot(), table.GetTableId());
-		if (!latest_entry) {
-			throw InternalException("DuckLakeCompactor: failed to find latest table entry");
-		}
+		throw InternalException("DuckLakeCompactor: failed to find latest table entry");
 	}
 	return latest_entry->Cast<DuckLakeTableEntry>();
 }
