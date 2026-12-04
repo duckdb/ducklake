@@ -211,6 +211,7 @@
         "test/sql/branches/branch_cherry_pick.test",
         "test/sql/branches/branch_cherry_pick_feed_chain.test",
         "test/sql/branches/branch_cherry_pick_refusals.test",
+        "test/sql/branches/branch_cherry_pick_rests_on.test",
         "test/sql/branches/branch_column_rows.test",
         "test/sql/branches/branch_compacted_fork_rows.test",
         "test/sql/branches/branch_delete_file_choice.test",

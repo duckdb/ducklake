@@ -1,0 +1,359 @@
+# name: test/sql/branches/branch_cherry_pick_rests_on.test
+# description: a cherry pick lands only where main holds every row the commit removed with the values it found
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of dev are made as commits of main through an attach of their own and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE seed.t (id INTEGER, a INTEGER, b INTEGER)
+
+statement ok
+CREATE TABLE seed.o (id INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO seed.t VALUES (1, 1, 1), (2, 2, 2), (3, 3, 3), (4, 4, 4)
+
+statement ok
+INSERT INTO seed.o VALUES (1), (2)
+
+statement ok
+COMMIT
+
+statement ok
+SET VARIABLE fork_bytes_t = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 1)
+
+statement ok
+SET VARIABLE fork_bytes_o = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 2)
+
+# snapshot 4 and 5 update row 0, 6 updates row 1, 7 deletes row 2, 8 inserts two rows, 9 deletes row 1
+statement ok
+UPDATE seed.t SET a = 50 WHERE id = 1
+
+statement ok
+UPDATE seed.t SET b = 70 WHERE id = 1
+
+statement ok
+UPDATE seed.t SET b = 9 WHERE id = 2
+
+statement ok
+DELETE FROM seed.t WHERE id = 3
+
+statement ok
+INSERT INTO seed.t VALUES (10, 10, 10), (11, 11, 11)
+
+statement ok
+DELETE FROM seed.t WHERE id = 2
+
+# snapshot 10 updates a row that 8 inserted, 11 inserts into t and deletes from o, 12 deletes row 3
+statement ok
+UPDATE seed.t SET a = 100 WHERE id = 10
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO seed.t VALUES (20, 20, 20)
+
+statement ok
+DELETE FROM seed.o WHERE id = 1
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM seed.t WHERE id = 4
+
+# snapshot 13 deletes a row that 8 inserted, 14 deletes row 0 and the row that 11 inserted
+statement ok
+DELETE FROM seed.t WHERE id = 11
+
+statement ok
+DELETE FROM seed.t WHERE id IN (1, 20)
+
+statement ok
+DETACH seed
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+# main counts the rows and bytes of its own files again
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 4, file_size_bytes = getvariable('fork_bytes_t') WHERE table_id = 1
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 2, file_size_bytes = getvariable('fork_bytes_o') WHERE table_id = 2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_at (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query IITIII
+SELECT snapshot_id, rowid, change_type, id, a, b FROM dev_at.table_changes('t', 4, 14) ORDER BY ALL
+----
+4	0	update_postimage	1	50	1
+4	0	update_preimage	1	1	1
+5	0	update_postimage	1	50	70
+5	0	update_preimage	1	50	1
+6	1	update_postimage	2	2	9
+6	1	update_preimage	2	2	2
+7	2	delete	3	3	3
+8	7	insert	10	10	10
+8	8	insert	11	11	11
+9	1	delete	2	2	9
+10	7	update_postimage	10	100	10
+10	7	update_preimage	10	10	10
+11	10	insert	20	20	20
+12	3	delete	4	4	4
+13	8	delete	11	11	11
+14	0	delete	1	50	70
+14	10	delete	20	20	20
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a commit that updates or deletes a row which a commit that is not picked inserted finds no row under its row id
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+Cannot cherry pick snapshot 10 of branch "dev": it updates row 7 of table "t", which the attached branch does not hold
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+Cannot cherry pick snapshot 13 of branch "dev": it deletes row 8 of table "t", which the attached branch does not hold
+
+# a commit that updates or deletes a row again finds other values than the commit before it wrote
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+snapshot 5 of branch "dev": it updates row 0 of table "t", which the attached branch holds with other values
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+snapshot 9 of branch "dev": it deletes row 1 of table "t", which the attached branch holds with other values
+
+# of two rows that are not as the commit found them the one with the lower row id is named
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+snapshot 14 of branch "dev": it deletes row 0 of table "t", which the attached branch holds with other values
+
+# a refused pick writes nothing and leaves no file
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t)
+----
+3	[(0, 1, 1, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
+query I
+SELECT count(*) = getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true
+
+# a change of the picking transaction counts, the row it updated holds other values and the row it deleted is gone
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET b = 0 WHERE id = 4
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+snapshot 12 of branch "dev": it deletes row 3 of table "t", which the attached branch holds with other values
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE id = 4
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+Cannot cherry pick snapshot 12 of branch "dev": it deletes row 3 of table "t", which the attached branch does not hold
+
+# the refusal ended the transaction with its delete
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted
+
+statement ok
+ROLLBACK
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 2, 3, 4]
+
+# two picks that rest on each other land in one transaction, the second updates the version the first wrote
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	0	1	0
+
+statement ok
+COMMIT
+
+query IIII
+SELECT rowid, id, a, b FROM lake.t ORDER BY rowid
+----
+0	1	50	70
+1	2	2	2
+2	3	3	3
+3	4	4	4
+
+# the feed of main reads one update of the row from the values of the fork to those of the second commit
+query IITIII
+SELECT snapshot_id, rowid, change_type, id, a, b FROM lake.table_changes('t', 4, 4) ORDER BY ALL
+----
+4	0	update_postimage	1	50	70
+4	0	update_preimage	1	1	1
+
+# a second pick of a commit that updates is refused, the row holds the values the first pick wrote
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	0	1	0
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+snapshot 6 of branch "dev": it updates row 1 of table "t", which the attached branch holds with other values
+
+# the delete of that row applies behind the pick that kept its row id, a second pick of it finds the row gone
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+main	t	0	0	1
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+Cannot cherry pick snapshot 9 of branch "dev": it deletes row 1 of table "t", which the attached branch does not hold
+
+# a second pick of a commit that only inserts lands, its rows stand twice under row ids of their own
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+main	t	2	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+main	t	2	0	0
+
+query IIII
+SELECT rowid, id, a, b FROM lake.t ORDER BY rowid
+----
+0	1	50	70
+2	3	3	3
+3	4	4	4
+13	10	10	10
+14	11	11	11
+15	10	10	10
+16	11	11	11
+
+# a row that main changed since the fork is not deleted, with the values of the commit again it is
+statement ok
+UPDATE lake.t SET a = 33 WHERE id = 3
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+snapshot 7 of branch "dev": it deletes row 2 of table "t", which the attached branch holds with other values
+
+statement ok
+UPDATE lake.t SET a = 3 WHERE id = 3
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+main	t	0	0	1
+
+# a row that main deleted since the fork is not held
+statement ok
+DELETE FROM lake.t WHERE id = 4
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+Cannot cherry pick snapshot 12 of branch "dev": it deletes row 3 of table "t", which the attached branch does not hold
+
+# a commit of two tables is refused whole by the check of the second, the file written for the first is removed
+statement ok
+DELETE FROM lake.o WHERE id = 1
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement ok
+SET VARIABLE snapshot_before = (SELECT id FROM lake.current_snapshot())
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+Cannot cherry pick snapshot 11 of branch "dev": it deletes row 0 of table "o", which the attached branch does not hold
+
+query II
+SELECT count(*) = getvariable('files_before'), count(*) > 0 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true	true
+
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()) = getvariable('snapshot_before'),
+    (SELECT list(id ORDER BY rowid) FROM lake.t)
+----
+true	[1, 10, 11, 10, 11]
+
+# dev reads what it read
+query II
+SELECT (SELECT list(id ORDER BY id) FROM dev_at.t), (SELECT list(id ORDER BY id) FROM dev_at.o)
+----
+[10]	[2]
+
+statement ok
+DETACH dev_at
+
+statement ok
+DETACH lake
