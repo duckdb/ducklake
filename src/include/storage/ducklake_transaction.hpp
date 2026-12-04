@@ -374,8 +374,8 @@ public:
 	void CreateBranch(const string &name, idx_t parent_branch_snapshot);
 	//! Drops the branch of the name unless it is main, a named branch continues from it or this transaction reset it
 	void DropBranch(const string &name);
-	//! Moves the name of a branch to a new branch at the snapshot in its lineage, when at the expected head if given
-	void ResetBranch(const string &name, idx_t snapshot_id, optional_idx expected_snapshot_id);
+	//! Moves the name of a branch to a new branch at the snapshot of the AT clause in its lineage, at the expected head
+	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
 	//! The committed branches this transaction has not dropped, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 

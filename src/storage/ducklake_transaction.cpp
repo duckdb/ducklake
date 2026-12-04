@@ -2285,7 +2285,8 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 	state->dropped_branches.push_back(committed);
 }
 
-void DuckLakeTransaction::ResetBranch(const string &name, idx_t snapshot_id, optional_idx expected_snapshot_id) {
+void DuckLakeTransaction::ResetBranch(const string &name, const BoundAtClause &at_clause,
+                                      optional_idx expected_snapshot_id) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, name);
 	if (pending) {
@@ -2304,9 +2305,19 @@ void DuckLakeTransaction::ResetBranch(const string &name, idx_t snapshot_id, opt
 	auto head = metadata_manager.GetHeadSnapshot(chain);
 	unique_ptr<DuckLakeSnapshot> target;
 	if (head) {
-		BoundAtClause version("version", Value::UBIGINT(snapshot_id));
-		target = metadata_manager.FindSnapshot(version, SnapshotBound::TIME_TRAVEL, head->snapshot_id, chain);
+		target = metadata_manager.FindSnapshot(at_clause, SnapshotBound::TIME_TRAVEL, head->snapshot_id, chain);
 	}
+	if (at_clause.Unit() == "timestamp") {
+		if (!target) {
+			DuckLakeMetadataManager::ThrowSnapshotNotFound(at_clause);
+		}
+		// a time before a snapshot the lineage lost to an expiry is refused, as on an attach of the branch
+		lock_guard<mutex> snapshot_guard(snapshot_lock);
+		metadata_manager.CheckSnapshotAfterExpiredGap(*target, at_clause.GetValue(), head->snapshot_id,
+		                                              expired_snapshot_ids, chain);
+	}
+	// a version that names no snapshot is still checked against the expiry of this transaction
+	auto snapshot_id = target ? target->snapshot_id : at_clause.GetValue().GetValue<idx_t>();
 	if (chain.OwnerOf(snapshot_id) == ducklake_catalog.AttachedBranchId()) {
 		// an expiry of this transaction removes snapshots of the attached branch alone, at once unless deferred
 		CheckNotExpiredInTransaction(snapshot_id, "reset to");

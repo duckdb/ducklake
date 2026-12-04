@@ -45,6 +45,12 @@ CALL ducklake_reset_branch('dl', 'dev', version => 1)
 ----
 DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
 
+# the gate answers ahead of the check of the options of a reset
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 1, timestamp => now(), expected_snapshot => 1)
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
 query I
 SELECT COUNT(*) FROM ducklake_branches('dl')
 ----

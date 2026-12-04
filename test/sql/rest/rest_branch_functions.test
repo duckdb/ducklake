@@ -48,6 +48,11 @@ CALL ducklake_reset_branch('dl', 'dev')
 DuckLake REST catalogs do not support branches
 
 statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 1, timestamp => now(), expected_snapshot => 1)
+----
+DuckLake REST catalogs do not support branches
+
+statement error
 FROM ducklake_branches('dl')
 ----
 DuckLake REST catalogs do not support branches

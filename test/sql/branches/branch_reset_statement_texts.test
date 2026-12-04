@@ -344,6 +344,10 @@ INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, 1000, 1000
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 2)
 
+# a time at which this snapshot was the head of dev
+statement ok
+SET VARIABLE time_behind_{k} = now()
+
 endloop
 
 # main stands at snapshot 4, a commit attempt starts with the read of its changes above that snapshot
@@ -429,3 +433,94 @@ SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapsho
     (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 2)
 ----
 [3, 4, 5]	[3, 4, 5, 6]
+
+# an attach of dev reads the snapshot of a time by one statement and looks for expiries behind it by a second one
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT count(*) FROM at_dev.t AT (TIMESTAMP => getvariable('time_behind_3'))
+----
+1
+
+statement ok
+CALL disable_logging()
+
+statement ok
+DETACH at_dev
+
+query II
+SELECT count(DISTINCT query) FILTER (WHERE query LIKE '%snapshot_time::TIMESTAMPTZ <= %'),
+    count(DISTINCT query) FILTER (WHERE contains(query, 'expired_snapshot:'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
+
+statement ok
+SET VARIABLE time_read = (SELECT any_value(query) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE query LIKE '%snapshot_time::TIMESTAMPTZ <= %')
+
+statement ok
+SET VARIABLE gap_read = (SELECT any_value(query) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE contains(query, 'expired_snapshot:'))
+
+# the time read runs over the chain of the name below its head 4, main up to 2, the id 2 up to 4 and the id 3
+query II
+SELECT getvariable('time_read') LIKE '%AND snapshot_id <= 4 AND ((branch_id = 0 AND snapshot_id <= 2) OR ' ||
+        '(branch_id = 2 AND snapshot_id <= 4) OR branch_id = 3)%',
+    getvariable('gap_read') LIKE '%WHERE snapshot_id > 3 AND %AND branch_id IN (0, 2, 3);%'
+----
+true	true
+
+# main stands at snapshot 5, a commit attempt starts with the read of its changes above that snapshot
+statement ok
+CREATE OR REPLACE MACRO attempt_start() AS (SELECT min(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE query LIKE '%c.snapshot_id > 5 AND c.branch_id = 0%')
+
+# the reset of dev to the snapshot that was its head at that time, snapshot 3 of the id 2
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_3'))
+
+statement ok
+CALL disable_logging()
+
+# the call reads the head of main, the branch rows and the head of dev, then the two statements of the attach
+query I
+SELECT list(CASE WHEN query = getvariable('time_read') THEN 'target by time'
+        WHEN query = getvariable('gap_read') THEN 'expiries behind the target'
+        WHEN query LIKE '%WHERE (branch_id = 0) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %' THEN 'head of main'
+        WHEN query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'
+            THEN 'branch rows'
+        WHEN query LIKE '%OR branch_id = 3) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %' THEN 'head of the branch'
+        ELSE query END ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE timestamp < attempt_start()
+----
+[head of main, branch rows, head of the branch, target by time, expiries behind the target]
+
+# snapshot 3 lies below the snapshot the id 3 continues from, its row is deleted and the row of the id 2 stays
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	NULL	0	2
+4	dev	2	3
+
+# the id 3 held no snapshot, its key is the one above the snapshot it continued from
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 3),
+    (SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 6)
+----
+[5]	created_branch:"dev",dropped_branch:"dev"

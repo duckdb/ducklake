@@ -32,6 +32,10 @@ CALL dl.set_option('write_deletion_vectors', true, table_name => 'v')
 statement ok
 INSERT INTO dl.v VALUES (1), (2), (3), (4)
 
+# a time at which snapshot 4 was the head of main
+statement ok
+SET VARIABLE time_behind_4 = now()
+
 # n and g inline their rows, n holds four inlined rows of main
 statement ok
 CREATE TABLE dl.n (i INTEGER)
@@ -44,6 +48,9 @@ INSERT INTO dl.n VALUES (1), (2), (3), (4)
 
 statement ok
 CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+SET VARIABLE time_behind_7 = now()
 
 statement ok
 CREATE TABLE dl.g (i INTEGER)
@@ -62,6 +69,10 @@ INSERT INTO dl.f VALUES (10), (11)
 
 statement ok
 DELETE FROM dl.f WHERE i = 1
+
+# a time at which the commit 10 was the head
+statement ok
+SET VARIABLE time_behind_10 = now()
 
 statement ok
 DELETE FROM dl.v WHERE i = 1
@@ -88,6 +99,9 @@ SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM d
     (SELECT list(i ORDER BY i) FROM dl.g), (SELECT list(i ORDER BY i) FROM dl.c)
 ----
 16	[2, 3, 4, 10, 11]	[2, 3, 4]	[2, 3, 4, 5]	[2, 3]	[1, 2]
+
+statement ok
+SET VARIABLE time_behind_16 = now()
 
 # the commits 17 to 27, a second position in the delete file of f and in the deletion vector of v
 statement ok
@@ -231,6 +245,35 @@ SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FR
 statement ok
 DETACH at_dev
 
+# an attach of dev at a time at which snapshot 16 was its head reads that snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_time (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_TIME getvariable('time_behind_16'))
+
+query II
+SELECT (SELECT id FROM at_time.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_time.f)
+----
+16	[2, 3, 4, 10, 11]
+
+statement ok
+DETACH at_time
+
+# a reset by that time reads the same snapshot over the chain of dev, the new row would continue from it
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_16'), expected_snapshot => 27)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+NULL	dev	1	16
+
+statement ok
+ROLLBACK
+
 # the reset of dev to its snapshot 16
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 16)
@@ -305,6 +348,12 @@ SELECT (SELECT list(i ORDER BY i) FROM at_dev.f AT (TIMESTAMP => getvariable('ti
     (SELECT list(i ORDER BY i) FROM at_dev.c AT (TIMESTAMP => getvariable('time_of_20')))
 ----
 [2, 3, 4, 10, 11]	[2, 3, 4]	[2, 3, 4, 5]	[2, 3]	[1, 2]
+
+# a reset by that time reads snapshot 16 as well, which is the head of dev by now
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_of_20'))
+----
+Branch "dev" is at snapshot 16 already
 
 # the changes of the kept commits are those main fed before the relabel
 statement ok
@@ -606,6 +655,76 @@ SELECT (SELECT id FROM at_side.current_snapshot()), (SELECT list(i ORDER BY i) F
 
 statement ok
 DETACH at_side
+
+# main expires its snapshot 5, which the lineage of dev holds below the snapshot the row of the id 1 continues from
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [5])
+----
+5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# a time ahead of that gap names no snapshot, an attach of dev and a reset of dev refuse it with one text
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.f AT (TIMESTAMP => getvariable('time_behind_4'))
+----
+<REGEX>:.*snapshot 5 was expired and its commit time is not kept.*reaches snapshot 6 .*snapshot 4 or an older.*
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_4'))
+----
+<REGEX>:.*snapshot 5 was expired and its commit time is not kept.*reaches snapshot 6 .*snapshot 4 or an older.*
+
+# a time behind the gap names its snapshot for both
+query I
+SELECT list(i ORDER BY i) FROM at_dev.v AT (TIMESTAMP => getvariable('time_behind_7'))
+----
+[1, 2, 3, 4]
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_7'))
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name = 'dev'
+----
+NULL	dev	0	7
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH at_dev
+
+# a reset by a time at which the commit 10 was the head goes back to that snapshot of the row of the id 1
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_10'), expected_snapshot => 12)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch
+WHERE branch_id IN (1, 4, 7) ORDER BY branch_id
+----
+1	NULL	0	8
+7	dev	1	10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the name reads what the lineage read behind its commit 10, the deletes of the commits 11 and 12 do not apply
+query IIII
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.f),
+    (SELECT list(i ORDER BY i) FROM at_dev.v), (SELECT list(i ORDER BY i) FROM at_dev.n)
+----
+10	[2, 3, 4, 10, 11]	[1, 2, 3, 4]	[1, 2, 3, 4]
+
+statement ok
+DETACH at_dev
 
 statement ok
 DETACH dl

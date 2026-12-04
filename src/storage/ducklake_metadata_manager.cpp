@@ -8089,7 +8089,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	return snapshot;
 }
 
-unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::FindSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
+unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::FindSnapshot(const BoundAtClause &at_clause, SnapshotBound bound,
                                                                    idx_t newest_snapshot_id,
                                                                    const DuckLakeBranchChain &chain) {
 	auto &unit = at_clause.Unit();
@@ -8140,20 +8140,22 @@ WHERE snapshot_id = (
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
                                                                   idx_t newest_snapshot_id) {
-	auto &unit = at_clause.Unit();
-	auto &val = at_clause.GetValue();
 	auto snapshot = FindSnapshot(at_clause, bound, newest_snapshot_id, transaction.GetCatalog().AttachedChain());
-	if (!snapshot && bound == SnapshotBound::LOWER_BOUND && unit == "timestamp") {
+	if (!snapshot && bound == SnapshotBound::LOWER_BOUND && at_clause.Unit() == "timestamp") {
 		// nothing was committed since the timestamp, so changes from it start after the newest snapshot
 		BoundAtClause newest_clause(Identifier("version"), Value::UBIGINT(newest_snapshot_id));
 		snapshot = GetSnapshot(newest_clause, bound, newest_snapshot_id);
 		snapshot->snapshot_id++;
 	}
 	if (!snapshot) {
-		throw InvalidInputException("No snapshot found at %s %s", StringUtil::Lower(unit.GetIdentifierName()),
-		                            val.ToString());
+		ThrowSnapshotNotFound(at_clause);
 	}
 	return snapshot;
+}
+
+void DuckLakeMetadataManager::ThrowSnapshotNotFound(const BoundAtClause &at_clause) {
+	throw InvalidInputException("No snapshot found at %s %s", StringUtil::Lower(at_clause.Unit().GetIdentifierName()),
+	                            at_clause.GetValue().ToString());
 }
 
 bool DuckLakeMetadataManager::GetTablesWithRemovedValues(idx_t after_snapshot, idx_t last_snapshot,
@@ -8184,15 +8186,22 @@ WHERE snapshot_id > %llu AND snapshot_id <= %llu%s;)",
 	return read_count == snapshot_count;
 }
 
-//! An expiry deletes the rows of snapshots and their commit times, and lists their ids in its own snapshot changes
 void DuckLakeMetadataManager::CheckSnapshotAfterExpiredGap(const DuckLakeSnapshot &snapshot, const Value &timestamp,
                                                            idx_t newest_snapshot_id,
                                                            const set<idx_t> &expired_in_transaction) {
+	CheckSnapshotAfterExpiredGap(snapshot, timestamp, newest_snapshot_id, expired_in_transaction,
+	                             transaction.GetCatalog().AttachedChain());
+}
+
+//! An expiry deletes the rows of snapshots and their commit times, and lists their ids in its own snapshot changes
+void DuckLakeMetadataManager::CheckSnapshotAfterExpiredGap(const DuckLakeSnapshot &snapshot, const Value &timestamp,
+                                                           idx_t newest_snapshot_id,
+                                                           const set<idx_t> &expired_in_transaction,
+                                                           const DuckLakeBranchChain &chain) {
 	// the expiries after the snapshot, a concurrent one may have expired snapshots above the transaction's newest
 	// a parent records its expiries above the cap, each branch contributes the expired ids of its own segment
 	auto &catalog = transaction.GetCatalog();
 	bool branch_aware = catalog.SupportsBranching();
-	auto &chain = catalog.AttachedChain();
 	string branch_filter;
 	if (branch_aware) {
 		vector<string> branch_ids;
@@ -8201,15 +8210,20 @@ void DuckLakeMetadataManager::CheckSnapshotAfterExpiredGap(const DuckLakeSnapsho
 		}
 		branch_filter = " AND branch_id IN (" + StringUtil::Join(branch_ids, ", ") + ")";
 	}
-	auto lineage_condition = BranchLineageFilter();
+	auto lineage_condition = BranchLineageFilter(chain);
 	auto result = Query(StringUtil::Format(R"(
 SELECT changes_made%s
 FROM {METADATA_CATALOG}.ducklake_snapshot_changes
 WHERE snapshot_id > %llu AND changes_made LIKE '%%expired_snapshot:%%'%s;)",
 	                                       branch_aware ? ", branch_id" : "", snapshot.snapshot_id, branch_filter));
 	result->ThrowIfError("Failed to query the expired snapshots of DuckLake: ");
-	// the transaction's own expiries are recorded by its commit
-	set<idx_t> expired_ids(expired_in_transaction);
+	// the transaction's own expiries are recorded by its commit, they are snapshots of the attached branch
+	set<idx_t> expired_ids;
+	for (auto &expired_id : expired_in_transaction) {
+		if (chain.OwnerOf(expired_id) == catalog.AttachedBranchId()) {
+			expired_ids.insert(expired_id);
+		}
+	}
 	for (auto &row : *result) {
 		auto changes = SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(0));
 		idx_t branch_id = branch_aware ? row.GetValue<idx_t>(1) : 0;

@@ -143,8 +143,8 @@ optional_idx DuckLakeTableFunctionUtil::GetSnapshotIdOption(const TableFunctionB
 	return result.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
 }
 
-idx_t DuckLakeTableFunctionUtil::SnapshotFromOptions(ClientContext &context, TableFunctionBindInput &input,
-                                                     DuckLakeCatalog &catalog, const string &function_name) {
+unique_ptr<BoundAtClause> DuckLakeTableFunctionUtil::AtClauseFromOptions(const TableFunctionBindInput &input,
+                                                                         const string &function_name) {
 	Value version;
 	Value timestamp;
 	bool has_version = TryGetNonNullOption(input, "version", "integer", version);
@@ -152,12 +152,18 @@ idx_t DuckLakeTableFunctionUtil::SnapshotFromOptions(ClientContext &context, Tab
 	if (has_version && has_timestamp) {
 		throw BinderException("%s: specify either version or timestamp, not both", function_name);
 	}
-	unique_ptr<BoundAtClause> at_clause;
 	if (has_version) {
-		at_clause = make_uniq<BoundAtClause>(AtClauseFromValue(version));
-	} else if (has_timestamp) {
-		at_clause = make_uniq<BoundAtClause>(AtClauseFromValue(timestamp));
+		return make_uniq<BoundAtClause>(AtClauseFromValue(version));
 	}
+	if (has_timestamp) {
+		return make_uniq<BoundAtClause>(AtClauseFromValue(timestamp));
+	}
+	return nullptr;
+}
+
+idx_t DuckLakeTableFunctionUtil::SnapshotFromOptions(ClientContext &context, TableFunctionBindInput &input,
+                                                     DuckLakeCatalog &catalog, const string &function_name) {
+	auto at_clause = AtClauseFromOptions(input, function_name);
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	return transaction.GetSnapshot(at_clause.get()).snapshot_id;
 }

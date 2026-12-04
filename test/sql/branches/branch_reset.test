@@ -17,8 +17,15 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
+# a time at which snapshot 1 of main was its head, and one for its snapshot 2
+statement ok
+SET VARIABLE time_behind_main_1 = now()
+
 statement ok
 INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+statement ok
+SET VARIABLE time_behind_main_2 = now()
 
 # dev continues from snapshot 2 of main, its creation is snapshot 3 of main
 statement ok
@@ -45,6 +52,10 @@ INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relat
 
 statement ok
 INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1000 + {k}, {k}, false)
+
+# a time at which this snapshot was the head of dev
+statement ok
+SET VARIABLE time_behind_{k} = now()
 
 endloop
 
@@ -127,6 +138,17 @@ CALL ducklake_reset_branch('dl', 'dev', version => -1)
 ----
 Type INT64 with value -1 can't be cast because the value is out of range for the destination type UINT64
 
+# a version and a timestamp each name the snapshot, a call gives one of them
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 2, timestamp => getvariable('time_behind_3'))
+----
+ducklake_reset_branch: specify either version or timestamp, not both
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => NULL)
+----
+The timestamp option must be a non-null timestamp.
+
 # the head a caller expects is a snapshot id
 statement error
 CALL ducklake_reset_branch('dl', 'dev', version => 2, expected_snapshot => NULL)
@@ -177,11 +199,38 @@ CALL ducklake_reset_branch('dl', 'Plain', version => 4)
 ----
 Branch "plain" is at snapshot 4 already
 
+# a time before the first snapshot names no snapshot, a time ahead of now is refused as time travel refuses it
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => TIMESTAMPTZ '2000-01-01 00:00:00+00')
+----
+No snapshot found at timestamp 2000-01-01 00:00:00+00
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => TIMESTAMPTZ '2100-01-01 00:00:00+00')
+----
+Cannot time travel to a future timestamp: 2100-01-01 00:00:00+00
+
+# the time of the call names the head, as does a time at which the head was the head
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => now())
+----
+Branch "dev" is at snapshot 7 already
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_7'))
+----
+Branch "dev" is at snapshot 7 already
+
 # a caller names the head it saw, a branch at another head is not reset
 statement error
 CALL ducklake_reset_branch('dl', 'dev', version => 4, expected_snapshot => 6)
 ----
 Branch "dev" is at snapshot 7, not the expected snapshot 6
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_4'), expected_snapshot => 8)
+----
+Branch "dev" is at snapshot 7, not the expected snapshot 8
 
 # the head of plain is the snapshot of main it continues from
 statement error
@@ -199,6 +248,60 @@ statement error
 CALL ducklake_reset_branch('dl', 'dev', version => 7, expected_snapshot => 6)
 ----
 Branch "dev" is at snapshot 7 already
+
+# a time is read in the lineage of dev, behind its snapshot 3 it names that snapshot and not the one main committed
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_3'))
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+2	plain	0	4
+3	kid	1	5
+NULL	dev	1	3
+
+statement ok
+ROLLBACK
+
+# at the expected head a time goes back to the snapshot that was the head of dev then
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_5'), expected_snapshot => 7)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+2	plain	0	4
+3	kid	1	5
+NULL	dev	1	5
+
+statement ok
+ROLLBACK
+
+# a time at which main stood at its snapshot 2 names the snapshot dev continues from
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_main_2'), expected_snapshot => 7)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+2	plain	0	4
+3	kid	1	5
+NULL	dev	0	2
+
+statement ok
+ROLLBACK
 
 # 4 names the snapshot dev committed itself and not the one of main, the new row continues from the row of dev
 statement ok
@@ -638,6 +741,32 @@ Cannot reset to snapshot 2, it is expired by this transaction
 statement ok
 ROLLBACK
 
+# an expiry removes the snapshot and its commit time at once, on a Quack catalog when its transaction commits
+statement ok
+SET VARIABLE expired_by_time = (SELECT CASE type
+    WHEN 'quack' THEN 'Cannot reset to snapshot 2, it is expired by this transaction'
+    ELSE 'snapshot 2 was expired and its commit time is not kept' END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable expired_by_time <variable:expired_by_time>
+
+# nor is it reset to that snapshot by a time at which it was the head
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement error
+CALL ducklake_reset_branch('dl', 'x', timestamp => getvariable('time_behind_main_2'))
+----
+{expired_by_time}
+
+statement ok
+ROLLBACK
+
 # an expiry behind the reset in its transaction keeps the snapshot the new row continues from
 statement ok
 BEGIN
@@ -735,6 +864,10 @@ INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catal
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 7)
 
+# a time at which this snapshot was the head of dev
+statement ok
+SET VARIABLE time_behind_dev_{k} = now()
+
 endloop
 
 statement ok
@@ -808,6 +941,27 @@ query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
 ----
 2
+
+statement ok
+ROLLBACK
+
+# main expires its snapshot 2, a time at which snapshot 2 of dev was its head names that snapshot for tip all the same
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement ok
+CALL ducklake_reset_branch('dl', 'tip', timestamp => getvariable('time_behind_dev_2'))
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name = 'tip'
+----
+NULL	tip	7	2
 
 statement ok
 ROLLBACK
@@ -907,6 +1061,42 @@ SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapsho
 
 query I
 SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 19
+----
+{branches_created=[tip], branches_dropped=[tip]}
+
+# the lineage of x holds the expired snapshot 2 of main, a time ahead of that gap names no snapshot of x
+statement error
+CALL ducklake_reset_branch('dl', 'x', timestamp => getvariable('time_behind_main_1'))
+----
+snapshot 2 was expired and its commit time is not kept
+
+# the version of the snapshot before the gap names it
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'x', version => 1)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'x'
+----
+NULL	x	0	1
+
+statement ok
+ROLLBACK
+
+# snapshot 2 of the lineage of tip is the one of the row without a name, the same time names snapshot 1 of main for tip
+statement ok
+CALL ducklake_reset_branch('dl', 'tip', timestamp => getvariable('time_behind_main_1'), expected_snapshot => 2)
+
+# the row of the id 63 is dropped and the row without a name swept, no named branch continues from either
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id >= 62
+----
+64	tip	0	1
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 20
 ----
 {branches_created=[tip], branches_dropped=[tip]}
 
