@@ -122,6 +122,44 @@ SELECT count(*) FROM ducklake_branches('old_client')
 ----
 0
 
+# the lake of the relay is a client of that server
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{old_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+# the server migrates the DuckLake and creates a branch
+statement ok rest_db:rest_server_con
+DETACH old_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS old_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_old_files',
+    AUTOMATIC_MIGRATION TRUE)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('old_lake', 'dev', version => 0)
+
+# the client and the relay attached before the migration list the branch, each asks its server
+query IIII
+FROM ducklake_branches('old_client')
+----
+0	main	NULL	NULL
+1	dev	0	0
+
+query II
+SELECT status, response->'$.branches[1]' FROM ducklake_rest_request('{relay_server}', 'GET', '/v1/branches', '')
+----
+200	{"branch_id":1,"branch_name":"dev","parent_id":0,"parent_branch_snapshot":0}
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
 statement ok
 DETACH old_client
 
