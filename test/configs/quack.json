@@ -124,7 +124,8 @@
         "test/sql/branches/branch_write_read_committed_postgres.test",
         "test/sql/branches/branch_write_read_committed_retry_postgres.test",
         "test/sql/branches/branch_write_read_committed_type_swap_postgres.test",
-        "test/sql/branches/branch_write_statements_postgres.test"
+        "test/sql/branches/branch_write_statements_postgres.test",
+        "test/sql/branches/branch_write_beside_main_read_committed_postgres.test"
       ]
     },
     {
@@ -373,7 +374,8 @@
     {
       "reason": "FIXME: two DuckLake attaches on one quack metadata catalog share a server session, whose server aborts the statement in flight when the next request arrives",
       "paths": [
-        "test/sql/branches/branch_write_concurrent_main.test"
+        "test/sql/branches/branch_write_concurrent_main.test",
+        "test/sql/branches/branch_write_concurrent_branches.test"
       ]
     }
   ]

@@ -1,0 +1,252 @@
+# Threads of four branches commit at once on dl and meta, inserts, delete files and file ends, needs the retry count
+
+statement ok
+SET ducklake_retry_wait_ms = 10
+
+statement ok
+SET ducklake_retry_backoff = 1.0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+# file 0 of t holds the row id 0
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (0)
+
+# d holds one file of a hundred rows and a delete file of main on it
+statement ok
+CREATE TABLE dl.d (i INTEGER)
+
+statement ok
+INSERT INTO dl.d SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.d WHERE i = 99
+
+# n holds ten files of one row, a delete of one value ends a whole file and takes no id
+statement ok
+CREATE TABLE dl.n (i INTEGER)
+
+statement ok
+ALTER TABLE dl.n SET PARTITIONED BY (i)
+
+statement ok
+INSERT INTO dl.n SELECT range FROM range(10)
+
+# each branch continues from the head of main at its creation
+loop b 1 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'b{b}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b{b} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'b{b}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# the id counter row, the stats rows and the files scheduled for deletion before the threads
+query IITI
+SELECT next_catalog_id, next_file_id,
+       (SELECT list((table_id, record_count, next_row_id) ORDER BY table_id) FROM meta.ducklake_table_stats),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+FROM meta.ducklake_id_counter
+----
+5	13	[(1, 1, 1), (2, 100, 100), (3, 10, 10)]	0
+
+# a checksum of the rows of main, its snapshots, changes, events, files, stats and bounds, one row per capture
+statement ok
+CREATE TEMP TABLE main_log (checksum VARCHAR)
+
+statement ok
+INSERT INTO main_log
+SELECT md5(string_agg(r, chr(10) ORDER BY r))
+FROM (SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t WHERE branch_id = 0
+      UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t WHERE branch_id = 0
+      UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t WHERE branch_id = 0
+      UNION ALL SELECT 'delete event ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t WHERE branch_id = 0
+      UNION ALL SELECT 'data file ' || t::VARCHAR FROM meta.ducklake_data_file t
+                JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 0 AND NOT v.is_delete
+      UNION ALL SELECT 'delete file ' || t::VARCHAR FROM meta.ducklake_delete_file t
+                JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+                WHERE v.branch_id = 0 AND NOT v.is_delete
+      UNION ALL SELECT 'table ' || t::VARCHAR FROM meta.ducklake_table t
+      UNION ALL SELECT 'table stats ' || {'table_id': table_id, 'record_count': record_count,
+                                           'file_size_bytes': file_size_bytes}::VARCHAR FROM meta.ducklake_table_stats
+      UNION ALL SELECT 'bounds ' || t::VARCHAR FROM meta.ducklake_table_column_stats t)
+
+# every branch inserts, the four threads of a round end before the next round starts
+loop round 0 10
+
+concurrentloop b 1 5
+
+statement ok
+INSERT INTO b{b}.t VALUES ({b} * 1000 + {round})
+
+endloop
+
+endloop
+
+# the forty inserts took a file id and a row id each
+query IITI
+SELECT next_catalog_id, next_file_id,
+       (SELECT list((table_id, record_count, next_row_id) ORDER BY table_id) FROM meta.ducklake_table_stats),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+FROM meta.ducklake_id_counter
+----
+5	53	[(1, 1, 41), (2, 100, 100), (3, 10, 10)]	0
+
+# every branch deletes a row of the file of d, its first delete file holds the row main deleted as well
+loop round 0 10
+
+concurrentloop b 1 5
+
+statement ok
+DELETE FROM b{b}.d WHERE i = {round}
+
+endloop
+
+endloop
+
+# the forty delete files took a file id each, each later one replaced the delete file of its branch and scheduled it
+query IITI
+SELECT next_catalog_id, next_file_id,
+       (SELECT list((table_id, record_count, next_row_id) ORDER BY table_id) FROM meta.ducklake_table_stats),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+FROM meta.ducklake_id_counter
+----
+5	93	[(1, 1, 41), (2, 100, 100), (3, 10, 10)]	36
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# every branch ends a whole file of n
+loop round 0 10
+
+concurrentloop b 1 5
+
+statement ok
+DELETE FROM b{b}.n WHERE i = {round}
+
+endloop
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# a commit that ends a whole file takes no id and schedules no file
+query IITI
+SELECT next_catalog_id, next_file_id,
+       (SELECT list((table_id, record_count, next_row_id) ORDER BY table_id) FROM meta.ducklake_table_stats),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+FROM meta.ducklake_id_counter
+----
+5	93	[(1, 1, 41), (2, 100, 100), (3, 10, 10)]	36
+
+foreach catalog <variable:catalog_type>
+
+# such a commit names no id counter and reads no conflict, on a SQLite catalog the lock sends it again
+skipif catalog=sqlite
+query TIII
+SELECT catalog, count(*) FILTER (WHERE query LIKE '%ducklake_id_counter%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_snapshot_changes c%'),
+       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot %')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog LIKE 'b_' GROUP BY ALL ORDER BY ALL
+----
+b1	0	0	10
+b2	0	0	10
+b3	0	0	10
+b4	0	0	10
+
+endloop
+
+# each branch reads the row of its fork and its ten rows of t, each with its own row id, 89 rows of d and none of n
+loop b 1 5
+
+query IIIIIIII
+SELECT (SELECT count(*) FROM b{b}.t WHERE i >= 1000), (SELECT count(DISTINCT rowid) FROM b{b}.t WHERE i >= 1000),
+       (SELECT count(*) FROM b{b}.t), (SELECT count(*) FROM b{b}.d), (SELECT count(DISTINCT rowid) FROM b{b}.d),
+       (SELECT min(i) FROM b{b}.d), (SELECT max(i) FROM b{b}.d), (SELECT count(*) FROM b{b}.n)
+----
+10	10	11	89	89	10	98	0
+
+endloop
+
+# main reads its own rows
+query IIIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.d), (SELECT min(i) FROM dl.d), (SELECT max(i) FROM dl.d),
+       (SELECT count(*) FROM dl.n)
+----
+1	99	0	98	10
+
+# each branch holds thirty snapshots without a hole behind its fork, main none behind the creations of the branches
+query IIIIT
+SELECT branch_id, count(*), min(snapshot_id), max(snapshot_id), max(snapshot_id) - min(snapshot_id) + 1 = count(*)
+FROM meta.ducklake_snapshot GROUP BY ALL ORDER BY ALL
+----
+0	13	0	12	true
+1	30	9	38	true
+2	30	10	39	true
+3	30	11	40	true
+4	30	12	41	true
+
+# every snapshot has its changes row
+query II
+SELECT branch_id, count(*) FROM meta.ducklake_snapshot_changes GROUP BY ALL ORDER BY ALL
+----
+0	13
+1	30
+2	30
+3	30
+4	30
+
+# the delete file of a branch holds the row main deleted and its ten, added at its first delete, dated at its tenth
+query IIIII
+SELECT v.branch_id, d.data_file_id, d.delete_count, d.partial_max, v.snapshot_id FROM meta.ducklake_delete_file d
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE NOT v.is_delete ORDER BY ALL
+----
+0	1	1	NULL	5
+1	1	11	28	19
+2	1	11	29	20
+3	1	11	30	21
+4	1	11	31	22
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+5
+
+# every insert added one data file, the forty files of the branches start at forty row ids
+query III
+SELECT count(*), count(DISTINCT data_file_id),
+       count(DISTINCT row_id_start) FILTER (WHERE table_id = 1 AND data_file_id > 0)
+FROM meta.ducklake_data_file
+----
+52	52	40
+
+# no commit of a branch changed a row of main, a count or a size of a stats row or a bound
+statement ok
+INSERT INTO main_log
+SELECT md5(string_agg(r, chr(10) ORDER BY r))
+FROM (SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t WHERE branch_id = 0
+      UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t WHERE branch_id = 0
+      UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t WHERE branch_id = 0
+      UNION ALL SELECT 'delete event ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t WHERE branch_id = 0
+      UNION ALL SELECT 'data file ' || t::VARCHAR FROM meta.ducklake_data_file t
+                JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 0 AND NOT v.is_delete
+      UNION ALL SELECT 'delete file ' || t::VARCHAR FROM meta.ducklake_delete_file t
+                JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+                WHERE v.branch_id = 0 AND NOT v.is_delete
+      UNION ALL SELECT 'table ' || t::VARCHAR FROM meta.ducklake_table t
+      UNION ALL SELECT 'table stats ' || {'table_id': table_id, 'record_count': record_count,
+                                           'file_size_bytes': file_size_bytes}::VARCHAR FROM meta.ducklake_table_stats
+      UNION ALL SELECT 'bounds ' || t::VARCHAR FROM meta.ducklake_table_column_stats t)
+
+query II
+SELECT count(*), count(DISTINCT checksum) FROM main_log
+----
+2	1
