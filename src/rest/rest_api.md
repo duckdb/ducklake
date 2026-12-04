@@ -77,6 +77,15 @@ maps the paths between its data path and the data path of the server (`DataPath`
 sees its own data path. Paths outside of the data path are not mapped. Data files are read and written by the
 client directly, so the data path has to be accessible from both the client and the server.
 
+### Branches
+
+A server serves the `main` branch of its DuckLake. A catalog that is attached at a branch is not served, and when
+the served catalog is attached again at a branch while the server runs, every request fails with a `501` until it
+is attached at `main` again. A client cannot attach with a `BRANCH` other than `main`. Branches are created and
+dropped on the DuckLake that the server serves. A client lists them with `ducklake_branches` (`GET /v1/branches`)
+and reads `main`, a snapshot tag or a branch by its name wherever it names a version; a branch that holds a
+snapshot of its own is not read through the server.
+
 ### Commit scheduling
 
 The requests of `commit_transaction` and `group_commit_transaction` for the same attached catalog wait in one queue within the server process and run one at a time. The queue is shared across URL prefixes and listeners that serve that catalog. The metadata transaction of a commit starts when it is its turn, so it sees earlier publications.
