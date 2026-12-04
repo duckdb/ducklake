@@ -496,7 +496,7 @@ FROM ducklake_shared_snapshot('dl', 'fresh')
 Branch "fresh" is created by this transaction and can be compared after its commit
 
 statement ok
-ROLLBACK
+COMMIT
 
 query I
 SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'fresh'

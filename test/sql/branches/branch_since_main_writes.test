@@ -657,6 +657,12 @@ FROM ducklake_table_changes_since('dl', 'main', 't', 'dev') WHERE snapshot_id > 
 47	64	insert	700	p	1
 48	44	delete	300	h	300
 
+# the step of that deletion lists it as inlined
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots_since('dl', 'dev') WHERE snapshot_id = 48
+----
+48	{inlined_delete=[1]}
+
 # tip continues from the head of main, its creation is snapshot 49
 statement ok
 CALL ducklake_create_branch('dl', 'tip', version => 48)
