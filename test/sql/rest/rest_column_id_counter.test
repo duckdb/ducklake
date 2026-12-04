@@ -727,6 +727,34 @@ The column id counter holds no row for the table with index "9" - another transa
 statement ok
 ROLLBACK
 
+# so does a statement that numbers nothing, a field that exists added again, and the transaction ends with it
+statement ok
+CREATE TABLE dl.gone2 (s STRUCT(p INTEGER))
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dl.gone2
+----
+0
+
+statement ok rest_db:rest_server_con
+DROP TABLE rest_lake.gone2
+
+statement error
+ALTER TABLE dl.gone2 ADD COLUMN IF NOT EXISTS s.p INTEGER
+----
+The column id counter holds no row for the table with index "10" - another transaction has dropped the table
+
+statement error
+SELECT count(*) FROM dl.a
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK
+
 statement ok
 DETACH dl
 
