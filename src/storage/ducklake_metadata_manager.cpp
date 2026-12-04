@@ -1734,19 +1734,25 @@ string DuckLakeMetadataManager::SchemaPathsQuery() {
 }
 
 string DuckLakeMetadataManager::MergedFileChangesQuery(idx_t branch_id, idx_t after_snapshot, idx_t next_file_id) {
-	// a delete file that replaced an older one keeps the add event of the first, its id and its newest date tell
+	// a delete file that replaced an older one keeps the add event of the first and names its newest deletion
 	return StringUtil::Format(R"(
-SELECT file.data_file_id,
-       CASE WHEN COALESCE(file.partial_max, 0) > event.snapshot_id THEN file.partial_max ELSE event.snapshot_id END
+SELECT file.data_file_id, event.snapshot_id
 FROM {METADATA_CATALOG}.ducklake_delete_file_visibility event
 JOIN {METADATA_CATALOG}.ducklake_delete_file file ON file.delete_file_id = event.delete_file_id
 WHERE event.branch_id = %llu AND event.is_delete = FALSE
   AND (event.snapshot_id > %llu OR file.delete_file_id >= %llu OR COALESCE(file.partial_max, 0) > %llu)
 UNION ALL
+SELECT file.data_file_id, file.partial_max
+FROM {METADATA_CATALOG}.ducklake_delete_file_visibility event
+JOIN {METADATA_CATALOG}.ducklake_delete_file file ON file.delete_file_id = event.delete_file_id
+WHERE event.branch_id = %llu AND event.is_delete = FALSE AND file.partial_max > event.snapshot_id
+  AND file.partial_max > %llu
+UNION ALL
 SELECT data_file_id, snapshot_id
 FROM {METADATA_CATALOG}.ducklake_file_visibility
 WHERE branch_id = %llu AND is_delete = TRUE AND snapshot_id > %llu;)",
-	                          branch_id, after_snapshot, next_file_id, after_snapshot, branch_id, after_snapshot);
+	                          branch_id, after_snapshot, next_file_id, after_snapshot, branch_id, after_snapshot,
+	                          branch_id, after_snapshot);
 }
 
 string DuckLakeMetadataManager::MergedInlinedFileChangesQuery(const Identifier &deletion_table, idx_t branch_id,

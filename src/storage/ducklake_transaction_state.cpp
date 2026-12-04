@@ -1299,7 +1299,12 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	auto other_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(target, fork, fork_next_file_id),
 	                            "the data files main deleted from");
 	for (auto &row : *other_file_rows) {
-		other_files.insert(make_pair(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1)));
+		auto snapshot_id = row.GetValue<idx_t>(1);
+		auto entry = other_files.insert(make_pair(row.GetValue<idx_t>(0), snapshot_id)).first;
+		// the oldest commit above the fork that deleted from a file is the one a snapshot meets
+		if (snapshot_id > fork && (entry->second <= fork || snapshot_id < entry->second)) {
+			entry->second = snapshot_id;
+		}
 	}
 	map<idx_t, idx_t> other_inlined_files;
 	for (auto &table_id : own_deleted_tables) {
@@ -1401,6 +1406,11 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			}
 			// a delete file that was dated back names no snapshot above the fork
 			other_snapshot = other_snapshot > fork ? other_snapshot : target_head.snapshot_id;
+			if (other_inlined_file != other_inlined_files.end() && other_inlined_file->second < other_snapshot) {
+				// an inlined deletion of main on the file is the older of the two
+				conflict_action = "deleted from it";
+				other_snapshot = other_inlined_file->second;
+			}
 			if (other_snapshot >= conflict_snapshot) {
 				// an older commit of main is the one the snapshot meets first
 				continue;
