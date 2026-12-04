@@ -376,8 +376,7 @@ public:
 	void CreateBranch(const string &name, idx_t parent_branch_snapshot);
 	//! Drops the branch of the name unless it is main or another branch continues from it
 	void DropBranch(const string &name);
-	//! The snapshots a merge of the branch gives main, the commit of the transaction merges unless it is a dry run.
-	//! The transaction reads main and the branch as before until it commits
+	//! The snapshots a merge of the branch gives main, the commit of the transaction merges unless it is a dry run
 	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, bool dry_run);
 	//! The committed branches this transaction has not dropped, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
