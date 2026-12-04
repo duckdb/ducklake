@@ -1267,10 +1267,8 @@ DuckLakeExpiredBranchSteps DuckLakeMetadataManager::ExpiredBranchSteps(const Duc
 	DuckLakeExpiredBranchSteps expired;
 	idx_t below = side.after_snapshot;
 	for (auto snapshot_id : present) {
-		if (snapshot_id > below && snapshot_id <= side.last_snapshot) {
-			CountExpiredSteps(expired, below, snapshot_id - 1);
-			below = snapshot_id;
-		}
+		CountExpiredSteps(expired, below, snapshot_id - 1);
+		below = snapshot_id;
 	}
 	CountExpiredSteps(expired, below, side.last_snapshot);
 	return expired;
