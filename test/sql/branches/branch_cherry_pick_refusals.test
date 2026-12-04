@@ -500,6 +500,28 @@ SELECT rowid, k, p.a, d IS NULL, c FROM lake.n ORDER BY rowid
 0	1	1	false	1
 5	3	3	true	3
 
+# the list of snapshot 8 names t as well by hand, a table of the list without rows returns zeros beside one with rows
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,inserted_into_table:2'
+    WHERE snapshot_id = 8 AND branch_id = 1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+main	t	0	0	0
+main	n	1	0	0
+
+# the snapshot of the pick lists the table it wrote alone
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
+----
+inserted_into_table:2
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1]
+
 # a refused pick ends its transaction with the picks made before it
 statement ok
 BEGIN
@@ -595,7 +617,8 @@ SELECT rowid, k, p.a, d IS NULL, c FROM lake.n ORDER BY rowid
 ----
 0	1	1	false	1
 5	3	3	true	3
-6	5	NULL	false	5
+6	3	3	true	3
+7	5	NULL	false	5
 
 # dev gets a column by hand in its snapshot 7, its commits from there on wrote other columns than main holds
 statement ok
