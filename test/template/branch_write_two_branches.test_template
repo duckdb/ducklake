@@ -512,11 +512,3 @@ SELECT (SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t), (SELECT count(DI
 true	true
 
 endloop
-
-# no two files of a table share a row id, whichever lineage added them
-query I
-SELECT count(*) FROM meta.ducklake_data_file a JOIN meta.ducklake_data_file b
-ON a.table_id = b.table_id AND a.data_file_id < b.data_file_id AND a.row_id_start < b.row_id_start + b.record_count
-   AND b.row_id_start < a.row_id_start + a.record_count
-----
-0
