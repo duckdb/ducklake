@@ -290,6 +290,24 @@ Request: no body.
 
 Response: [`SnapshotData`](#snapshotdata).
 
+### `list_branches`
+
+Returns the branches of the DuckLake.
+
+The list is the one of `ducklake_branches` on the DuckLake that the server serves: `main` and every branch that was
+created and not dropped. A DuckLake before 2.0 has no branches: the list is empty. The request reads the branches
+in a transaction of its own, so a client transaction that lists twice can get two lists.
+
+`GET /v1/branches`
+
+Request: no body.
+
+Response:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branches` | list of [`BranchInfo`](#branchinfo) (default `[]`) | The branches, ordered by their ids. |
+
 ### `list_snapshots`
 
 Returns the snapshots, optionally filtered.
@@ -746,6 +764,17 @@ The unit of an `AT` clause.
 |-------|-------------|
 | `version` | A snapshot id. |
 | `timestamp` | A timestamp. |
+
+### `BranchInfo`
+
+A branch of the DuckLake.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch_id` | `uint64` | The id of the branch, `0` for `main`. |
+| `branch_name` | `string` | The name of the branch. |
+| `parent_id` | `uint64` (optional) | The id of the branch that the branch continues from, absent for `main`. |
+| `parent_branch_snapshot` | `uint64` (optional) | The snapshot of that branch that the branch continues from, absent for `main`. It is a snapshot id of the lineage of that branch. |
 
 ### `CatalogEntryType`
 

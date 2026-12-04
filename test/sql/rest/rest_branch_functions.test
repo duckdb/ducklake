@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_functions.test
-# description: The branch functions refuse a REST catalog, branches are managed on the server
+# description: The branch functions refuse a REST catalog, the listing excepted, branches are managed on the server
 # group: [rest]
 
 include test/template/rest_setup.test_template
@@ -31,10 +31,8 @@ DESCRIBE SELECT * FROM ducklake_drop_branch('dl', 'dev')
 ----
 DuckLake REST catalogs do not support branches
 
-statement error
+statement ok
 FROM ducklake_branches('dl')
-----
-DuckLake REST catalogs do not support branches
 
 query I
 SELECT i FROM dl.t
