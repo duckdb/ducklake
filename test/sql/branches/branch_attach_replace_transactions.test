@@ -257,6 +257,29 @@ FROM duckdb_databases() WHERE database_name = 'lake'
 ----
 true	[1, 2, 3, 4]	a
 
+# a move that fails in its attach aborts the transaction, a read of the alias says so, the alias stays as it is
+statement ok con1
+BEGIN
+
+statement error con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'nope')
+----
+No branch with the name "nope" exists
+
+statement error con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+Current transaction is aborted
+
+statement ok con1
+ROLLBACK
+
+query III con1
+SELECT database_oid = getvariable('oid'), (SELECT list(i ORDER BY i) FROM lake.t), lower('A')
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	[1, 2, 3, 4]	a
+
 statement ok con1
 USE lake
 

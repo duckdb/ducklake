@@ -1,5 +1,5 @@
 # name: test/sql/attach/attach_name_used_in_transaction.test
-# description: Another database under a name the transaction used is refused, the connection stays usable
+# description: Another database under a name the transaction used is refused, a failed attach has used no name
 # group: [attach]
 
 require ducklake
@@ -178,6 +178,35 @@ query I con1
 SELECT i FROM lake.t
 ----
 1
+
+# an attach that failed has used no name, a transaction that goes on reads the DuckLake that stands under it
+statement ok con1
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/attach_name_used_second.db' AS other
+
+statement ok con1
+BEGIN
+
+statement error con1
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_name_used_second.db' AS lake
+----
+Unique file handle conflict
+
+query I con1
+SELECT i FROM lake.t
+----
+1
+
+statement ok con1
+COMMIT
+
+statement ok con1
+DETACH other
+
+statement ok con1
+RESET default_transaction_invalidation_policy
 
 # an option that is an expression is bound through the default database, which uses its name
 statement ok con1
