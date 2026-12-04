@@ -674,7 +674,7 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 		unordered_map<idx_t, string> table_paths;
 		DuckLakeMetadataManager::GetPathsForTables(tables, vector<DuckLakeTableInfo>(), context.get_table_path,
 		                                           context.query_metadata, data_path, separator, table_paths);
-		// a data file is written with the types its table has at the head of the branch
+		// a data file keeps the types it holds, those of its table at the head of the branch tell a narrowed timestamp
 		auto head_snapshot = commit_snapshot;
 		head_snapshot.snapshot_id = merge.head;
 		map<TableIndex, map<idx_t, LogicalType>> column_types;

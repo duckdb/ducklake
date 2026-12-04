@@ -384,7 +384,7 @@ struct DuckLakeMergedSnapshot {
 	string changes_made;
 	//! The first commit of the target since the fork that the snapshot cannot follow, empty without one
 	string conflict;
-	//! The delete files the snapshot added that hold snapshot ids, which the merge writes again
+	//! The files the snapshot added that the merge writes again, those that hold snapshot ids and those that name one
 	idx_t rewritten_files = 0;
 };
 
