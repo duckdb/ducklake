@@ -98,6 +98,36 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config', '')
 ----
 200	true
 
+# a served DuckLake attached again at a branch answers 501, attached at main again it lists its branches
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (BRANCH 'other')
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/branches', '')
+----
+501	Serving a branch of a DuckLake through REST is not supported yet
+
+statement error
+FROM ducklake_branches('client')
+----
+Serving a branch of a DuckLake through REST is not supported yet
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake
+
+query IIII
+FROM ducklake_branches('client')
+----
+0	main	NULL	NULL
+2	other	0	2
+3	late	0	4
+
 # a DuckLake before 2.0 has no branches, its server answers an empty list and its client lists no row
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS old_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_old_files',
