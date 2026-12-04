@@ -1,0 +1,311 @@
+# name: test/sql/branches/branch_cherry_pick_types.test
+# description: the check of a cherry pick compares the values of a row as the engine compares them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the commit of dev is made as a commit of main through an attach of its own and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE seed.u (id INTEGER, f DOUBLE, st STRUCT(x INTEGER, y VARCHAR), l INTEGER[], m MAP(VARCHAR, INTEGER),
+    v VARIANT, d INTERVAL, tz TIMETZ, s VARCHAR)
+
+statement ok
+INSERT INTO seed.u VALUES
+    (1, 'NaN', {'x': 1, 'y': NULL}, [1, NULL], MAP {'k': 1}, 42::VARIANT, INTERVAL '1 month', '12:00:00+00', 'a'),
+    (2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+    (3, 1.5, {'x': 3, 'y': 'c'}, [], MAP {}, 'txt'::VARIANT, INTERVAL '1 day', '13:00:00+01', 'c'),
+    (4, 'Infinity', {'x': NULL, 'y': 'd'}, [4, 4], MAP {'a': 1, 'b': NULL}, {'k': [1, 2]}::VARIANT,
+     INTERVAL '2 days', '00:00:00-08', 'd'),
+    (5, 0.0, {'x': 5, 'y': 'e'}, [5], MAP {'e': 5}, 5::VARIANT, INTERVAL '5 days', '05:00:00+05', 'e'),
+    (6, 6.5, {'x': 6, 'y': 'f'}, [6], MAP {'f': 6}, 6::VARIANT, INTERVAL '6 days', '06:00:00+06', 'f')
+
+statement ok
+SET VARIABLE fork_bytes = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 1)
+
+# snapshot 3 updates five rows, the sixth keeps the file of the fork among those the statistics of main cover
+statement ok
+UPDATE seed.u SET id = id + 10 WHERE id < 6
+
+statement ok
+DETACH seed
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 6, file_size_bytes = getvariable('fork_bytes') WHERE table_id = 1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_at (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# a value in the place of NaN is another value, as is a value in the place of NULL
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.u SET f = 0.0 WHERE id = 1
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+snapshot 3 of branch "dev": it updates row 0 of table "u", which the attached branch holds with other values
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.u SET m = MAP {'z': 0} WHERE id = 2
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+snapshot 3 of branch "dev": it updates row 1 of table "u", which the attached branch holds with other values
+
+statement ok
+ROLLBACK
+
+# so is a change inside a struct, a list and a variant
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.u SET st = {'x': 3, 'y': 'changed'} WHERE id = 3
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+snapshot 3 of branch "dev": it updates row 2 of table "u", which the attached branch holds with other values
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.u SET l = [4] WHERE id = 4
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+snapshot 3 of branch "dev": it updates row 3 of table "u", which the attached branch holds with other values
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.u SET v = 43::VARIANT WHERE id = 1
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+snapshot 3 of branch "dev": it updates row 0 of table "u", which the attached branch holds with other values
+
+statement ok
+ROLLBACK
+
+# an interval of another length and a trailing space are distinct
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.u SET d = INTERVAL '31 days' WHERE id = 1
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+snapshot 3 of branch "dev": it updates row 0 of table "u", which the attached branch holds with other values
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.u SET s = 'e ' WHERE id = 5
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+snapshot 3 of branch "dev": it updates row 4 of table "u", which the attached branch holds with other values
+
+statement ok
+ROLLBACK
+
+# an interval of one length in another form is not distinct, the pick lands over it
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.u SET d = INTERVAL '30 days' WHERE id = 1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	u	0	5	0
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.u SET d = INTERVAL '24 hours' WHERE id = 3
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	u	0	5	0
+
+statement ok
+ROLLBACK
+
+# nor are the two zeros and a variant of one value under another number type
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.u SET f = '-0.0'::DOUBLE WHERE id = 5
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	u	0	5	0
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.u SET v = 42::TINYINT::VARIANT WHERE id = 1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	u	0	5	0
+
+statement ok
+ROLLBACK
+
+# a time of one instant under another offset is distinct where the row keeps the offset, as an inlined row does
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE inlining.u SET tz = '13:00:00+01' WHERE id = 1
+
+query T
+SELECT tz FROM inlining.u WHERE id = 1
+----
+13:00:00+01
+
+statement error
+CALL ducklake_cherry_pick('inlining', 'dev', 3)
+----
+snapshot 3 of branch "dev": it updates row 0 of table "u", which the attached branch holds with other values
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH inlining
+
+# a data file keeps the instant alone, there the time is the value the commit found and the pick lands over it
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.u SET tz = '13:00:00+01' WHERE id = 1
+
+query T
+SELECT tz FROM lake.u WHERE id = 1
+----
+12:00:00+00
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	u	0	5	0
+
+statement ok
+ROLLBACK
+
+# main commits the interval in its other form, the picked update overwrites it with the form of the commit
+statement ok
+UPDATE lake.u SET d = INTERVAL '30 days' WHERE id = 1
+
+query T
+SELECT d::VARCHAR FROM lake.u WHERE id = 1
+----
+30 days
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	u	0	5	0
+
+query T
+SELECT d::VARCHAR FROM lake.u WHERE id = 11
+----
+1 month
+
+# the rows with NaN and NULL were held as the commit found them, main reads every row as dev does
+query IITTTTTTTT
+SELECT rowid, id, f, st, l, m, v::VARCHAR, d, tz, s FROM lake.u ORDER BY rowid
+----
+0	11	nan	{'x': 1, 'y': NULL}	[1, NULL]	{k=1}	42	1 month	12:00:00+00	a
+1	12	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+2	13	1.5	{'x': 3, 'y': c}	[]	{}	txt	1 day	12:00:00+00	c
+3	14	inf	{'x': NULL, 'y': d}	[4, 4]	{a=1, b=NULL}	{'k': [1, 2]}	2 days	08:00:00+00	d
+4	15	0.0	{'x': 5, 'y': e}	[5]	{e=5}	5	5 days	00:00:00+00	e
+5	6	6.5	{'x': 6, 'y': f}	[6]	{f=6}	6	6 days	00:00:00+00	f
+
+query I
+SELECT count(*) FROM (SELECT rowid, id, f::VARCHAR, st, l, m, v::VARCHAR, d, tz, s FROM lake.u
+    EXCEPT SELECT rowid, id, f::VARCHAR, st, l, m, v::VARCHAR, d, tz, s FROM dev_at.u)
+----
+0
+
+statement ok
+DETACH dev_at
+
+statement ok
+DETACH lake
