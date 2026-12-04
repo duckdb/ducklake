@@ -29,7 +29,6 @@ unique_ptr<CreateMacroInfo> DuckLakeTableInsertionsFunction::GetDuckLakeTableCha
 }
 
 unique_ptr<CreateMacroInfo> DuckLakeTableInsertionsFunction::GetDuckLakeTableChangesSince() {
-	// the text of ducklake_table_changes over the two functions of a side
 	auto macro = ducklake_table_macros[0];
 	auto text = StringUtil::Replace(macro.macro, "(catalog, schema_name, table_name, start_snapshot, end_snapshot)",
 	                                "_since(catalog, schema_name, table_name, base_branch)");

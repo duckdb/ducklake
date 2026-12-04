@@ -932,7 +932,7 @@ public:
 	//! The statement that reads the steps of a side, oldest first
 	static string BranchStepsQuery(const DuckLakeBranchSide &side);
 	static vector<DuckLakeBranchStep> ReadBranchSteps(QueryResult &result);
-	//! The count of the snapshot ids of the side without a snapshot row, with the oldest and the newest of them
+	//! Counts the snapshot ids of the side that have no snapshot row
 	static DuckLakeExpiredBranchSteps ExpiredBranchSteps(const DuckLakeBranchSide &side,
 	                                                     const vector<DuckLakeBranchStep> &steps);
 	unique_ptr<QueryResult> QueryBranchSteps(const DuckLakeBranchSide &side);
