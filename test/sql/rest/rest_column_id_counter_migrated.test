@@ -114,6 +114,30 @@ SELECT k, v, w FROM rest_lake.c ORDER BY k
 1	x	NULL
 2	y	NULL
 
+query II
+SELECT name, field_id FROM parquet_schema('{TEST_DIR}/{BASE_TEST_NAME}_{version}_files/**/*.parquet')
+WHERE name = 'w'
+----
+w	3
+
+# the server gave the column of the client the number 4 and stored the statistics of its file under 3
+query III rest_db:rest_server_con
+SELECT column_id, column_name, branch_id FROM __ducklake_metadata_rest_lake.ducklake_column WHERE table_id = 1
+ORDER BY column_id
+----
+1	k	0
+2	v	0
+3	y	1
+4	w	0
+
+query III rest_db:rest_server_con
+SELECT column_id, min_value, max_value FROM __ducklake_metadata_rest_lake.ducklake_file_column_stats
+WHERE data_file_id = 1 ORDER BY column_id
+----
+1	2	2
+2	y	y
+3	42	42
+
 # attached again the client knows the version and loads the catalog of the head
 statement ok
 DETACH dl
