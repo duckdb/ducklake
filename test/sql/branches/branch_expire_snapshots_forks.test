@@ -173,3 +173,5 @@ query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2]
+
+include test/template/branch_write_invariants.test_template

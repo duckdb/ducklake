@@ -492,6 +492,7 @@
         "test/sql/branches/branch_write_names.test",
         "test/sql/branches/branchless_skips_guards.test",
         "test/sql/branches/sqlite_branch_without_id.test",
+        "test/sql/branches/sqlite_wal_branch_checkpoint_open_writer.test",
         "test/sql/branches/sqlite_wal_branch_create_beside_flush.test",
         "test/sql/branches/sqlite_wal_branch_create_beside_merge.test",
         "test/sql/branches/sqlite_wal_branch_drop_writer.test",
@@ -502,6 +503,8 @@
         "test/sql/branches/branch_write_attach_migrated.test",
         "test/sql/branches/branch_write_concurrent_main.test",
         "test/sql/branches/branch_write_two_branches.test",
+        "test/sql/branches/sqlite_wal_branch_maintenance_concurrent.test",
+        "test/sql/branches/sqlite_wal_branch_merge_adjacent_conflict.test",
         "test/sql/branches/sqlite_wal_branch_write_concurrent_main.test",
         "test/sql/branches/sqlite_wal_branch_write_two_branches.test"
       ]

@@ -59,6 +59,8 @@ SET VARIABLE column_stats_before = (SELECT list((column_id, min_value, max_value
 statement ok
 CALL ducklake_merge_adjacent_files('dev')
 
+include test/template/branch_write_invariants.test_template
+
 query I
 SELECT next_file_id - getvariable('files_before') FROM meta.ducklake_id_counter
 ----
@@ -88,6 +90,8 @@ SELECT COUNT(*) FROM ducklake_expire_snapshots('dev', versions => [3, 4])
 ----
 2
 
+include test/template/branch_write_invariants.test_template
+
 query I
 SELECT next_file_id - getvariable('files_before') FROM meta.ducklake_id_counter
 ----
@@ -99,6 +103,8 @@ DELETE FROM dev.t WHERE i = 10
 
 statement ok
 CALL ducklake_rewrite_data_files('dev', delete_threshold => 0)
+
+include test/template/branch_write_invariants.test_template
 
 query I
 SELECT next_file_id - getvariable('files_before') FROM meta.ducklake_id_counter
@@ -138,3 +144,5 @@ query I
 SELECT list(rowid ORDER BY i) FROM dl.t
 ----
 [0, 1, 3, 7]
+
+include test/template/branch_write_invariants.test_template
