@@ -378,7 +378,7 @@ public:
 	void ResetBranch(const string &name, idx_t snapshot_id);
 	//! The committed branches this transaction has not dropped, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
-	//! Reads the commit a cherry pick names, fails for a commit that is not picked and a second pick of a statement
+	//! Reads the commit a cherry pick names, fails for a commit that is not picked and a second call of a statement
 	shared_ptr<DuckLakePickedCommit> ReadPickedCommit(const string &branch_name, idx_t snapshot_id);
 	//! Records a pick, whose commit takes the author, message and extra info of the picked commit if it has none
 	void AddPickedCommit(const DuckLakePickedCommit &commit);

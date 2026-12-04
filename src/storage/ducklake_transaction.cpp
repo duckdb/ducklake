@@ -2337,6 +2337,10 @@ void DuckLakeTransaction::ThrowCannotCherryPick(const DuckLakePickedCommit &comm
 
 shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::ReadPickedCommit(const string &branch_name, idx_t snapshot_id) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
+	if (!state->bound_pick.expired()) {
+		// the picks of one statement would run in no order
+		throw BinderException("ducklake_cherry_pick: one call per statement, call it again for the next commit");
+	}
 	auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, branch_name);
 	if (pending) {
 		throw InvalidInputException("Branch \"%s\" is %s by this transaction and can be picked from after its commit",
@@ -2352,10 +2356,6 @@ shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::ReadPickedCommit(const str
 	commit.chain = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
 	commit.snapshot.snapshot_id = snapshot_id;
 	commit.snapshot.branch_id = commit.chain.OwnerOf(snapshot_id);
-	if (!state->bound_pick.expired()) {
-		// the picks of one statement would run in no order
-		ThrowCannotCherryPick(commit, "the statement holds another cherry pick, call each in a statement of its own");
-	}
 	state->bound_pick = result;
 	if (!metadata_manager.ReadPickedCommit(commit)) {
 		throw InvalidInputException("No snapshot found at version %d of branch \"%s\"", snapshot_id, branch.name);

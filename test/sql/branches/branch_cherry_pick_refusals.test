@@ -320,34 +320,41 @@ CALL ducklake_cherry_pick('lake', 'dev', -1)
 ----
 Type INT64 with value -1 can't be cast because the value is out of range for the destination type UINT64
 
-# a statement holds one pick, the second one it binds is refused by name and the first writes nothing
+# a statement holds one call, a second call it binds is refused at its bind and the first writes nothing
 statement error
 SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 10)
 ----
-snapshot 10 of branch "dev": the statement holds another cherry pick, call each in a statement of its own
+Binder Error: ducklake_cherry_pick: one call per statement, call it again for the next commit
 
+# so are three calls, a call in a subquery beside a call, the same commit twice and a statement that is explained
 statement error
-SELECT * FROM ducklake_cherry_pick('lake', 'dev', 10) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 10)
+    UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 11)
 ----
-snapshot 6 of branch "dev": the statement holds another cherry pick, call each in a statement of its own
+ducklake_cherry_pick: one call per statement, call it again for the next commit
 
-# so are a pick in a subquery beside a pick, the same commit twice and a statement that is explained
 statement error
 SELECT (SELECT sum(rows_inserted) FROM ducklake_cherry_pick('lake', 'dev', 6))
     FROM ducklake_cherry_pick('lake', 'dev', 10)
 ----
-snapshot 6 of branch "dev": the statement holds another cherry pick, call each in a statement of its own
+ducklake_cherry_pick: one call per statement, call it again for the next commit
 
 statement error
 SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) a, ducklake_cherry_pick('lake', 'dev', 6) b
 ----
-snapshot 6 of branch "dev": the statement holds another cherry pick, call each in a statement of its own
+ducklake_cherry_pick: one call per statement, call it again for the next commit
 
 statement error
 EXPLAIN SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
     UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 10)
 ----
-snapshot 10 of branch "dev": the statement holds another cherry pick, call each in a statement of its own
+ducklake_cherry_pick: one call per statement, call it again for the next commit
+
+# the second call is refused ahead of the checks of its branch and its snapshot
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'nope', 99)
+----
+ducklake_cherry_pick: one call per statement, call it again for the next commit
 
 query II
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
@@ -390,6 +397,61 @@ ROLLBACK
 
 statement ok
 DEALLOCATE bound_pick
+
+# the refusal is the error of a bind, which ends a transaction with the picks made before it
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	gone	1	0	0
+
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 11)
+----
+ducklake_cherry_pick: one call per statement, call it again for the next commit
+
+statement error
+SELECT count(*) FROM lake.gone
+----
+Current transaction is aborted
+
+statement ok
+ROLLBACK
+
+# where the error of a bind leaves a transaction open, the refused statement wrote nothing and the next one picks
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 11)
+----
+ducklake_cherry_pick: one call per statement, call it again for the next commit
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gone)
+----
+[1]	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	gone	1	0	0
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gone)
+----
+[1]	1
+
+statement ok
+ROLLBACK
+
+statement ok
+RESET default_transaction_invalidation_policy
 
 # a branch this transaction created, reset or dropped is picked from after its commit
 statement ok
