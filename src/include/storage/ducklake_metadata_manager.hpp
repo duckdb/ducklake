@@ -873,7 +873,7 @@ public:
 	idx_t ResolveSnapshotVersion(const Value &version, idx_t newest_snapshot_id);
 	//! The snapshot a live snapshot tag of the name reads, unset when no live tag has the name
 	optional_idx ResolveSnapshotTagName(const string &name);
-	//! The snapshot a branch of the name reads or a live tag if the tags are asked again, unset when no branch has it
+	//! The snapshot a branch of the name reads, a live tag found when ask_tags_again is set answers first
 	optional_idx ResolveBranchName(const string &name, idx_t newest_snapshot_id, bool ask_tags_again);
 	//! Fails for a name that neither a live snapshot tag nor a branch has
 	[[noreturn]] void ThrowUnknownSnapshotName(const string &name);
@@ -947,9 +947,7 @@ public:
 	//! Fails unless the row of the table holds the number the commit read
 	static string MoveColumnCounterSql(TableIndex table_id, const DuckLakeColumnCounterMove &move);
 	static string MissingColumnCounterRowText(TableIndex table_id);
-	//! The statement that reads every branch of the catalog
 	static string BranchesQuery();
-	//! The branches in the rows of BranchesQuery
 	static vector<DuckLakeBranchInfo> ReadBranches(QueryResult &result);
 	//! Every branch of the catalog
 	vector<DuckLakeBranchInfo> LoadBranches();
