@@ -343,17 +343,18 @@ DETACH at_dev
 statement ok
 COPY (SELECT 55::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_new_17.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
 
+# its 18 changes the schema of f, the snapshots from there on stand under the next schema version
 loop k 17 20
 
 statement ok
-INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 2
-    FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 16
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version + CASE WHEN {k} > 17 THEN 1 ELSE 0 END,
+    next_catalog_id, next_file_id, 2 FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 16
 
 endloop
 
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (17, 'inserted_into_table:1', NULL, NULL, NULL, 2),
-    (18, NULL, NULL, NULL, NULL, 2), (19, NULL, NULL, NULL, NULL, 2)
+    (18, 'altered_table:1', NULL, NULL, NULL, 2), (19, 'deleted_from_table:1', NULL, NULL, NULL, 2)
 
 statement ok
 INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
@@ -362,6 +363,40 @@ INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relat
 
 statement ok
 INSERT INTO meta.ducklake_file_visibility VALUES (2, 1, 1000, 17, false)
+
+# its 18 adds the column k to f, under the next column id of f and the next schema version
+statement ok
+INSERT INTO meta.ducklake_column VALUES (3, 18, 1, 2, 'k', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 2)
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions SELECT 18, schema_version + 1, 1, 2 FROM meta.ducklake_snapshot
+    WHERE branch_id = 1 AND snapshot_id = 16
+
+statement ok
+UPDATE meta.ducklake_column_id_counter SET next_column_id = 4 WHERE table_id = 1
+
+# one schema version number names the column j on the id 1 and the column k on the id 2
+query IIII
+SELECT c.column_name, c.begin_snapshot, c.branch_id, s.schema_version FROM meta.ducklake_column c
+    JOIN meta.ducklake_schema_versions s USING (table_id, begin_snapshot, branch_id) WHERE c.branch_id <> 0
+ORDER BY c.branch_id
+----
+j	26	1	8
+k	18	2	8
+
+# its 19 deletes the row 3 of f, its delete file holds the position the id 1 dated at 10 and not the one it dated at 17
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, pos::BIGINT AS pos, snapshot::BIGINT AS _ducklake_internal_snapshot_id
+    FROM (VALUES (0, 10), (2, 19)) dated(pos, snapshot)) TO '{TEST_DIR}/{BASE_TEST_NAME}_new_19.parquet'
+    (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes, partial_max) SELECT 1001, 1, 0, '{TEST_DIR}/{BASE_TEST_NAME}_new_19.parquet', false,
+    'parquet', 2, file_size_bytes, 19 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_new_19.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility VALUES (2, 1, 1001, 19, false)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -373,15 +408,29 @@ SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FR
     (SELECT list(i ORDER BY i) FROM at_dev.v), (SELECT list(i ORDER BY i) FROM at_dev.n),
     (SELECT list(i ORDER BY i) FROM at_dev.g), (SELECT list(i ORDER BY i) FROM at_dev.c)
 ----
-19	[2, 3, 4, 10, 11, 55]	[2, 3, 4]	[2, 3, 4, 5]	[2, 3]	[1, 2]
+19	[2, 4, 10, 11, 55]	[2, 3, 4]	[2, 3, 4, 5]	[2, 3]	[1, 2]
 
+# the name reads the column of the id 2 and not the one the id 1 holds under the same schema version
 query II
-SELECT (SELECT list(i ORDER BY i) FROM at_dev.f AT (VERSION => 17)),
+SELECT column_name, column_type FROM (DESCRIBE at_dev.f)
+----
+i	INTEGER
+k	INTEGER
+
+# the delete file of the id 2 is read from its snapshot 19 on, below it the one of the id 1 up to its position of 10
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.f AT (VERSION => 18)),
+    (SELECT list(i ORDER BY i) FROM at_dev.f AT (VERSION => 17)),
     (SELECT list(i ORDER BY i) FROM at_dev.f AT (VERSION => 16))
 ----
-[2, 3, 4, 10, 11, 55]	[2, 3, 4, 10, 11]
+[2, 3, 4, 10, 11, 55]	[2, 3, 4, 10, 11, 55]	[2, 3, 4, 10, 11]
 
-# the changes of f run across the reset into the commit of the id 2
+query I
+SELECT column_name FROM (DESCRIBE SELECT * FROM at_dev.f AT (VERSION => 17))
+----
+i
+
+# the changes of f run across the reset into the commits of the id 2
 query IIII
 SELECT snapshot_id, rowid, change_type, i FROM at_dev.table_changes('f', 9, 19) ORDER BY snapshot_id, rowid
 ----
@@ -389,6 +438,7 @@ SELECT snapshot_id, rowid, change_type, i FROM at_dev.table_changes('f', 9, 19) 
 9	5	insert	11
 10	0	delete	1
 17	1000	insert	55
+19	2	delete	3
 
 statement ok
 DETACH at_dev
@@ -417,6 +467,13 @@ SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FR
 ----
 18	[2, 3, 4, 10, 11, 55]	[2, 3, 4]	[2, 3, 4, 5]	[2, 3]	[1, 2]
 
+# the name holds the column the id 2 added at its 18 and reads the row the id 2 deleted at its 19
+query I
+SELECT column_name FROM (DESCRIBE at_dev.f)
+----
+i
+k
+
 statement ok
 DETACH at_dev
 
@@ -434,6 +491,12 @@ SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FR
     (SELECT count(*) FROM at_dev.g), (SELECT count(*) FROM at_dev.c)
 ----
 12	[2, 3, 4, 10, 11]	[2, 3, 4]	[2, 3, 4]	0	0
+
+# neither the column of the id 1 nor the one of the id 2 is a column of the name
+query I
+SELECT column_name FROM (DESCRIBE at_dev.f)
+----
+i
 
 statement ok
 DETACH at_dev
