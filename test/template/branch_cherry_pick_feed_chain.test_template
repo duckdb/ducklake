@@ -269,3 +269,304 @@ SELECT rowid, i, j FROM lake.u ORDER BY rowid
 ----
 0	1	10
 2	5	NULL
+
+# the tables d, v and w of main hold their rows in files, main deletes two rows of d inline ahead of the fork
+statement ok
+CREATE TABLE lake.d (id INTEGER, s VARCHAR)
+
+statement ok
+CREATE TABLE lake.v (id INTEGER)
+
+statement ok
+CREATE TABLE lake.w (id INTEGER)
+
+statement ok
+INSERT INTO lake.d VALUES (1, 'a'), (2, 'a'), (3, 'a'), (4, 'a'), (5, 'a'), (6, 'a')
+
+statement ok
+INSERT INTO lake.d VALUES (11, 'b'), (12, 'b'), (13, 'b'), (14, 'b')
+
+statement ok
+INSERT INTO lake.d VALUES (21, 'c'), (22, 'c'), (23, 'c'), (24, 'c')
+
+statement ok
+INSERT INTO lake.d VALUES (31, 'd'), (32, 'd'), (33, 'd'), (34, 'd')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.v VALUES (1), (2), (3), (4)
+
+statement ok
+INSERT INTO lake.w VALUES (1), (2), (3), (4)
+
+statement ok
+COMMIT
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM inlining.d WHERE id IN (22, 32)
+
+# lake reads the three tables at the fork, where v and w hold no inlined deletion
+query IIII
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.d), (SELECT count(*) FROM lake.v),
+    (SELECT count(*) FROM lake.w)
+----
+31	16	4	4
+
+statement ok
+CREATE OR REPLACE TABLE fork_stats AS SELECT * FROM meta.ducklake_table_column_stats WHERE table_id >= 3
+
+statement ok
+SET VARIABLE fork_bytes_d = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 3)
+
+statement ok
+SET VARIABLE fork_bytes_v = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 4)
+
+statement ok
+SET VARIABLE fork_bytes_w = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 5)
+
+# the commits 32 to 39 of gone are made as commits of main and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE third_file = (SELECT filename FROM seed.d WHERE id = 21)
+
+statement ok
+SET VARIABLE fourth_file = (SELECT filename FROM seed.d WHERE id = 31)
+
+statement ok
+SET VARIABLE file_of_w = (SELECT filename FROM seed.w WHERE id = 1)
+
+# snapshot 32 deletes two rows of the first file, 33 updates a row of the second, 34 removes the third file
+statement ok
+DELETE FROM seed.d WHERE id IN (2, 3)
+
+statement ok
+UPDATE seed.d SET s = 'x' WHERE id = 12
+
+statement ok
+CALL ducklake_remove_data_files('seed', 'd', getvariable('third_file'))
+
+# snapshot 35 dates a third position in the delete file of the first file, 36 removes the fourth file
+statement ok
+DELETE FROM seed.d WHERE id = 4
+
+statement ok
+CALL ducklake_remove_data_files('seed', 'd', getvariable('fourth_file'))
+
+# snapshot 37 deletes a row of v, 38 deletes a row of w inline and 39 removes the file of w
+statement ok
+DELETE FROM seed.v WHERE id = 2
+
+statement ok
+DELETE FROM inlining.w WHERE id = 4
+
+statement ok
+CALL ducklake_remove_data_files('seed', 'w', getvariable('file_of_w'))
+
+statement ok
+DETACH seed
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 3 WHERE snapshot_id > 31 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 3 WHERE snapshot_id > 31 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 3 WHERE snapshot_id > 31 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 3 WHERE snapshot_id > 31 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_inlined_delete_5 SET branch_id = 3 WHERE begin_snapshot > 31 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (3, 'gone', 0, 31)
+
+# main counts the rows and bytes of its own files again and holds the column statistics of the fork
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 18, file_size_bytes = getvariable('fork_bytes_d') WHERE table_id = 3
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 4, file_size_bytes = getvariable('fork_bytes_v') WHERE table_id = 4
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 4, file_size_bytes = getvariable('fork_bytes_w') WHERE table_id = 5
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats WHERE table_id >= 3
+
+statement ok
+INSERT INTO meta.ducklake_table_column_stats SELECT * FROM fork_stats
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS gone_at (METADATA_CATALOG 'meta', BRANCH 'gone')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 3 ORDER BY snapshot_id
+----
+32	deleted_from_table:3
+33	inserted_into_table:3,deleted_from_table:3
+34	deleted_from_table:3
+35	deleted_from_table:3
+36	deleted_from_table:3
+37	deleted_from_table:4
+38	inlined_delete:5
+39	deleted_from_table:5
+
+# what the attach of gone reads as removed in each of its commits of d, v and w
+statement ok
+CREATE OR REPLACE TABLE gone_feed AS
+SELECT 'd' AS t, snapshot_id, rowid AS row_id, id FROM ducklake_table_deletions('gone_at', 'main', 'd', 32, 39)
+UNION ALL SELECT 'v', snapshot_id, rowid, id FROM ducklake_table_deletions('gone_at', 'main', 'v', 32, 39)
+UNION ALL SELECT 'w', snapshot_id, rowid, id FROM ducklake_table_deletions('gone_at', 'main', 'w', 32, 39)
+
+query TIII
+SELECT * FROM gone_feed ORDER BY ALL
+----
+d	32	1	2
+d	32	2	3
+d	33	7	12
+d	34	10	21
+d	34	12	23
+d	34	13	24
+d	35	3	4
+d	36	14	31
+d	36	16	33
+d	36	17	34
+v	37	1	2
+w	38	3	4
+w	39	0	1
+w	39	1	2
+w	39	2	3
+
+# the first commit of main behind the fork picks 39 and 37 and deletes a row of the first file of d itself
+statement ok
+BEGIN
+
+# the file of w lost a row inline in the lineage of gone, which the removal of the file does not remove again
+query TTIII
+CALL ducklake_cherry_pick('lake', 'gone', 39)
+----
+main	w	0	0	3
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'gone', 37)
+----
+main	v	0	0	1
+
+statement ok
+DELETE FROM lake.d WHERE id = 5
+
+statement ok
+COMMIT
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake.w), (SELECT list(id ORDER BY id) FROM lake.v)
+----
+[4]	[1, 3, 4]
+
+# snapshot 33 of main deletes inline, a row of v and a row of the second and of the third file of d
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM inlining.v WHERE id = 3
+
+statement ok
+DELETE FROM inlining.d WHERE id IN (14, 24)
+
+statement ok
+COMMIT
+
+# lake reads the inlined deletion of v, whose table did not exist when it picked snapshot 37 of gone
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(id ORDER BY id) FROM lake.v)
+----
+33	[1, 4]
+
+# the deletions main dated 32 and 33 itself, in the files gone deleted from under those numbers
+query III
+SELECT snapshot_id, rowid, id FROM ducklake_table_deletions('lake', 'main', 'd', 32, 33) ORDER BY ALL
+----
+32	4	5
+33	9	14
+33	13	24
+
+# the pick of 32 deletes the rows gone deleted, the pick of 33 updates the row gone updated
+query TTIII
+CALL ducklake_cherry_pick('lake', 'gone', 32)
+----
+main	d	0	0	2
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'gone', 33)
+----
+main	d	0	1	0
+
+query IIT
+SELECT snapshot_id, rowid, id FROM ducklake_table_deletions('lake', 'main', 'd', 34, 35) ORDER BY ALL
+----
+34	1	2
+34	2	3
+35	7	12
+
+# snapshot 34 removed the third file with the row main deleted inline behind the fork, the pick is refused
+statement error
+CALL ducklake_cherry_pick('lake', 'gone', 34)
+----
+Cannot cherry pick snapshot 34 of branch "gone": it deletes row 13 of table "d", which the attached branch does not hold
+
+# the pick of 35 reads its position inside the delete file of gone that dates three
+query TTIII
+CALL ducklake_cherry_pick('lake', 'gone', 35)
+----
+main	d	0	0	1
+
+# behind a flush of its transaction the pick of 36 still reads the inlined deletion the fourth file had at the fork
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('inlining', table_name => 'd')
+
+query TTIII
+CALL ducklake_cherry_pick('inlining', 'gone', 36)
+----
+main	d	0	0	3
+
+statement ok
+COMMIT
+
+query III
+SELECT rowid, id, s FROM lake.d ORDER BY rowid
+----
+0	1	a
+5	6	a
+6	11	b
+7	12	x
+8	13	b
+10	21	c
+12	23	c
+
+# gone reads what it read
+query TIII
+SELECT * FROM (
+    SELECT 'd' AS t, snapshot_id, rowid AS row_id, id FROM ducklake_table_deletions('gone_at', 'main', 'd', 32, 39)
+    UNION ALL SELECT 'v', snapshot_id, rowid, id FROM ducklake_table_deletions('gone_at', 'main', 'v', 32, 39)
+    UNION ALL SELECT 'w', snapshot_id, rowid, id FROM ducklake_table_deletions('gone_at', 'main', 'w', 32, 39)
+    EXCEPT SELECT * FROM gone_feed)
+----
+
+statement ok
+DETACH gone_at
+
+statement ok
+DETACH inlining
