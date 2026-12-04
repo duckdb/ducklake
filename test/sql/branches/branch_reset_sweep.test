@@ -426,9 +426,12 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 10	kid	0	9
 24	next	0	18
 
-# sub continues from top by hand and holds two snapshots, a reset of sub leaves its row without the name
+# sub continues from top by hand and holds two snapshots, a row by hand without a name holds a key and no other row
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (30, 'top', 0, 9), (31, 'sub', 30, 9)
+INSERT INTO meta.ducklake_branch VALUES (29, NULL, 0, 9), (30, 'top', 0, 9), (31, 'sub', 30, 9)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (10, 29)
 
 loop k 10 12
 
@@ -441,16 +444,44 @@ INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 
 
 endloop
 
+# the reset of sub to its own snapshot leaves its row without the name and sweeps the row of the id 29 in one commit
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 statement ok
 CALL ducklake_reset_branch('dl', 'sub', version => 10)
 
+statement ok
+CALL disable_logging()
+
 query IIII
-SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id >= 30
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id >= 29
 ORDER BY branch_id
 ----
 30	top	0	9
 31	NULL	30	9
 32	sub	31	10
+
+# its one batch updates the row of the id 31 ahead of the deletes of a drop by the id 29 and takes the key of 31 alone
+query IIIII
+SELECT len(regexp_extract_all(query, 'branch_id"? = 29\b')), len(regexp_extract_all(query, '\bUPDATE\b')),
+    regexp_matches(query, 'branch_name = NULL WHERE branch_id = 31;.*ducklake_branch WHERE branch_id = 29;' ||
+        '.*VALUES \(32, ', 's'),
+    query LIKE '%ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (12, 31);%',
+    regexp_matches(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \(\d+, 29\)')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+44	1	true	true	false
+
+# the swept row leaves the key it held, the row of the id 31 holds its two commits and the key above its head
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 29),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 31)
+----
+[10]	[10, 11, 12]
 
 # one commit drops sub and top, the row without a name between them goes with them
 statement ok
