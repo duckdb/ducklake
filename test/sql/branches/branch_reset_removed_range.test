@@ -231,6 +231,33 @@ SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FR
 ----
 6	[1, 2, 3, 4, 30, 40, 50, 60]	[1, 2, 3, 4, 30, 40, 50, 60]
 
+# the drop of kid sweeps the row without a name, the tags on its snapshots and the tags it wrote go with it
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+query III
+SELECT (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch),
+    (SELECT count(*) FROM meta.ducklake_snapshot_tag), (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility)
+----
+[0]	0	0
+
+# main lists no tag any more and its expiry is free to take the snapshots that row and its tag kept
+query I
+SELECT count(*) FROM ducklake_tags('dl')
+----
+0
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', dry_run => true,
+    versions => [0, 1, 2, 3, 4])
+----
+[0, 1, 2, 3, 4]
+
+statement error
+SELECT id FROM at_kid.current_snapshot()
+----
+The branch "kid" that DuckLake "at_kid" is attached at was dropped
+
 statement ok
 DETACH at_kid
 
