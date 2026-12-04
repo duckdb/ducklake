@@ -577,7 +577,7 @@ DuckLakeCompactor::ResolvePartitionSpecTable(DuckLakeTableEntry &table, const Du
 	return partition_table;
 }
 
-DuckLakeTableEntry &DuckLakeCompactor::GetLatestTableEntry(DuckLakeCatalog &catalog, DuckLakeTransaction &transaction,
+DuckLakeTableEntry &DuckLakeCompactor::GetLatestTableEntry(DuckLakeTransaction &transaction,
                                                            const DuckLakeTableEntry &table) {
 	// by id, since the table can have been renamed and its old name taken by another table
 	auto latest_entry = transaction.GetLatestEntryById(table.GetTableId());
@@ -708,7 +708,7 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 		// LCOV_EXCL_STOP
 	}
 
-	auto &latest_table = GetLatestTableEntry(catalog, transaction, table);
+	auto &latest_table = GetLatestTableEntry(transaction, table);
 
 	string data_path;
 	if (partition_id.IsValid() && catalog.UseHiveFilePattern(!catalog.IsEncrypted(), latest_table)) {
