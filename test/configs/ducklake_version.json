@@ -483,7 +483,6 @@
         "test/sql/branches/branch_merge_replay_data_files_types.test",
         "test/sql/branches/branch_merge_replay_delete_files.test",
         "test/sql/branches/branch_merge_replay_delete_files_concurrent.test",
-        "test/sql/branches/branch_merge_replay_delete_files_encrypted.test",
         "test/sql/branches/branch_merge_replay_delete_files_failed.test",
         "test/sql/branches/branch_merge_replay_delete_files_retried.test",
         "test/sql/branches/branch_merge_replay_folded_deletions.test",
