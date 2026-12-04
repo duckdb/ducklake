@@ -2390,6 +2390,10 @@ void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
 	// the info counts as set by the user when the picked commit holds an author or a message
 	auto commit_info = commit.commit_info;
 	commit_info.is_commit_info_set = !commit_info.author.IsNull() || !commit_info.commit_message.IsNull();
+	if (!commit_info.is_commit_info_set && !state->commit_info.commit_extra_info.IsNull()) {
+		// the extra info of an earlier pick stays until a picked commit holds an author or a message
+		return;
+	}
 	SetCommitMessage(commit_info);
 }
 

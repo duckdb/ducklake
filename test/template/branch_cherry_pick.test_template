@@ -406,11 +406,74 @@ SELECT rowid, id, a, s FROM lake.t WHERE rowid > 45 ORDER BY rowid
 46	20	20	q
 47	21	21	r
 
+# while no picked commit holds an author or a message, the extra info of the first one that holds any stays
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	1	0	0
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+main	t	1	0	0
+
+statement ok
+COMMIT
+
+# the first picked commit with an author gives all three values, behind extra info alone and ahead of another author
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	1	0	0
+
+statement ok
+COMMIT
+
+query ITTTT
+SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
+WHERE snapshot_id >= 15 ORDER BY snapshot_id
+----
+15	{tables_inserted_into=[1]}	NULL	NULL	no author
+16	{tables_inserted_into=[1]}	NULL	NULL	no author
+17	{tables_inserted_into=[1]}	ann	first	NULL
+
 # every row of main has a row id of its own, dev reads what it read
 query II
 SELECT count(*), count(DISTINCT rowid) FROM lake.t
 ----
-30	30
+37	37
 
 query II
 SELECT (SELECT id FROM dev_at.current_snapshot()), (SELECT count(*) FROM dev_at.t)
