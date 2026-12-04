@@ -1059,11 +1059,15 @@ bool DuckLakeTransaction::ChangesMade() const {
 	return ChangesMadeBesidesExpiry() || ExpiresSnapshotsOnCommit();
 }
 
+bool DuckLakeTransaction::HasNewNameMaps() const {
+	lock_guard<mutex> guard(name_map_lock);
+	return !new_name_maps.name_maps.empty();
+}
+
 bool DuckLakeTransaction::ChangesMadeBesidesExpiry() const {
 	return state->SchemaChangesMade() || state->local_changes.HasChanges() || !state->dropped_files.empty() ||
-	       !new_name_maps.name_maps.empty() || !state->new_snapshot_tags.empty() ||
-	       !state->dropped_snapshot_tags.empty() || !state->new_branches.empty() || !state->dropped_branches.empty() ||
-	       metadata_manager->HasPendingChanges();
+	       HasNewNameMaps() || !state->new_snapshot_tags.empty() || !state->dropped_snapshot_tags.empty() ||
+	       !state->new_branches.empty() || !state->dropped_branches.empty() || metadata_manager->HasPendingChanges();
 }
 
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {
@@ -3331,10 +3335,13 @@ MappingIndex DuckLakeTransaction::AddNameMap(unique_ptr<DuckLakeNameMap> name_ma
 }
 
 shared_ptr<const DuckLakeNameMap> DuckLakeTransaction::GetMappingById(MappingIndex mapping_id) {
-	// search the transaction-local name maps
-	auto entry = new_name_maps.name_maps.find(mapping_id);
-	if (entry != new_name_maps.name_maps.end()) {
-		return entry->second;
+	{
+		// search the transaction-local name maps
+		lock_guard<mutex> guard(name_map_lock);
+		auto entry = new_name_maps.name_maps.find(mapping_id);
+		if (entry != new_name_maps.name_maps.end()) {
+			return entry->second;
+		}
 	}
 	// search the catalog name maps
 	auto name_map = ducklake_catalog.TryGetMappingById(*this, mapping_id);

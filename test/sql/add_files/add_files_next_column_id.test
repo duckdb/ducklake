@@ -23,7 +23,7 @@ SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter
 1	3
 
 # files with the field ids of the table
-loop k 1 5
+loop k 1 11
 
 statement ok
 COPY (SELECT {k} AS a, 'own{k}' AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_own{k}.parquet' (FIELD_IDS {a: 1, b: 2})
@@ -281,3 +281,45 @@ SELECT count(*) FILTER (WHERE query LIKE '%MAX(column_id)%'), logged_statements(
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	0
+
+# the catalog is attached again, so the entry of its table holds no number
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v11.db' AS old (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v11_files',
+    DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# eight calls of one statement read the two maxima once between them
+query I
+SELECT count(*) FROM (
+    SELECT * FROM ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own3.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own4.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own5.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own6.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own7.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own8.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own9.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own10.parquet'))
+----
+0
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%MAX(column_id)%'), logged_statements()
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+query II
+SELECT count(*), sum(a) FROM old.t
+----
+10	55
