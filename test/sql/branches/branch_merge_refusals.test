@@ -111,6 +111,36 @@ A DuckLake attached at a branch does not support merging branches yet: merge bra
 statement ok
 DETACH dev
 
+# the calls of one statement share its transaction and run one after the other, so it takes one merge alone
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'other', 0, 4)
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev') UNION ALL SELECT * FROM ducklake_merge_branch('dl', 'other')
+----
+a branch is merged in a transaction of its own
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev') UNION ALL SELECT * FROM ducklake_merge_branch('dl', 'dev')
+----
+this transaction merges it already
+
+query I
+SELECT count(*) FROM (SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true) UNION ALL
+    SELECT * FROM ducklake_merge_branch('dl', 'other', dry_run => true))
+----
+0
+
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main
+7	dev
+9	other
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 9
+
 # a merge is the one change of its transaction, a dry run is no change
 statement ok
 BEGIN
