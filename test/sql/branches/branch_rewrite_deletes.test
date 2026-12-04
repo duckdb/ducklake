@@ -120,6 +120,8 @@ SELECT COUNT(*) FROM ducklake_rewrite_data_files('dl', delete_threshold => 0)
 ----
 0
 
+include test/template/branch_named_files.test_template
+
 # a drop of dev takes the source, its delete file, the rewritten file and the delete file on the inherited file
 statement ok
 DETACH dev

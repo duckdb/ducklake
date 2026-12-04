@@ -12,4 +12,6 @@ test-env DATA_PATH {TEST_DIR}
 
 include test/template/branch_checkpoint_open_writer.test_template
 
+include test/template/branch_named_files.test_template
+
 include test/template/branch_write_invariants.test_template

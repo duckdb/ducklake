@@ -274,4 +274,6 @@ SELECT list(i ORDER BY i) FROM dl.u
 ----
 [100]
 
+include test/template/branch_named_files.test_template
+
 include test/template/branch_write_invariants.test_template

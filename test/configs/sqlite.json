@@ -220,6 +220,7 @@
         "test/sql/branches/branch_create_beside_merge.test",
         "test/sql/branches/branch_drop_writer.test",
         "test/sql/branches/branch_drop_writer_expired_fork.test",
+        "test/sql/branches/branch_maintenance_beside_main.test",
         "test/sql/branches/branch_maintenance_concurrent.test",
         "test/sql/branches/branch_merge_adjacent_conflict.test",
         "test/sql/branches/branch_write_beside_checkpoint.test",

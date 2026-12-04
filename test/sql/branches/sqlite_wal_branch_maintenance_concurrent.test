@@ -22,7 +22,9 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 DETACH dl
 
+# the other order is left out, an open expiry holds the write lock of a SQLite catalog
 include test/template/branch_maintenance_concurrent.test_template
 
-# the other order is left out, an open expiry holds the write lock of a SQLite catalog
+include test/template/branch_named_files.test_template
+
 include test/template/branch_write_invariants.test_template

@@ -125,3 +125,5 @@ query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1]
+
+include test/template/branch_named_files.test_template

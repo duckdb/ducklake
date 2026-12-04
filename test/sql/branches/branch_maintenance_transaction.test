@@ -130,6 +130,14 @@ SELECT list(i ORDER BY i) FROM dev.t
 ----
 [1, 11, 12]
 
+statement ok
+SET VARIABLE stats_before = (SELECT (record_count, next_row_id, file_size_bytes)::VARCHAR
+    FROM meta.ducklake_table_stats)
+
+statement ok
+SET VARIABLE column_stats_before = (SELECT list((column_id, min_value, max_value) ORDER BY column_id)::VARCHAR
+    FROM meta.ducklake_table_column_stats)
+
 # a rewrite and an expiry commit as one snapshot, the expiry leaves the head of the moment
 statement ok
 BEGIN
@@ -150,6 +158,15 @@ query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 8
 ----
 rewrite_delete:1,expired_snapshot:5,expired_snapshot:6
+
+# the count, the size and the bounds of the table are those of main, the rewrite of dev leaves them
+query II
+SELECT (SELECT (record_count, next_row_id, file_size_bytes)::VARCHAR FROM meta.ducklake_table_stats)
+    = getvariable('stats_before'),
+    (SELECT list((column_id, min_value, max_value) ORDER BY column_id)::VARCHAR FROM meta.ducklake_table_column_stats)
+    = getvariable('column_stats_before')
+----
+true	true
 
 query I
 SELECT snapshot_id FROM meta.ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id
@@ -195,5 +212,7 @@ query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1]
+
+include test/template/branch_named_files.test_template
 
 include test/template/branch_write_invariants.test_template

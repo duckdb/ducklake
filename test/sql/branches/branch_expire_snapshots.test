@@ -204,4 +204,6 @@ SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion
 ----
 0
 
+include test/template/branch_named_files.test_template
+
 include test/template/branch_write_invariants.test_template
