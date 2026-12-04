@@ -154,7 +154,39 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2, 3]
 
-# a second checkpoint of dev expires again and rewrites the file dev deleted from
+# main schedules files, a stray file lies in the data path, both cleanups take what is older than a millisecond
+statement ok
+INSERT INTO dl.u VALUES (3)
+
+statement ok
+INSERT INTO dl.u VALUES (4)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'u')
+
+statement ok
+CREATE TEMP TABLE scheduled_before AS SELECT path FROM meta.ducklake_files_scheduled_for_deletion
+
+query I
+SELECT COUNT(*) > 0 FROM scheduled_before
+----
+true
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray_two.parquet' (FORMAT parquet)
+
+statement ok
+CALL dl.set_option('delete_older_than', '1 millisecond')
+
+# an attach reads the options when it is made
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# a second checkpoint of dev expires again, rewrites the file dev deleted from and runs both cleanups
 statement ok
 DELETE FROM dev.t WHERE i = 10
 
@@ -162,6 +194,12 @@ sleep 10 milliseconds
 
 statement ok
 CHECKPOINT dev
+
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion JOIN scheduled_before USING (path)),
+    (SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray_two.parquet'))
+----
+0	0
 
 query IT
 SELECT snapshot_id, regexp_replace(changes_made, ':.*', '') FROM meta.ducklake_snapshot_changes

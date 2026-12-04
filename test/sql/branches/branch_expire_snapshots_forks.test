@@ -64,9 +64,6 @@ SELECT 'old', 5, MAX(snapshot_id), TIMESTAMPTZ '2000-01-01 00:00:00+00', 0, 1
 FROM meta.ducklake_snapshot WHERE branch_id = 0
 
 statement ok
-SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
-
-statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 # the fork of child and the snapshot the live tag names stay, the tag past its time keeps nothing
@@ -79,17 +76,12 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3, 4, 5, 6
 statement ok
 CALL disable_logging()
 
-foreach catalog <variable:catalog_type>
-
-# the guard of the expiry names the fork of child, a Quack client logs no statement of its server
-skipif catalog=quack
+# the guard of the expiry names the fork of child
 query I
 SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%f.begin_snapshot <= 4 AND (f.end_snapshot IS NULL OR 4 < f.end_snapshot)%'
 ----
 true
-
-endloop
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -173,6 +165,8 @@ SELECT list(i ORDER BY i) FROM dl.t
 [1, 2]
 
 include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
 
 # the drop of dev takes that delete file and the two files dev still holds
 statement ok

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_maintenance_transaction.test
-# description: a merge, a rewrite and an expiry of a branch share a transaction, and none mixes with a data change
+# description: a merge or a rewrite of a branch commits with an expiry in one transaction, a rollback leaves the branch
 # group: [branches]
 
 require ducklake
