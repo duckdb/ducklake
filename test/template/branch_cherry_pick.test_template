@@ -354,7 +354,7 @@ SELECT rowid, id, a, s FROM lake.t WHERE rowid > 30 ORDER BY rowid
 31	6	6	f
 32	40	40	v
 
-# a pick behind a flush of its transaction reads the commit of dev without the changes of the transaction
+# a pick behind a flush of its transaction shares the snapshot of the flush and writes the rows of the commit of dev
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 

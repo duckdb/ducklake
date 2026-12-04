@@ -251,7 +251,7 @@ public:
 	bool IsRenamed(CatalogEntry &entry);
 	optional_ptr<CatalogEntry> GetLocalEntryById(SchemaIndex schema_id);
 	optional_ptr<CatalogEntry> GetLocalEntryById(TableIndex table_id);
-	//! The table or view of the id as the transaction holds it, its own version or else the committed one
+	//! The table of the id as the transaction holds it, its own version or else the committed entry of the id
 	optional_ptr<CatalogEntry> GetLatestEntryById(TableIndex table_id);
 
 	void AlterEntry(CatalogEntry &old_entry, unique_ptr<CatalogEntry> new_entry);

@@ -61,7 +61,7 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	string flush_sort_order_sql;
 	//! Whether the scan sees the uncommitted changes of its transaction, which an AT clause excludes
 	bool include_local_changes = true;
-	//! The chain a scan of insertions or deletions reads, the attached chain when unset
+	//! The chain a scan of insertions or deletions reads, the attached chain when unset, not written by the serializer
 	unique_ptr<DuckLakeBranchChain> chain;
 
 	shared_ptr<DuckLakeTransaction> GetTransaction();
