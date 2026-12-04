@@ -516,6 +516,12 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 8 
 11	{branches_created=[dev], branches_dropped=[dev]}
 12	{branches_created=[dev], branches_dropped=[dev]}
 
+# the name stands at snapshot 12 of the id 1, main holds a snapshot 12 of its own and does not read the name
+statement error
+SELECT list(i ORDER BY i) FROM dl.f AT (VERSION => 'dev')
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
 # k holds three inlined rows of main, side continues from them and ends one row in each of its snapshots 15 and 16
 statement ok
 CREATE TABLE dl.k (i INTEGER)
