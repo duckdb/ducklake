@@ -37,7 +37,7 @@ SELECT k, s.a, s.z FROM old.t
 statement ok rest_db:rest_server_con
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# a catalog below 2.0 has no counter and no branch, its server sends the two maxima of a table as its next column id
+# a catalog below 2.0 has no counter, its server sends one above the highest column id of the table and of its files
 query II
 SELECT t->>'$.table_name', t->>'$.next_column_id'
 FROM (SELECT unnest(from_json(response->'$.catalog.tables', '["JSON"]')) AS t
