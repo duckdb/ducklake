@@ -1257,6 +1257,7 @@ static void CountExpiredSteps(DuckLakeExpiredBranchSteps &expired, idx_t after_s
 
 DuckLakeExpiredBranchSteps DuckLakeMetadataManager::ExpiredBranchSteps(const DuckLakeBranchSide &side,
                                                                        const vector<DuckLakeBranchStep> &steps) {
+	// the set orders the ids, a result can arrive out of order
 	set<idx_t> present;
 	for (auto &step : steps) {
 		if (step.has_snapshot) {
