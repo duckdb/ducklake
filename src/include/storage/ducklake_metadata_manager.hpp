@@ -455,6 +455,11 @@ public:
 	string DataFiles(TableIndex table_id) const;
 	string DeleteFiles() const;
 	string DeleteFiles(TableIndex table_id) const;
+	//! The file sources of a table over a given chain
+	string DataFiles(TableIndex table_id, const DuckLakeBranchChain &chain) const;
+	string DeleteFiles(TableIndex table_id, const DuckLakeBranchChain &chain) const;
+	//! The chain a read names, the attached chain when it names none
+	const DuckLakeBranchChain &ReadChain(optional_ptr<const DuckLakeBranchChain> chain) const;
 	//! Adds the delete events the selected files lack
 	static string FileEndEvents(const string &visibility_table, const string &file_id_column,
 	                            const string &filter_column, const string &id_list, const string &snapshot);
@@ -531,19 +536,23 @@ public:
 	GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                 const FilterPushdownInfo *filter_info = nullptr, bool include_local_changes = true,
 	                 optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
+	//! The change readers read the chain they are given, the attached chain when they are given none
 	virtual vector<DuckLakeFileListEntry>
 	GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
-	                   optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
+	                   optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
+	                   optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	virtual vector<DuckLakeDeleteScanEntry>
 	GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
 	                  bool include_local_changes = true,
-	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
+	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
+	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	//! The earlier delete files of the view dating the rows the undated chosen files of the entries copied
 	void ReadEarlierDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
-	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &undated_entries);
+	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &undated_entries,
+	                            const DuckLakeBranchChain &chain);
 	//! The snapshots of the range that rewrote data files of the table without changing its rows
-	set<idx_t> GetTableRewriteSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot,
-	                                    DuckLakeSnapshot snapshot);
+	set<idx_t> GetTableRewriteSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
+	                                    optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	virtual vector<DuckLakeFileListExtendedEntry>
 	GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                         const FilterPushdownInfo *filter_info = nullptr,
@@ -690,11 +699,13 @@ public:
 	string InlinedDeletionView(const string &alias, const string &read_snapshot) const;
 	//! Get the name of the inlined deletion table for a given table ID
 	virtual Identifier GetInlinedDeletionTableName(TableIndex table_id, DuckLakeSnapshot snapshot,
-	                                               bool include_local_changes = true);
+	                                               bool include_local_changes = true,
+	                                               optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	//! Whether the catalog keeps the verdicts of the deletion table probes across transactions
-	bool KeepsInlinedDeletionVerdicts() const;
+	bool KeepsInlinedDeletionVerdicts(optional_ptr<const DuckLakeBranchChain> read_chain = nullptr) const;
 	//! Whether the inlined deletion table exists, for the reads of the transaction's snapshot
-	bool InlinedDeletionTableExists(const Identifier &table_name);
+	bool InlinedDeletionTableExists(const Identifier &table_name,
+	                                optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	//! Whether the inlined deletion table exists now, for the checks of a commit
 	bool CommittedInlinedDeletionTableExists(const Identifier &table_name);
 	//! Whether a probe of one table costs a round trip, so that one listing per snapshot serves every probe
@@ -1166,8 +1177,9 @@ protected:
 	string MainSnapshotFilter() const;
 	//! The WHERE conditions of a snapshot filter, the latest snapshot is the head of the attached branch from 2.0 on
 	string SnapshotFilterSql(const DuckLakeSnapshotFilter &filter) const;
-	//! The changes of the snapshots from first_snapshot to last_snapshot that recorded a rewrite
-	virtual string GetRewriteSnapshotsQuery(idx_t first_snapshot, idx_t last_snapshot) const;
+	//! The changes of the snapshots of the chain from first_snapshot to last_snapshot that recorded a rewrite
+	virtual string GetRewriteSnapshotsQuery(idx_t first_snapshot, idx_t last_snapshot,
+	                                        const DuckLakeBranchChain &chain) const;
 
 	virtual string GenerateFileColumnStatsCTEBody(const CTERequirement &req, TableIndex table_id,
 	                                              const string &metadata_table_prefix);
