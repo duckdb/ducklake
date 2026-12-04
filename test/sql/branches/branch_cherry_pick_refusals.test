@@ -372,12 +372,13 @@ Cannot write to "dev_at", which is attached in read-only mode
 statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
     branch_id) SELECT 41 + k, NOW(), schema_version, next_catalog_id, next_file_id, 1
-    FROM meta.ducklake_snapshot, range(4) r(k) WHERE branch_id = 1 AND snapshot_id = 11
+    FROM meta.ducklake_snapshot, range(6) r(k) WHERE branch_id = 1 AND snapshot_id = 11
 
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (41, 'inserted_into_table:77', NULL, NULL, NULL, 1),
     (42, NULL, NULL, NULL, NULL, 1), (43, '', NULL, NULL, NULL, 1),
-    (44, 'inserted_into_table:1', NULL, NULL, NULL, 1)
+    (44, 'inserted_into_table:1', NULL, NULL, NULL, 1), (45, 'unknown_kind:1', NULL, NULL, NULL, 1),
+    (46, 'inserted_into_table:1,unknown_kind:"a,b"', NULL, NULL, NULL, 1)
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 41)
@@ -421,6 +422,17 @@ statement error
 CALL ducklake_cherry_pick('lake', 'dev', 44)
 ----
 Cannot cherry pick snapshot 44 of branch "dev": it changed no rows
+
+# a kind this build does not know is refused by its entry as well, alone and behind an entry that is taken
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 45)
+----
+it holds the change unknown_kind:1, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 46)
+----
+it holds the change unknown_kind:"a,b", only inserts, updates and deletes of rows are picked
 
 # the first snapshot of a branch without a parent has no snapshot before it, its lineage holds no column of t
 statement ok
