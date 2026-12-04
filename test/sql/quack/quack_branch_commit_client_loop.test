@@ -24,7 +24,7 @@ INSERT INTO dl.t VALUES (1), (2)
 
 # dev forks from main at the insert
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -91,12 +91,13 @@ SELECT count(DISTINCT main), count(DISTINCT id_counter), count(DISTINCT row_coun
 ----
 1	2	2
 
-# each head records the pair its commit ended at, the file of main is numbered behind the file of the branch
+# each snapshot records the pair its commit ended at, the file of main is numbered behind the file of the branch
 query IIII
 SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE snapshot_id >= 3
 ORDER BY ALL
 ----
-0	3	2	3
+0	3	2	1
+0	4	2	3
 1	3	2	2
 
 query II
