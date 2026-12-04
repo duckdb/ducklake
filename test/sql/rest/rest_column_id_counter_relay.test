@@ -76,13 +76,13 @@ SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transact
 statement ok rest_db:rest_server_con
 CALL disable_logging()
 
-# the relay asked the first server once for the catalog at the snapshot of its replay
+# the relay asked the first server for the head when its replay began and once with its catalog for the number
 query II rest_db:rest_server_con
-SELECT count(*) FILTER (WHERE contains(query, 'WHERE snapshot_id = 1 AND snapshot_id <= ')),
+SELECT count(*) FILTER (WHERE contains(query, '(SELECT MAX(value) FROM')),
     count(*) FILTER (WHERE query LIKE 'SELECT table^_id, next^_column^_id FROM %^_counter;' ESCAPE '^')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	1
+2	1
 
 # the statistic the relay adds for the new column of the file stands under the number the first server gave it
 query II rest_db:rest_server_con

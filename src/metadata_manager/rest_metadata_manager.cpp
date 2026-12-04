@@ -607,8 +607,10 @@ optional_idx RESTMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, Duck
 }
 
 idx_t RESTMetadataManager::GetNextColumnId(TableIndex table_id) {
-	// the server sends the catalog of the snapshot with the number each table has at that moment
-	auto response = GetSnapshotData(transaction.GetSnapshot(), true, false);
+	// the server sends the catalog of its head with the number each table has at that moment
+	RESTGetLatestSnapshotRequest request;
+	request.include_catalog = true;
+	auto response = GetClient().GetLatestSnapshot(request);
 	if (response.catalog) {
 		for (auto &table : response.catalog->tables) {
 			if (table.id == table_id && table.next_column_id.IsValid()) {
