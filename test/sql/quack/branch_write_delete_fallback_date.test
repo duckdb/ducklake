@@ -48,6 +48,12 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
+# the id counter row in front of the transaction of dev
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	2
+
 statement ok con1
 BEGIN
 
@@ -65,6 +71,12 @@ DELETE FROM dev.t WHERE i = 2
 
 statement ok con1
 COMMIT
+
+# the commit took one file id, the one of its delete file
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	3
 
 query III
 SELECT count(*), count(*) FILTER (WHERE i IN (1, 2, 7, 1005)), count(DISTINCT rowid) FROM dev.t
