@@ -370,7 +370,7 @@ public:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags();
 	//! Creates a branch that continues from the snapshot of the attached branch
 	void CreateBranch(const string &name, idx_t parent_branch_snapshot);
-	//! Drops the branch of the name unless it is main or another branch continues from it
+	//! Drops the branch of the name unless it is main, another branch continues from it or this transaction reset it
 	void DropBranch(const string &name);
 	//! Moves the name of a branch to a new branch that continues from the snapshot in the lineage of the old one
 	void ResetBranch(const string &name, idx_t snapshot_id);

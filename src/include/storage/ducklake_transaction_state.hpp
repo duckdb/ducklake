@@ -244,7 +244,7 @@ public:
 	//! The pairs of branch and snapshot that still exist among the given ones
 	static set<pair<idx_t, idx_t>> ExistingSnapshots(const DuckLakeCommitContext &context,
 	                                                 const vector<pair<idx_t, idx_t>> &targets);
-	//! Validates the branch changes against the committed branches, takes the ids of new and the keys of dropped ones
+	//! Validates the branch changes against the committed branches, takes new ids, old keys and the rows it retires
 	void PrepareBranchChanges(const DuckLakeCommitContext &context);
 	//! Whether this transaction resets the branch of the id
 	bool ResetsBranch(idx_t branch_id) const;
