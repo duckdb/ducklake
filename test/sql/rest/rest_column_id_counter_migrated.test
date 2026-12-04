@@ -30,6 +30,10 @@ SELECT k, v FROM dl.c
 ----
 1	x
 
+# a second client reads the version at its ATTACH as well, it stays attached to the end
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS stay
+
 # the server migrates the catalog to 2.0-dev1 and serves it under the same name, the client stays attached
 statement ok rest_db:rest_server_con
 DETACH rest_lake
@@ -185,6 +189,75 @@ ORDER BY column_id
 4	w	0
 5	z	1
 6	u	0
+
+# the client that stayed attached loads the catalog of the head, the server sends it with the number of the row
+query I
+SELECT count(*) FROM stay.c
+----
+3
+
+# dev adds a third column to c by hand, it moves the row of c to 8
+statement ok rest_db:rest_server_con
+BEGIN;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) VALUES (4, NOW(), 4, 2, 1, 1);
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 7 THEN '8' ELSE 'Transaction conflict - another commit moved the column id counter of table 1' END AS BIGINT) WHERE table_id = 1;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column (column_id, begin_snapshot, table_id, column_order,
+    column_name, column_type, initial_default, default_value, nulls_allowed, parent_column, default_value_type,
+    default_value_dialect, branch_id) VALUES (7, 4, 1, 5, 'p', 'int32', NULL, NULL, true, NULL, 'literal', 'duckdb', 1);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions (begin_snapshot, schema_version, table_id,
+    branch_id) VALUES (4, 4, 1, 1);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (4, 'altered_table:1', NULL, NULL, NULL, 1);
+COMMIT;
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE stay.c ADD COLUMN t INTEGER
+
+statement ok
+INSERT INTO stay.c VALUES (4, 'q', 45, 46, 47)
+
+statement ok
+COMMIT
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# it holds the version of its ATTACH behind two schema versions of main, it asked for no catalog again
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+1	0	2	1
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# FIXME: its column reads as NULL as well, the file holds 47 under the number of the third column of dev
+query IIIII
+SELECT k, v, w, u, t FROM stay.c WHERE k = 4
+----
+4	q	45	46	NULL
+
+query IIIII rest_db:rest_server_con
+SELECT k, v, w, u, t FROM rest_lake.c WHERE k = 4
+----
+4	q	45	46	NULL
+
+query II rest_db:rest_server_con
+SELECT column_id, column_name FROM __ducklake_metadata_rest_lake.ducklake_column
+WHERE table_id = 1 AND column_id > 6 ORDER BY column_id
+----
+7	p
+8	t
+
+statement ok
+DETACH stay
 
 statement ok
 DETACH dl
