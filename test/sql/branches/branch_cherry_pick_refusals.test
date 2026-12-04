@@ -367,6 +367,23 @@ SELECT missing FROM ducklake_cherry_pick('lake', 'dev', 6)
 ----
 Referenced column "missing" not found in FROM clause
 
+# a call beside a scan of the table it writes is taken, the scan reads the table as it stood ahead of the statement
+statement ok
+BEGIN
+
+query TIT
+SELECT table_name, rows_inserted, (SELECT list(id ORDER BY id) FROM lake.t) FROM ducklake_cherry_pick('lake', 'dev', 6)
+----
+t	1	[1]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 10]
+
+statement ok
+ROLLBACK
+
 # a pick that a statement prepared or explained leaves the later statements of its transaction free to pick
 statement ok
 PREPARE bound_pick AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
