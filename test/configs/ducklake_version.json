@@ -404,6 +404,7 @@
         "test/sql/branches/branch_reset_drop_concurrent.test",
         "test/sql/branches/branch_reset_open_attach.test",
         "test/sql/branches/branch_reset_reads.test",
+        "test/sql/branches/branch_reset_removed_range.test",
         "test/sql/branches/branch_reset_statement_texts.test",
         "test/sql/branches/branch_spec_rows.test",
         "test/sql/branches/branch_stale_tag.test",
