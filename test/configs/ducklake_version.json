@@ -310,8 +310,6 @@
         "test/sql/branches/branch_write_read_committed_postgres.test",
         "test/sql/branches/branch_write_statements.test",
         "test/sql/branches/branch_write_statements_postgres.test",
-        "test/sql/branches/branch_write_stats_open_reader.test",
-        "test/sql/branches/branch_write_stats_retried_drops.test",
         "test/sql/branches/branch_write_stats_retry.test",
         "test/sql/branches/branch_write_stats_scan.test",
         "test/sql/branches/branch_write_time_travel.test",
@@ -323,16 +321,12 @@
         "test/sql/branches/sqlite_wal_branch_write_beside_rewrite.test",
         "test/sql/branches/sqlite_wal_branch_write_delete_conflict.test",
         "test/sql/branches/sqlite_wal_branch_write_merge_in_flight.test",
-        "test/sql/branches/sqlite_wal_branch_write_stats_open_reader.test",
-        "test/sql/branches/sqlite_wal_branch_write_stats_retried_drops.test",
         "test/sql/branches/sqlite_wal_branch_write_stats_retry.test",
-        "test/sql/branches/sqlite_wal_retry_main_beside_branch_delete_files.test",
         "test/sql/compaction/merge_adjacent_beside_branches.test",
         "test/sql/quack/branch_write_delete_scans.test",
         "test/sql/quack/quack_branch_commit_client_loop.test",
         "test/sql/rest/rest_commit_beside_branch_deletes.test",
-        "test/sql/rest/rest_main_beside_branch_files.test",
-        "test/sql/retry/retry_main_beside_branch_delete_files.test"
+        "test/sql/rest/rest_main_beside_branch_files.test"
       ]
     },
     {
@@ -493,11 +487,17 @@
         "test/sql/branches/branch_write_stats_both_orders.test",
         "test/sql/branches/branch_write_stats_drops.test",
         "test/sql/branches/branch_write_stats_main_untouched.test",
+        "test/sql/branches/branch_write_stats_open_reader.test",
+        "test/sql/branches/branch_write_stats_retried_drops.test",
         "test/sql/branches/branch_write_stats_row.test",
         "test/sql/branches/branch_write_stats_sibling.test",
         "test/sql/branches/branch_write_update.test",
         "test/sql/branches/branchless_file_event_list_texts.test",
-        "test/sql/quack/branch_scan_late_materialization.test"
+        "test/sql/branches/sqlite_wal_branch_write_stats_open_reader.test",
+        "test/sql/branches/sqlite_wal_branch_write_stats_retried_drops.test",
+        "test/sql/branches/sqlite_wal_retry_main_beside_branch_delete_files.test",
+        "test/sql/quack/branch_scan_late_materialization.test",
+        "test/sql/retry/retry_main_beside_branch_delete_files.test"
       ]
     }
   ]

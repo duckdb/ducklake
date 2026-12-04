@@ -19,7 +19,7 @@ endloop
 
 # dev forks from main at 5, it deletes a row of file 0 with a delete file and ends file 2
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 5)
+CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
