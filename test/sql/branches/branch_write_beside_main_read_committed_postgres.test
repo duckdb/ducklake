@@ -113,24 +113,6 @@ FROM (SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q,
              query LIKE '%ducklake_snapshot_changes c%' AS conflict_read
       FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach)
 
-# the rows a commit writes or moves
-statement ok
-CREATE MACRO lake_rows() AS TABLE
-SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t
-UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t
-UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t
-UNION ALL SELECT 'delete event ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t
-UNION ALL SELECT 'data file ' || t::VARCHAR FROM meta.ducklake_data_file t
-UNION ALL SELECT 'delete file ' || t::VARCHAR FROM meta.ducklake_delete_file t
-UNION ALL SELECT 'scheduled file ' || t::VARCHAR FROM meta.ducklake_files_scheduled_for_deletion t
-UNION ALL SELECT 'table ' || t::VARCHAR FROM meta.ducklake_table t
-UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
-UNION ALL SELECT 'id counter ' || t::VARCHAR FROM meta.ducklake_id_counter t
-
-# a checksum of those rows and the number of files the catalog names, one row per capture
-statement ok
-CREATE TEMP TABLE lake_log (checksum VARCHAR, files BIGINT)
-
 query II
 SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 ----
@@ -177,13 +159,7 @@ INSERT INTO dev.t VALUES (310 + {count})
 statement ok
 INSERT INTO dl.t VALUES (110 + {count})
 
-onlyif count=0
-statement ok
-INSERT INTO lake_log
-SELECT md5(string_agg(r, chr(10) ORDER BY r)),
-       count(*) FILTER (WHERE starts_with(r, 'data file ') OR starts_with(r, 'delete file ')
-                        OR starts_with(r, 'scheduled file '))
-FROM lake_rows()
+include test/template/branch_lake_state.test_template
 
 onlyif count=0
 statement error con1
@@ -195,24 +171,28 @@ onlyif count=1
 statement ok con1
 COMMIT
 
-onlyif count=0
-statement ok
-INSERT INTO lake_log
-SELECT md5(string_agg(r, chr(10) ORDER BY r)),
-       count(*) FILTER (WHERE starts_with(r, 'data file ') OR starts_with(r, 'delete file ')
-                        OR starts_with(r, 'scheduled file '))
-FROM lake_rows()
+include test/template/branch_lake_state.test_template
 
 # without a retry the commit of dev left every row as it was and no file on storage
 onlyif count=0
 query II
-SELECT count(DISTINCT checksum),
-       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - arg_max(files, rowid)
-FROM (SELECT rowid, * FROM lake_log ORDER BY rowid DESC LIMIT 2)
+SELECT count(DISTINCT meta),
+       arg_max(files, rowid) - (SELECT count(*) FROM meta.ducklake_data_file)
+       - (SELECT count(*) FROM meta.ducklake_delete_file)
+       - (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+FROM (SELECT rowid, * FROM lake_state ORDER BY rowid DESC LIMIT 2)
 ----
 1	0
 
-# with one retry it landed, its conflict read named the branch 1
+# with one retry it landed, moved both counters and changed no row and no statistics of main
+onlyif count=1
+query IIII
+SELECT count(DISTINCT main), count(DISTINCT table_stats), count(DISTINCT id_counter), count(DISTINCT row_counters)
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1	1	2	2
+
+# its conflict read named the branch 1
 onlyif count=1
 query III
 SELECT id_reads, conflict_reads, own_reads FROM commit_log('dev', 1)
@@ -254,13 +234,7 @@ INSERT INTO dev.y{count} VALUES (2)
 statement ok
 DELETE FROM dl.y{count}
 
-onlyif count=0
-statement ok
-INSERT INTO lake_log
-SELECT md5(string_agg(r, chr(10) ORDER BY r)),
-       count(*) FILTER (WHERE starts_with(r, 'data file ') OR starts_with(r, 'delete file ')
-                        OR starts_with(r, 'scheduled file '))
-FROM lake_rows()
+include test/template/branch_lake_state.test_template
 
 onlyif count=0
 statement error con1
@@ -272,21 +246,24 @@ onlyif count=1
 statement ok con1
 COMMIT
 
-onlyif count=0
-statement ok
-INSERT INTO lake_log
-SELECT md5(string_agg(r, chr(10) ORDER BY r)),
-       count(*) FILTER (WHERE starts_with(r, 'data file ') OR starts_with(r, 'delete file ')
-                        OR starts_with(r, 'scheduled file '))
-FROM lake_rows()
+include test/template/branch_lake_state.test_template
 
 onlyif count=0
 query II
-SELECT count(DISTINCT checksum),
-       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - arg_max(files, rowid)
-FROM (SELECT rowid, * FROM lake_log ORDER BY rowid DESC LIMIT 2)
+SELECT count(DISTINCT meta),
+       arg_max(files, rowid) - (SELECT count(*) FROM meta.ducklake_data_file)
+       - (SELECT count(*) FROM meta.ducklake_delete_file)
+       - (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+FROM (SELECT rowid, * FROM lake_state ORDER BY rowid DESC LIMIT 2)
 ----
 1	0
+
+onlyif count=1
+query IIII
+SELECT count(DISTINCT main), count(DISTINCT table_stats), count(DISTINCT id_counter), count(DISTINCT row_counters)
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1	1	2	2
 
 onlyif count=1
 query III
@@ -503,6 +480,15 @@ FROM lineages()
 1	16	true
 2	8	true
 3	8	true
+
+# every snapshot has its changes row
+query II
+SELECT branch_id, count(*) FROM meta.ducklake_snapshot_changes GROUP BY ALL ORDER BY ALL
+----
+0	57
+1	16
+2	8
+3	8
 
 # every insert of dev and of rel landed, each row with its own row id
 query II

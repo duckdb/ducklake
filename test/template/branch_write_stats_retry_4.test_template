@@ -39,6 +39,13 @@ ORDER BY snapshot_id
 5	deleted_from_table:1
 6	dropped_table:1
 
+# the id counter row and the stats row of t in front of the two writers of late
+query IIIII
+SELECT next_catalog_id, next_file_id, table_id, record_count, next_row_id
+FROM meta.ducklake_id_counter, meta.ducklake_table_stats
+----
+2	7	1	7	12
+
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -103,6 +110,12 @@ query III
 SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
 ----
 1	7	15
+
+# the four commits took one file id each, the two attempts that were sent again took none
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	11
 
 # the delete file of late on file 0 holds its own row alone, the one of main stays the delete file of main
 query IIII
