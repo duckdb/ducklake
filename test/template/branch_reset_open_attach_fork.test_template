@@ -74,6 +74,14 @@ SELECT list(i ORDER BY i) FROM at_new.t
 ----
 The branch "dev" that DuckLake "at_new" is attached at was dropped
 
+# the dry run of an expiry reads no head, behind a drop of the name it answers for the row of its attach if one stands
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('at_pin', dry_run => true,
+        versions => [3, 4, 5, 6, 7])),
+    (SELECT count(*) FROM ducklake_expire_snapshots('at_new', dry_run => true, versions => [3, 4, 5, 6, 7]))
+----
+[3, 4, 6]	0
+
 query II
 SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t)
 ----

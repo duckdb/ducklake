@@ -1310,6 +1310,29 @@ vector<DuckLakeBranchInfo> DuckLakeMetadataManager::LoadBranches() {
 	return ReadBranches(*result);
 }
 
+void DuckLakeMetadataManager::VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches,
+                                                   bool allow_dropped) const {
+	auto &catalog = transaction.GetCatalog();
+	if (!catalog.OnBranch()) {
+		return;
+	}
+	auto &branch_name = catalog.AttachedBranchName();
+	auto branch = DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId());
+	if (branch && StringUtil::CIEquals(branch->name, branch_name)) {
+		return;
+	}
+	// a reset leaves the name under another id, a drop leaves no row of the name
+	if (DuckLakeBranchChain::FindBranch(branches, branch_name)) {
+		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was reset: detach "
+		                            "and attach it again",
+		                            branch_name, catalog.GetName().GetIdentifierName());
+	}
+	if (!allow_dropped) {
+		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped", branch_name,
+		                            catalog.GetName().GetIdentifierName());
+	}
+}
+
 string DuckLakeMetadataManager::NewestOwnSnapshotQuery(idx_t branch_id) {
 	return StringUtil::Format(
 	    "SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu;", branch_id);
@@ -1420,6 +1443,8 @@ bool DuckLakeMetadataManager::HasBranches() {
 vector<DuckLakeBranchChain> DuckLakeMetadataManager::LoadBranchChains() {
 	// the clamp of a chain decides how far the branch reads each of its parents
 	auto branches = LoadBranches();
+	// an expiry lists the chains ahead of any head read, the rows end the attach of a branch that was reset
+	VerifyAttachedBranch(branches, true);
 	vector<DuckLakeBranchChain> chains;
 	for (auto &branch : branches) {
 		if (branch.branch_id != 0) {
@@ -8053,19 +8078,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	auto &catalog = transaction.GetCatalog();
 	if (catalog.OnBranch()) {
 		// the branches are listed behind the head read, a row found now was there when the head was read
-		auto branches = LoadBranches();
-		auto &branch_name = catalog.AttachedBranchName();
-		auto branch = DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId());
-		if (!branch || !StringUtil::CIEquals(branch->name, branch_name)) {
-			// a reset leaves the name under another id, a drop leaves no row of the name
-			if (DuckLakeBranchChain::FindBranch(branches, branch_name)) {
-				throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was reset: detach "
-				                            "and attach it again",
-				                            branch_name, catalog.GetName().GetIdentifierName());
-			}
-			throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped",
-			                            branch_name, catalog.GetName().GetIdentifierName());
-		}
+		VerifyAttachedBranch(LoadBranches());
 	}
 	if (!snapshot) {
 		throw InvalidInputException("No snapshot found in DuckLake");

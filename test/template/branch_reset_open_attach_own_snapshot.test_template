@@ -232,12 +232,28 @@ SELECT branch_id, branch_name FROM ducklake_branches('at_dev') ORDER BY branch_i
 2	kid
 3	dev
 
-# the dry run of an expiry reads no head either, it lists the snapshots of the row without a name that nothing keeps
-query I
-SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('at_dev', dry_run => true,
-    versions => [3, 4, 5, 6, 7])
+# the dry run of an expiry reads no head either, the listing of the branches it issues ends it as every other read
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', dry_run => true, versions => [3, 4, 5, 6, 7])
 ----
-[3, 6]
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+statement ok
+CALL disable_logging()
+
+# it issued no head read, the probe for branches and one listing of them name the branch table
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %'),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0	2
 
 # the attach of kid reads on through the row without a name, as a new attach of kid does
 query III
