@@ -35,6 +35,8 @@ public:
 	//! Fails unless the timestamp is finite and in the year 1 or later
 	static void CheckTimestampOption(const string &name, const Value &value);
 	static string GetStringOption(const TableFunctionBindInput &input, const string &name);
+	//! The snapshot id of an integer option, unset when the option is not given
+	static optional_idx GetSnapshotIdOption(const TableFunctionBindInput &input, const string &name);
 	static string GetTableName(const Value &input);
 	static void VerifySnapshotIdentifier(const Value &input);
 	static BoundAtClause AtClauseFromValue(const Value &input);

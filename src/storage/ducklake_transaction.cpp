@@ -2285,7 +2285,7 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 	state->dropped_branches.push_back(committed);
 }
 
-void DuckLakeTransaction::ResetBranch(const string &name, idx_t snapshot_id) {
+void DuckLakeTransaction::ResetBranch(const string &name, idx_t snapshot_id, optional_idx expected_snapshot_id) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, name);
 	if (pending) {
@@ -2316,6 +2316,10 @@ void DuckLakeTransaction::ResetBranch(const string &name, idx_t snapshot_id) {
 	}
 	if (target->snapshot_id == head->snapshot_id) {
 		throw InvalidInputException("Branch \"%s\" is at snapshot %d already", committed.name, snapshot_id);
+	}
+	if (expected_snapshot_id.IsValid() && expected_snapshot_id.GetIndex() != head->snapshot_id) {
+		throw InvalidInputException("Branch \"%s\" is at snapshot %d, not the expected snapshot %d", committed.name,
+		                            head->snapshot_id, expected_snapshot_id.GetIndex());
 	}
 	// the new row continues from the branch that owns the snapshot, the commit retires or drops the row of the name
 	QueueNewBranch(committed.name, target->branch_id, target->snapshot_id);

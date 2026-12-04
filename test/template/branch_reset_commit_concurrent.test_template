@@ -279,7 +279,13 @@ SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapsho
 ----
 [5, 6, 7, 8, 9]	[5, 6, 7, 8, 9]	4
 
-# a reset that reads the head 9 lands in its first attempt
+# a caller that saw the head 7 names it, behind the two commits its call ends and queues nothing
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 5, expected_snapshot => 7)
+----
+Branch "dev" is at snapshot 9, not the expected snapshot 7
+
+# a reset that expects and reads the head 9 lands in its first attempt
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -287,7 +293,7 @@ statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 statement ok
-CALL ducklake_reset_branch('dl', 'dev', version => 5)
+CALL ducklake_reset_branch('dl', 'dev', version => 5, expected_snapshot => 9)
 
 statement ok
 CALL disable_logging()
@@ -312,14 +318,14 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_change
 ----
 [5, 6, 7, 8, 9, 10]
 
-# the id 3 holds no snapshot of its own, a reset of dev to snapshot 4 reads the head 5, from which the id 3 continues
+# the id 3 holds no snapshot of its own, a reset of dev to snapshot 4 expects the head 5, from which the id 3 continues
 statement ok con1
 BEGIN
 
 statement ok con1
-CALL ducklake_reset_branch('dl', 'dev', version => 4)
+CALL ducklake_reset_branch('dl', 'dev', version => 4, expected_snapshot => 5)
 
-# the first commit of the id 3 lands by hand as its snapshot 6, the reset ends behind it
+# the first commit of the id 3 lands by hand as its snapshot 6, the head the call found is checked again at the commit
 statement ok
 INSERT INTO meta.ducklake_snapshot SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 3
     FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2

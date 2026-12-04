@@ -127,6 +127,17 @@ CALL ducklake_reset_branch('dl', 'dev', version => -1)
 ----
 Type INT64 with value -1 can't be cast because the value is out of range for the destination type UINT64
 
+# the head a caller expects is a snapshot id
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 2, expected_snapshot => NULL)
+----
+The expected_snapshot option must be a non-null integer.
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 2, expected_snapshot => -1)
+----
+Type INT64 with value -1 can't be cast because the value is out of range for the destination type UINT64
+
 # main is never reset, in any case
 statement error
 CALL ducklake_reset_branch('dl', 'main', version => 1)
@@ -165,6 +176,29 @@ statement error
 CALL ducklake_reset_branch('dl', 'Plain', version => 4)
 ----
 Branch "plain" is at snapshot 4 already
+
+# a caller names the head it saw, a branch at another head is not reset
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 4, expected_snapshot => 6)
+----
+Branch "dev" is at snapshot 7, not the expected snapshot 6
+
+# the head of plain is the snapshot of main it continues from
+statement error
+CALL ducklake_reset_branch('dl', 'PLAIN', version => 2, expected_snapshot => 5)
+----
+Branch "plain" is at snapshot 4, not the expected snapshot 5
+
+# a snapshot outside the lineage and the head itself are told ahead of another head than the expected one
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 9, expected_snapshot => 6)
+----
+No snapshot found at version 9 of branch "dev"
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 7, expected_snapshot => 6)
+----
+Branch "dev" is at snapshot 7 already
 
 # 4 names the snapshot dev committed itself and not the one of main, the new row continues from the row of dev
 statement ok
