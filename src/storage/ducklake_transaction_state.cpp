@@ -509,19 +509,20 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	}
 }
 
+bool DuckLakeTransactionState::ResetsBranch(idx_t branch_id) const {
+	return reset_branch_heads.find(branch_id) != reset_branch_heads.end();
+}
+
 bool DuckLakeTransactionState::ResetsBranch(const string &name) const {
 	auto dropped = DuckLakeBranchChain::FindBranch(dropped_branches, name);
-	return dropped && reset_branch_heads.find(dropped->branch_id) != reset_branch_heads.end();
+	return dropped && ResetsBranch(dropped->branch_id);
 }
 
 vector<DuckLakeBranchInfo> DuckLakeTransactionState::DeletedBranches(const vector<DuckLakeBranchInfo> &branches) const {
 	auto deleted = dropped_branches;
 	for (idx_t i = 0; i < deleted.size();) {
 		auto branch_id = deleted[i].branch_id;
-		// a new branch holds no id yet, so none of them is among the deleted ones
-		bool continued = DuckLakeBranchChain::FindChild(branches, branch_id, deleted) ||
-		                 DuckLakeBranchChain::FindChild(new_branches, branch_id, deleted);
-		if (continued && reset_branch_heads.find(branch_id) != reset_branch_heads.end()) {
+		if (ResetsBranch(branch_id) && FindContinuingBranch(branches, branch_id, deleted)) {
 			// the row stays, the rows before it are asked again for a branch that continues from them
 			deleted.erase_at(i);
 			i = 0;
@@ -533,15 +534,21 @@ vector<DuckLakeBranchInfo> DuckLakeTransactionState::DeletedBranches(const vecto
 }
 
 optional_ptr<const DuckLakeBranchInfo>
-DuckLakeTransactionState::FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) const {
-	auto deleted = DeletedBranches(branches);
+DuckLakeTransactionState::FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id,
+                                               const vector<DuckLakeBranchInfo> &deleted) const {
 	auto child = DuckLakeBranchChain::FindChild(branches, branch_id, deleted);
+	// a new branch holds no id yet, so none of them is among the deleted ones
 	return child ? child : DuckLakeBranchChain::FindChild(new_branches, branch_id, deleted);
+}
+
+optional_ptr<const DuckLakeBranchInfo>
+DuckLakeTransactionState::FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) const {
+	return FindContinuingBranch(branches, branch_id, DeletedBranches(branches));
 }
 
 void DuckLakeTransactionState::CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const {
 	for (auto &branch : dropped_branches) {
-		bool reset = reset_branch_heads.find(branch.branch_id) != reset_branch_heads.end();
+		bool reset = ResetsBranch(branch.branch_id);
 		auto action = reset ? "reset branch" : "drop branch";
 		auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
 		if (!committed) {

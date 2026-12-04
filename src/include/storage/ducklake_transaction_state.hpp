@@ -246,10 +246,16 @@ public:
 	                                                 const vector<pair<idx_t, idx_t>> &targets);
 	//! Validates the branch changes against the committed branches, takes the ids of new and the keys of dropped ones
 	void PrepareBranchChanges(const DuckLakeCommitContext &context);
+	//! Whether this transaction resets the branch of the id
+	bool ResetsBranch(idx_t branch_id) const;
 	//! Whether this transaction resets the branch of the name
 	bool ResetsBranch(const string &name) const;
 	//! The dropped branches whose rows this commit deletes, a reset retires a row a branch continues from behind it
 	vector<DuckLakeBranchInfo> DeletedBranches(const vector<DuckLakeBranchInfo> &branches) const;
+	//! The first branch that continues from the branch, a committed row outside the deleted ones or a new one
+	optional_ptr<const DuckLakeBranchInfo> FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches,
+	                                                            idx_t branch_id,
+	                                                            const vector<DuckLakeBranchInfo> &deleted) const;
 	//! The first branch that continues from the branch behind this commit, a committed row it keeps or one it creates
 	optional_ptr<const DuckLakeBranchInfo> FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                            idx_t branch_id) const;
