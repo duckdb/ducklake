@@ -54,7 +54,7 @@ SELECT (SELECT count(*) FROM (SELECT id FROM file_ids GROUP BY id HAVING count(*
            OR c.next_file_id < (SELECT max(next_file_id) FROM meta.ducklake_snapshot)
            OR c.next_catalog_id < (SELECT max(next_catalog_id) FROM meta.ducklake_snapshot)),
        (SELECT count(*) FROM meta.ducklake_data_file f LEFT JOIN meta.ducklake_table_stats s USING (table_id)
-        WHERE f.row_id_start IS NOT NULL
+        WHERE f.row_id_start IS NOT NULL AND f.partial_max IS NULL
           AND (s.next_row_id IS NULL OR f.row_id_start + f.record_count > s.next_row_id)),
        (SELECT count(*) FROM records WHERE next_catalog_id < catalog_id_before OR next_file_id < file_id_before)
        + (SELECT count(*) FROM inherited i
