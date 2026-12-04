@@ -26,6 +26,14 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 SET ducklake_max_retry_count = 2000
 
-include test/template/branch_write_concurrent_branches.test_template
+include test/template/branch_write_concurrent_branches_1.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_concurrent_branches_2.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_concurrent_branches_3.test_template
 
 include test/template/branch_write_invariants.test_template
