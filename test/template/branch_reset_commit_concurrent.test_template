@@ -312,5 +312,66 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_change
 ----
 [5, 6, 7, 8, 9, 10]
 
+# the id 3 holds no snapshot of its own, a reset of dev to snapshot 4 reads the head 5, from which the id 3 continues
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+# the first commit of the id 3 lands by hand as its snapshot 6, the reset ends behind it
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 3
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, NULL, 'first', NULL, NULL, 3)
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to reset branch with name dev - but another transaction has committed snapshot 6 on it
+
+# raw never committed, a reset of raw to snapshot 4 of main reads the head 5, from which raw continues
+statement ok
+CALL ducklake_create_branch('dl', 'raw')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'raw', version => 4)
+
+# the first commit of raw lands by hand as its snapshot 6, the reset ends behind it as well
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 4
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, NULL, 'first', NULL, NULL, 4)
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to reset branch with name raw - but another transaction has committed snapshot 6 on it
+
+# nothing of either reset is left, both first commits stand and the creation of raw is the last snapshot of main
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	NULL	1	4
+3	dev	2	5
+4	raw	0	5
+
+query IIII
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id IN (3, 4)),
+    (SELECT list(author ORDER BY branch_id) FROM meta.ducklake_snapshot_changes WHERE branch_id IN (3, 4)),
+    (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id IN (3, 4)),
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+----
+[6, 6]	[first, first]	2	6
+
 statement ok
 DETACH dl
