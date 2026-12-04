@@ -347,7 +347,7 @@
       ]
     },
     {
-      "reason": "Quack shows concurrent commits, a transaction open across a reset to the fork reads on without the commits the reset dropped, test/sql/quack/branch_reset_open_attach.test covers the catalog",
+      "reason": "Quack shows concurrent commits, a transaction open across a reset lists the dry run of an expiry by the rows behind the reset and reads on without the commits a reset to the fork dropped, test/sql/quack/branch_reset_open_attach.test covers the catalog",
       "paths": [
         "test/sql/branches/branch_reset_open_attach.test"
       ]
