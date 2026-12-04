@@ -1,0 +1,108 @@
+# name: test/sql/branches/branch_cherry_pick_encrypted.test
+# description: a cherry pick on an encrypted lake reads the files of the branch and writes encrypted files of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, ENCRYPTED)
+
+# the commit of dev is made as a commit of main through an attach of its own and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE seed.e (id INTEGER, a INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO seed.e VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c'), (4, 4, 'd')
+
+statement ok
+SET VARIABLE fork_bytes = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 1)
+
+# snapshot 3 inserts a row, updates a row and deletes a row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO seed.e VALUES (12, 12, 'z')
+
+statement ok
+UPDATE seed.e SET a = 30 WHERE id = 3
+
+statement ok
+DELETE FROM seed.e WHERE id = 4
+
+statement ok
+COMMIT
+
+statement ok
+DETACH seed
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 4, file_size_bytes = getvariable('fork_bytes') WHERE table_id = 1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	e	1	1	1
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.e ORDER BY rowid
+----
+0	1	1	a
+1	2	2	b
+2	3	30	c
+7	12	12	z
+
+# the two data files and the delete file of the pick carry keys of their own
+query II
+SELECT count(*), count(DISTINCT d.encryption_key) FROM meta.ducklake_data_file d
+JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 0 AND v.snapshot_id = 3
+----
+2	2
+
+query II
+SELECT count(*), count(d.encryption_key) FROM meta.ducklake_delete_file d
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE v.branch_id = 0 AND v.snapshot_id = 3
+----
+1	1
+
+# a new attach reads the rows through those keys
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+query I
+SELECT list((rowid, id, a, s) ORDER BY rowid) FROM lake.e
+----
+[(0, 1, 1, a), (1, 2, 2, b), (2, 3, 30, c), (7, 12, 12, z)]
+
+statement ok
+DETACH lake
