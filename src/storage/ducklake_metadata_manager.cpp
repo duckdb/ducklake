@@ -1437,8 +1437,10 @@ bool DuckLakeMetadataManager::HasBranches() {
 vector<DuckLakeBranchChain> DuckLakeMetadataManager::LoadBranchChains() {
 	// the clamp of a chain decides how far the branch reads each of its parents
 	auto branches = LoadBranches();
-	// an expiry lists the chains ahead of any head read, the rows end the attach of a branch that was reset
-	VerifyAttachedBranch(branches, true);
+	if (!transaction.HasLatestSnapshot()) {
+		// the head read ends the attach of a branch that was reset, a transaction that has not read it ends here
+		VerifyAttachedBranch(branches, true);
+	}
 	vector<DuckLakeBranchChain> chains;
 	for (auto &branch : branches) {
 		if (branch.branch_id != 0) {

@@ -24,6 +24,12 @@ SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isola
 ----
 read committed
 
+# a statement reads the branch rows that stand when it runs, the dry run of an open transaction lists by the reset rows
+statement ok
+SET VARIABLE open_dry_run = '[3, 6]'
+
+set variable open_dry_run <variable:open_dry_run>
+
 include test/template/branch_reset_open_attach_own_snapshot.test_template
 
 # a statement reads what is committed when it runs, the dropped commit is gone and the name reads snapshot 2 of main

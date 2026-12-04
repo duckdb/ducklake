@@ -242,6 +242,8 @@ public:
 	                             SnapshotBound bound = SnapshotBound::TIME_TRAVEL);
 	//! The newest snapshot that the transaction sees, also when the catalog is opened at a fixed snapshot
 	idx_t GetNewestVisibleSnapshotId();
+	//! Whether the transaction has read its latest snapshot
+	bool HasLatestSnapshot();
 
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
 

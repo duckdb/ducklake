@@ -2699,6 +2699,11 @@ idx_t DuckLakeTransaction::GetNewestVisibleSnapshotId() {
 	return GetLatestSnapshot().snapshot_id;
 }
 
+bool DuckLakeTransaction::HasLatestSnapshot() {
+	lock_guard<mutex> guard(snapshot_lock);
+	return snapshot != nullptr;
+}
+
 optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name) {
 	auto local_tag = state->new_snapshot_tags.find(name);
 	if (local_tag != state->new_snapshot_tags.end()) {
