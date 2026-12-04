@@ -298,11 +298,14 @@ SELECT rowid, id, f, st, l, m, v::VARCHAR, d, tz, s FROM lake.u ORDER BY rowid
 4	15	0.0	{'x': 5, 'y': e}	[5]	{e=5}	5	5 days	00:00:00+00	e
 5	6	6.5	{'x': 6, 'y': f}	[6]	{f=6}	6	6 days	00:00:00+00	f
 
-query I
-SELECT count(*) FROM (SELECT rowid, id, f::VARCHAR, st, l, m, v::VARCHAR, d, tz, s FROM lake.u
-    EXCEPT SELECT rowid, id, f::VARCHAR, st, l, m, v::VARCHAR, d, tz, s FROM dev_at.u)
+statement ok
+CREATE TABLE dev_rows AS SELECT rowid AS row_id, id, f::VARCHAR AS f, st, l, m, v::VARCHAR AS v, d, tz, s FROM dev_at.u
+
+query II
+SELECT (SELECT count(*) FROM dev_rows), count(*) FROM (
+    SELECT rowid, id, f::VARCHAR, st, l, m, v::VARCHAR, d, tz, s FROM lake.u EXCEPT SELECT * FROM dev_rows)
 ----
-0
+6	0
 
 statement ok
 DETACH dev_at

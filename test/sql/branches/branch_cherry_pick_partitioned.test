@@ -127,11 +127,14 @@ SELECT id, k, s FROM lake.p WHERE id = 2
 2	2	again
 
 # beside its own row main reads the rows dev reads, the rows the commits did not insert under the row ids of dev
+statement ok
+CREATE TABLE dev_rows AS SELECT rowid AS row_id, id, k, s FROM dev_at.p
+
 query II
 SELECT (SELECT list((id, k, s) ORDER BY id) FROM lake.p WHERE id <> 5) =
-        (SELECT list((id, k, s) ORDER BY id) FROM dev_at.p),
+        (SELECT list((id, k, s) ORDER BY id) FROM dev_rows),
     (SELECT list(rowid ORDER BY id) FROM lake.p WHERE id NOT IN (5, 12)) =
-        (SELECT list(rowid ORDER BY id) FROM dev_at.p WHERE id <> 12)
+        (SELECT list(row_id ORDER BY id) FROM dev_rows WHERE id <> 12)
 ----
 true	true
 
