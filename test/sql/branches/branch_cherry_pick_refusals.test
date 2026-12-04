@@ -314,6 +314,12 @@ CALL ducklake_cherry_pick('lake', 'dev', NULL)
 ----
 Snapshot identifier cannot be NULL
 
+# a snapshot id is not negative, the argument is cast as the version of a reset is
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', -1)
+----
+Type INT64 with value -1 can't be cast because the value is out of range for the destination type UINT64
+
 # a statement holds one pick, the second one it binds is refused by name and the first writes nothing
 statement error
 SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 10)
