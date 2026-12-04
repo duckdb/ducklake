@@ -755,6 +755,37 @@ Current transaction is aborted (please ROLLBACK)
 statement ok
 ROLLBACK
 
+# and so does a file added to such a table, which reads the number as the bound of its field ids
+statement ok
+CREATE TABLE dl.gone3 (i INTEGER)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_gone3.parquet' (FORMAT PARQUET)
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dl.gone3
+----
+0
+
+statement ok rest_db:rest_server_con
+DROP TABLE rest_lake.gone3
+
+statement error
+CALL ducklake_add_data_files('dl', 'gone3', '{TEST_DIR}/{BASE_TEST_NAME}_gone3.parquet')
+----
+The column id counter holds no row for the table with index "11" - another transaction has dropped the table
+
+statement error
+SELECT count(*) FROM dl.a
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK
+
 # the transaction of the client holds the catalog when the server stops, a statement that reads no number sends nothing
 statement ok
 BEGIN
