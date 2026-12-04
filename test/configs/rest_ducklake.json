@@ -854,7 +854,7 @@
       ]
     },
     {
-      "reason": "Creates, drops or lists branches, which a REST client cannot",
+      "reason": "Creates or drops branches, which a REST client cannot",
       "paths": [
         "test/sql/branches/branch_concurrent_commits.test",
         "test/sql/branches/branch_conflict.test",
