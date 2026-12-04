@@ -135,6 +135,35 @@ SELECT list(i ORDER BY i) FROM lake.t
 ----
 [1, 2, 3, 4]
 
+# a transaction that read the alias is refused a look at every catalog behind a move
+statement ok con2
+BEGIN
+
+query I con2
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3, 4]
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+statement error con2
+SHOW TABLES
+----
+Database name "lake" was already used by a different database in this transaction
+
+# the attach it was refused is replaced in turn, the transaction ends without it
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement ok con2
+ROLLBACK
+
+query I con2
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3, 4]
+
 # a move in a transaction that has not used the alias is in effect at once, for every connection
 statement ok con1
 BEGIN

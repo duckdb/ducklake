@@ -4,7 +4,6 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/main/database_manager.hpp"
-#include "duckdb/transaction/meta_transaction.hpp"
 
 #include "common/ducklake_types.hpp"
 #include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
@@ -397,9 +396,6 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 	}
 	RegisterCatalog();
 	DuckLakeInitializer initializer(*context, *this, options);
-	// a name the transaction used is refused before the attach starts a transaction on the new database
-	auto attached = GetAttached().shared_from_this();
-	MetaTransaction::Get(*context).UseDatabase(attached);
 	initializer.Initialize();
 	db.tags["data_path"] = DataPath();
 	if (con) {
