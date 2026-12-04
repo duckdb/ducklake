@@ -478,6 +478,9 @@ private:
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
 	//! Queues a branch that continues from the snapshot of its parent
 	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot);
+	//! Loads the branches and returns the committed one a drop or a reset names, fails for main and an unknown name
+	const DuckLakeBranchInfo &LoadCommittedBranch(const string &name, const char *change,
+	                                              vector<DuckLakeBranchInfo> &branches);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none
