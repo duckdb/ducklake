@@ -9330,8 +9330,9 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 		// the branches are listed again behind the head read, a row found now was there when the head was read
 		branches = LoadBranches();
 		auto branch = DuckLakeBranchChain::FindBranch(branches, branch_id);
-		if (!branch) {
-			return optional_idx();
+		if (!branch || !StringUtil::CIEquals(branch->name, name)) {
+			// the name left its row behind the first listing, the rows of now answer it
+			return ResolveBranchName(name, newest_snapshot_id, ask_tags_again);
 		}
 		if (!head) {
 			throw InvalidInputException("Branch \"%s\" holds no snapshot", name);
