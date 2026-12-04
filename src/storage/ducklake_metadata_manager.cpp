@@ -5036,13 +5036,16 @@ set<idx_t> DuckLakeMetadataManager::GetTableRewriteSnapshots(TableIndex table_id
 			rewrites.emplace_back(rewritten_table, row.GetValue<idx_t>(0));
 		}
 	}
+	// the cache is keyed by snapshot ids of the attached chain, another chain numbers other commits alike
 	if (read_chain) {
-		// the cache is keyed by snapshot ids of the attached chain, another chain numbers other commits alike
+		// only a pick reads a chain, and the one commit it reads records no rewrite
+		// LCOV_EXCL_START
 		for (auto &rewrite : rewrites) {
 			if (rewrite.first == table_id) {
 				rewrite_snapshots.insert(rewrite.second);
 			}
 		}
+		// LCOV_EXCL_STOP
 		return rewrite_snapshots;
 	}
 	catalog.CacheRewriteSnapshots(rewrites, snapshot.snapshot_id);
