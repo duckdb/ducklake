@@ -1,4 +1,4 @@
-# Open attaches up to a reset to the fork on dl and meta, inlining limit 0, needs {DUCKLAKE_CONNECTION}, the batch frame
+# Open attaches up to a reset to the fork on dl and meta, needs {DUCKLAKE_CONNECTION}, {open_name_read}, the batch frame
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -141,6 +141,18 @@ SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FR
     (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_dev.snapshots())
 ----
 7	[1, 2, 3, 4, 30, 40, 50, 60, 70]	[0, 1, 2, 3, 4, 5, 6, 7]
+
+# the name of its branch reads as the catalog reads a name inside a transaction, the including file holds the answer
+query I con1
+SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'dev')
+----
+{open_name_read}
+
+# the read by name moves neither the head nor the table of the transaction
+query II con1
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+7	[1, 2, 3, 4, 30, 40, 50, 60, 70]
 
 statement ok con1
 COMMIT

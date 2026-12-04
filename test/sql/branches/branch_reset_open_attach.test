@@ -16,13 +16,20 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 
 include test/template/hand_batch.test_template
 
+# the catalog keeps the snapshot of a transaction, behind a reset the name of the branch still reads its head
+statement ok
+SET VARIABLE open_name_read = '[1, 2, 3, 4, 30, 40, 50, 60, 70]'
+
+set variable open_name_read <variable:open_name_read>
+
 include test/template/branch_reset_open_attach_own_snapshot.test_template
 
-# the catalog keeps the snapshot of the open transaction, it reads the dropped commit on to its end
-query III con1
+# the catalog keeps the snapshot of the open transaction, it reads the dropped commit on to its end, also by the name
+query IIII con1
 SELECT (SELECT id FROM at_new.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_new.t),
-    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_new.snapshots())
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_new.snapshots()),
+    (SELECT list(i ORDER BY i) FROM at_new.t AT (VERSION => 'dev'))
 ----
-5	[1, 2, 3, 4, 30, 40, 55]	[0, 1, 2, 3, 4, 5]
+5	[1, 2, 3, 4, 30, 40, 55]	[0, 1, 2, 3, 4, 5]	[1, 2, 3, 4, 30, 40, 55]
 
 include test/template/branch_reset_open_attach_fork.test_template

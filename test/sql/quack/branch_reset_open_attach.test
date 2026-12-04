@@ -18,13 +18,20 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 
 include test/template/hand_batch.test_template
 
+# a statement reads the branch rows that stand when it runs, behind a reset the name reads the snapshot it was reset to
+statement ok
+SET VARIABLE open_name_read = '[1, 2, 3, 4, 30, 40]'
+
+set variable open_name_read <variable:open_name_read>
+
 include test/template/branch_reset_open_attach_own_snapshot.test_template
 
-# a statement reads what is committed when it runs, the open transaction reads on without the commit the reset dropped
-query III con1
+# a statement reads what is committed when it runs, the dropped commit is gone and the name reads snapshot 2 of main
+query IIII con1
 SELECT (SELECT id FROM at_new.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_new.t),
-    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_new.snapshots())
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_new.snapshots()),
+    (SELECT list(i ORDER BY i) FROM at_new.t AT (VERSION => 'dev'))
 ----
-5	[1, 2, 3, 4, 30, 40]	[0, 1, 2, 3, 4]
+5	[1, 2, 3, 4, 30, 40]	[0, 1, 2, 3, 4]	[1, 2, 3, 4]
 
 include test/template/branch_reset_open_attach_fork.test_template
