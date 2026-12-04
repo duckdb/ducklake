@@ -712,6 +712,21 @@ Branch "dev" cannot be reset yet while branch "tip" continues from it
 statement ok
 ROLLBACK
 
+# the new row of tip continues from snapshot 2 of dev, an expiry behind the reset removes snapshot 2 of main
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'tip', version => 2)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement ok
+ROLLBACK
+
 # main expires its snapshot 2, snapshot 2 of the lineage of tip is the one of dev and tip is reset to it
 statement ok
 BEGIN
@@ -731,7 +746,21 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 NULL	tip	7	2
 
 statement ok
-ROLLBACK
+COMMIT
+
+# the commit expired snapshot 2 of main and kept snapshot 2 of dev, from which tip continues
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name = 'tip'
+----
+61	tip	7	2
+
+query III
+SELECT (SELECT count(*) FROM ducklake_snapshots('dl') WHERE snapshot_id = 2),
+    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 7 AND snapshot_id = 2),
+    (SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 17)
+----
+0	1	{branches_created=[tip], branches_dropped=[tip], snapshots_expired=[2]}
 
 # moved to a snapshot of main tip no longer continues from dev, the same transaction drops dev
 statement ok
@@ -756,10 +785,10 @@ query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
     WHERE branch_name IN ('dev', 'tip')
 ----
-61	tip	0	1
+62	tip	0	1
 
 query I
-SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 17
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 18
 ----
 {branches_created=[tip], branches_dropped=[dev, tip]}
 
