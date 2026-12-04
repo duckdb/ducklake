@@ -358,7 +358,7 @@
       ]
     },
     {
-      "reason": "A call of a Quack client reads what is committed when it runs, so the first attempt of a reset behind a commit of main reads the new head and no batch of it fails",
+      "reason": "A call of a Quack client reads what is committed when it runs, so the first attempt of a reset behind a commit of main reads the new head and no batch of it fails, test/sql/quack/branch_reset_drop_concurrent.test covers the catalog",
       "paths": [
         "test/sql/branches/branch_reset_drop_concurrent.test"
       ]
