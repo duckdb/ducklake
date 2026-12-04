@@ -497,6 +497,13 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	CheckBranchConflicts(branches);
 	CheckBranchForksExist(context);
 	dropped_branch_keys = DroppedBranchKeys(context, branches);
+	auto deleted = DeletedBranches(branches);
+	retired_branches.clear();
+	for (auto &branch : dropped_branches) {
+		if (!DuckLakeBranchChain::FindBranch(deleted, branch.branch_id)) {
+			retired_branches.insert(branch.branch_id);
+		}
+	}
 	if (!new_branches.empty()) {
 		next_branch_id = AllocateBranchIds(context, branches);
 	}
@@ -507,19 +514,39 @@ bool DuckLakeTransactionState::ResetsBranch(const string &name) const {
 	return dropped && reset_branch_heads.find(dropped->branch_id) != reset_branch_heads.end();
 }
 
+vector<DuckLakeBranchInfo> DuckLakeTransactionState::DeletedBranches(const vector<DuckLakeBranchInfo> &branches) const {
+	auto deleted = dropped_branches;
+	for (idx_t i = 0; i < deleted.size();) {
+		auto branch_id = deleted[i].branch_id;
+		// a new branch holds no id yet, so none of them is among the deleted ones
+		bool continued = DuckLakeBranchChain::FindChild(branches, branch_id, deleted) ||
+		                 DuckLakeBranchChain::FindChild(new_branches, branch_id, deleted);
+		if (continued && reset_branch_heads.find(branch_id) != reset_branch_heads.end()) {
+			// the row stays, the rows before it are asked again for a branch that continues from them
+			deleted.erase_at(i);
+			i = 0;
+		} else {
+			i++;
+		}
+	}
+	return deleted;
+}
+
 optional_ptr<const DuckLakeBranchInfo>
 DuckLakeTransactionState::FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) const {
-	auto child = DuckLakeBranchChain::FindChild(branches, branch_id, dropped_branches);
-	// a new branch holds no id yet, so none of them is among the dropped ones
-	return child ? child : DuckLakeBranchChain::FindChild(new_branches, branch_id, dropped_branches);
+	auto deleted = DeletedBranches(branches);
+	auto child = DuckLakeBranchChain::FindChild(branches, branch_id, deleted);
+	return child ? child : DuckLakeBranchChain::FindChild(new_branches, branch_id, deleted);
 }
 
 void DuckLakeTransactionState::CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const {
 	for (auto &branch : dropped_branches) {
+		bool reset = reset_branch_heads.find(branch.branch_id) != reset_branch_heads.end();
 		if (!DuckLakeBranchChain::FindBranch(branches, branch.branch_id)) {
 			ThrowNameConflict(branch.name, "drop branch", "dropped it already");
 		}
-		if (FindContinuingBranch(branches, branch.branch_id)) {
+		// a branch that continues from the row ends a drop, a reset retires the row for it
+		if (!reset && FindContinuingBranch(branches, branch.branch_id)) {
 			ThrowNameConflict(branch.name, "drop branch", "created a branch that continues from it");
 		}
 	}
@@ -1991,11 +2018,12 @@ NewDataInfo DuckLakeTransactionState::GetNewDataFiles(
 	unique_ptr<set<idx_t>> live_branches;
 	auto branch_is_live = [&](idx_t branch_id) {
 		if (!live_branches) {
-			// read by the first end of the attempt, a branch this commit drops is gone too
+			// read by the first end of the attempt, a branch this commit drops is gone too unless it retires it
 			live_branches = make_uniq<set<idx_t>>();
 			auto branches = context.conflict_query_executor(DuckLakeMetadataManager::BranchesQuery());
 			for (auto &branch : DuckLakeMetadataManager::ReadBranches(*branches)) {
-				if (!DuckLakeBranchChain::FindBranch(dropped_branches, branch.branch_id)) {
+				if (!DuckLakeBranchChain::FindBranch(dropped_branches, branch.branch_id) ||
+				    retired_branches.find(branch.branch_id) != retired_branches.end()) {
 					live_branches->insert(branch.branch_id);
 				}
 			}
@@ -2757,12 +2785,12 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	}
 	batch_queries += DuckLakeMetadataManager::WriteSnapshotTagChanges(new_snapshot_tags, dropped_snapshot_tags);
 	DuckLakeInlinedTables inlined_tables;
-	if (!dropped_branches.empty()) {
+	if (dropped_branches.size() > retired_branches.size()) {
 		// every attempt lists again, a commit since the last listing can have created an inlined table
 		inlined_tables = context.list_inlined_tables();
 	}
-	batch_queries +=
-	    DuckLakeMetadataManager::WriteBranchChanges(new_branches, next_branch_id, dropped_branch_keys, inlined_tables);
+	batch_queries += DuckLakeMetadataManager::WriteBranchChanges(new_branches, next_branch_id, dropped_branch_keys,
+	                                                             retired_branches, inlined_tables);
 	auto relative_paths = [&](const auto &entries) {
 		vector<DuckLakePath> result;
 		result.reserve(entries.size());

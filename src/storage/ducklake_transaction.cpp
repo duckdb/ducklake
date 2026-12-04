@@ -2317,17 +2317,7 @@ void DuckLakeTransaction::ResetBranch(const string &name, idx_t snapshot_id) {
 	if (target->snapshot_id == head->snapshot_id) {
 		throw InvalidInputException("Branch \"%s\" is at snapshot %d already", committed.name, snapshot_id);
 	}
-	if (target->branch_id == committed.branch_id) {
-		throw NotImplementedException("Branch \"%s\" cannot be reset to its own snapshot %d yet, only to the snapshot "
-		                              "it continues from or to an older one",
-		                              committed.name, snapshot_id);
-	}
-	auto child = state->FindContinuingBranch(branches, committed.branch_id);
-	if (child) {
-		throw NotImplementedException("Branch \"%s\" cannot be reset yet while branch \"%s\" continues from it",
-		                              committed.name, child->name);
-	}
-	// the new row continues from the branch that owns the snapshot, the commit drops the row that held the name
+	// the new row continues from the branch that owns the snapshot, the commit retires or drops the row of the name
 	QueueNewBranch(committed.name, target->branch_id, target->snapshot_id);
 	state->reset_branch_heads[committed.branch_id] = head->snapshot_id;
 	state->dropped_branches.push_back(committed);

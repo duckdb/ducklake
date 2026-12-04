@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_reset_statement_texts.test
-# description: a reset at or below the fork reads the chain of its branch and commits the batch of a drop and a creation
+# description: the reads and the batch of a reset, a drop and a creation at or below the fork, five statements above it
 # group: [branches]
 
 require ducklake
@@ -333,3 +333,99 @@ SELECT count(*) FILTER (WHERE query LIKE '%WHERE snapshot_id = 1 AND snapshot_id
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	1
+
+# the other half, dev has the id 2 by now and holds the snapshots 3 to 5 by hand
+loop k 3 6
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, 1000, 1000, 2 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 2)
+
+endloop
+
+# main stands at snapshot 4, a commit attempt starts with the read of its changes above that snapshot
+statement ok
+CREATE OR REPLACE MACRO attempt_start() AS (SELECT min(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE query LIKE '%c.snapshot_id > 4 AND c.branch_id = 0%')
+
+# a Postgres and a Quack catalog take the batch as the text of one call, with a setting or a transaction around it
+statement ok
+CREATE MACRO batch_text(batch) AS regexp_replace(regexp_replace(regexp_replace(replace(batch, '''''', ''''),
+    '("meta"\.)?"\w+"\.', '', 'g'),
+    '^CALL \S+\(''meta'', ''(SET LOCAL extra_float_digits = 3;|BEGIN TRANSACTION;)?', ''),
+    '(COMMIT;)?('', prepare=FALSE\)|''\))$', '')
+
+# the reset of dev to its own snapshot 4
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+CALL disable_logging()
+
+# the call reads what the call of the first half read, over the chain of the id 2 and below its head 5
+query I
+SELECT list(call_read(query, 2, 5, 4) ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE timestamp < attempt_start()
+----
+[head of main, branch rows, head of the branch, target]
+
+# the attempt reads the rows of the first half but the list of the inlined tables, no row is deleted
+query I
+SELECT list(kind ORDER BY timestamp) FILTER (WHERE kind IS NOT NULL)
+FROM (SELECT timestamp, CASE WHEN query LIKE '%c.snapshot_id > 4 AND c.branch_id = 0%' THEN 'changes of main'
+        WHEN query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'
+            THEN 'branch rows'
+        WHEN query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = 2 AND ' ||
+            'snapshot_id = 4)%' THEN 'target'
+        WHEN query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE branch_id = 2;%'
+            THEN 'head of the old id'
+        WHEN query LIKE '%SELECT MAX(branch_id) FROM %ducklake_snapshot_changes;%' THEN 'highest id'
+        WHEN query LIKE '%ducklake_inlined_data_tables%' THEN 'inlined tables'
+        WHEN regexp_matches(query, 'UPDATE \S+ducklake_branch\b') THEN 'batch' END AS kind
+    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE timestamp >= attempt_start())
+----
+[changes of main, branch rows, target, head of the old id, highest id, batch]
+
+# the batch is five statements, the snapshot of main, the name taken, the new row, the key of the old id and the changes
+query I
+SELECT trim(statement, chr(10) || ' ')
+FROM (SELECT unnest(string_split(batch_text(regexp_replace(query, 'VALUES \(5, [^,]+,', 'VALUES (5, now,')), ';'))
+        AS statement
+    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'UPDATE \S+ducklake_branch\b'))
+WHERE trim(statement, chr(10) || ' ') <> ''
+----
+INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (5, now, 1, 2, 1, 0)
+UPDATE ducklake_branch SET branch_name = NULL WHERE branch_id = 2
+INSERT INTO ducklake_branch (branch_id, branch_name, parent_id, parent_branch_snapshot) VALUES (3, 'dev', 2, 4)
+INSERT INTO ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (6, 2)
+INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (5, 'created_branch:"dev",dropped_branch:"dev"', NULL, NULL, NULL, 0)
+
+# no statement of the reset names a counter of ids
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE regexp_matches(query, 'ducklake_(column_)?id_counter'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0
+
+# the row of the id 2 has no name and keeps its snapshots, the name continues from its snapshot 4 under the id 3
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	NULL	0	2
+3	dev	2	4
+
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 2),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 2)
+----
+[3, 4, 5]	[3, 4, 5, 6]

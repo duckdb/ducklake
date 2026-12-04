@@ -248,6 +248,8 @@ public:
 	void PrepareBranchChanges(const DuckLakeCommitContext &context);
 	//! Whether this transaction resets the branch of the name
 	bool ResetsBranch(const string &name) const;
+	//! The dropped branches whose rows this commit deletes, a reset retires a row a branch continues from behind it
+	vector<DuckLakeBranchInfo> DeletedBranches(const vector<DuckLakeBranchInfo> &branches) const;
 	//! The first branch that continues from the branch behind this commit, a committed row it keeps or one it creates
 	optional_ptr<const DuckLakeBranchInfo> FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                            idx_t branch_id) const;
@@ -405,14 +407,16 @@ public:
 	case_insensitive_map_t<DuckLakeSnapshotTagInfo> expired_snapshot_tags;
 	//! The branches this transaction creates in the order of their creation, each without an id until the commit
 	vector<DuckLakeBranchInfo> new_branches;
-	//! The committed branches this transaction drops
+	//! The committed branches this transaction drops or resets
 	vector<DuckLakeBranchInfo> dropped_branches;
-	//! The head a reset read for the branch it drops, by the id of the branch
+	//! The head a reset read for the branch it resets, by the id of the branch
 	map<idx_t, idx_t> reset_branch_heads;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;
-	//! The snapshot key that the commit attempt takes for every branch it drops, by the id of the branch
+	//! The snapshot key that the commit attempt takes for every branch it drops or retires, by the id of the branch
 	map<idx_t, idx_t> dropped_branch_keys;
+	//! The reset branches that the commit attempt retires, each keeps its rows and loses its name
+	set<idx_t> retired_branches;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
 	map<TableIndex, TableIndex> committed_tables;
 	//! The oids of the entries the commit created, by their committed id

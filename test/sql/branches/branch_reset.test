@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_reset.test
-# description: a reset to a snapshot at or below the fork of a branch moves its name to a new branch id
+# description: a reset moves the name of a branch to a new branch id that continues from a snapshot of its lineage
 # group: [branches]
 
 require ducklake
@@ -166,18 +166,64 @@ CALL ducklake_reset_branch('dl', 'Plain', version => 4)
 ----
 Branch "plain" is at snapshot 4 already
 
-# 4 names the snapshot dev committed itself and not the one of main
-statement error
+# 4 names the snapshot dev committed itself and not the one of main, the new row continues from the row of dev
+statement ok
+BEGIN
+
+statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
 ----
-Branch "dev" cannot be reset to its own snapshot 4 yet, only to the snapshot it continues from or to an older one
+0	main	NULL	NULL
+2	plain	0	4
+3	kid	1	5
+NULL	dev	1	4
+
+# the new row reads a snapshot of dev, which main does not hold, so main does not read the name
+statement error
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
+statement ok
+ROLLBACK
+
+# the transaction that reset dev to its own snapshot does not drop dev
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
 
 statement error
-CALL ducklake_reset_branch('dl', 'dev', version => 2)
+CALL ducklake_drop_branch('dl', 'DEV')
 ----
-Branch "dev" cannot be reset yet while branch "kid" continues from it
+Branch "dev" is reset by this transaction and can be dropped after its commit
 
-# the refused calls changed nothing
+statement ok
+ROLLBACK
+
+# kid continues from dev, a reset of dev to the snapshot dev continues from is accepted beside it
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+2	plain	0	4
+3	kid	1	5
+NULL	dev	0	2
+
+statement ok
+ROLLBACK
+
+# the refused calls and the transactions that were rolled back changed nothing
 query II
 SELECT (SELECT list(branch_id ORDER BY branch_id) FROM ducklake_branches('dl')),
     (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
@@ -697,17 +743,22 @@ Reading branch "tip" requires attaching it with the BRANCH option
 statement ok
 ROLLBACK
 
-# nor does it reset dev to the snapshot dev continues from
+# it resets dev to the snapshot dev continues from, the new row of tip keeps the row that held the name dev
 statement ok
 BEGIN
 
 statement ok
 CALL ducklake_reset_branch('dl', 'tip', version => 2)
 
-statement error
+statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 1)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name IN ('dev', 'tip')
 ----
-Branch "dev" cannot be reset yet while branch "tip" continues from it
+NULL	tip	7	2
+NULL	dev	0	1
 
 statement ok
 ROLLBACK
@@ -791,6 +842,39 @@ query I
 SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 18
 ----
 {branches_created=[tip], branches_dropped=[dev, tip]}
+
+# tip holds the snapshots 2 and 3 by hand, a reset to its own snapshot 2 leaves its row without the name
+loop k 2 4
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 62
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 62)
+
+endloop
+
+statement ok
+CALL ducklake_reset_branch('dl', 'tip', version => 2)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id >= 62
+----
+62	(empty)	0	1
+63	tip	62	2
+
+# the row keeps its snapshots and its changes rows, the reset took the key above its head
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 62),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 62)
+----
+[2, 3]	[2, 3, 4]
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 19
+----
+{branches_created=[tip], branches_dropped=[tip]}
 
 # every branch row names a parent that exists
 query I
