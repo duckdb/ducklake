@@ -250,7 +250,10 @@ public:
 	bool ResetsBranch(idx_t branch_id) const;
 	//! Whether this transaction resets the branch of the name
 	bool ResetsBranch(const string &name) const;
-	//! The first named branch that continues from the branch behind this commit, also through rows without a name
+	//! The first named branch that continues from each branch behind this commit, also through rows without a name
+	map<idx_t, optional_ptr<const DuckLakeBranchInfo>>
+	ContinuingBranches(const vector<DuckLakeBranchInfo> &branches) const;
+	//! The first named branch that continues from the branch behind this commit, if any
 	optional_ptr<const DuckLakeBranchInfo> FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                            idx_t branch_id) const;
 	//! Fails when a drop, a reset or a creation of this commit conflicts with a committed branch or one it creates

@@ -499,13 +499,14 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	dropped_branch_keys = DroppedBranchKeys(context, branches);
 	retired_branches.clear();
 	deleted_branches.clear();
+	auto continuing = ContinuingBranches(branches);
 	for (auto &branch : branches) {
 		auto branch_id = branch.branch_id;
 		bool reset = ResetsBranch(branch_id);
 		bool dropped = !reset && DuckLakeBranchChain::FindBranch(dropped_branches, branch_id);
 		// a row without a name behind the commit stays for a named branch that continues from it, main always stays
 		bool nameless = reset || (branch.name.empty() && branch_id != 0);
-		if (dropped || (nameless && !FindContinuingBranch(branches, branch_id))) {
+		if (dropped || (nameless && continuing.find(branch_id) == continuing.end())) {
 			deleted_branches.insert(branch_id);
 		} else if (reset) {
 			retired_branches.insert(branch_id);
@@ -525,36 +526,45 @@ bool DuckLakeTransactionState::ResetsBranch(const string &name) const {
 	return dropped && ResetsBranch(dropped->branch_id);
 }
 
-optional_ptr<const DuckLakeBranchInfo>
-DuckLakeTransactionState::FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) const {
+map<idx_t, optional_ptr<const DuckLakeBranchInfo>>
+DuckLakeTransactionState::ContinuingBranches(const vector<DuckLakeBranchInfo> &branches) const {
+	map<idx_t, optional_ptr<const DuckLakeBranchInfo>> continuing;
 	// the parents of a named branch are walked while they hold no name behind the commit, a reset takes the name
-	auto continues = [&](const DuckLakeBranchInfo &branch) {
+	auto walk = [&](const DuckLakeBranchInfo &branch) {
 		auto parent_id = branch.parent_id;
 		for (idx_t step = 0; step < branches.size(); step++) {
-			if (!parent_id.IsValid() || parent_id.GetIndex() == branch_id) {
+			// a row that names itself as its parent is no other branch
+			if (!parent_id.IsValid() || parent_id.GetIndex() == branch.branch_id) {
 				break;
 			}
+			continuing.emplace(parent_id.GetIndex(), &branch);
 			auto parent = DuckLakeBranchChain::FindBranch(branches, parent_id.GetIndex());
 			if (!parent || (!parent->name.empty() && !ResetsBranch(parent->branch_id))) {
-				return false;
+				break;
 			}
 			parent_id = parent->parent_id;
 		}
-		return parent_id.IsValid() && parent_id.GetIndex() == branch_id;
 	};
 	for (auto &branch : branches) {
 		// a row this commit drops or resets is no named branch behind it
-		bool named = !branch.name.empty() && !DuckLakeBranchChain::FindBranch(dropped_branches, branch.branch_id);
-		if (named && branch.branch_id != branch_id && continues(branch)) {
-			return &branch;
+		if (!branch.name.empty() && !DuckLakeBranchChain::FindBranch(dropped_branches, branch.branch_id)) {
+			walk(branch);
 		}
 	}
 	for (auto &branch : new_branches) {
-		if (continues(branch)) {
-			return &branch;
-		}
+		walk(branch);
 	}
-	return nullptr;
+	return continuing;
+}
+
+optional_ptr<const DuckLakeBranchInfo>
+DuckLakeTransactionState::FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) const {
+	auto continuing = ContinuingBranches(branches);
+	auto entry = continuing.find(branch_id);
+	if (entry == continuing.end()) {
+		return nullptr;
+	}
+	return entry->second;
 }
 
 void DuckLakeTransactionState::CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const {
