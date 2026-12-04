@@ -23,7 +23,7 @@ statement ok
 DELETE FROM dl.t WHERE i % 10 IN (1, 2)
 
 statement ok
-CALL ducklake_create_branch('dl', 'dev')
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 12)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
