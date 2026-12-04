@@ -79,9 +79,9 @@ SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FR
 ----
 5	[1, 2, 3, 4, 30, 40, 50]
 
-# the row of the id 1 stands, the transaction that stayed open reads its head by the name no row holds
+# no row holds the name and the row of the id 1 stands, a spelling the open transaction has not read yet reads its head
 query II con2
-SELECT (SELECT id FROM at_long.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_long.t AT (VERSION => 'dev'))
+SELECT (SELECT id FROM at_long.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_long.t AT (VERSION => 'DEV'))
 ----
 7	[1, 2, 3, 4, 30, 40, 50, 60, 70]
 
@@ -103,12 +103,13 @@ SELECT list(i ORDER BY i) FROM at_pin.t
 ----
 The branch "DEV" that DuckLake "at_pin" is attached at was reset: detach and attach it again
 
-# the transaction that stayed open reads its head by the name to its end, its next transaction ends
+# a third spelling asks the rows again, the id 1 stands under another name and the open transaction reads its head
 query II con2
-SELECT (SELECT id FROM at_long.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_long.t AT (VERSION => 'dev'))
+SELECT (SELECT id FROM at_long.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_long.t AT (VERSION => 'Dev'))
 ----
 7	[1, 2, 3, 4, 30, 40, 50, 60, 70]
 
+# the transaction read its head by the name to its end, its next transaction ends
 statement ok con2
 COMMIT
 
