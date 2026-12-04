@@ -238,9 +238,9 @@ operation ListSnapshots {
 
 /// Returns the branches of the DuckLake.
 ///
-/// The list is the one of `ducklake_branches` on the DuckLake that the server serves: `main` and every branch that was
-/// created and not dropped. A DuckLake before 2.0 has no branches: the list is empty. The request reads the branches
-/// in a transaction of its own, so a client transaction that lists twice can get two lists.
+/// The list is the one of `ducklake_branches` on the DuckLake that the server serves, `main` and every branch that was
+/// created and not dropped. A DuckLake before 2.0 has no branches and answers an empty list. The request reads the
+/// branches in a transaction of its own, so a client transaction that lists twice can get two lists.
 @http(method: "GET", uri: "/v1/branches")
 @readonly
 operation ListBranches {
