@@ -13,200 +13,25 @@ test-env DATA_PATH {TEST_DIR}
 # the SQLite config skips errors about locks, which none of these statements may raise
 set ignore_error_messages
 
-statement ok
-ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
 
+# the catalog file keeps the journal mode of the attach that creates it
 statement ok
-SET immediate_transaction_mode=true
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
 
-statement ok
-SET ducklake_retry_wait_ms = 0
-
-statement ok
-CREATE TABLE dl.t (i INTEGER)
-
-statement ok
-INSERT INTO dl.t VALUES (1), (2), (3)
-
-# dev forks from main at 2, its row is all that makes the branch
-statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
-
-statement ok
-ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
-
-# the statements the commits of dev logged in their order, a batch can be a literal with doubled quotes
-statement ok
-CREATE MACRO dev_log() AS TABLE
-SELECT row_number() OVER (ORDER BY timestamp) AS position,
-       regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q,
-       query LIKE '%ducklake_snapshot_changes c%' AS conflict_read
-FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
-
-# the conflict reads of the retried commits of dev and whether the last one stands ahead of the reads of both counters
-statement ok
-CREATE MACRO retry_reads() AS TABLE
-SELECT CASE WHEN counted THEN conflict_reads ELSE 1 END AS conflict_reads,
-       CASE WHEN counted THEN own_changes ELSE 1 END AS own_changes,
-       CASE WHEN counted THEN main_stats ELSE 1 END AS main_stats,
-       CASE WHEN counted THEN last_read < id_read AND id_read < row_read AND row_read < batch ELSE true END AS in_order
-FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
-             count(*) FILTER (WHERE conflict_read) AS conflict_reads,
-             count(*) FILTER (WHERE conflict_read AND q LIKE '%c.snapshot_id > % AND c.branch_id = 1 %') AS own_changes,
-             count(*) FILTER (WHERE conflict_read AND q LIKE '%FROM %ducklake_table_stats LEFT JOIN %'
-                              AND q LIKE '%ducklake_table_column_stats USING (table_id) ORDER BY %') AS main_stats,
-             max(position) FILTER (WHERE conflict_read) AS last_read,
-             max(position) FILTER (WHERE q LIKE '%SELECT next_catalog_id, next_file_id FROM %') AS id_read,
-             max(position) FILTER (WHERE q LIKE '%SELECT table_id, next_row_id FROM %') AS row_read,
-             max(position) FILTER (WHERE q LIKE '%INSERT INTO %ducklake_snapshot_changes %') AS batch
-      FROM dev_log())
+include test/template/branch_write_stats_retry_1.test_template
 
 include test/template/branch_lake_state.test_template
 
-statement ok
-CALL enable_logging('DuckLakeMetadata')
-
-# two transactions make the first commit of dev and number its first rows of t
-statement ok con1
-BEGIN
-
-statement ok con2
-BEGIN
-
-statement ok con1
-INSERT INTO dev.t VALUES (10)
-
-statement ok con2
-INSERT INTO dev.t VALUES (20), (21)
-
-statement ok con1
-COMMIT
-
-statement ok con2
-COMMIT
-
-# the second commit retried and took the snapshot, the file id and the row ids after those of the first
-query IIII
-SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1
-ORDER BY snapshot_id
-----
-1	3	2	2
-1	4	2	3
-
-query III
-SELECT data_file_id, row_id_start, record_count FROM meta.ducklake_data_file
-JOIN meta.ducklake_file_visibility USING (data_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY data_file_id
-----
-1	3	1
-2	4	2
-
-query II
-SELECT i, rowid FROM dev.t ORDER BY i
-----
-1	0
-2	1
-3	2
-10	3
-20	4
-21	5
-
-# the row counter of t lies behind the rows of both commits, the count is the one main stored
-query III
-SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
-----
-1	3	6
-
-# the retry read the changes of dev and the stats rows of main in its conflict read, then both counters again
-query IIII
-FROM retry_reads()
-----
-1	1	1	true
-
-# the batch of the retry, which holds snapshot 4, moved both counters from the values of its own reads
-query III
-SELECT CASE WHEN counted THEN batches ELSE 1 END, CASE WHEN counted THEN first_rows ELSE 0 END,
-       CASE WHEN counted THEN moves ELSE 1 END
-FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
-             count(*) AS batches,
-             count(*) FILTER (WHERE q LIKE '%INSERT INTO %ducklake_table_stats VALUES%') AS first_rows,
-             count(*) FILTER (WHERE q LIKE '%CASE WHEN next_catalog_id = 2 AND next_file_id = 2 THEN ''2'' ELSE %'
-                              AND q LIKE '%END AS BIGINT), next_file_id = 3;%'
-                              AND q LIKE '%ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 4 THEN %'
-                              AND q LIKE '%WHEN next_row_id = 4 THEN ''6'' ELSE %') AS moves
-      FROM dev_log() WHERE q LIKE '%next_file_id, branch_id) VALUES (4, %')
-----
-1	0	1
-
-statement ok
-CALL truncate_duckdb_logs()
-
-# main inserts into t, its rows are numbered behind those of dev
-statement ok
-INSERT INTO dl.t VALUES (4), (5), (6), (7)
-
-query II
-SELECT record_count, next_row_id FROM meta.ducklake_table_stats
-----
-7	10
+include test/template/branch_write_stats_retry_2.test_template
 
 include test/template/branch_lake_state.test_template
 
-# two transactions of dev insert again, the retried one numbers its row behind the rows of main and of dev
-statement ok con1
-BEGIN
-
-statement ok con2
-BEGIN
-
-statement ok con1
-INSERT INTO dev.t VALUES (30)
-
-statement ok con2
-INSERT INTO dev.t VALUES (40)
-
-statement ok con1
-COMMIT
-
-statement ok con2
-COMMIT
-
-statement ok
-CALL disable_logging()
-
-query III
-SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
-----
-1	7	12
-
-query IIII
-FROM retry_reads()
-----
-1	1	1	true
-
-query III
-SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*), max(rowid) FROM dev.t
-----
-[1, 2, 3, 10, 20, 21, 30, 40]	true	11
-
-# the scan of dev answers a filter from its files
-query II
-SELECT (SELECT count(*) FROM dev.t WHERE i > 21), (SELECT count(*) FROM dev.t WHERE i BETWEEN 4 AND 7)
-----
-2	0
+include test/template/branch_write_stats_retry_3.test_template
 
 include test/template/branch_lake_state.test_template
 
-# the commits of dev changed no row of main, main reads the rows and the stats it wrote
-query I
-SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
-----
-1
-
-query III
-SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*), (SELECT count(*) FROM dl.t WHERE i > 7) FROM dl.t
-----
-[1, 2, 3, 4, 5, 6, 7]	true	0
+include test/template/branch_write_stats_retry_4.test_template
 
 include test/template/branch_write_invariants.test_template

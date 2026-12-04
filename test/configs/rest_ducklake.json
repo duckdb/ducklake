@@ -819,7 +819,9 @@
         "test/sql/branches/branch_write_statements_postgres.test",
         "test/sql/quack/branch_scan_late_materialization.test",
         "test/sql/quack/branch_write_delete_scans.test",
-        "test/sql/quack/quack_branch_commit_client_loop.test"
+        "test/sql/quack/quack_branch_commit_client_loop.test",
+        "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
+        "test/sql/quack/branch_write_delete_fallback_date.test"
       ]
     },
     {
@@ -966,7 +968,9 @@
         "test/sql/retry/retry_main_beside_branch_delete_files.test",
         "test/sql/branches/branch_write_attach_migrated.test",
         "test/sql/branches/branch_write_concurrent_main.test",
-        "test/sql/branches/branch_write_two_branches.test"
+        "test/sql/branches/branch_write_two_branches.test",
+        "test/sql/branches/branch_write_concurrent_branches.test",
+        "test/sql/branches/branch_write_main_maintenance_frame.test"
       ]
     },
     {
