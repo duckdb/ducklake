@@ -542,12 +542,22 @@ DuckLakeTransactionState::FindContinuingBranch(const vector<DuckLakeBranchInfo> 
 void DuckLakeTransactionState::CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const {
 	for (auto &branch : dropped_branches) {
 		bool reset = reset_branch_heads.find(branch.branch_id) != reset_branch_heads.end();
-		if (!DuckLakeBranchChain::FindBranch(branches, branch.branch_id)) {
-			ThrowNameConflict(branch.name, "drop branch", "dropped it already");
+		auto action = reset ? "reset branch" : "drop branch";
+		auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
+		if (!committed) {
+			ThrowNameConflict(branch.name, action, "dropped it already");
+		}
+		bool holds_name = StringUtil::CIEquals(committed->name, branch.name);
+		if (reset && !holds_name) {
+			ThrowNameConflict(branch.name, action, "reset it already");
 		}
 		// a branch that continues from the row ends a drop, a reset retires the row for it
 		if (!reset && FindContinuingBranch(branches, branch.branch_id)) {
-			ThrowNameConflict(branch.name, "drop branch", "created a branch that continues from it");
+			ThrowNameConflict(branch.name, action, "created a branch that continues from it");
+		}
+		if (!holds_name) {
+			// a row without its name that no branch continues from is what a drop of the name left
+			ThrowNameConflict(branch.name, action, "dropped it already");
 		}
 	}
 	for (auto &branch : new_branches) {
@@ -569,9 +579,10 @@ void DuckLakeTransactionState::CheckBranchForksExist(const DuckLakeCommitContext
 	for (auto &branch : new_branches) {
 		auto fork = make_pair(branch.parent_id.GetIndex(), branch.parent_branch_snapshot.GetIndex());
 		if (existing.find(fork) == existing.end()) {
-			throw TransactionException("Transaction conflict - attempting to create branch %s at snapshot %d"
+			bool reset = ResetsBranch(branch.name);
+			throw TransactionException("Transaction conflict - attempting to %s branch %s %s snapshot %d"
 			                           " - but another transaction has expired the snapshot",
-			                           branch.name, fork.second);
+			                           reset ? "reset" : "create", branch.name, reset ? "to" : "at", fork.second);
 		}
 	}
 }
@@ -602,10 +613,18 @@ map<idx_t, idx_t> DuckLakeTransactionState::DroppedBranchKeys(const DuckLakeComm
 		auto head = DuckLakeBranchChain::FindBranch(branches, dropped.branch_id)->parent_branch_snapshot;
 		auto result =
 		    context.conflict_query_executor(DuckLakeMetadataManager::NewestOwnSnapshotQuery(dropped.branch_id));
+		bool holds_snapshot = false;
 		for (auto &row : *result) {
 			if (!row.IsNull(0)) {
 				head = row.GetValue<idx_t>(0);
+				holds_snapshot = true;
 			}
+		}
+		auto reset_head = reset_branch_heads.find(dropped.branch_id);
+		if (holds_snapshot && reset_head != reset_branch_heads.end() && head.GetIndex() != reset_head->second) {
+			// a reset removes the commits its call read and no commit that landed behind them
+			auto committed = StringUtil::Format("committed snapshot %d on it", head.GetIndex());
+			ThrowNameConflict(dropped.name, "reset branch", committed.c_str());
 		}
 		// a branch row without either takes the first key
 		keys[dropped.branch_id] = head.IsValid() ? head.GetIndex() + 1 : 0;

@@ -253,13 +253,13 @@ public:
 	//! The first branch that continues from the branch behind this commit, a committed row it keeps or one it creates
 	optional_ptr<const DuckLakeBranchInfo> FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                            idx_t branch_id) const;
-	//! Fails when a committed branch conflicts with a branch this commit creates or drops
+	//! Fails when a drop, a reset or a creation of this commit conflicts with a committed branch or one it creates
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const;
 	//! Fails when a new branch continues from a snapshot that was expired meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
-	//! The next snapshot key of every branch this commit drops, by the id of the branch
+	//! The next snapshot key of every branch this commit drops, fails when a reset finds a commit its call did not read
 	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,
 	                                    const vector<DuckLakeBranchInfo> &branches) const;
 	//! The ids of the snapshots the tags point at, as a SQL list

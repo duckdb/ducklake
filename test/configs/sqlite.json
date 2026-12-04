@@ -178,6 +178,8 @@
     {
       "reason": "In its rollback journal mode a SQLite catalog cannot commit while another transaction is open on it, which these tests need, their _sqlite twins run in WAL mode",
       "paths": [
+        "test/sql/branches/branch_reset_commit_concurrent.test",
+        "test/sql/branches/branch_reset_drop_concurrent.test",
         "test/sql/branches/branch_reset_open_attach.test",
         "test/sql/concurrent/column_id_counter_concurrent.test",
         "test/sql/retry/branch_shared_ids_recompute_row_counter.test",
