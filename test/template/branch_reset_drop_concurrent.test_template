@@ -302,5 +302,55 @@ ORDER BY branch_id
 20	kid	9	12
 21	x	0	10
 
+# leaf continues from x by hand, a reset of x below its fork reads leaf, then a drop of leaf lands
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (30, 'leaf', 21, 10)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'x', version => 9)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'leaf')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the attempt that lands reads no branch that continues from the row of the id 21 and deletes it as a drop does
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id >= 9
+ORDER BY branch_id
+----
+9	NULL	0	12
+10	dev	8	8
+20	kid	9	12
+31	x	0	9
+
+# an attempt that read leaf sends a batch that takes the name of the row, the batch that lands deletes the row
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'UPDATE \S+ducklake_branch SET branch_name = NULL')
+----
+{reset_batches}
+
+query II
+SELECT regexp_matches(query, 'DELETE FROM \S+ducklake_branch WHERE branch_id = 21'),
+    regexp_matches(query, 'UPDATE \S+ducklake_branch SET branch_name = NULL')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_branch ')
+ORDER BY timestamp DESC LIMIT 1
+----
+true	false
+
 statement ok
 DETACH dl
