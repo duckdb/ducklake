@@ -1,0 +1,142 @@
+# name: test/sql/branches/branch_cherry_pick_partitioned.test
+# description: a cherry pick writes onto a partitioned table through the partition spec main holds
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of dev are made as commits of main through an attach of their own and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE seed.p (id INTEGER, k INTEGER, s VARCHAR)
+
+statement ok
+ALTER TABLE seed.p SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO seed.p VALUES (1, 1, 'a'), (2, 1, 'b'), (3, 2, 'c'), (4, 2, 'd')
+
+statement ok
+SET VARIABLE fork_bytes = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 1)
+
+# snapshot 4 inserts into a new partition, moves a row to another partition and deletes a row, 5 updates the moved row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO seed.p VALUES (12, 3, 'z')
+
+statement ok
+UPDATE seed.p SET k = 2, s = 'moved' WHERE id = 2
+
+statement ok
+DELETE FROM seed.p WHERE id = 4
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE seed.p SET s = 'again' WHERE id = 2
+
+statement ok
+DETACH seed
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 4, file_size_bytes = getvariable('fork_bytes') WHERE table_id = 1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_at (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# main partitions by another column behind the fork and inserts a row
+statement ok
+ALTER TABLE lake.p SET PARTITIONED BY (id)
+
+statement ok
+INSERT INTO lake.p VALUES (5, 5, 'e')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	p	1	1	1
+
+query IIIT
+SELECT rowid, id, k, s FROM lake.p ORDER BY rowid
+----
+0	1	1	a
+1	2	2	moved
+2	3	2	c
+7	5	5	e
+9	12	3	z
+
+# the next commit updates the row the pick moved, it applies under the row id the row kept
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	p	0	1	0
+
+query IITIIT
+SELECT snapshot_id, rowid, change_type, id, k, s FROM lake.table_changes('p', 6, 7) ORDER BY ALL
+----
+6	1	update_postimage	2	2	moved
+6	1	update_preimage	2	1	b
+6	3	delete	4	2	d
+6	9	insert	12	3	z
+7	1	update_postimage	2	2	again
+7	1	update_preimage	2	2	moved
+
+# the three files of the picks stand under the partition spec main set behind the fork
+statement ok
+SET VARIABLE spec_of_main = (SELECT max(partition_id) FROM meta.ducklake_partition_info)
+
+query III
+SELECT count(*), count(DISTINCT d.partition_id), min(d.partition_id) = getvariable('spec_of_main')
+FROM meta.ducklake_data_file d JOIN meta.ducklake_file_visibility v USING (data_file_id)
+WHERE v.branch_id = 0 AND v.snapshot_id >= 6 AND NOT v.is_delete
+----
+3	1	true
+
+query IIT
+SELECT id, k, s FROM lake.p WHERE id = 2
+----
+2	2	again
+
+# beside its own row main reads the rows dev reads, the rows the commits did not insert under the row ids of dev
+query II
+SELECT (SELECT list((id, k, s) ORDER BY id) FROM lake.p WHERE id <> 5) =
+        (SELECT list((id, k, s) ORDER BY id) FROM dev_at.p),
+    (SELECT list(rowid ORDER BY id) FROM lake.p WHERE id NOT IN (5, 12)) =
+        (SELECT list(rowid ORDER BY id) FROM dev_at.p WHERE id <> 12)
+----
+true	true
+
+statement ok
+DETACH dev_at
+
+statement ok
+DETACH lake

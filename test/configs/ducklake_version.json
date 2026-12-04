@@ -210,6 +210,7 @@
         "test/sql/branches/branch_chain_corrupt.test",
         "test/sql/branches/branch_cherry_pick.test",
         "test/sql/branches/branch_cherry_pick_feed_chain.test",
+        "test/sql/branches/branch_cherry_pick_partitioned.test",
         "test/sql/branches/branch_cherry_pick_refusals.test",
         "test/sql/branches/branch_cherry_pick_rests_on.test",
         "test/sql/branches/branch_cherry_pick_segments.test",
