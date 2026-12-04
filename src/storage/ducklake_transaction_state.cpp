@@ -502,6 +502,11 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	}
 }
 
+bool DuckLakeTransactionState::ResetsBranch(const string &name) const {
+	auto dropped = DuckLakeBranchChain::FindBranch(dropped_branches, name);
+	return dropped && reset_branch_heads.find(dropped->branch_id) != reset_branch_heads.end();
+}
+
 optional_ptr<const DuckLakeBranchInfo>
 DuckLakeTransactionState::FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) const {
 	auto child = DuckLakeBranchChain::FindChild(branches, branch_id, dropped_branches);

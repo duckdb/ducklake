@@ -507,23 +507,17 @@ Branch "late" is created by this transaction and can be reset after its commit
 statement ok
 ROLLBACK
 
-# and a branch it reset, dropped and created again, the drop took the reset back
+# a branch this transaction reset is dropped after its commit
 statement ok
 BEGIN
 
 statement ok
 CALL ducklake_reset_branch('dl', 'late', version => 0)
 
-statement ok
-CALL ducklake_drop_branch('dl', 'late')
-
-statement ok
-CALL ducklake_create_branch('dl', 'late', version => 2)
-
 statement error
-CALL ducklake_reset_branch('dl', 'late', version => 1)
+CALL ducklake_drop_branch('dl', 'late')
 ----
-Branch "late" is created by this transaction and can be reset after its commit
+Branch "late" is reset by this transaction and can be dropped after its commit
 
 statement ok
 ROLLBACK

@@ -2249,13 +2249,12 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 	auto &new_branches = state->new_branches;
 	auto pending = DuckLakeBranchChain::FindBranch(new_branches, name);
 	if (pending) {
+		if (state->ResetsBranch(name)) {
+			throw InvalidInputException(
+			    "Branch \"%s\" is reset by this transaction and can be dropped after its commit", pending->name);
+		}
 		// a branch this transaction created leaves no trace, its expiries no longer keep what the branch read
 		new_branches.erase_at(NumericCast<idx_t>(pending.get() - new_branches.data()));
-		auto dropped = DuckLakeBranchChain::FindBranch(state->dropped_branches, name);
-		if (dropped) {
-			// the row a reset dropped stays dropped, the head the reset read for it goes with its new row
-			state->reset_branch_heads.erase(dropped->branch_id);
-		}
 		committed_tag_names.erase(name);
 		committed_branch_names.erase(name);
 		{
@@ -2290,9 +2289,7 @@ void DuckLakeTransaction::ResetBranch(const string &name, idx_t snapshot_id) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, name);
 	if (pending) {
-		// the row a reset dropped held the name of its pending row
-		auto dropped = DuckLakeBranchChain::FindBranch(state->dropped_branches, name);
-		if (dropped && state->reset_branch_heads.count(dropped->branch_id)) {
+		if (state->ResetsBranch(name)) {
 			throw InvalidInputException(
 			    "Branch \"%s\" is reset by this transaction and can be reset again after its commit", pending->name);
 		}
