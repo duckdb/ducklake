@@ -386,10 +386,10 @@ ROLLBACK
 
 # a pick that a statement prepared or explained leaves the later statements of its transaction free to pick
 statement ok
-PREPARE bound_pick AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+BEGIN
 
 statement ok
-BEGIN
+PREPARE bound_pick AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
 
 statement ok
 EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 6)
