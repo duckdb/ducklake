@@ -87,6 +87,24 @@ Cannot merge branch "pending", this transaction created it
 statement ok
 ROLLBACK
 
+# a merge is called on an attach of main, an attach of a branch refuses it when the call is bound
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement error
+CALL ducklake_merge_branch('dev', 'dev')
+----
+A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
+
+statement error
+DESCRIBE SELECT * FROM ducklake_merge_branch('dev', 'dev', dry_run => true)
+----
+A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
+
+statement ok
+DETACH dev
+
 # a merge is the one change of its transaction, a dry run is no change
 statement ok
 BEGIN
