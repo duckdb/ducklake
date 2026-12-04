@@ -103,13 +103,13 @@ INSERT INTO meta.ducklake_snapshot_changes VALUES (12, 'created_table:"main"."x"
     (31, 'inline_flush:1', NULL, NULL, NULL, 1), (32, 'created_tag:"v1"', NULL, NULL, NULL, 1),
     (33, 'dropped_tag:"v1"', NULL, NULL, NULL, 1), (34, 'created_branch:"b"', NULL, NULL, NULL, 1),
     (35, 'dropped_branch:"b"', NULL, NULL, NULL, 1), (36, 'expired_snapshot:3', NULL, NULL, NULL, 1),
-    (37, 'inserted_into_table:1,deleted_from_table:1', NULL, NULL, NULL, 1),
+    (37, 'inserted_into_table:1,deleted_from_table:1,altered_table:1', NULL, NULL, NULL, 1),
     (38, 'inserted_into_table:1,inlined_insert:2', NULL, NULL, NULL, 1)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_at (METADATA_CATALOG 'meta', BRANCH 'dev')
 
-# a commit that holds another kind than an insert of rows is refused, the text names the entry of its list
+# a commit that holds another kind than an insert or a delete of rows is refused, the text names the entry of its list
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 12)
 ----
@@ -171,11 +171,6 @@ CALL ducklake_cherry_pick('lake', 'dev', 23)
 it holds the change altered_view:9, only inserts, updates and deletes of rows are picked
 
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', 24)
-----
-it holds the change deleted_from_table:1, only inserts, updates and deletes of rows are picked
-
-statement error
 CALL ducklake_cherry_pick('lake', 'dev', 25)
 ----
 it holds the change compacted_table:1, only inserts, updates and deletes of rows are picked
@@ -235,11 +230,11 @@ CALL ducklake_cherry_pick('lake', 'dev', 36)
 ----
 it holds the change expired_snapshot:3, only inserts, updates and deletes of rows are picked
 
-# the first entry that is not taken is named, behind an entry that is
+# the first entry that is not taken is named, behind two entries that are
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 37)
 ----
-it holds the change deleted_from_table:1, only inserts, updates and deletes of rows are picked
+it holds the change altered_table:1, only inserts, updates and deletes of rows are picked
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 38)
@@ -579,6 +574,12 @@ statement error
 CALL ducklake_cherry_pick('lake', 'dev', 44)
 ----
 Cannot cherry pick snapshot 44 of branch "dev": it changed no rows
+
+# so did snapshot 24, whose list names a delete that removed no row
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 24)
+----
+Cannot cherry pick snapshot 24 of branch "dev": it changed no rows
 
 # a kind this build does not know is refused by its entry as well, alone and behind an entry that is taken
 statement error

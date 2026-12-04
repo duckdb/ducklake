@@ -1,4 +1,4 @@
-# Picks of commits that insert on lake and meta, needs {DUCKLAKE_CONNECTION} and lake attached with inlining limit 0
+# Picks of commits that insert, delete and update on lake and meta, needs {DUCKLAKE_CONNECTION}, lake with inlining 0
 
 # the commits of dev are made as commits of main through an attach of their own and relabelled below
 statement ok
@@ -486,6 +486,421 @@ SELECT count(*) FROM (SELECT data_file_id FROM meta.ducklake_file_visibility GRO
     HAVING count(DISTINCT branch_id) > 1)
 ----
 0
+
+# the tables m and w of main hold four and six rows in one file each, fix continues from snapshot 20 of main
+statement ok
+CREATE TABLE lake.m (id INTEGER, a INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO lake.m VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c'), (4, 4, 'd')
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.w (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO lake.w VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'e'), (6, 'f')
+
+statement ok
+COMMIT
+
+query I
+SELECT id FROM lake.current_snapshot()
+----
+20
+
+statement ok
+SET VARIABLE fork_bytes_m = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 2)
+
+statement ok
+SET VARIABLE fork_bytes_w = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 3)
+
+# its commits are made as commits of main and relabelled below, snapshot 21 inserts, updates and deletes at once
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('seed', 'ann', 'mixed commit')
+
+statement ok
+INSERT INTO seed.m VALUES (12, 12, 'z')
+
+statement ok
+UPDATE seed.m SET a = 30 WHERE id = 3
+
+statement ok
+DELETE FROM seed.m WHERE id = 4
+
+statement ok
+COMMIT
+
+# snapshot 22 deletes the row that 21 updated, 23 updates by bob, 24 inserts, 25 updates the row that 21 inserted
+statement ok
+DELETE FROM seed.m WHERE id = 3
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('seed', 'bob', 'upper b', extra_info => '{"ticket": 7}')
+
+statement ok
+UPDATE seed.m SET s = 'B' WHERE id = 2
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO seed.m VALUES (20, 20, 'q')
+
+statement ok
+UPDATE seed.m SET a = 31 WHERE id = 12
+
+# snapshot 26 deletes two rows of w, 27 and 28 update one row of it each
+statement ok
+DELETE FROM seed.w WHERE id IN (2, 3)
+
+statement ok
+UPDATE seed.w SET s = 'up' WHERE id = 4
+
+statement ok
+UPDATE seed.w SET s = 'again' WHERE id = 5
+
+statement ok
+DETACH seed
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 2 WHERE snapshot_id > 20 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 2 WHERE snapshot_id > 20 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 2 WHERE snapshot_id > 20 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 2 WHERE snapshot_id > 20 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'fix', 0, 20)
+
+# main counts the rows and bytes of its own files again, the row counters stay behind the rows of fix
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 4, file_size_bytes = getvariable('fork_bytes_m') WHERE table_id = 2
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 6, file_size_bytes = getvariable('fork_bytes_w') WHERE table_id = 3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fix_at (METADATA_CATALOG 'meta', BRANCH 'fix')
+
+# main commits on its own, the feed of fix reads its five commits of m
+statement ok
+INSERT INTO lake.m VALUES (5, 5, 'e')
+
+query IITIIT
+SELECT snapshot_id, rowid, change_type, id, a, s FROM fix_at.table_changes('m', 21, 25) ORDER BY ALL
+----
+21	2	update_postimage	3	30	c
+21	2	update_preimage	3	3	c
+21	3	delete	4	4	d
+21	4	insert	12	12	z
+22	2	delete	3	30	c
+23	1	update_postimage	2	2	B
+23	1	update_preimage	2	2	b
+24	7	insert	20	20	q
+25	4	update_postimage	12	31	z
+25	4	update_preimage	12	12	z
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.m ORDER BY rowid
+----
+0	1	1	a
+1	2	2	b
+2	3	3	c
+3	4	4	d
+9	5	5	e
+
+# the plans of a pick that updates show its check and the write of the new versions
+statement ok
+SET explain_output = 'optimized_only'
+
+query II
+EXPLAIN CALL ducklake_cherry_pick('lake', 'fix', 21)
+----
+logical_opt	<REGEX>:.*Ducklake Cherry Pick Check.*
+
+query II
+EXPLAIN CALL ducklake_cherry_pick('lake', 'fix', 21)
+----
+logical_opt	<REGEX>:.*Ducklake Cherry Pick Update.*
+
+statement ok
+SET explain_output = 'physical_only'
+
+query II
+EXPLAIN CALL ducklake_cherry_pick('lake', 'fix', 21)
+----
+physical_plan	<REGEX>:.*Ducklake Cherry Pick Check.*
+
+# two picks that rest on each other share a transaction, the second deletes the version the first wrote
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'fix', 21)
+----
+main	m	1	1	1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'fix', 22)
+----
+main	m	0	0	1
+
+query IIT
+SELECT id, a, s FROM lake.m ORDER BY id
+----
+1	1	a
+2	2	b
+5	5	e
+12	12	z
+
+statement ok
+ROLLBACK
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(id ORDER BY id) FROM lake.m)
+----
+21	[1, 2, 3, 4, 5]
+
+# the pick of the mixed commit returns its three counts and is one snapshot of main
+query TTIII
+CALL ducklake_cherry_pick('lake', 'fix', 21)
+----
+main	m	1	1	1
+
+# the updated row keeps its row id, the deleted row is gone, the inserted row takes a new row id
+query IIIT
+SELECT rowid, id, a, s FROM lake.m ORDER BY rowid
+----
+0	1	1	a
+1	2	2	b
+2	3	30	c
+9	5	5	e
+11	12	12	z
+
+# the feed of main reads the update as an update under the row id it kept
+query IITIIT
+SELECT snapshot_id, rowid, change_type, id, a, s FROM lake.table_changes('m', 22, 22) ORDER BY ALL
+----
+22	2	update_postimage	3	30	c
+22	2	update_preimage	3	3	c
+22	3	delete	4	4	d
+22	11	insert	12	12	z
+
+query ITTTT
+SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
+WHERE snapshot_id >= 22 ORDER BY snapshot_id
+----
+22	{tables_inserted_into=[2], tables_deleted_from=[2]}	ann	mixed commit	NULL
+
+query IT
+SELECT branch_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 22 ORDER BY branch_id
+----
+0	inserted_into_table:2,deleted_from_table:2
+2	deleted_from_table:2
+
+# the pick of the next commit deletes the row the first pick updated, which stands under its row id
+query TTIII
+CALL ducklake_cherry_pick('lake', 'fix', 22)
+----
+main	m	0	0	1
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.m ORDER BY rowid
+----
+0	1	1	a
+1	2	2	b
+9	5	5	e
+11	12	12	z
+
+# an update and an insert share a transaction and a snapshot
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'fix', 23)
+----
+main	m	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'fix', 24)
+----
+main	m	1	0	0
+
+statement ok
+COMMIT
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.m ORDER BY rowid
+----
+0	1	1	a
+1	2	2	B
+9	5	5	e
+11	12	12	z
+13	20	20	q
+
+query ITTTT
+SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
+WHERE snapshot_id >= 23 ORDER BY snapshot_id
+----
+23	{tables_deleted_from=[2]}	NULL	NULL	NULL
+24	{tables_inserted_into=[2], tables_deleted_from=[2]}	bob	upper b	{"ticket": 7}
+
+query IITIIT
+SELECT snapshot_id, rowid, change_type, id, a, s FROM lake.table_changes('m', 24, 24) ORDER BY ALL
+----
+24	1	update_postimage	2	2	B
+24	1	update_preimage	2	2	b
+24	13	insert	20	20	q
+
+# snapshot 25 updates the row that 21 inserted, which main holds under another row id
+statement error
+CALL ducklake_cherry_pick('lake', 'fix', 25)
+----
+Cannot cherry pick snapshot 25 of branch "fix": it updates row 4 of table "m", which the attached branch does not hold
+
+# every row of main has a row id of its own, the statistics count the rows of the five files main holds
+query II
+SELECT count(*), count(DISTINCT rowid) FROM lake.m
+----
+5	5
+
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 2
+----
+8	14
+
+# a pick behind a delete of its transaction on the same file leaves one delete file with the rows of both
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.w WHERE id = 1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'fix', 26)
+----
+main	w	0	0	2
+
+statement ok
+COMMIT
+
+query IIT
+SELECT rowid, id, s FROM lake.w ORDER BY rowid
+----
+3	4	d
+4	5	e
+5	6	f
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id >= 25 ORDER BY snapshot_id
+----
+25	{tables_deleted_from=[3]}
+
+query II
+SELECT count(*), sum(d.delete_count) FROM meta.ducklake_delete_file d
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE d.table_id = 3 AND v.branch_id = 0 AND NOT v.is_delete
+----
+1	3
+
+# on an attach that inlines, a pick behind a flush of its transaction deletes inline and inlines the new version
+statement ok
+INSERT INTO inlining.w VALUES (7, 'g')
+
+statement ok
+BEGIN
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('inlining', table_name => 'w')
+----
+1
+
+query TTIII
+CALL ducklake_cherry_pick('inlining', 'fix', 27)
+----
+main	w	0	1	0
+
+statement ok
+COMMIT
+
+query IIT
+SELECT rowid, id, s FROM lake.w ORDER BY rowid
+----
+3	4	up
+4	5	e
+5	6	f
+8	7	g
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id >= 26 ORDER BY snapshot_id
+----
+26	{inlined_insert=[3]}
+27	{inlined_insert=[3], inlined_delete=[3], flushed_inlined=[3]}
+
+# behind an insert that the transaction inlined, the delete does not read the new version the pick inlines
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO inlining.w VALUES (8, 'h')
+
+query TTIII
+CALL ducklake_cherry_pick('inlining', 'fix', 28)
+----
+main	w	0	1	0
+
+query IT
+SELECT id, s FROM inlining.w ORDER BY id
+----
+4	up
+5	again
+6	f
+7	g
+8	h
+
+statement ok
+COMMIT
+
+query IIT
+SELECT rowid, id, s FROM lake.w ORDER BY rowid
+----
+3	4	up
+4	5	again
+5	6	f
+8	7	g
+9	8	h
+
+# fix reads what it read, no file holds an event of two branches
+query II
+SELECT (SELECT list(id ORDER BY id) FROM fix_at.m), (SELECT list(id ORDER BY id) FROM fix_at.w)
+----
+[1, 2, 12, 20]	[1, 4, 5, 6]
+
+query I
+SELECT count(*) FROM (SELECT data_file_id FROM meta.ducklake_file_visibility GROUP BY data_file_id
+    HAVING count(DISTINCT branch_id) > 1)
+----
+0
+
+statement ok
+DETACH fix_at
 
 statement ok
 DETACH inlining
