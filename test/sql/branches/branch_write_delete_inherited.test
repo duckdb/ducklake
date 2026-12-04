@@ -42,7 +42,7 @@ DELETE FROM dl.t WHERE i IN (11, 21, 41)
 
 # dev forks from main at 8
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 8)
+CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -181,8 +181,8 @@ SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
 JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 0 AND NOT is_delete ORDER BY ALL
 ----
 0	1	NULL
-1	2	10
-2	2	10
+1	2	11
+2	2	11
 4	1	NULL
 
 query I
@@ -226,8 +226,8 @@ SELECT (SELECT list(i ORDER BY i) FROM dev.t WHERE i BETWEEN 20 AND 29),
 [22, 24]	[22, 23, 24]	[22, 23, 24]	[21, 22, 23, 24]
 
 query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 10) WHERE i BETWEEN 20 AND 29),
-       (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 9) WHERE i BETWEEN 20 AND 29)
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 11) WHERE i BETWEEN 20 AND 29),
+       (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 10) WHERE i BETWEEN 20 AND 29)
 ----
 [23, 24]	[22, 23, 24]
 
@@ -252,11 +252,11 @@ FROM dev.table_changes('t', 9, 11) ORDER BY ALL
 11	10	delete	23
 
 query IIII
-FROM dl.table_changes('t', 9, 10) ORDER BY ALL
+FROM dl.table_changes('t', 10, 11) ORDER BY ALL
 ----
-9	2	delete	3
-10	7	delete	14
-10	9	delete	22
+10	2	delete	3
+11	7	delete	14
+11	9	delete	22
 
 query III
 SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 11, 11)),
@@ -310,7 +310,7 @@ SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
 query III
 SELECT branch_id, data_file_id, snapshot_id FROM meta.ducklake_file_visibility WHERE is_delete ORDER BY ALL
 ----
-0	5	11
+0	5	12
 1	0	13
 1	1	13
 1	2	13

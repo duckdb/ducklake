@@ -36,7 +36,7 @@ SELECT COUNT(*) FROM meta.ducklake_file_visibility v WHERE v.branch_id = 0 AND v
 
 # the branch forks at the first insert, inside the compacted file
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+CALL ducklake_create_branch('dl', 'dev', version => 2)
 
 statement ok
 DETACH dl

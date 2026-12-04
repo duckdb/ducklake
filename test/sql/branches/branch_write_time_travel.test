@@ -25,7 +25,7 @@ INSERT INTO dl.t VALUES (2)
 
 # dev forks from main at 3, then both write in turns
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -34,7 +34,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement ok
 INSERT INTO dl.t VALUES (3)
 
-# each commit of dev carries a message, main inserts at the same snapshot numbers without one
+# each commit of dev carries a message, main commits at the same snapshot numbers without one
 statement ok
 BEGIN
 
@@ -86,7 +86,7 @@ SELECT list(i ORDER BY i) FROM {lake}.t AT (VERSION => 3)
 endloop
 
 query I
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)
 ----
 [1, 2, 3]
 
@@ -96,7 +96,7 @@ SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)
 [1, 2, 10]
 
 query I
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)
 ----
 [1, 2, 3, 4]
 
@@ -112,35 +112,35 @@ SELECT * FROM dev.t AT (VERSION => 6)
 No snapshot found at version 6
 
 query I
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)
 ----
 [1, 2, 3, 4, 5]
 
 statement error
-SELECT * FROM dl.t AT (VERSION => 7)
+SELECT * FROM dl.t AT (VERSION => 8)
 ----
-No snapshot found at version 7
+No snapshot found at version 8
 
 # a time resolves to the snapshot of the lineage that was its head then, whatever the other side committed
 statement ok
-SET VARIABLE main4 = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 4)
+SET VARIABLE main5 = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 5)
 
 statement ok
 SET VARIABLE dev4 = (SELECT snapshot_time FROM dev.snapshots() WHERE snapshot_id = 4)
 
 statement ok
-SET VARIABLE main6 = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 6)
+SET VARIABLE main7 = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 7)
 
 statement ok
 SET VARIABLE dev5 = (SELECT snapshot_time FROM dev.snapshots() WHERE snapshot_id = 5)
 
 query I
-SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('main4'))
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('main5'))
 ----
 [1, 2, 3]
 
 query I
-SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('main4'))
+SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('main5'))
 ----
 [1, 2]
 
@@ -155,12 +155,12 @@ SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('dev4'))
 [1, 2, 10]
 
 query I
-SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('main6'))
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('main7'))
 ----
 [1, 2, 3, 4, 5]
 
 query I
-SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('main6'))
+SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('main7'))
 ----
 [1, 2, 10]
 
@@ -190,7 +190,7 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM dev.snapshots()
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots()
 ----
-[0, 1, 2, 3, 4, 5, 6]
+[0, 1, 2, 3, 4, 5, 6, 7]
 
 query II
 SELECT (SELECT id FROM dev.current_snapshot()), (SELECT id FROM dev.last_committed_snapshot())
@@ -200,7 +200,7 @@ SELECT (SELECT id FROM dev.current_snapshot()), (SELECT id FROM dev.last_committ
 query II
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT id FROM dl.last_committed_snapshot())
 ----
-6	6
+7	7
 
 # a feed over a range that spans the fork reports the shared history once and then the changes of its own side
 query IIII
@@ -212,16 +212,16 @@ FROM dev.table_changes('t', 2, 5) ORDER BY ALL
 5	6	insert	11
 
 query IIII
-FROM dl.table_changes('t', 2, 6) ORDER BY ALL
+FROM dl.table_changes('t', 2, 7) ORDER BY ALL
 ----
 2	0	insert	1
 3	1	insert	2
-4	2	insert	3
-5	4	insert	4
-6	5	insert	5
+5	2	insert	3
+6	4	insert	4
+7	5	insert	5
 
 query IIII
-FROM dev.table_changes('t', getvariable('main4'), getvariable('dev5')) ORDER BY ALL
+FROM dev.table_changes('t', getvariable('main5'), getvariable('dev5')) ORDER BY ALL
 ----
 4	3	insert	10
 5	6	insert	11
@@ -232,7 +232,7 @@ SELECT list(i ORDER BY i) FROM dev.table_insertions('t', 3, 5)
 [2, 10, 11]
 
 query I
-SELECT list(i ORDER BY i) FROM dl.table_insertions('t', 3, 5)
+SELECT list(i ORDER BY i) FROM dl.table_insertions('t', 3, 6)
 ----
 [2, 3, 4]
 
@@ -242,7 +242,7 @@ SELECT count(*) FROM dev.table_deletions('t', 2, 5)
 0
 
 query I
-SELECT count(*) FROM dl.table_deletions('t', 2, 6)
+SELECT count(*) FROM dl.table_deletions('t', 2, 7)
 ----
 0
 

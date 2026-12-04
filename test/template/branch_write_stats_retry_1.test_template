@@ -1,4 +1,4 @@
-# Setup of the retried commit test of a branch on dl and meta, a table of main, dev by its row and the log macros
+# Setup of the retried commit test of a branch on dl and meta, a table of main, the branch dev and the log macros
 
 statement ok
 SET immediate_transaction_mode=true
@@ -12,9 +12,9 @@ CREATE TABLE dl.t (i INTEGER)
 statement ok
 INSERT INTO dl.t VALUES (1), (2), (3)
 
-# dev forks from main at 2, its row is all that makes the branch
+# dev forks from main at 2 and has no snapshot of its own
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',

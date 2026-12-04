@@ -25,7 +25,7 @@ DELETE FROM dl.t WHERE i = 1
 
 # dev forks from main at 3
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',

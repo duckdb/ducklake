@@ -51,7 +51,7 @@ SELECT count(*) FROM meta.ducklake_delete_file
 
 # dev forks from main behind the inlined deletions
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 6)
+CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -139,8 +139,9 @@ true	1	1
 query IIT
 SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 6 ORDER BY ALL
 ----
-0	7	deleted_from_table:1
-0	8	deleted_from_table:2
+0	7	created_branch:"dev"
+0	8	deleted_from_table:1
+0	9	deleted_from_table:2
 1	7	deleted_from_table:1
 1	8	deleted_from_table:2
 

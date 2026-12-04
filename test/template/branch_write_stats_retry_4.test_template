@@ -18,7 +18,7 @@ CALL ducklake_create_branch('dl', 'late')
 query III
 SELECT branch_id, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_name = 'late'
 ----
-2	0	3
+2	0	4
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -32,12 +32,12 @@ statement ok
 DROP TABLE dl.t
 
 query IT
-SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 3
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
 ORDER BY snapshot_id
 ----
-4	created_branch:"late"
-5	deleted_from_table:1
-6	dropped_table:1
+5	created_branch:"late"
+6	deleted_from_table:1
+7	dropped_table:1
 
 # the id counter row and the stats row of t in front of the two writers of late
 query IIIII
@@ -97,7 +97,7 @@ CALL disable_logging()
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 2
 ----
-[4, 5, 6, 7]
+[5, 6, 7, 8]
 
 # late still reads the row main deleted and none of the rows its own writers deleted
 query II
@@ -122,15 +122,15 @@ query IIII
 SELECT v.branch_id, d.data_file_id, d.delete_count, v.snapshot_id FROM meta.ducklake_delete_file d
 JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE NOT v.is_delete ORDER BY ALL
 ----
-0	0	1	5
-2	0	1	7
-2	3	1	6
+0	0	1	6
+2	0	1	8
+2	3	1	7
 
 # main gained no snapshot and reads no table t
 query II
 SELECT count(*), max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
 ----
-7	6
+8	7
 
 statement error
 SELECT * FROM dl.t

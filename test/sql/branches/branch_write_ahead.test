@@ -23,9 +23,16 @@ INSERT INTO dl.t SELECT range FROM range(1, 7)
 statement ok
 INSERT INTO dl.t SELECT range FROM range(11, 17)
 
-# three branches fork from main at 3
+# behind and ahead fork from main at 3
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'behind', 0, 3), (2, 'ahead', 0, 3), (3, 'equal', 0, 3)
+CALL ducklake_create_branch('dl', 'behind')
+
+statement ok
+CALL ducklake_create_branch('dl', 'ahead', version => 3)
+
+# equal forks at 5 by its row alone, a creation would put main one snapshot ahead of it
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (3, 'equal', 0, 5)
 
 foreach branch behind ahead equal
 
@@ -35,7 +42,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BAS
 
 endloop
 
-# main and equal reach 23, ahead reaches 50, behind stays at the fork
+# main and equal reach 25, ahead reaches 50, behind stays at the fork
 loop k 0 20
 
 statement ok
@@ -56,7 +63,7 @@ endloop
 query I
 SELECT id FROM dl.current_snapshot()
 ----
-23
+25
 
 query I
 SELECT id FROM behind.current_snapshot()
@@ -71,7 +78,7 @@ SELECT id FROM ahead.current_snapshot()
 query I
 SELECT id FROM equal.current_snapshot()
 ----
-23
+25
 
 include test/template/branch_lake_state.test_template
 
@@ -133,14 +140,14 @@ query IIII
 SELECT branch_id, data_file_id, delete_count, snapshot_id FROM meta.ducklake_delete_file
 JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) ORDER BY ALL
 ----
-0	0	1	24
-0	1	1	25
+0	0	1	26
+0	1	1	27
 1	0	1	4
 1	1	1	5
 2	0	1	51
 2	1	1	52
-3	0	1	24
-3	1	1	25
+3	0	1	26
+3	1	1	27
 
 # a version reads the lineage of the attach, a snapshot id another lineage holds is no version of it
 query I
@@ -154,12 +161,12 @@ SELECT count(*) FROM ahead.t AT (VERSION => 30)
 39
 
 query I
-SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM equal.t AT (VERSION => 24)
+SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM equal.t AT (VERSION => 26)
 ----
 [1, 2, 3, 5, 6, 11, 12, 13, 14, 15, 16]
 
 query I
-SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM dl.t AT (VERSION => 24)
+SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM dl.t AT (VERSION => 26)
 ----
 [1, 3, 4, 5, 6, 11, 12, 13, 14, 15, 16]
 
@@ -194,16 +201,16 @@ FROM ahead.table_changes('t', 50, 52) ORDER BY ALL
 52	8	delete	13
 
 query IIII
-FROM equal.table_changes('t', 24, 25) ORDER BY ALL
+FROM equal.table_changes('t', 26, 27) ORDER BY ALL
 ----
-24	3	delete	4
-25	9	delete	14
+26	3	delete	4
+27	9	delete	14
 
 query IIII
-FROM dl.table_changes('t', 24, 25) ORDER BY ALL
+FROM dl.table_changes('t', 26, 27) ORDER BY ALL
 ----
-24	1	delete	2
-25	6	delete	11
+26	1	delete	2
+27	6	delete	11
 
 query I
 SELECT count(*) FROM behind.t AT (VERSION => 2)
@@ -251,7 +258,7 @@ SELECT (SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM ahead.t), (SELECT c
 [1, 2, 4, 5, 6, 11, 12, 14, 15, 16]	39
 
 query II
-SELECT (SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM equal.t), (SELECT count(*) FROM equal.t AT (VERSION => 24))
+SELECT (SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM equal.t), (SELECT count(*) FROM equal.t AT (VERSION => 26))
 ----
 [1, 2, 3, 5, 6, 11, 12, 13, 15, 16]	31
 
