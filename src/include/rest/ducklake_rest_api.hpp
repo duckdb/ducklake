@@ -1091,7 +1091,7 @@ struct RESTGetMetadataRequest {};
 struct RESTGetSnapshotAtRequest : public RESTSnapshotIncludes {
 	//! The unit of the value of the `AT` clause.
 	string unit;
-	//! The snapshot id or the name of a snapshot tag (for `version`), or the timestamp (for `timestamp`).
+	//! The snapshot id or the name of a snapshot tag or branch (for `version`), or the timestamp (for `timestamp`).
 	string value;
 	//! Whether a timestamp finds the last snapshot before or the first snapshot after it.
 	string bound = string("upper");
