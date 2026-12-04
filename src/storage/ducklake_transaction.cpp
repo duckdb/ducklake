@@ -3316,6 +3316,7 @@ MappingIndex DuckLakeTransaction::AddNameMap(unique_ptr<DuckLakeNameMap> name_ma
 	if (map_index.IsValid()) {
 		return map_index;
 	}
+	lock_guard<mutex> guard(name_map_lock);
 	map_index = new_name_maps.TryGetCompatibleNameMap(*name_map);
 	if (map_index.IsValid()) {
 		// found a compatible map already - return it
