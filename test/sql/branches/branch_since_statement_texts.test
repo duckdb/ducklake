@@ -34,6 +34,26 @@ CREATE TEMP MACRO reads_steps(query, side) AS query LIKE '%SELECT snapshot_id, s
     '%ducklake_snapshot s%FULL JOIN %ducklake_snapshot_changes USING (snapshot_id, branch_id)%WHERE ' || side ||
     '%ORDER BY snapshot_id ASC;%'
 
+# the statement that lists the branches
+statement ok
+CREATE TEMP MACRO lists_branches(query) AS query LIKE
+    '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'
+
+# the lookup of a snapshot by its id
+statement ok
+CREATE TEMP MACRO looks_up(query, snapshot) AS query LIKE
+    '%FROM %ducklake_snapshot%WHERE snapshot_id = ' || snapshot || ' AND%'
+
+# the statements of the log in the order of their times, the lookup of the end of the changes by its id
+statement ok
+CREATE TEMP MACRO logged_steps(end_snapshot) AS TABLE SELECT list(step ORDER BY timestamp) FROM (
+    SELECT timestamp, CASE
+        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
+        WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches'
+        WHEN query LIKE '%FULL JOIN%' THEN 'steps'
+        WHEN looks_up(query, end_snapshot) THEN 'end' END AS step
+    FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
+
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -50,8 +70,7 @@ CALL disable_logging()
 
 # on main a call in autocommit lists the branches once, no other statement names the branch table
 query II
-SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
@@ -59,11 +78,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 
 # the head is read ahead of the listing
 query I
-SELECT list(step ORDER BY timestamp) FROM (
-    SELECT timestamp, CASE
-        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
-        WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches' END AS step
-    FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
+FROM logged_steps(4)
 ----
 [head, branches]
 
@@ -84,8 +99,7 @@ CALL disable_logging()
 
 # the listing of a side lists the branches once and reads its steps in one statement, the one full join of the call
 query IIII
-SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
     count(*) FILTER (WHERE reads_steps(query, '(branch_id = 0) AND snapshot_id > 2 AND snapshot_id <= 4')),
     count(*) FILTER (WHERE query LIKE '%FULL JOIN%')
@@ -95,12 +109,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 
 # the head is read ahead of the listing of the branches, the steps behind it
 query I
-SELECT list(step ORDER BY timestamp) FROM (
-    SELECT timestamp, CASE
-        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
-        WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches'
-        WHEN query LIKE '%FULL JOIN%' THEN 'steps' END AS step
-    FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
+FROM logged_steps(4)
 ----
 [head, branches, steps]
 
@@ -120,8 +129,7 @@ CALL disable_logging()
 
 # a row function lists the branches once and reads the steps of its side in the statement of the listing
 query IIII
-SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
     count(*) FILTER (WHERE reads_steps(query, '(branch_id = 0) AND snapshot_id > 2 AND snapshot_id <= 4')),
     count(*) FILTER (WHERE query LIKE '%FULL JOIN%')
@@ -131,21 +139,15 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 
 # it looks up the head as the end of its changes, and no snapshot as their start above the shared one
 query II
-SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 4 AND%'),
-    count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 3 AND%')
+SELECT count(*) FILTER (WHERE looks_up(query, 4)),
+    count(*) FILTER (WHERE looks_up(query, 3))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	0
 
 # the head is read first, then the branches, the steps and the end of the changes
 query I
-SELECT list(step ORDER BY timestamp) FROM (
-    SELECT timestamp, CASE
-        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
-        WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches'
-        WHEN query LIKE '%FULL JOIN%' THEN 'steps'
-        WHEN query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 4 AND%' THEN 'end' END AS step
-    FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
+FROM logged_steps(4)
 ----
 [head, branches, steps, end]
 
@@ -165,8 +167,7 @@ CALL disable_logging()
 
 # the macro binds each row function twice, every bind lists the branches once and reads the steps of its side once
 query IIII
-SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
     count(*) FILTER (WHERE reads_steps(query, '(branch_id = 0) AND snapshot_id > 2 AND snapshot_id <= 4')),
     count(*) FILTER (WHERE query LIKE '%FULL JOIN%')
@@ -176,21 +177,15 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 
 # the head is looked up once for the four binds, and no snapshot as the start of their changes
 query II
-SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 4 AND%'),
-    count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 3 AND%')
+SELECT count(*) FILTER (WHERE looks_up(query, 4)),
+    count(*) FILTER (WHERE looks_up(query, 3))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	0
 
 # the head is read once, the first bind looks up the end of the changes behind its steps, the three others find it
 query I
-SELECT list(step ORDER BY timestamp) FROM (
-    SELECT timestamp, CASE
-        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
-        WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches'
-        WHEN query LIKE '%FULL JOIN%' THEN 'steps'
-        WHEN query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 4 AND%' THEN 'end' END AS step
-    FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
+FROM logged_steps(4)
 ----
 [head, branches, steps, end, branches, steps, branches, steps, branches, steps]
 
@@ -227,8 +222,7 @@ COMMIT
 
 # every bind lists the branches once and no statement reads a snapshot
 query III
-SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
     count(*) FILTER (WHERE query LIKE '%ducklake_snapshot%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
@@ -267,8 +261,7 @@ COMMIT
 
 # every bind lists the branches once and reads its steps once, the two reads are the statements that name a snapshot
 query IIIII
-SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
     count(*) FILTER (WHERE reads_steps(query, '(branch_id = 0) AND snapshot_id > 2 AND snapshot_id <= 4')),
     count(*) FILTER (WHERE reads_steps(query, '(branch_id = 0) AND snapshot_id > 4 AND snapshot_id <= 4')),
@@ -309,8 +302,7 @@ COMMIT
 
 # every bind of a row function lists the branches once and reads its steps once
 query IIII
-SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
     count(*) FILTER (WHERE reads_steps(query, '(branch_id = 0) AND snapshot_id > 2 AND snapshot_id <= 4')),
     count(*) FILTER (WHERE reads_steps(query, '(branch_id = 0) AND snapshot_id > 4 AND snapshot_id <= 4'))
@@ -320,9 +312,8 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 
 # the head is looked up once for the transaction, and no snapshot as the start of a side, 3 above dev and 5 above main
 query II
-SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 4 AND%'),
-    count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 3 AND%'
-        OR query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 5 AND%')
+SELECT count(*) FILTER (WHERE looks_up(query, 4)),
+    count(*) FILTER (WHERE looks_up(query, 3) OR looks_up(query, 5))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	0
@@ -359,8 +350,7 @@ COMMIT
 
 # every one of the four binds of each macro call lists the branches once and reads its steps once
 query IIII
-SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
     count(*) FILTER (WHERE reads_steps(query, '(branch_id = 0) AND snapshot_id > 2 AND snapshot_id <= 4')),
     count(*) FILTER (WHERE reads_steps(query, '(branch_id = 0) AND snapshot_id > 4 AND snapshot_id <= 4'))
@@ -370,9 +360,8 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 
 # the head is looked up once for the eight binds of the transaction, and no snapshot as the start of a side
 query II
-SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 4 AND%'),
-    count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 3 AND%'
-        OR query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 5 AND%')
+SELECT count(*) FILTER (WHERE looks_up(query, 4)),
+    count(*) FILTER (WHERE looks_up(query, 3) OR looks_up(query, 5))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	0
@@ -437,8 +426,7 @@ CALL disable_logging()
 
 # on the attach of a branch the head read of the transaction lists the branches once more
 query II
-SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
@@ -446,11 +434,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 
 # the head is read ahead of both listings there
 query I
-SELECT list(step ORDER BY timestamp) FROM (
-    SELECT timestamp, CASE
-        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
-        WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches' END AS step
-    FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
+FROM logged_steps(2)
 ----
 [head, branches, branches]
 
@@ -470,8 +454,7 @@ CALL disable_logging()
 
 # the steps are read under the predicate of the chain of dev, above the shared snapshot up to the head of the chain
 query IIII
-SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
     count(*) FILTER (WHERE reads_steps(query,
         '((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1) AND snapshot_id > 1 AND snapshot_id <= 2')),
@@ -482,12 +465,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 
 # the head with its own listing of the branches, the listing of the bind, then the steps
 query I
-SELECT list(step ORDER BY timestamp) FROM (
-    SELECT timestamp, CASE
-        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
-        WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches'
-        WHEN query LIKE '%FULL JOIN%' THEN 'steps' END AS step
-    FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
+FROM logged_steps(2)
 ----
 [head, branches, branches, steps]
 
@@ -507,26 +485,19 @@ CALL disable_logging()
 
 # a row function reads its steps under the predicate of the chain of dev too, and looks up the head of the chain once
 query IIIII
-SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
     count(*) FILTER (WHERE reads_steps(query,
         '((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1) AND snapshot_id > 1 AND snapshot_id <= 2')),
     count(*) FILTER (WHERE query LIKE '%FULL JOIN%'),
-    count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 2 AND%')
+    count(*) FILTER (WHERE looks_up(query, 2))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 2	2	1	1	1
 
 # the head with its own listing of the branches, the listing of the bind, the steps, then the end of the changes
 query I
-SELECT list(step ORDER BY timestamp) FROM (
-    SELECT timestamp, CASE
-        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
-        WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches'
-        WHEN query LIKE '%FULL JOIN%' THEN 'steps'
-        WHEN query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 2 AND%' THEN 'end' END AS step
-    FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
+FROM logged_steps(2)
 ----
 [head, branches, branches, steps, end]
 
@@ -546,26 +517,19 @@ CALL disable_logging()
 
 # the four binds of the macro list the branches once each behind the listing of the head read, and read their steps
 query IIIII
-SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
     count(*) FILTER (WHERE reads_steps(query,
         '((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1) AND snapshot_id > 1 AND snapshot_id <= 2')),
     count(*) FILTER (WHERE query LIKE '%FULL JOIN%'),
-    count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 2 AND%')
+    count(*) FILTER (WHERE looks_up(query, 2))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 5	5	4	4	1
 
 # the head with its own listing of the branches, then the four binds, the first one looks up the end of the changes
 query I
-SELECT list(step ORDER BY timestamp) FROM (
-    SELECT timestamp, CASE
-        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
-        WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches'
-        WHEN query LIKE '%FULL JOIN%' THEN 'steps'
-        WHEN query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 2 AND%' THEN 'end' END AS step
-    FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
+FROM logged_steps(2)
 ----
 [head, branches, branches, steps, end, branches, steps, branches, steps, branches, steps]
 
@@ -601,8 +565,7 @@ COMMIT
 
 # behind the head read every bind lists the branches once there too and no statement reads a snapshot
 query III
-SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
     count(*) FILTER (WHERE query LIKE '%ducklake_snapshot%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
@@ -641,8 +604,7 @@ COMMIT
 
 # behind the head read every bind lists the branches once and reads its steps once there too
 query IIIII
-SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
     count(*) FILTER (WHERE reads_steps(query,
         '((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1) AND snapshot_id > 1 AND snapshot_id <= 2')),
@@ -685,8 +647,7 @@ COMMIT
 
 # behind the head read every bind of a row function lists the branches and reads its steps once there too
 query IIII
-SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
     count(*) FILTER (WHERE reads_steps(query,
         '((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1) AND snapshot_id > 1 AND snapshot_id <= 2')),
@@ -698,8 +659,8 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 
 # the head of the chain is looked up once for the transaction, and no snapshot above it for the empty side
 query II
-SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 2 AND%'),
-    count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 3 AND%')
+SELECT count(*) FILTER (WHERE looks_up(query, 2)),
+    count(*) FILTER (WHERE looks_up(query, 3))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	0
@@ -736,8 +697,7 @@ COMMIT
 
 # behind the head read the four binds of each macro call list the branches and read their steps once each there too
 query IIII
-SELECT count(*) FILTER (WHERE query LIKE
-        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
     count(*) FILTER (WHERE reads_steps(query,
         '((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1) AND snapshot_id > 1 AND snapshot_id <= 2')),
@@ -749,8 +709,8 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 
 # the head of the chain is looked up once for the eight binds, and no snapshot above it
 query II
-SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 2 AND%'),
-    count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 3 AND%')
+SELECT count(*) FILTER (WHERE looks_up(query, 2)),
+    count(*) FILTER (WHERE looks_up(query, 3))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	0
