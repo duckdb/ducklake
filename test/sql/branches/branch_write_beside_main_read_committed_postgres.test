@@ -481,6 +481,15 @@ FROM lineages()
 2	8	true
 3	8	true
 
+# every snapshot has its changes row
+query II
+SELECT branch_id, count(*) FROM meta.ducklake_snapshot_changes GROUP BY ALL ORDER BY ALL
+----
+0	57
+1	16
+2	8
+3	8
+
 # every insert of dev and of rel landed, each row with its own row id
 query II
 SELECT count(*), count(DISTINCT rowid) FROM dev.t
