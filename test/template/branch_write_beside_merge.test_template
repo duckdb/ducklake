@@ -20,7 +20,7 @@ endloop
 
 # dev forks from main at 13 and deletes a row of the files 4 and 10, kid forks from dev behind that commit
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 13)
+CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
