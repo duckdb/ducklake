@@ -96,7 +96,29 @@ rows_inserted	BIGINT
 rows_updated	BIGINT
 rows_deleted	BIGINT
 
-# a bound call writes nothing
+# the logical and the physical plan show the operator of a pick, which cannot be rendered back to SQL
+statement ok
+SET explain_output = 'optimized_only'
+
+query II
+EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+logical_opt	<REGEX>:.*Ducklake Cherry Pick.*
+
+statement ok
+SET explain_output = 'physical_only'
+
+query II
+EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+physical_plan	<REGEX>:.*Ducklake Cherry Pick.*
+
+statement error
+EXPLAIN (SQL) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3)
+----
+The extension operator does not implement SQL reconstruction
+
+# a call that is bound or explained writes nothing
 query I
 SELECT id FROM lake.current_snapshot()
 ----
