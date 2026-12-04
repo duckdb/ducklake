@@ -237,23 +237,25 @@ SELECT branch_id, max(snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_i
 1	20
 
 # every snapshot of the branch names the first commit of main it cannot follow, three of them meet none
+# the ids of the entries one transaction created are given in no fixed order, so the rows hold none
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-3	20	snapshot 3 of main - attempting to insert into table with index "14" - but another transaction has dropped it
-4	21	snapshot 4 of main - attempting to insert into table with index "12" - but another transaction has altered it
-5	22	snapshot 5 of main - attempting to insert into table with index "10" - but another transaction has deleted from it
-6	23	snapshot 6 of main - attempting to delete from table with index "9" - but another transaction has inserted into it
-7	24	snapshot 7 of main - attempting to alter table with index "7" - but another transaction has altered it
-8	25	snapshot 8 of main - attempting to drop table with index "5" - but another transaction has dropped it already
+3	20	snapshot 3 of main - attempting to insert into table with index "N" - but another transaction has dropped it
+4	21	snapshot 4 of main - attempting to insert into table with index "N" - but another transaction has altered it
+5	22	snapshot 5 of main - attempting to insert into table with index "N" - but another transaction has deleted from it
+6	23	snapshot 6 of main - attempting to delete from table with index "N" - but another transaction has inserted into it
+7	24	snapshot 7 of main - attempting to alter table with index "N" - but another transaction has altered it
+8	25	snapshot 8 of main - attempting to drop table with index "N" - but another transaction has dropped it already
 9	26	snapshot 9 of main - attempting to create table "fresh" in schema "main" - but this table has been created by another transaction already
-10	27	snapshot 10 of main - attempting to create table "inside" in schema "gone" with index "2" - but another transaction has dropped this schema
+10	27	snapshot 10 of main - attempting to create table "inside" in schema "gone" with index "N" - but another transaction has dropped this schema
 11	28	snapshot 11 of main - attempting to drop schema with name "kept" - but another transaction has created an entry in this schema
-12	29	snapshot 12 of main - attempting to rename table with index "11" - but another transaction has renamed it
-13	30	snapshot 13 of main - attempting to set not null on table with index "6" - but another transaction has inserted into it
-14	31	snapshot 14 of main - attempting to delete from file with index "8" - but another transaction has deleted from it
+12	29	snapshot 12 of main - attempting to rename table with index "N" - but another transaction has renamed it
+13	30	snapshot 13 of main - attempting to set not null on table with index "N" - but another transaction has inserted into it
+14	31	snapshot 14 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
 15	32	snapshot 15 of main - attempting to create schema with name "twice" - but another transaction has created a schema with this name already
-16	33	snapshot 16 of main - attempting to drop view with index "13" - but another transaction has dropped it already
+16	33	snapshot 16 of main - attempting to drop view with index "N" - but another transaction has dropped it already
 17	34	snapshot 17 of main - attempting to create scalar "plus" in schema "main" - but this scalar_macro has been created by another transaction already
 18	35	NULL
 19	36	NULL
@@ -263,7 +265,7 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-attempting to merge branch "dev" - but its snapshot 3 meets snapshot 3 of main - attempting to insert into table with index "14" - but another transaction has dropped it
+<REGEX>:.*attempting to merge branch "dev" - but its snapshot 3 meets snapshot 3 of main - attempting to insert into table with index "\d+" - but another transaction has dropped it.*
 
 query II
 SELECT branch_id, max(snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id ORDER BY 1
