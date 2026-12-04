@@ -755,6 +755,30 @@ Current transaction is aborted (please ROLLBACK)
 statement ok
 ROLLBACK
 
+# the transaction of the client holds the catalog when the server stops, a statement that reads no number sends nothing
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dl.a
+----
+2
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))
+
+statement ok
+ALTER TABLE dl.a RENAME COLUMN j TO j2
+
+# the ALTER that numbers ends with the error of its one request, the catalog of the head
+statement error
+ALTER TABLE dl.a ADD COLUMN h INTEGER
+----
+Failed to send DuckLake REST request "GET /v1/rest_lake/snapshots/latest?include_catalog=true&include_stats=false"
+
+statement ok
+ROLLBACK
+
 statement ok
 DETACH dl
 
