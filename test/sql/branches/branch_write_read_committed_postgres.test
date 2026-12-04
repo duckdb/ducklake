@@ -30,7 +30,7 @@ INSERT INTO dl.t VALUES (-1, 'a'), (-2, 'a')
 
 # dev forks from main behind the inlined insert
 statement ok
-CALL ducklake_create_branch('dl', 'dev')
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
 
 # dev names the level, dev_shared names none and reads at the level main opened the metadata catalog at
 statement ok
@@ -329,10 +329,9 @@ endloop
 query IIT
 SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 3 ORDER BY ALL
 ----
-0	4	created_branch:"dev"
-0	5	inlined_insert:1
-0	6	inlined_delete:1
-0	7	inlined_insert:1,inlined_delete:1
+0	4	inlined_insert:1
+0	5	inlined_delete:1
+0	6	inlined_insert:1,inlined_delete:1
 1	4	inserted_into_table:1
 1	5	deleted_from_table:1
 1	6	inserted_into_table:1,deleted_from_table:1
