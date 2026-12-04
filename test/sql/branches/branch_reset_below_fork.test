@@ -234,15 +234,22 @@ DETACH at_kid
 statement ok
 CALL ducklake_reset_branch('dl', 'kid', version => 4)
 
-# nothing sweeps a row without a name yet, the row of the id 9 stays though no branch continues from it any more
+# no named branch continues from the row of the id 9 any more, the commit sweeps it and keeps the row of the id 1
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
 0	main	NULL	NULL
 1	NULL	0	2
-9	NULL	1	5
 11	dev	0	1
 13	kid	1	4
+
+# the snapshots and the file events of the id 9 went with its row, its changes rows stay below the key of its reset
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 9),
+    (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 9),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 9)
+----
+0	0	[6, 7, 8]
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -257,7 +264,7 @@ SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FR
 statement ok
 DETACH at_kid
 
-# each of the rows without a name holds the key above its head, the id 12 held no snapshot of its own
+# every id a reset took the name from holds the key above its head, the id 12 held no snapshot of its own
 query I
 SELECT list(branch_id || ' ' || snapshot_id ORDER BY branch_id) FROM meta.ducklake_snapshot_changes
 WHERE changes_made IS NULL AND branch_id <> 0

@@ -244,19 +244,13 @@ public:
 	//! The pairs of branch and snapshot that still exist among the given ones
 	static set<pair<idx_t, idx_t>> ExistingSnapshots(const DuckLakeCommitContext &context,
 	                                                 const vector<pair<idx_t, idx_t>> &targets);
-	//! Validates the branch changes against the committed branches, takes new ids, old keys and the rows it retires
+	//! Validates the branch changes against the committed branches, takes new ids, old keys, retired and deleted rows
 	void PrepareBranchChanges(const DuckLakeCommitContext &context);
 	//! Whether this transaction resets the branch of the id
 	bool ResetsBranch(idx_t branch_id) const;
 	//! Whether this transaction resets the branch of the name
 	bool ResetsBranch(const string &name) const;
-	//! The dropped branches whose rows this commit deletes, a reset retires a row a branch continues from behind it
-	vector<DuckLakeBranchInfo> DeletedBranches(const vector<DuckLakeBranchInfo> &branches) const;
-	//! The first branch that continues from the branch, a committed row outside the deleted ones or a new one
-	optional_ptr<const DuckLakeBranchInfo> FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches,
-	                                                            idx_t branch_id,
-	                                                            const vector<DuckLakeBranchInfo> &deleted) const;
-	//! The first branch that continues from the branch behind this commit, a committed row it keeps or one it creates
+	//! The first named branch that continues from the branch behind this commit, also through rows without a name
 	optional_ptr<const DuckLakeBranchInfo> FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                            idx_t branch_id) const;
 	//! Fails when a drop, a reset or a creation of this commit conflicts with a committed branch or one it creates
@@ -423,6 +417,8 @@ public:
 	map<idx_t, idx_t> dropped_branch_keys;
 	//! The reset branches that the commit attempt retires, each keeps its rows and loses its name
 	set<idx_t> retired_branches;
+	//! The branches whose rows the commit attempt deletes, dropped ones, reset ones it does not retire and swept ones
+	set<idx_t> deleted_branches;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
 	map<TableIndex, TableIndex> committed_tables;
 	//! The oids of the entries the commit created, by their committed id

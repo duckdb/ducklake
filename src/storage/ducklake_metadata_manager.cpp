@@ -1361,23 +1361,19 @@ vector<DuckLakeMetadataManager::BranchKeyedTable> DuckLakeMetadataManager::Branc
 }
 
 string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchInfo> &created, idx_t first_branch_id,
-                                                   const map<idx_t, idx_t> &dropped_keys, const set<idx_t> &retired,
+                                                   const set<idx_t> &deleted, const set<idx_t> &retired,
                                                    const DuckLakeInlinedTables &inlined_tables) {
 	string result;
-	if (!dropped_keys.empty()) {
+	for (auto &branch_id : retired) {
+		// a retired branch keeps its rows and loses its name, a named branch continues from it
+		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_branch SET branch_name = NULL "
+		                             "WHERE branch_id = %llu;\n",
+		                             branch_id);
+	}
+	if (!deleted.empty()) {
 		// every catalog that reaches 2.0 carries the prefixed names of 1.1
 		DuckLakeInlinedColNames col_names(true);
-		bool dropped_rows = false;
-		for (auto &dropped : dropped_keys) {
-			auto branch_id = dropped.first;
-			if (retired.find(branch_id) != retired.end()) {
-				// a retired branch keeps its rows and loses its name, a branch continues from it
-				result += StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_branch SET branch_name = NULL "
-				                             "WHERE branch_id = %llu;\n",
-				                             branch_id);
-				continue;
-			}
-			dropped_rows = true;
+		for (auto &branch_id : deleted) {
 			for (auto &table : inlined_tables.payloads) {
 				result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s = %llu;\n", table,
 				                             col_names.branch_id, branch_id);
@@ -1399,10 +1395,8 @@ string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchIn
 				                             StringUtil::Join(filters, " OR "));
 			}
 		}
-		if (dropped_rows) {
-			// the ends of the tags of other branches that named a snapshot of a dropped branch
-			result += DeleteOrphanRowEndsSql(RowKind("snapshot_tag")) + "\n";
-		}
+		// the ends of the tags of other branches that named a snapshot of a deleted branch
+		result += DeleteOrphanRowEndsSql(RowKind("snapshot_tag")) + "\n";
 	}
 	for (idx_t i = 0; i < created.size(); i++) {
 		auto &branch = created[i];

@@ -481,6 +481,25 @@ DETACH at_dev
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 12)
 
+# the row of the id 3 is dropped and the row of the id 2 swept, no named branch continues from either any more
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	8
+4	dev	1	12
+
+# the snapshots, the events, the column and the schema version of the id 2 went with its row, its changes rows stay
+query IIIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 2),
+    (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 2) +
+        (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 2),
+    (SELECT count(*) FROM meta.ducklake_column WHERE branch_id = 2),
+    (SELECT count(*) FROM meta.ducklake_schema_versions WHERE branch_id = 2),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 2)
+----
+0	0	0	0	[17, 18, 19, 20]
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev')
