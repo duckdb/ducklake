@@ -839,8 +839,8 @@ void LocalTableChanges::SetDeleteCommitSnapshot(ClientContext &context, DuckLake
 	if (files.empty()) {
 		return;
 	}
-	// a retry rewrites them before it can take its snapshot, so they are written in parallel to keep that short
-	TaskExecutor executor(context);
+	// a retry rewrites them before it can take its snapshot, on the async scheduler since they mostly wait on storage
+	TaskExecutor executor(context, TaskSchedulerType::ASYNC);
 	for (auto &file : files) {
 		executor.ScheduleTask(
 		    make_uniq<SetDeleteCommitSnapshotTask>(executor, context, transaction, file.get(), commit_snapshot));
