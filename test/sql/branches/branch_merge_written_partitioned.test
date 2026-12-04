@@ -1,0 +1,161 @@
+# name: test/sql/branches/branch_merge_written_partitioned.test
+# description: a merge of a branch that wrote a partitioned and sorted table through a branch attach
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, p VARCHAR)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (i)
+
+statement ok
+INSERT INTO dl.t VALUES (2, 'a'), (1, 'a'), (4, 'b'), (3, 'b')
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+# the creation is snapshot 6 of main, the branch continues from 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# 6 an insert into three partitions, 7 a delete of an inherited row, 8 a delete of a whole partition,
+# 9 an update that moves a row to another partition
+statement ok
+INSERT INTO dev.t VALUES (12, 'a'), (11, 'a'), (14, 'b'), (9, 'c'), (7, 'c'), (8, 'c')
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DELETE FROM dev.t WHERE p = 'b'
+
+statement ok
+SET VARIABLE moved_rowid = (SELECT rowid FROM dev.t WHERE i = 2)
+
+statement ok
+UPDATE dev.t SET p = 'c' WHERE i = 2
+
+query TT
+SELECT p, list(i ORDER BY i) FROM dev.t GROUP BY ALL ORDER BY ALL
+----
+a	[11, 12]
+c	[2, 7, 8, 9]
+
+statement ok
+DETACH dev
+
+# main commits its snapshot 7 on another table
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+6	8	0	NULL
+7	9	0	NULL
+8	10	0	NULL
+9	11	0	NULL
+
+# main reads what the branch read, by partition and in the order its files were sorted in
+query TT
+SELECT p, list(i ORDER BY i) FROM dl.t GROUP BY ALL ORDER BY ALL
+----
+a	[11, 12]
+c	[2, 7, 8, 9]
+
+query TT
+SELECT p, list(i ORDER BY rowid) FROM dl.t WHERE i > 4 GROUP BY ALL ORDER BY ALL
+----
+a	[11, 12]
+c	[7, 8, 9]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t WHERE p = 'c'), (SELECT count(*) FROM dl.t WHERE p = 'b')
+----
+[2, 7, 8, 9]	0
+
+# the moved row keeps its row id
+query III
+SELECT (SELECT rowid FROM dl.t WHERE i = 2) = getvariable('moved_rowid'), count(*), count(DISTINCT rowid) FROM dl.t
+----
+true	6	6
+
+# main reads the past of the branch at the snapshots it got
+query TT
+SELECT p, list(i ORDER BY i) FROM dl.t AT (VERSION => 8) GROUP BY ALL ORDER BY ALL
+----
+a	[1, 2, 11, 12]
+b	[3, 4, 14]
+c	[7, 8, 9]
+
+query TT
+SELECT p, list(i ORDER BY i) FROM dl.t AT (VERSION => 10) GROUP BY ALL ORDER BY ALL
+----
+a	[2, 11, 12]
+c	[7, 8, 9]
+
+query ITIT
+SELECT snapshot_id, change_type, i, p FROM dl.table_changes('t', 9, 11) ORDER BY ALL
+----
+9	delete	1	a
+10	delete	3	b
+10	delete	4	b
+10	delete	14	b
+11	update_postimage	2	c
+11	update_preimage	2	a
+
+# every file of the branch is a file of main with the partition value it was written with
+query TII
+SELECT partition_value, count(*), sum(record_count) FROM meta.ducklake_file_partition_value
+JOIN meta.ducklake_data_file USING (data_file_id) JOIN meta.ducklake_file_visibility USING (data_file_id)
+WHERE branch_id = 0 AND NOT is_delete GROUP BY ALL ORDER BY ALL
+----
+a	2	4
+b	2	3
+c	2	4
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+3
+
+# no id stands twice, no counter lies below an id in use and no record falls along a lineage behind the merge
+include test/template/branch_write_invariants.test_template
+
+# main goes on in the partitions of the branch
+statement ok
+INSERT INTO dl.t VALUES (30, 'c'), (31, 'd')
+
+query TT
+SELECT p, list(i ORDER BY i) FROM dl.t GROUP BY ALL ORDER BY ALL
+----
+a	[11, 12]
+c	[2, 7, 8, 9, 30]
+d	[31]
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dl.t
+----
+8	8
+
+statement ok
+DETACH dl
