@@ -204,6 +204,55 @@ SELECT a, b, c FROM dl.t ORDER BY a
 40	other4	NULL
 50	other5	NULL
 
+# files that hold the three columns of the table under their ids
+loop k 0 9
+
+statement ok
+COPY (SELECT 6{k} AS a, 'par{k}' AS b, {k} AS c) TO '{TEST_DIR}/{BASE_TEST_NAME}_par{k}.parquet'
+    (FIELD_IDS {a: 1, b: 2, c: 4})
+
+endloop
+
+# the first lands alone, the files of the statement below map their columns by its committed name map
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_par0.parquet')
+
+statement ok
+SET threads = 8
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# eight calls of one statement run on the threads of one transaction, one reads the row and the others wait for it
+query I
+SELECT count(*) FROM (
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_par1.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_par2.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_par3.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_par4.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_par5.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_par6.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_par7.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_par8.parquet'))
+----
+0
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT logged_reads(), logged_moves(), logged_statements()
+----
+1	0	1
+
+query III
+SELECT count(*), min(b), sum(c) FROM dl.t WHERE a >= 60
+----
+9	par0	36
+
 # a 1.1 catalog reads the two maxima for the first added file of a schema version and keeps the number for the next
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v11.db' AS old (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v11_files',

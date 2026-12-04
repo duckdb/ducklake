@@ -514,6 +514,8 @@ private:
 	mutex delete_attempted_lock;
 	//! The tag functions of one statement execute in parallel
 	mutex snapshot_tag_lock;
+	//! The ducklake_add_data_files calls of one statement read the next column id of a table in parallel
+	mutex next_column_id_lock;
 	//! The expiry criteria of this transaction, applied by its commit
 	vector<DuckLakeSnapshotFilter> expiry_filters;
 	//! The snapshots the statements of this transaction expired, and the latest snapshot the first expiry saw
@@ -549,6 +551,8 @@ private:
 	case_insensitive_map_t<optional_idx> committed_branch_names;
 	//! The snapshots the transaction expired, which its commit records in the snapshot changes
 	set<idx_t> expired_snapshot_ids;
+	//! The ducklake_add_data_files calls of one statement add their name maps in parallel
+	mutex name_map_lock;
 	//! New set of transaction-local name maps
 	DuckLakeNameMapSet new_name_maps;
 	//! Name maps deleted by direct metadata operations, applied to the catalog cache on commit
