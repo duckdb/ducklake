@@ -251,8 +251,8 @@ static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableF
 	auto shared_commit = transaction.ReadPickedCommit(branch_name, snapshot_id);
 	auto &commit = *shared_commit;
 
-	auto other_change = SnapshotChangeInformation::FirstChangeNotPicked(commit.changes_made);
-	if (!other_change.empty()) {
+	string other_change;
+	if (SnapshotChangeInformation::FindChangeNotPicked(commit.changes_made, other_change)) {
 		DuckLakeTransaction::ThrowCannotCherryPick(
 		    commit, StringUtil::Format("it holds the change %s, only inserts, updates and deletes of rows are picked",
 		                               other_change));
