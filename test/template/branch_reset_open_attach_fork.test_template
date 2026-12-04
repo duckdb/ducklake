@@ -1,4 +1,4 @@
-# Open attaches behind a reset to the fork, needs the attaches and the open transaction of con1 the first part leaves
+# Open attaches behind a reset to the fork, needs {DUCKLAKE_CONNECTION} and what the first part leaves attached and open
 
 statement ok con1
 COMMIT
