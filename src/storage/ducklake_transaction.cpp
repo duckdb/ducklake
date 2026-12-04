@@ -2335,7 +2335,7 @@ void DuckLakeTransaction::ThrowCannotCherryPick(const DuckLakePickedCommit &comm
 	                            commit.branch_name, reason);
 }
 
-DuckLakePickedCommit DuckLakeTransaction::ReadPickedCommit(const string &branch_name, idx_t snapshot_id) {
+shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::ReadPickedCommit(const string &branch_name, idx_t snapshot_id) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, branch_name);
 	if (pending) {
@@ -2345,12 +2345,18 @@ DuckLakePickedCommit DuckLakeTransaction::ReadPickedCommit(const string &branch_
 	vector<DuckLakeBranchInfo> branches;
 	auto &branch = LoadNamedBranch(branch_name, branches);
 	auto &metadata_manager = GetMetadataManager();
-	DuckLakePickedCommit commit;
+	auto result = make_shared_ptr<DuckLakePickedCommit>();
+	auto &commit = *result;
 	commit.branch_name = branch.name;
 	// the snapshot cache answers for the attached chain, so the chain of the branch is read past it
 	commit.chain = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
 	commit.snapshot.snapshot_id = snapshot_id;
 	commit.snapshot.branch_id = commit.chain.OwnerOf(snapshot_id);
+	if (!state->bound_pick.expired()) {
+		// the picks of one statement would run in no order
+		ThrowCannotCherryPick(commit, "the statement holds another cherry pick, call each in a statement of its own");
+	}
+	state->bound_pick = result;
 	if (!metadata_manager.ReadPickedCommit(commit)) {
 		throw InvalidInputException("No snapshot found at version %d of branch \"%s\"", snapshot_id, branch.name);
 	}
@@ -2362,7 +2368,7 @@ DuckLakePickedCommit DuckLakeTransaction::ReadPickedCommit(const string &branch_
 	}
 	if (snapshot_id == 0) {
 		// the first snapshot of a lineage has none before it
-		return commit;
+		return result;
 	}
 	// an expiry of the snapshot before a commit can remove files the commit emptied, so its feed is whole no longer
 	commit.previous_branch_id = commit.chain.OwnerOf(snapshot_id - 1);
@@ -2378,7 +2384,7 @@ DuckLakePickedCommit DuckLakeTransaction::ReadPickedCommit(const string &branch_
 		ThrowCannotCherryPick(commit,
 		                      StringUtil::Format("snapshot %d, the snapshot before it, was expired", snapshot_id - 1));
 	}
-	return commit;
+	return result;
 }
 
 void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {

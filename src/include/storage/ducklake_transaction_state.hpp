@@ -413,6 +413,8 @@ public:
 	map<idx_t, idx_t> reset_branch_heads;
 	//! The commits of branches this transaction picked
 	vector<DuckLakePickedCommit> picked_commits;
+	//! The commit of the pick a statement holds in its plan, expires with the plan
+	weak_ptr<DuckLakePickedCommit> bound_pick;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;
 	//! The snapshot key that the commit attempt takes for every branch it drops or retires, by the id of the branch

@@ -109,18 +109,20 @@ public:
 
 class DuckLakeLogicalCherryPick : public LogicalExtensionOperator {
 public:
-	DuckLakeLogicalCherryPick(TableIndex table_index, DuckLakeCatalog &catalog, DuckLakePickedCommit commit_p)
+	DuckLakeLogicalCherryPick(TableIndex table_index, DuckLakeCatalog &catalog,
+	                          shared_ptr<DuckLakePickedCommit> commit_p)
 	    : table_index(table_index), catalog(catalog), commit(std::move(commit_p)) {
 	}
 
 	TableIndex table_index;
 	DuckLakeCatalog &catalog;
-	DuckLakePickedCommit commit;
+	//! Shared with the transaction, which refuses another pick while this plan holds it
+	shared_ptr<DuckLakePickedCommit> commit;
 
 public:
 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
 		auto &child = planner.CreatePlan(*children[0]);
-		return planner.Make<DuckLakeCherryPick>(types, catalog, std::move(commit), child);
+		return planner.Make<DuckLakeCherryPick>(types, catalog, *commit, child);
 	}
 
 	string GetName() const override {
@@ -246,7 +248,8 @@ static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableF
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(input.inputs[2]);
 	auto snapshot_id = input.inputs[2].DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
-	auto commit = transaction.ReadPickedCommit(branch_name, snapshot_id);
+	auto shared_commit = transaction.ReadPickedCommit(branch_name, snapshot_id);
+	auto &commit = *shared_commit;
 
 	auto other_change = SnapshotChangeInformation::FirstChangeNotPicked(commit.changes_made);
 	if (!other_change.empty()) {
@@ -266,7 +269,7 @@ static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableF
 	return_names = {"schema_name", "table_name", "rows_inserted", "rows_updated", "rows_deleted"};
 	auto child = input.binder->UnionOperators(std::move(tables), return_names.size());
 	child->ResolveOperatorTypes();
-	auto pick = make_uniq<DuckLakeLogicalCherryPick>(bind_index, catalog, std::move(commit));
+	auto pick = make_uniq<DuckLakeLogicalCherryPick>(bind_index, catalog, std::move(shared_commit));
 	// the references keep the columns of the tables through the optimizer
 	auto bindings = child->GetColumnBindings();
 	for (idx_t i = 0; i < bindings.size(); i++) {

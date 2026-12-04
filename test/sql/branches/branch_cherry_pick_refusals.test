@@ -314,6 +314,77 @@ CALL ducklake_cherry_pick('lake', 'dev', NULL)
 ----
 Snapshot identifier cannot be NULL
 
+# a statement holds one pick, the second one it binds is refused by name and the first writes nothing
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 10)
+----
+snapshot 10 of branch "dev": the statement holds another cherry pick, call each in a statement of its own
+
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 10) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+----
+snapshot 6 of branch "dev": the statement holds another cherry pick, call each in a statement of its own
+
+# so are a pick in a subquery beside a pick, the same commit twice and a statement that is explained
+statement error
+SELECT (SELECT sum(rows_inserted) FROM ducklake_cherry_pick('lake', 'dev', 6))
+    FROM ducklake_cherry_pick('lake', 'dev', 10)
+----
+snapshot 6 of branch "dev": the statement holds another cherry pick, call each in a statement of its own
+
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) a, ducklake_cherry_pick('lake', 'dev', 6) b
+----
+snapshot 6 of branch "dev": the statement holds another cherry pick, call each in a statement of its own
+
+statement error
+EXPLAIN SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+    UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 10)
+----
+snapshot 10 of branch "dev": the statement holds another cherry pick, call each in a statement of its own
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
+----
+5	1
+
+# a statement that fails to bind behind its one pick ends with its own error, the Postgres scanner binds it twice
+statement error
+SELECT missing FROM ducklake_cherry_pick('lake', 'dev', 6)
+----
+Referenced column "missing" not found in FROM clause
+
+# a pick that a statement prepared or explained leaves the later statements of its transaction free to pick
+statement ok
+PREPARE bound_pick AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+
+statement ok
+BEGIN
+
+statement ok
+EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 6)
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	gone	1	0	0
+
+query TTIII
+EXECUTE bound_pick
+----
+main	t	1	0	0
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gone)
+----
+[1, 10]	1
+
+statement ok
+ROLLBACK
+
+statement ok
+DEALLOCATE bound_pick
+
 # a branch this transaction created, reset or dropped is picked from after its commit
 statement ok
 BEGIN
