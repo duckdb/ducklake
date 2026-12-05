@@ -271,6 +271,12 @@ ROLLBACK
 statement ok
 BEGIN
 
+# main stood at its snapshot 3 at that time, the reset does not take what main read by it in the transaction
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('time_behind_5'))
+----
+[1, 2, 3, 4]
+
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_5'), expected_snapshot => 7)
 
@@ -281,6 +287,22 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 2	plain	0	4
 3	kid	1	5
 NULL	dev	1	5
+
+statement ok
+ROLLBACK
+
+# what the reset reads by a time over the chain of dev is not kept for main, whose snapshot 5 holds a fifth row
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_5'))
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('time_behind_5'))),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5))
+----
+[1, 2, 3, 4]	[1, 2, 3, 4, 5]
 
 statement ok
 ROLLBACK
