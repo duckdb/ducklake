@@ -3454,6 +3454,18 @@ bool DuckLakeTransactionState::FindConflictWithOtherCommits(DuckLakeSnapshot tra
 			found_conflict = true;
 		}
 	}
+	if (!found_conflict) {
+		try {
+			context.verify_commit_chain();
+		} catch (std::exception &ex) {
+			ErrorData chain_error(ex);
+			// what the chain check finds replaces the error, a failed read of the branch rows does not
+			if (chain_error.Type() == ExceptionType::INVALID_INPUT) {
+				error = std::move(chain_error);
+				found_conflict = true;
+			}
+		}
+	}
 	RollbackKeepingError(context);
 	return found_conflict;
 }

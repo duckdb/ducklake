@@ -486,6 +486,62 @@ The branch "r" that DuckLake "r" is attached at was dropped
 statement ok
 DETACH r
 
+# order A for a writer with no retry left on a branch without a snapshot, the id is 7
+statement ok
+CALL ducklake_create_branch('dl', 'once')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS once (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'once', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con_writer
+SET ducklake_max_retry_count = 0
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO once.t VALUES (70)
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'once')
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# its one attempt ends as a commit with retries left does, with the drop alone and no advice to raise the count
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "once" that DuckLake "once" is attached at was dropped\s*
+
+# the refused commit removed its file
+query I
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+1
+
+# no snapshot and no event of the branch, the changes row of the drop, no file row without an event
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 7),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 7)
+       + (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 7),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 7),
+       (SELECT count(*) FROM meta.ducklake_data_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_file_visibility v WHERE v.data_file_id = f.data_file_id))
+       + (SELECT count(*) FROM meta.ducklake_delete_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_delete_file_visibility v WHERE v.delete_file_id = f.delete_file_id))
+----
+0	0	1	0
+
+statement error
+INSERT INTO once.t VALUES (71)
+----
+The branch "once" that DuckLake "once" is attached at was dropped
+
+statement ok
+DETACH once
+
 # main reads its rows, every file a dropped branch committed is scheduled and no branch is left
 query I
 SELECT list(i ORDER BY i) FROM dl.t
