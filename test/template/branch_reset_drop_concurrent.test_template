@@ -187,7 +187,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 0	main	NULL	NULL
 8	dev	0	7
 
-# x continues from snapshot 12 of main, a reset of x reads snapshot 11 of main, then an expiry removes that snapshot
+# x continues from snapshot 12 of main, two resets of x read snapshot 11 of main, then an expiry removes that snapshot
 statement ok
 CALL ducklake_create_branch('dl', 'x')
 
@@ -195,6 +195,12 @@ statement ok con1
 BEGIN
 
 statement ok con1
+CALL ducklake_reset_branch('dl', 'x', version => 11)
+
+statement ok con2
+BEGIN
+
+statement ok con2
 CALL ducklake_reset_branch('dl', 'x', version => 11)
 
 query I
@@ -222,6 +228,27 @@ SELECT count(*) - 2 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'
 ----
 {reset_batches}
+
+# x has the id 9, it commits snapshot 13 by hand behind the call of the second reset
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 13, NOW(), schema_version, next_catalog_id, next_file_id, 9
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (13, NULL, NULL, NULL, NULL, 9)
+
+# that commit meets both conflicts, the missing snapshot is told ahead of the commit of x
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to reset branch x to snapshot 11 - but another transaction has expired the snapshot
+
+# the commit of x is taken back by hand
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 9
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 9
 
 # dev holds the snapshots 8 and 9 under the id 8, a reset of dev reads its head, then main commits an insert
 loop k 8 10
