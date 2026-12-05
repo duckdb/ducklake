@@ -274,9 +274,30 @@ NULL	dev	1	16
 statement ok
 ROLLBACK
 
+# the files under the data path are counted and the file system is logged around the reset
+statement ok
+SET VARIABLE lake_files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('FileSystem', storage => 'memory')
+
 # the reset of dev to its snapshot 16
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 16)
+
+statement ok
+CALL disable_logging()
+
+# the reset wrote no file under the data path and opened none of them
+query III
+SELECT getvariable('lake_files') > 0,
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) = getvariable('lake_files'),
+    (SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE contains(path, '{BASE_TEST_NAME}_files'))
+----
+true	true	0
 
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
@@ -297,6 +318,9 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev')
 
+statement ok
+CALL enable_logging('FileSystem', storage => 'memory')
+
 # the head and every table read what the lineage read at snapshot 16
 query IIIIII
 SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.f),
@@ -304,6 +328,15 @@ SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FR
     (SELECT list(i ORDER BY i) FROM at_dev.g), (SELECT list(i ORDER BY i) FROM at_dev.c)
 ----
 16	[2, 3, 4, 10, 11]	[2, 3, 4]	[2, 3, 4, 5]	[2, 3]	[1, 2]
+
+statement ok
+CALL disable_logging()
+
+# a read of the branch opens files of the data path, the log that was empty behind the reset holds them
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('FileSystem') WHERE contains(path, '{BASE_TEST_NAME}_files')
+----
+true
 
 # the second position of the delete file and of the deletion vector, the second end and the later rows do not apply
 query IIIII
@@ -526,9 +559,28 @@ k
 statement ok
 DETACH at_dev
 
+statement ok
+SET VARIABLE lake_files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('FileSystem', storage => 'memory')
+
 # a third reset to snapshot 12, which the id 1 holds, the name continues from that id and its chain gets shorter
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 12)
+
+statement ok
+CALL disable_logging()
+
+# a reset that deletes the rows of branch ids writes and opens no file either, the files of those ids stay
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) = getvariable('lake_files'),
+    (SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE contains(path, '{BASE_TEST_NAME}_files'))
+----
+true	0
 
 # the row of the id 3 is dropped and the row of the id 2 swept, no named branch continues from either any more
 query IIII
