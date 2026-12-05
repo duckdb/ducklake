@@ -101,7 +101,7 @@ statement error
 SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4)
 UNION ALL SELECT table_name FROM ducklake_flush_inlined_data('inlining')
 ----
-Transaction conflict - attempting to delete from table with index "1" - but another transaction has flushed the inlined data
+attempting to delete from table with index "1" - but another transaction has flushed the inlined data
 
 query IT
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, a) ORDER BY rowid) FROM lake.t)
