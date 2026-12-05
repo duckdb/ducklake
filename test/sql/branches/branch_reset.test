@@ -748,6 +748,21 @@ Branch "late" is reset by this transaction and can be dropped after its commit
 statement ok
 ROLLBACK
 
+# a creation of its name is refused, also in another spelling
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'late', version => 0)
+
+statement error
+CALL ducklake_create_branch('dl', 'LATE')
+----
+A branch with the name "LATE" already exists
+
+statement ok
+ROLLBACK
+
 # a branch this transaction dropped has no name to reset
 statement ok
 BEGIN
