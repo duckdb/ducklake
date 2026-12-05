@@ -1957,7 +1957,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 	context.check_conflicts_first = state->files_owned_by_client;
 	// a catalog that commits each statement publishes the changes when it runs the batch
 	context.publishes_with_batch = metadata_manager->CommitsEachStatement();
-	context.commit_info = state->commit_info;
+	context.commit_info = GetCommitInfo();
 	context.supports_v1_1_metadata = ducklake_catalog.SupportsV1_1Metadata();
 	context.supports_v2_0_metadata = ducklake_catalog.SupportsBranching();
 	context.supports_file_visibility_events = ducklake_catalog.SupportsFileVisibilityEvents();
@@ -2066,13 +2066,14 @@ void DuckLakeTransaction::RewriteConfigOptions() {
 	}
 }
 
-DuckLakeSnapshotCommit &DuckLakeTransaction::GetCommitInfo() {
+DuckLakeSnapshotCommit DuckLakeTransaction::GetCommitInfo() {
+	lock_guard<mutex> guard(commit_info_lock);
 	return state->commit_info;
 }
 
 void DuckLakeTransaction::SetCommitMessage(const DuckLakeSnapshotCommit &option) {
 	// a cherry pick of the same statement checks and sets the info under this lock
-	lock_guard<mutex> guard(snapshot_tag_lock);
+	lock_guard<mutex> guard(commit_info_lock);
 	state->commit_info = option;
 }
 
@@ -2463,6 +2464,7 @@ void DuckLakeTransaction::BindWithoutPick(ClientContext &context, const string &
 void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	state->picked_commits.push_back(commit);
+	lock_guard<mutex> info_guard(commit_info_lock);
 	if (state->commit_info.is_commit_info_set) {
 		return;
 	}

@@ -5523,7 +5523,7 @@ string DuckLakeMetadataManager::SnapshotTimeSql() const {
 }
 
 void DuckLakeMetadataManager::SubstituteTransactionPlaceholders(DuckLakeSnapshot snapshot, string &query) const {
-	auto &commit_info = transaction.GetCommitInfo();
+	auto commit_info = transaction.GetCommitInfo();
 	auto replacements = SnapshotReplacements(snapshot);
 	if (query.find("{SNAPSHOT_TIME}") != string::npos) {
 		replacements.emplace_back("{SNAPSHOT_TIME}", SnapshotTimeSql());

@@ -1028,6 +1028,18 @@ SELECT author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
 me	ahead	NULL
 me	beside	NULL
 
+# a scan of inlined rows that starts behind a pause reads them while the pick of its statement sets its commit info
+query II
+SELECT (SELECT count(*) FROM ducklake_cherry_pick('lake', 'dev', 3)), rows_read
+FROM (SELECT count(*) AS rows_read FROM lake.w, (SELECT sleep_ms(100) FROM range(1)) pause)
+----
+1	5
+
+query TTT
+SELECT author, commit_message, commit_extra_info FROM ducklake_snapshots('lake') ORDER BY snapshot_id DESC LIMIT 1
+----
+ann	first	NULL
+
 # fix reads what it read, no file holds an event of two branches
 query II
 SELECT (SELECT list(id ORDER BY id) FROM fix_at.m), (SELECT list(id ORDER BY id) FROM fix_at.w)

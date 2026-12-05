@@ -215,7 +215,8 @@ public:
 		return *metadata_manager;
 	}
 
-	DuckLakeSnapshotCommit &GetCommitInfo();
+	//! The author, the message and the extra info that the commit of the transaction would take now
+	DuckLakeSnapshotCommit GetCommitInfo();
 	//! Execute SQL on the metadata connection without placeholder substitution or metadata-manager wrapping.
 	unique_ptr<QueryResult> ExecuteRaw(string query);
 	//! Execute a statement on the metadata connection, logged with its query text like ExecuteRaw.
@@ -547,6 +548,8 @@ private:
 	mutex delete_attempted_lock;
 	//! The tag functions of one statement execute in parallel
 	mutex snapshot_tag_lock;
+	//! A statement sets the commit info while its scans read it for the queries they send
+	mutex commit_info_lock;
 	//! The ducklake_add_data_files calls of one statement read the next column id of a table in parallel
 	mutex next_column_id_lock;
 	//! The expiry criteria of this transaction, applied by its commit
