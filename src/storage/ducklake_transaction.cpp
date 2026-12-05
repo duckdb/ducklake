@@ -2411,6 +2411,15 @@ void DuckLakeTransaction::VerifyNoBoundPick() {
 	}
 }
 
+void DuckLakeTransaction::VerifyNoPickBesideFileRemoval() {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	if (!state->bound_pick.expired()) {
+		// the call would take a file from the pick between its check and its delete, in no order
+		throw BinderException(
+		    "ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own");
+	}
+}
+
 shared_ptr<DuckLakeInlinedTableInfo>
 DuckLakeTransaction::BindInlinedDataFlush(const DuckLakeInlinedTableInfo &inlined_table) {
 	lock_guard<mutex> guard(snapshot_tag_lock);

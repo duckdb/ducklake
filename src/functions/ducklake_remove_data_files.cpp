@@ -15,6 +15,8 @@ struct DuckLakeRemoveDataFilesData : public TableFunctionData {
 	DuckLakeCatalog &catalog;
 	DuckLakeTableEntry &table;
 	vector<string> paths;
+	//! The transaction the call was bound in
+	weak_ptr<DuckLakeTransaction> transaction;
 };
 
 static unique_ptr<FunctionData> DuckLakeRemoveDataFilesBind(ClientContext &context, TableFunctionBindInput &input,
@@ -30,6 +32,7 @@ static unique_ptr<FunctionData> DuckLakeRemoveDataFilesBind(ClientContext &conte
 	auto &table = DuckLakeBaseMetadataFunction::GetTableEntry(context, catalog, schema_name, table_name);
 
 	auto result = make_uniq<DuckLakeRemoveDataFilesData>(catalog, table);
+	result->transaction = DuckLakeTransaction::Get(context, catalog).shared_from_this();
 	auto &file_list = input.inputs[2];
 	if (file_list.IsNull()) {
 		throw InvalidInputException("File list cannot be NULL");
@@ -110,6 +113,11 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 	}
 }
 
+//! Called when the scan of the call is planned, the statement of a cherry pick holds no such call
+static void DuckLakeRemoveDataFilesPlanned(LogicalDependencyList &dependencies, const FunctionData *bind_data) {
+	bind_data->Cast<DuckLakeRemoveDataFilesData>().transaction.lock()->VerifyNoPickBesideFileRemoval();
+}
+
 TableFunctionSet DuckLakeRemoveDataFilesFunction::GetFunctions() {
 	TableFunctionSet set("ducklake_remove_data_files");
 	vector<LogicalType> path_types {LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR)};
@@ -122,6 +130,8 @@ TableFunctionSet DuckLakeRemoveDataFilesFunction::GetFunctions() {
 		                       DuckLakeRemoveDataFilesExecute, DuckLakeRemoveDataFilesBind);
 		function.GetSignature().WithTypedKwargs(
 		    "options", [&](TypedKwargs &options) { options.Add("schema", LogicalType::VARCHAR); });
+		// the engine asks a scan for its dependencies when it plans the scan
+		function.dependency = DuckLakeRemoveDataFilesPlanned;
 		set.AddFunction(function);
 	}
 	return set;

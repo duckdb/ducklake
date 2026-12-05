@@ -283,55 +283,55 @@ SELECT list((id, a, b) ORDER BY id) FROM lake.t
 statement ok
 ROLLBACK
 
-# with one thread a ducklake_remove_data_files call ahead of the pick runs between the check and the delete of the pick
+# a ducklake_remove_data_files call and a pick share no statement, the call would take a file from under the pick
 statement ok
 SET VARIABLE fork_file = (SELECT filename FROM lake.t WHERE id = 1)
 
-statement ok
-SET threads = 1
-
-# the delete then finds no row where the check held one and the statement ends, for a commit that updates
 statement error
 SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file'))
 UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4)
 ----
-Invalid Input Error: ducklake_cherry_pick: its statement changed table "t" while the call ran
+Binder Error: ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
 
-# and for a commit that deletes
 statement error
-SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file'))
-UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 7)
+SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 7)
+UNION ALL SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file'))
 ----
-ducklake_cherry_pick: its statement changed table "t" while the call ran, call it in a statement of its own
+ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
+
+# so beside a pick of a commit that only inserts, with the pick in a WITH clause, and under EXPLAIN
+statement error
+WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 8))
+SELECT p.table_name FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file')) r, p
+----
+ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
+
+statement error
+EXPLAIN SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file'))
+UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4)
+----
+ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
+
+# a prepared statement of that kind is planned and refused when it is executed
+statement ok
+PREPARE remove_beside_pick AS SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file'))
+UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4)
+
+statement error
+EXECUTE remove_beside_pick
+----
+ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
 
 statement ok
-RESET threads
+DEALLOCATE remove_beside_pick
 
-# the statement left the file and the rows of main as they were
+# the refused statements left the file and the rows of main as they were
 query IT
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t)
 ----
 3	[(0, 1, 1, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
 
-# behind the pick the call removes the file with the delete of the pick, the new version of the row stays
-statement ok
-BEGIN
-
-query T
-SELECT table_name || ' ' || rows_updated FROM ducklake_cherry_pick('lake', 'dev', 4)
-UNION ALL SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file'))
-----
-t 1
-
-query I
-SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t
-----
-[(0, 1, 50, 1)]
-
-statement ok
-ROLLBACK
-
-# two statements end the same way in that order, in the other order the pick finds its row gone
+# as two statements of one transaction the pick lands ahead of the call, which removes the file with its delete
 statement ok
 BEGIN
 
@@ -349,6 +349,7 @@ SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t
 statement ok
 ROLLBACK
 
+# behind the call the pick finds its row gone
 statement ok
 BEGIN
 
@@ -359,24 +360,6 @@ statement error
 CALL ducklake_cherry_pick('lake', 'dev', 4)
 ----
 snapshot 4 of branch "dev": it updates row 0 of table "t", which the attached branch does not hold
-
-statement ok
-ROLLBACK
-
-# a pick of a commit that only inserts has no check and lands beside the call
-statement ok
-BEGIN
-
-query T
-SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file'))
-UNION ALL SELECT table_name || ' ' || rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 8)
-----
-t 2
-
-query I
-SELECT list(id ORDER BY id) FROM lake.t
-----
-[10, 11]
 
 statement ok
 ROLLBACK

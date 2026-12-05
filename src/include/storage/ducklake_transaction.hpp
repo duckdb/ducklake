@@ -384,6 +384,8 @@ public:
 	void SetBoundPick(const shared_ptr<DuckLakePickedCommit> &commit);
 	//! Fails for a delete, an update or a merge of a statement that holds a cherry pick
 	void VerifyNoBoundPick();
+	//! Fails for a ducklake_remove_data_files call of a statement that holds a cherry pick
+	void VerifyNoPickBesideFileRemoval();
 	//! The inlined table of a flush as the plan of a statement holds it, fails beside the cherry pick of that plan
 	shared_ptr<DuckLakeInlinedTableInfo> BindInlinedDataFlush(const DuckLakeInlinedTableInfo &inlined_table);
 	//! Records a pick, whose commit takes the author, message and extra info of the picked commit if it has none
