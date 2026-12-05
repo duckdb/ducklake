@@ -87,6 +87,10 @@ DELETE FROM seed.t WHERE id = 11
 statement ok
 DELETE FROM seed.t WHERE id IN (1, 20)
 
+# snapshot 15 updates row 1 of o to the value it holds
+statement ok
+UPDATE seed.o SET id = id WHERE id = 2
+
 statement ok
 DETACH seed
 
@@ -293,6 +297,31 @@ SELECT rowid, id, a, b FROM lake.t ORDER BY rowid
 14	11	11	11
 15	10	10	10
 16	11	11	11
+
+# a commit that updated a row to the values it had finds them behind its own pick, so each pick of it lands
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+main	o	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+main	o	0	1	0
+
+# the row keeps its row id and its value, each of the two picks is a snapshot of main that writes it again
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id) ORDER BY rowid) FROM lake.o)
+----
+10	[(0, 1), (1, 2)]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, id FROM lake.table_changes('o', 9, 10) ORDER BY ALL
+----
+9	1	update_postimage	2
+9	1	update_preimage	2
+10	1	update_postimage	2
+10	1	update_preimage	2
 
 # a pick is prepared while main holds a row as the commit found it, its check reads the rows of its execution
 statement ok
