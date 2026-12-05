@@ -567,25 +567,35 @@ DuckLakeTransactionState::FindContinuingBranch(const vector<DuckLakeBranchInfo> 
 	return entry->second;
 }
 
+void DuckLakeTransactionState::CheckResetBranchRow(const vector<DuckLakeBranchInfo> &branches,
+                                                   const DuckLakeBranchInfo &branch) {
+	auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
+	if (!committed) {
+		ThrowNameConflict(branch.name, "reset branch", "dropped it already");
+	}
+	if (!StringUtil::CIEquals(committed->name, branch.name)) {
+		ThrowNameConflict(branch.name, "reset branch", "reset it already");
+	}
+}
+
 void DuckLakeTransactionState::CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const {
 	for (auto &branch : dropped_branches) {
-		bool reset = ResetsBranch(branch.branch_id);
-		auto action = reset ? "reset branch" : "drop branch";
+		if (ResetsBranch(branch.branch_id)) {
+			// a reset retires the row for a named branch that continues from it
+			CheckResetBranchRow(branches, branch);
+			continue;
+		}
 		auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
 		if (!committed) {
-			ThrowNameConflict(branch.name, action, "dropped it already");
+			ThrowNameConflict(branch.name, "drop branch", "dropped it already");
 		}
-		bool holds_name = StringUtil::CIEquals(committed->name, branch.name);
-		if (reset && !holds_name) {
-			ThrowNameConflict(branch.name, action, "reset it already");
+		// a named branch that continues from the row ends a drop
+		if (FindContinuingBranch(branches, branch.branch_id)) {
+			ThrowNameConflict(branch.name, "drop branch", "created a branch that continues from it");
 		}
-		// a named branch that continues from the row ends a drop, a reset retires the row for it
-		if (!reset && FindContinuingBranch(branches, branch.branch_id)) {
-			ThrowNameConflict(branch.name, action, "created a branch that continues from it");
-		}
-		if (!holds_name) {
+		if (!StringUtil::CIEquals(committed->name, branch.name)) {
 			// a row without its name that no named branch continues from is what a drop of the name left
-			ThrowNameConflict(branch.name, action, "dropped it already");
+			ThrowNameConflict(branch.name, "drop branch", "dropped it already");
 		}
 	}
 	for (auto &branch : new_branches) {

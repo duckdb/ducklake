@@ -2303,6 +2303,18 @@ void DuckLakeTransaction::ResetBranch(const string &name, const BoundAtClause &a
 	}
 	vector<DuckLakeBranchInfo> branches;
 	auto &committed = LoadCommittedBranch(name, "reset", branches);
+	try {
+		ResetCommittedBranch(branches, committed, at_clause, expected_snapshot_id);
+	} catch (InvalidInputException &) {
+		// a refusal rests on rows read behind the listing, a drop or a reset of the branch since then is told first
+		DuckLakeTransactionState::CheckResetBranchRow(GetMetadataManager().LoadBranches(), committed);
+		throw;
+	}
+}
+
+void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+                                               const DuckLakeBranchInfo &committed, const BoundAtClause &at_clause,
+                                               optional_idx expected_snapshot_id) {
 	auto &metadata_manager = GetMetadataManager();
 	// the snapshot cache answers for the attached chain, so the chain of the branch is read past it
 	auto chain = DuckLakeBranchChain::Resolve(branches, committed.branch_id);

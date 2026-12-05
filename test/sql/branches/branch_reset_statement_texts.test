@@ -283,7 +283,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 4	NULL
 5	NULL
 
-# a reset that is refused issues the reads of the call and nothing else
+# a reset that is refused lists the branches again behind the reads of the call and issues nothing else
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -301,7 +301,7 @@ CALL disable_logging()
 query I
 SELECT list(call_read(query, 2, 2, 2) ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-[head of main, branch rows, head of the branch, target]
+[head of main, branch rows, head of the branch, target, branch rows]
 
 # what the reset reads over the chain of dev is not kept for main, which reads its own snapshot 1 in the transaction
 statement ok
