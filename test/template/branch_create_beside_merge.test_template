@@ -380,8 +380,14 @@ COMMIT
 statement ok
 CALL disable_logging()
 
+foreach catalog <variable:catalog_type>
+
+# a Quack client logs no statement of a staged commit of main
+skipif catalog=quack
 query TI
 SELECT count(*) > 0, count(*) FILTER (WHERE query LIKE '%ducklake_branch%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 true	0
+
+endloop
