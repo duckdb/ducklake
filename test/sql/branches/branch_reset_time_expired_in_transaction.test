@@ -19,7 +19,7 @@ CREATE TABLE dl.t (i INTEGER)
 
 # a time at which snapshot 1 of main was its head
 statement ok
-SET VARIABLE time_behind_main_1 = now()
+SET VARIABLE time_behind_main_1 = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 1)
 
 statement ok
 INSERT INTO dl.t VALUES (1)

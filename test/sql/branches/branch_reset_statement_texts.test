@@ -346,7 +346,8 @@ INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 
 
 # a time at which this snapshot was the head of dev
 statement ok
-SET VARIABLE time_behind_{k} = now()
+SET VARIABLE time_behind_{k} = (SELECT snapshot_time::TIMESTAMPTZ FROM meta.ducklake_snapshot
+    WHERE branch_id = 2 AND snapshot_id = {k})
 
 endloop
 

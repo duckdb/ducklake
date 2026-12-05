@@ -15,7 +15,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 
 # a time at which snapshot 0 was the head of main
 statement ok
-SET VARIABLE time_behind_0 = now()
+SET VARIABLE time_behind_0 = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 0)
 
 statement ok
 CREATE TABLE dl.t AS SELECT 42 AS i

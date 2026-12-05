@@ -19,13 +19,13 @@ CREATE TABLE dl.t (i INTEGER)
 
 # a time at which snapshot 1 of main was its head, and one for its snapshot 2
 statement ok
-SET VARIABLE time_behind_main_1 = now()
+SET VARIABLE time_behind_main_1 = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 1)
 
 statement ok
 INSERT INTO dl.t VALUES (1), (2), (3), (4)
 
 statement ok
-SET VARIABLE time_behind_main_2 = now()
+SET VARIABLE time_behind_main_2 = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 2)
 
 # dev continues from snapshot 2 of main, its creation is snapshot 3 of main
 statement ok
@@ -55,7 +55,8 @@ INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1000 + {k}, {k}, false)
 
 # a time at which this snapshot was the head of dev
 statement ok
-SET VARIABLE time_behind_{k} = now()
+SET VARIABLE time_behind_{k} = (SELECT snapshot_time::TIMESTAMPTZ FROM meta.ducklake_snapshot
+    WHERE branch_id = 1 AND snapshot_id = {k})
 
 endloop
 
@@ -927,7 +928,8 @@ INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 
 
 # a time at which this snapshot was the head of dev
 statement ok
-SET VARIABLE time_behind_dev_{k} = now()
+SET VARIABLE time_behind_dev_{k} = (SELECT snapshot_time::TIMESTAMPTZ FROM meta.ducklake_snapshot
+    WHERE branch_id = 7 AND snapshot_id = {k})
 
 endloop
 
