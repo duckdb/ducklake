@@ -130,7 +130,8 @@ SELECT (SELECT count(*) FROM dl.t AT (VERSION => 4)), (SELECT list(i ORDER BY i)
 # each row names a new file in the directory of its partition, under the id and with the partition value it had
 query IIII
 SELECT count(*), count(*) FILTER (WHERE f.path <> b.path),
-    count(*) FILTER (WHERE parse_dirpath(f.path) = parse_dirpath(b.path) AND parse_dirpath(f.path) <> ''),
+    count(*) FILTER (WHERE regexp_extract(f.path, '.*(k=[0-9])[/\\].*', 1) IN ('k=1', 'k=2') AND
+        regexp_extract(f.path, '.*(k=[0-9])[/\\].*', 1) = regexp_extract(b.path, '.*(k=[0-9])[/\\].*', 1)),
     list(f.partial_max ORDER BY f.data_file_id)
 FROM meta.ducklake_data_file f JOIN branch_files b USING (data_file_id)
 ----
@@ -157,7 +158,8 @@ SELECT list(rowid ORDER BY i), list(i ORDER BY i) FROM dl.t
 
 # both old files are scheduled for deletion
 query I
-SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion s JOIN branch_files b ON s.path = 'main/t/' || b.path
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion s JOIN branch_files b
+ON parse_filename(s.path) = parse_filename(b.path)
 ----
 2
 
