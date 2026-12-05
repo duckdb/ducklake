@@ -666,8 +666,8 @@ map<idx_t, idx_t> DuckLakeTransactionState::DroppedBranchKeys(const DuckLakeComm
 		auto reset_head = reset_branch_heads.find(dropped.branch_id);
 		if (holds_snapshot && reset_head != reset_branch_heads.end() && head.GetIndex() != reset_head->second) {
 			// a reset removes the commits its call read and no commit that landed behind them
-			auto committed = StringUtil::Format("committed snapshot %d on it", head.GetIndex());
-			ThrowNameConflict(dropped.name, "reset branch", committed.c_str());
+			auto conflict = StringUtil::Format("committed snapshot %d on it", head.GetIndex());
+			ThrowNameConflict(dropped.name, "reset branch", conflict.c_str());
 		}
 		// a branch row without either takes the first key
 		keys[dropped.branch_id] = head.IsValid() ? head.GetIndex() + 1 : 0;
