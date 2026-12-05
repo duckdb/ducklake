@@ -266,6 +266,23 @@ snapshot 4 of branch "dev": it updates row 0 of table "t", which the attached br
 statement ok
 ROLLBACK
 
+# an INSERT in the WITH clause only appends, the pick of a commit that updates lands beside it
+statement ok
+BEGIN
+
+query TTIII
+WITH i AS (INSERT INTO lake.t VALUES (7, 7, 7)) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	0	1	0
+
+query I
+SELECT list((id, a, b) ORDER BY id) FROM lake.t
+----
+[(1, 50, 1), (2, 2, 2), (3, 3, 3), (4, 4, 4), (7, 7, 7)]
+
+statement ok
+ROLLBACK
+
 # a PIVOT without an IN list is two statements of the engine, each runs the call, a commit that inserts lands twice
 statement ok
 BEGIN

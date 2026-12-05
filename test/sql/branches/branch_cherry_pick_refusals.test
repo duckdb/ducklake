@@ -495,6 +495,29 @@ SELECT list((id, s) ORDER BY id) FROM lake.t
 statement ok
 ROLLBACK
 
+# an INSERT in a WITH clause only appends and keeps the call, ahead of the pick and behind it
+statement ok
+BEGIN
+
+query TTIII
+WITH i AS (INSERT INTO lake.t VALUES (7, 'i')) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	1	0	0
+
+query TTIII
+WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)), i AS (INSERT INTO lake.t VALUES (8, 'j'))
+SELECT * FROM p
+----
+main	t	1	0	0
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 7, 8, 10, 10]
+
+statement ok
+ROLLBACK
+
 # a flush of inlined data that finds no inlined table plans no write and keeps the call beside it
 statement ok
 BEGIN
