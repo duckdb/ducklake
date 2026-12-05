@@ -423,6 +423,13 @@ WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)) DELETE FROM lak
 ----
 ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
 
+# so is a SELECT whose WITH clause holds a DELETE behind the pick
+statement error
+WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)), d AS (DELETE FROM lake.t WHERE id = 1)
+SELECT * FROM p
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
 statement error
 EXPLAIN DELETE FROM lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE lake.t.id = 1
 ----
@@ -474,6 +481,23 @@ query T
 SELECT list((id, s) ORDER BY id) FROM lake.t
 ----
 [(1, u), (10, x), (10, x), (10, x)]
+
+statement ok
+ROLLBACK
+
+# a DELETE in a WITH clause ahead of the pick is planned without a pick as well and runs to its end first
+statement ok
+BEGIN
+
+query TTIII
+WITH d AS (DELETE FROM lake.t WHERE id = 1) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	1	0	0
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[10]
 
 statement ok
 ROLLBACK

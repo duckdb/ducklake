@@ -222,6 +222,35 @@ SELECT list(id ORDER BY id) FROM lake.t
 ----
 [1, 2, 3, 4]
 
+# a DELETE in the WITH clause of a statement runs to its end ahead of the pick, the rows of both are gone
+statement ok
+BEGIN
+
+query TTIII
+WITH d AS (DELETE FROM lake.t WHERE id = 4) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 7)
+----
+main	t	0	0	1
+
+query I
+SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t
+----
+[(0, 1, 1, 1), (1, 2, 2, 2)]
+
+statement ok
+ROLLBACK
+
+# an UPDATE there of the row the commit removes ends the pick, whose check was bound ahead of the new version
+statement error
+WITH u AS (UPDATE lake.t SET b = 0 WHERE id = 3) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 7)
+----
+Cannot cherry pick snapshot 7 of branch "dev": it deletes row 2 of table "t", which the attached branch does not hold
+
+# none of these statements left a row of its own
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t)
+----
+3	[(0, 1, 1, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
 # two picks that rest on each other land in one transaction, the second updates the version the first wrote
 statement ok
 BEGIN
