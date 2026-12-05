@@ -9,7 +9,7 @@ namespace duckdb {
 
 PhysicalOperator &DuckLakeCatalog::PlanMergeInto(ClientContext &context, PhysicalPlanGenerator &planner,
                                                  LogicalMergeInto &op, PhysicalOperator &plan) {
-	DuckLakeTransaction::Get(context, *this).VerifyNoBoundPick();
+	DuckLakeTransaction::Get(context, *this).VerifyNoBoundPick(context);
 	// DuckLake writes a deletion file per data file, so it can apply at most one UPDATE/DELETE to a given row
 	idx_t update_delete_count = 0;
 	for (auto &entry : op.actions) {

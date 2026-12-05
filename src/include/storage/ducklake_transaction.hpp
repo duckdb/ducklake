@@ -379,15 +379,14 @@ public:
 	//! The committed branches this transaction has not dropped, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 	//! Reads the commit a cherry pick names, fails for a commit that is not picked and a second call of a statement
-	shared_ptr<DuckLakePickedCommit> ReadPickedCommit(const string &branch_name, idx_t snapshot_id);
-	//! Sets the pick a statement holds in its plan, none while the steps of that pick are planned
-	void SetBoundPick(const shared_ptr<DuckLakePickedCommit> &commit);
+	shared_ptr<DuckLakePickedCommit> ReadPickedCommit(ClientContext &context, const string &branch_name,
+	                                                  idx_t snapshot_id);
+	//! Sets the query whose statement holds a cherry pick, MAXIMUM_QUERY_ID while the steps of that pick are planned
+	void SetPickQuery(idx_t query);
 	//! Fails for a delete, an update or a merge of a statement that holds a cherry pick
-	void VerifyNoBoundPick();
-	//! Fails for a ducklake_remove_data_files call of a statement that holds a cherry pick
-	void VerifyNoPickBesideFileRemoval();
-	//! The inlined table of a flush as the plan of a statement holds it, fails beside the cherry pick of that plan
-	shared_ptr<DuckLakeInlinedTableInfo> BindInlinedDataFlush(const DuckLakeInlinedTableInfo &inlined_table);
+	void VerifyNoBoundPick(ClientContext &context);
+	//! Notes that the running query bound a function, fails in the statement of a cherry pick
+	void BindWithoutPick(ClientContext &context, const string &function_name);
 	//! Records a pick, whose commit takes the author, message and extra info of the picked commit if it has none
 	void AddPickedCommit(const DuckLakePickedCommit &commit);
 	//! Fails with the reason a commit is not picked

@@ -248,6 +248,41 @@ ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a st
 statement ok
 ROLLBACK
 
+# so is the pick of an update as the input of a table function, whose delete a DELETE of the statement would replace
+statement error
+DELETE FROM lake.t USING summary((SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4))) p WHERE lake.t.id = 2
+----
+Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+UPDATE lake.t SET b = 99 FROM summary((SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4))) p WHERE lake.t.id = 2
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+MERGE INTO lake.t USING range((SELECT rows_updated FROM ducklake_cherry_pick('lake', 'dev', 4))) p ON lake.t.id = 2
+WHEN MATCHED THEN DELETE
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+WITH p AS (SELECT * FROM summary((SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4)))),
+    d AS (DELETE FROM lake.t WHERE id = 2)
+SELECT table_name, rows_updated FROM p
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+WITH d AS (DELETE FROM lake.t WHERE id = 2)
+SELECT table_name, rows_updated FROM summary((SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4)))
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t)
+----
+3	[(0, 1, 1, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
 # as two statements the pick reads the row that UPDATE wrote and is refused for its value
 statement ok
 BEGIN
@@ -312,18 +347,38 @@ UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4)
 ----
 ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
 
-# a prepared statement of that kind is planned and refused when it is executed
-statement ok
+# a statement of that kind is refused when it is prepared
+statement error
 PREPARE remove_beside_pick AS SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file'))
 UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4)
-
-statement error
-EXECUTE remove_beside_pick
 ----
 ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
 
-statement ok
-DEALLOCATE remove_beside_pick
+# so is a statement that asks no row of one of the two calls, whose plan drops that call
+statement error
+SELECT * FROM (SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4) LIMIT 0)
+UNION ALL SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file'))
+----
+ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
+
+statement error
+SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4)
+UNION ALL SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file')) WHERE false
+----
+ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
+
+# and a statement whose pick is the input of a table function, ahead of the call and behind it
+statement error
+SELECT table_name FROM summary((SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4)))
+UNION ALL SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file'))
+----
+ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
+
+statement error
+SELECT p.table_name FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file')) r,
+    summary((SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4))) p
+----
+ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
 
 # the refused statements left the file and the rows of main as they were
 query IT

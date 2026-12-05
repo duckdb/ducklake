@@ -2335,22 +2335,30 @@ void DuckLakeTransaction::ThrowCannotCherryPick(const DuckLakePickedCommit &comm
 	                            commit.branch_name, reason);
 }
 
-//! Fails for a statement that holds a cherry pick and a flush of inlined rows
-[[noreturn]] static void ThrowPickBesideFlush() {
-	// the flush would write rows to a file that the pick removes from the inlined table, in no order
-	throw BinderException(
-	    "ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own");
+//! Whether the query runs, MAXIMUM_QUERY_ID stands for none, as no query runs while a client describes a statement
+static bool IsRunningQuery(ClientContext &context, idx_t query) {
+	return query != MAXIMUM_QUERY_ID && query == context.transaction.GetActiveQuery();
 }
 
-shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::ReadPickedCommit(const string &branch_name, idx_t snapshot_id) {
+//! Fails for a statement that holds a cherry pick and a call of the function
+[[noreturn]] static void ThrowPickBeside(const string &function_name) {
+	// the function moves rows or files of a table while the pick checks and removes its rows, in no order
+	throw BinderException("ducklake_cherry_pick: not beside %s, call it in a statement of its own", function_name);
+}
+
+shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::ReadPickedCommit(ClientContext &context,
+                                                                       const string &branch_name, idx_t snapshot_id) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	if (!state->bound_pick.expired()) {
 		// the picks of one statement would run in no order
 		throw BinderException("ducklake_cherry_pick: one call per statement, call it again for the next commit");
 	}
-	if (!state->bound_flush.expired()) {
-		ThrowPickBesideFlush();
+	for (auto &entry : state->queries_without_pick) {
+		if (IsRunningQuery(context, entry.second)) {
+			ThrowPickBeside(entry.first);
+		}
 	}
+	state->pick_query = context.transaction.GetActiveQuery();
 	auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, branch_name);
 	if (pending) {
 		throw InvalidInputException("Branch \"%s\" is %s by this transaction and can be picked from after its commit",
@@ -2397,38 +2405,26 @@ shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::ReadPickedCommit(const str
 	return result;
 }
 
-void DuckLakeTransaction::SetBoundPick(const shared_ptr<DuckLakePickedCommit> &commit) {
+void DuckLakeTransaction::SetPickQuery(idx_t query) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	state->bound_pick = commit;
+	state->pick_query = query;
 }
 
-void DuckLakeTransaction::VerifyNoBoundPick() {
+void DuckLakeTransaction::VerifyNoBoundPick(ClientContext &context) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	if (!state->bound_pick.expired()) {
+	if (IsRunningQuery(context, state->pick_query)) {
 		// the pick bound its scans ahead of the other write, and the later delete files of a table replace the earlier
 		throw BinderException(
 		    "ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own");
 	}
 }
 
-void DuckLakeTransaction::VerifyNoPickBesideFileRemoval() {
+void DuckLakeTransaction::BindWithoutPick(ClientContext &context, const string &function_name) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	if (!state->bound_pick.expired()) {
-		// the call would take a file from the pick between its check and its delete, in no order
-		throw BinderException(
-		    "ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own");
+	if (IsRunningQuery(context, state->pick_query)) {
+		ThrowPickBeside(function_name);
 	}
-}
-
-shared_ptr<DuckLakeInlinedTableInfo>
-DuckLakeTransaction::BindInlinedDataFlush(const DuckLakeInlinedTableInfo &inlined_table) {
-	lock_guard<mutex> guard(snapshot_tag_lock);
-	if (!state->bound_pick.expired()) {
-		ThrowPickBesideFlush();
-	}
-	auto result = make_shared_ptr<DuckLakeInlinedTableInfo>(inlined_table);
-	state->bound_flush = result;
-	return result;
+	state->queries_without_pick[function_name] = context.transaction.GetActiveQuery();
 }
 
 void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {

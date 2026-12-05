@@ -199,9 +199,9 @@ public:
 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
 		auto &transaction = DuckLakeTransaction::Get(context, catalog);
 		// the delete among the steps of the pick is the one delete, update or merge that its statement plans
-		transaction.SetBoundPick(nullptr);
+		transaction.SetPickQuery(MAXIMUM_QUERY_ID);
 		auto &child = planner.CreatePlan(*children[0]);
-		transaction.SetBoundPick(commit);
+		transaction.SetPickQuery(context.transaction.GetActiveQuery());
 		return planner.Make<DuckLakeCherryPick>(types, catalog, *commit, child);
 	}
 
@@ -647,7 +647,7 @@ static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableF
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(input.inputs[2]);
 	auto snapshot_id = input.inputs[2].DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
-	auto commit = transaction.ReadPickedCommit(branch_name, snapshot_id);
+	auto commit = transaction.ReadPickedCommit(context, branch_name, snapshot_id);
 
 	string other_change;
 	if (SnapshotChangeInformation::FindChangeNotPicked(commit->changes_made, other_change)) {

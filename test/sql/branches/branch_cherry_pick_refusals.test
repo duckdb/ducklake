@@ -445,6 +445,76 @@ EXPLAIN DELETE FROM lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE 
 ----
 ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
 
+# so is such a statement whose pick is the input of a table function, the engine plans that input from a copy
+statement error
+DELETE FROM lake.t USING summary((SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6))) p WHERE lake.t.id = 1
+----
+Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+UPDATE lake.t SET s = 'x' FROM range((SELECT rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 6))) p
+WHERE lake.t.id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+MERGE INTO lake.t USING unnest((SELECT [rows_inserted] FROM ducklake_cherry_pick('lake', 'dev', 6))) p ON lake.t.id = 1
+WHEN MATCHED THEN DELETE
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+WITH p AS (SELECT * FROM generate_series((SELECT rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 6)))),
+    d AS (DELETE FROM lake.t WHERE id = 1)
+SELECT * FROM p
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+# a view, a table macro, the query function and a lateral join over the call end the same way
+statement ok
+CREATE TEMP VIEW picked AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+
+statement ok
+CREATE TEMP MACRO pick_of(snapshot) AS TABLE SELECT * FROM ducklake_cherry_pick('lake', 'dev', snapshot)
+
+statement error
+DELETE FROM lake.t USING picked p WHERE lake.t.id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+UPDATE lake.t SET s = 'x' FROM pick_of(6) p WHERE lake.t.id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+DELETE FROM lake.t USING query('SELECT * FROM ducklake_cherry_pick(''lake'', ''dev'', 6)') p WHERE lake.t.id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+DELETE FROM lake.t USING (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) p, range(p.rows_inserted)) q
+WHERE lake.t.id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+# alone the view and the macro pick as the call does
+statement ok
+BEGIN
+
+query TTIII
+SELECT * FROM picked
+----
+main	t	1	0	0
+
+query TTIII
+SELECT * FROM pick_of(10)
+----
+main	gone	1	0	0
+
+statement ok
+ROLLBACK
+
 # a prepared statement of that kind is planned and refused when it is executed
 statement ok
 PREPARE delete_beside_pick AS DELETE FROM lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE lake.t.id = 1
@@ -553,21 +623,11 @@ SELECT list(id ORDER BY id) FROM lake.t
 statement ok
 ROLLBACK
 
-# a pick that its statement asks no row of is dropped from the plan, a DELETE in the WITH clause then runs alone
-statement ok
-BEGIN
-
-query TTIII
+# a pick that its statement asks no row of is refused beside a DELETE in the WITH clause as a pick that runs is
+statement error
 WITH d AS (DELETE FROM lake.t WHERE id = 1) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) LIMIT 0
 ----
-
-query I
-SELECT count(*) FROM lake.t
-----
-0
-
-statement ok
-ROLLBACK
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
 
 # a flush of inlined data that finds no inlined table plans no write and keeps the call beside it
 statement ok
@@ -661,10 +721,16 @@ EXECUTE bound_pick
 ----
 main	t	1	0	0
 
+# executed again the prepared pick binds again and lands again
+query TTIII
+EXECUTE bound_pick
+----
+main	t	1	0	0
+
 query II
 SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gone)
 ----
-[1, 10]	1
+[1, 10, 10]	1
 
 statement ok
 ROLLBACK
