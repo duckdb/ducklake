@@ -231,11 +231,6 @@ SET VARIABLE returned = if('{level}' = 'read_committed', '0 0 2', '1 1 1')
 
 set variable returned <variable:returned>
 
-statement ok
-SET VARIABLE answer = removed(14, 'dev4')
-
-set variable answer <variable:answer>
-
 concurrentloop threadid 0 2
 
 onlyif threadid=0
@@ -252,7 +247,7 @@ onlyif threadid=0
 statement error
 COMMIT
 ----
-{answer}
+<REGEX>:.*cherry pick snapshot 14 of branch dev4 - but another transaction has removed the snapshot\n
 
 onlyif threadid=1
 statement ok
@@ -277,11 +272,6 @@ SET VARIABLE returned = if('{level}' = 'read_committed', '2 1 1', '1 1 1')
 
 set variable returned <variable:returned>
 
-statement ok
-SET VARIABLE answer = removed(16, 'dev5')
-
-set variable answer <variable:answer>
-
 concurrentloop threadid 0 2
 
 onlyif threadid=0
@@ -298,7 +288,7 @@ onlyif threadid=0
 statement error
 COMMIT
 ----
-{answer}
+<REGEX>:.*cherry pick snapshot 16 of branch dev5 - but another transaction has removed the snapshot\n
 
 onlyif threadid=1
 statement ok
