@@ -362,7 +362,7 @@ SELECT missing FROM ducklake_cherry_pick('lake', 'dev', 6)
 ----
 Referenced column "missing" not found in FROM clause
 
-# a call beside a scan of the table it writes is taken, the scan reads the table as it stood ahead of the statement
+# a call that only inserts is taken beside a scan of the table it writes, the scan reads the table as it stood
 statement ok
 BEGIN
 

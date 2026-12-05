@@ -268,6 +268,26 @@ PIVOT (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 7)) ON table_name USING
 ----
 Cannot cherry pick snapshot 7 of branch "dev": it deletes row 2 of table "t", which the attached branch does not hold
 
+# a scan that starts behind the pick of its statement reads neither the version the pick removed nor the one it wrote
+# FIXME: a scan takes the files of its transaction when it is bound and the deletes of its transaction when it starts
+statement ok
+BEGIN
+
+query IT
+WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4))
+SELECT p.rows_updated, list((t.rowid, t.a) ORDER BY t.rowid) FROM lake.t t, p GROUP BY ALL
+----
+1	[(1, 2), (2, 3), (3, 4)]
+
+# the pick landed whole, the next statement reads the row it updated under its row id
+query I
+SELECT list((rowid, a) ORDER BY rowid) FROM lake.t
+----
+[(0, 50), (1, 2), (2, 3), (3, 4)]
+
+statement ok
+ROLLBACK
+
 # none of these statements left a row of its own
 query IT
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t)
