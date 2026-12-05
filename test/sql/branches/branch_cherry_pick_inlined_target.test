@@ -175,6 +175,34 @@ SELECT count(*) = getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_
 ----
 true
 
+# where the error of a bind leaves a transaction open, the refused statement leaves it to the next one, which picks
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement error
+SELECT * FROM ducklake_flush_inlined_data('lake') f, ducklake_cherry_pick('lake', 'dev', 3) p
+----
+ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	0	1	0
+
+query II
+SELECT count(*) = count(DISTINCT rowid), list((rowid, id, a) ORDER BY rowid) FROM lake.t
+----
+true	[(0, 1, 1), (1, 2, 2), (2, 3, 30), (3, 4, 4), (4, 5, 5), (5, 6, 6)]
+
+statement ok
+ROLLBACK
+
+statement ok
+RESET default_transaction_invalidation_policy
+
 # the two calls as two statements of one transaction land, the flush ahead of the picks of an update and a delete
 statement ok
 BEGIN
