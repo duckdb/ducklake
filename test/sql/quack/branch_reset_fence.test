@@ -412,6 +412,13 @@ CALL quack_query_by_name('srv1', 'COMMIT')
 ----
 <REGEX>:.*Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "(5, 10|0, 9)".*
 
+# snapshot 9 of main records the drop and the id 5 holds the key 10 above its changes rows, both are of the drop
+query II
+SELECT (SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 9),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 5)
+----
+dropped_branch:"dev"	[8, 9, 10]
+
 # the drop took the rows without a name with it, no named branch continued from them
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
