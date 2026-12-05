@@ -3,11 +3,13 @@
 #include "duckdb/planner/operator/logical_merge_into.hpp"
 #include "duckdb/execution/operator/persistent/physical_merge_into.hpp"
 #include "storage/ducklake_insert.hpp"
+#include "storage/ducklake_transaction.hpp"
 
 namespace duckdb {
 
 PhysicalOperator &DuckLakeCatalog::PlanMergeInto(ClientContext &context, PhysicalPlanGenerator &planner,
                                                  LogicalMergeInto &op, PhysicalOperator &plan) {
+	DuckLakeTransaction::Get(context, *this).VerifyNoPlannedPick();
 	// DuckLake writes a deletion file per data file, so it can apply at most one UPDATE/DELETE to a given row
 	idx_t update_delete_count = 0;
 	for (auto &entry : op.actions) {

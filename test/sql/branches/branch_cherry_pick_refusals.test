@@ -379,6 +379,105 @@ SELECT list(id ORDER BY id) FROM lake.t
 statement ok
 ROLLBACK
 
+# a statement that deletes, updates or merges rows of the lake holds no pick, it is refused when it is planned
+statement error
+DELETE FROM lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE lake.t.id = 1
+----
+Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+UPDATE lake.t SET s = 'x' FROM ducklake_cherry_pick('lake', 'dev', 6) p WHERE lake.t.id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+# so is a MERGE, also one that only inserts, and a DELETE of another table of the lake
+statement error
+MERGE INTO lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p ON lake.t.id = 1 WHEN MATCHED THEN UPDATE SET s = 'x'
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+MERGE INTO lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p ON lake.t.id = 9
+    WHEN NOT MATCHED THEN INSERT VALUES (9, 'm')
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+DELETE FROM lake.gone USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE gone.i = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+# the pick in a subquery or in the WITH clause of such a statement is refused the same way, as is its EXPLAIN
+statement error
+DELETE FROM lake.t WHERE id IN (SELECT rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 6))
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+UPDATE lake.t SET s = (SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 6)) WHERE id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)) DELETE FROM lake.t USING p WHERE lake.t.id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+EXPLAIN DELETE FROM lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE lake.t.id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+# a prepared statement of that kind is planned and refused when it is executed
+statement ok
+PREPARE delete_beside_pick AS DELETE FROM lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE lake.t.id = 1
+
+statement error
+EXECUTE delete_beside_pick
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement ok
+DEALLOCATE delete_beside_pick
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(id ORDER BY id) FROM lake.t)
+----
+5	[1]
+
+# an INSERT, a CREATE TABLE AS and a COPY of the rows a pick returns keep the call, none of them deletes rows
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t SELECT 100, table_name FROM ducklake_cherry_pick('lake', 'dev', 6)
+
+statement ok
+CREATE TABLE lake.kept AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+
+statement ok
+COPY (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)) TO '{TEST_DIR}/{BASE_TEST_NAME}_kept.csv'
+
+query TT
+SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT list(table_name) FROM lake.kept)
+----
+[1, 10, 10, 10, 100]	[t]
+
+# a DELETE and an UPDATE of the transaction behind those picks are planned without a pick and land
+statement ok
+DELETE FROM lake.t WHERE id = 100
+
+statement ok
+UPDATE lake.t SET s = 'u' WHERE id = 1
+
+query T
+SELECT list((id, s) ORDER BY id) FROM lake.t
+----
+[(1, u), (10, x), (10, x), (10, x)]
+
+statement ok
+ROLLBACK
+
 # a pick that a statement prepared or explained leaves the later statements of its transaction free to pick
 statement ok
 BEGIN

@@ -2387,6 +2387,20 @@ shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::ReadPickedCommit(const str
 	return result;
 }
 
+void DuckLakeTransaction::SetPlannedPick(const shared_ptr<DuckLakePickedCommit> &commit) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	state->planned_pick = commit;
+}
+
+void DuckLakeTransaction::VerifyNoPlannedPick() {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	if (!state->planned_pick.expired()) {
+		// a second operator that writes delete files of a table would replace those of the pick
+		throw BinderException(
+		    "ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own");
+	}
+}
+
 void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	state->picked_commits.push_back(commit);

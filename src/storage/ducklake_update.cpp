@@ -224,6 +224,7 @@ static bool IsMergeActionInput(PhysicalOperator &plan) {
 
 PhysicalOperator &DuckLakeCatalog::PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner, LogicalUpdate &op,
                                               PhysicalOperator &child_plan) {
+	DuckLakeTransaction::Get(context, *this).VerifyNoPlannedPick();
 	if (op.return_chunk) {
 		throw BinderException("RETURNING clause not yet supported for updates of a DuckLake table");
 	}

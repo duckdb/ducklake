@@ -380,6 +380,10 @@ public:
 	vector<DuckLakeBranchInfo> GetBranches();
 	//! Reads the commit a cherry pick names, fails for a commit that is not picked and a second call of a statement
 	shared_ptr<DuckLakePickedCommit> ReadPickedCommit(const string &branch_name, idx_t snapshot_id);
+	//! Marks the steps of the pick a statement holds as planned
+	void SetPlannedPick(const shared_ptr<DuckLakePickedCommit> &commit);
+	//! Fails for a delete, an update or a merge that a statement plans behind its cherry pick
+	void VerifyNoPlannedPick();
 	//! Records a pick, whose commit takes the author, message and extra info of the picked commit if it has none
 	void AddPickedCommit(const DuckLakePickedCommit &commit);
 	//! Fails with the reason a commit is not picked

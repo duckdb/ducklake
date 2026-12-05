@@ -710,6 +710,28 @@ SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(id ORDER BY id) FR
 ----
 21	[1, 2, 3, 4, 5]
 
+# a DELETE, an UPDATE and a MERGE of the lake that name the pick as their source are refused when they are planned
+statement error
+DELETE FROM lake.m USING ducklake_cherry_pick('lake', 'fix', 21) p WHERE lake.m.id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+UPDATE lake.m SET s = 'x' FROM ducklake_cherry_pick('lake', 'fix', 21) p WHERE lake.m.id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+MERGE INTO lake.m USING ducklake_cherry_pick('lake', 'fix', 21) p ON lake.m.id = 1 WHEN MATCHED THEN DELETE
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+# none of them ran, main holds its rows under the row ids they had
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, a, s) ORDER BY rowid) FROM lake.m)
+----
+21	[(0, 1, 1, a), (1, 2, 2, b), (2, 3, 3, c), (3, 4, 4, d), (9, 5, 5, e)]
+
 # the pick of the mixed commit returns its three counts and is one snapshot of main
 query TTIII
 CALL ducklake_cherry_pick('lake', 'fix', 21)

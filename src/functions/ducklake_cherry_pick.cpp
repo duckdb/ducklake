@@ -169,6 +169,8 @@ public:
 public:
 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
 		auto &child = planner.CreatePlan(*children[0]);
+		// the steps of the pick are planned, a delete, an update or a merge the statement plans behind them is refused
+		DuckLakeTransaction::Get(context, catalog).SetPlannedPick(commit);
 		return planner.Make<DuckLakeCherryPick>(types, catalog, *commit, child);
 	}
 
