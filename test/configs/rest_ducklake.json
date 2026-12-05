@@ -296,6 +296,7 @@
         "test/sql/catalog/nested_schema/nested_schema_version_gate.test",
         "test/sql/catalog/nested_schema/nested_snapshot_changes.test",
         "test/sql/catalog/nested_schema/schema_path_v10_compat.test",
+        "test/sql/catalog/foreign_dialect_view_macro.test",
         "test/sql/catalog/schema_parent_column.test",
         "test/sql/catalog/schema_path_changes.test",
         "test/sql/checkpoint/checkpoint_ducklake.test",

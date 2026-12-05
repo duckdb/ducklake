@@ -294,7 +294,8 @@ static bool HasSameTypes(const vector<LogicalType> &left, const vector<LogicalTy
 }
 
 static bool IsIdenticalView(DuckLakeViewEntry &view, const CreateViewInfo &info, const string &query_sql) {
-	if (view.GetQuerySQL() != query_sql || info.binding_mode != CreateViewBindingMode::BIND_ON_CREATE ||
+	if (!IsDuckDBDialect(view.GetDialect()) || view.GetQuerySQL() != query_sql ||
+	    info.binding_mode != CreateViewBindingMode::BIND_ON_CREATE ||
 	    view.name.GetIdentifierName() != info.GetViewName().GetIdentifierName() ||
 	    !HasSameSpelling(view.aliases, info.aliases) || !Value::NotDistinctFrom(view.comment, info.comment) ||
 	    view.tags != info.tags || view.HasColumnComments() || !info.column_comments_map.empty()) {
