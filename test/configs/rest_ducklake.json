@@ -1033,6 +1033,7 @@
         "test/sql/branches/branch_reset_below_fork.test",
         "test/sql/branches/branch_reset_commit_concurrent.test",
         "test/sql/branches/branch_reset_drop_concurrent.test",
+        "test/sql/branches/branch_reset_drop_files.test",
         "test/sql/branches/branch_reset_expiry.test",
         "test/sql/branches/branch_reset_open_attach.test",
         "test/sql/branches/branch_reset_parallel.test",

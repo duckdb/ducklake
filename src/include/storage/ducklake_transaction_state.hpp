@@ -277,10 +277,10 @@ public:
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
-	//! The statements that remove the files only the dropped branches name, for a drop of a branch that committed
+	//! The statements that remove the files only the deleted branches name, when one of them can hold a snapshot
 	string WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const;
-	//! The next snapshot key of every branch this commit drops, by the id of the branch, and whether one committed
-	//! Fails when a reset finds a commit its call did not read
+	//! The next snapshot key of every branch this commit drops, by the id of the branch, and whether a deleted one
+	//! committed, fails when a reset finds a commit its call did not read
 	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,
 	                                    const vector<DuckLakeBranchInfo> &branches, bool &holds_snapshot) const;
 	//! The ids of the snapshots the tags point at, as a SQL list
@@ -436,7 +436,7 @@ public:
 	idx_t next_branch_id = DConstants::INVALID_INDEX;
 	//! The snapshot key that the commit attempt takes for every branch it drops or retires, by the id of the branch
 	map<idx_t, idx_t> dropped_branch_keys;
-	//! Whether the commit attempt read a snapshot of its own for a branch it drops
+	//! Whether the commit attempt read a snapshot of its own for a dropped or reset branch whose rows it deletes
 	bool dropped_branch_holds_snapshot = false;
 	//! The reset branches that the commit attempt retires, each keeps its rows and loses its name
 	set<idx_t> retired_branches;
