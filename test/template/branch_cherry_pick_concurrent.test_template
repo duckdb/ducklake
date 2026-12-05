@@ -445,7 +445,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 24)
 ----
 Cannot cherry pick snapshot 24 of branch "dev": snapshot 23, the snapshot before it, was expired
 
-# the branch is dropped behind the call of a pick, the text of the commit ends behind the snapshot of the commit
+# the branch is dropped behind the call of a pick, whose commit misses the snapshot row of the picked commit
 statement ok con1
 BEGIN
 
