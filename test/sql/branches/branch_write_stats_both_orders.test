@@ -34,13 +34,15 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the logged statements of a catalog that name a branch or branch 0 past the cap, and its reads of the two counters
+# a Quack client logs the statements of a commit of dev and no statement of a staged commit of main
 statement ok
 CREATE MACRO commit_reads(name) AS TABLE
 SELECT CASE WHEN counted THEN branch_names ELSE 0 END AS branch_names,
        CASE WHEN counted THEN main_reads ELSE 0 END AS main_reads,
        CASE WHEN counted THEN counter_reads ELSE 2 END AS counter_reads,
        CASE WHEN counted THEN statements > 0 ELSE true END AS logged
-FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
+FROM (SELECT (SELECT catalog_type IN ('duckdb', 'sqlite', 'postgres') OR (catalog_type = 'quack' AND name = 'dev')
+              FROM ducklake_settings('dl')) AS counted,
              count(*) FILTER (WHERE regexp_matches(query, 'branch_id = [1-9]')
                               OR regexp_matches(query, 'ducklake_branch\b')) AS branch_names,
              count(*) FILTER (WHERE regexp_replace(query,

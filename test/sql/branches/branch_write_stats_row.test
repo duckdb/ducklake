@@ -64,7 +64,8 @@ statement ok
 CREATE MACRO stats_statement(p) AS (SELECT statement FROM stats_statements() WHERE position = p)
 
 statement ok
-CREATE MACRO counted() AS (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres')
+CREATE MACRO counted() AS
+(SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres', 'quack')
 
 # the stats rows, the count is the one main stored
 statement ok

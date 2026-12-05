@@ -41,7 +41,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TE
 # the statements of the batches dev2 logged that write a stats table, on a catalog that logs them
 statement ok
 CREATE MACRO stats_writes() AS TABLE
-SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
+SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres', 'quack') AS counted,
        count(*) AS writes,
        count(*) FILTER (WHERE regexp_matches(statement, '^UPDATE \S*ducklake_table_stats SET next_row_id=CAST\(CASE ' ||
                             'WHEN next_row_id = \d+ THEN .* END AS BIGINT\) WHERE table_id=1$')) AS moves

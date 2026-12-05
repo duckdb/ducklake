@@ -29,9 +29,11 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the statements of the batches a catalog logged, those that write a stats table and the guarded moves of a counter
+# a Quack client logs the statements of a commit of dev and no statement of a staged commit of main
 statement ok
 CREATE MACRO logged(name) AS TABLE
-SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
+SELECT (SELECT catalog_type IN ('duckdb', 'sqlite', 'postgres') OR (catalog_type = 'quack' AND name = 'dev')
+        FROM ducklake_settings('dl')) AS counted,
        count(*) FILTER (WHERE regexp_matches(statement, '(INTO|UPDATE|FROM) \S*ducklake_table_(column_)?stats\b')
                        ) AS stats_writes,
        count(*) FILTER (WHERE regexp_matches(statement, '^UPDATE \S*ducklake_table_stats SET next_row_id=CAST\(CASE ' ||
