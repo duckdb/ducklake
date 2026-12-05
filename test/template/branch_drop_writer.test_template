@@ -495,7 +495,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS once (DATA_PATH '{DATA_PATH}/{BASE_TE
     METADATA_CATALOG 'meta', BRANCH 'once', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok con_writer
-SET ducklake_max_retry_count = 0
+SET SESSION ducklake_max_retry_count = 0
 
 statement ok con_writer
 BEGIN

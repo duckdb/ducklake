@@ -284,6 +284,15 @@ SELECT (SELECT list(i ORDER BY i) FROM kid.t), (SELECT list(i ORDER BY i) FROM k
 ----
 [2, 12, 13, 41]	[2, 11, 12, 13, 41]
 
+# kid commits past its fork, its reads at its head and at its fork keep the rows dev deleted behind the fork
+statement ok
+INSERT INTO kid.t VALUES (500)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM kid.t), (SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 9))
+----
+[2, 12, 13, 41, 500]	[2, 12, 13, 41]
+
 query IIII
 FROM dev.table_changes('t', 9, 10) ORDER BY ALL
 ----

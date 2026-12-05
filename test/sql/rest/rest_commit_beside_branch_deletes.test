@@ -31,9 +31,12 @@ statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# dev deletes a row of file 0 with a delete file and ends file 2
+# dev deletes two rows of file 0 in two commits, the second replaces its delete file, and ends file 2 at 7
 statement ok rest_db:rest_server_con
 DELETE FROM dev.t WHERE i = 2
+
+statement ok rest_db:rest_server_con
+DELETE FROM dev.t WHERE i = 3
 
 statement ok rest_db:rest_server_con
 DELETE FROM dev.t WHERE i > 20
@@ -102,12 +105,12 @@ query II rest_db:rest_server_con
 SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
        (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
 ----
-[5, 6]	9
+[5, 6, 7]	9
 
 query I rest_db:rest_server_con
 SELECT list(i ORDER BY i) FROM dev.t
 ----
-[1, 3, 4, 5, 6, 11, 12, 13, 14, 15, 16]
+[1, 4, 5, 6, 11, 12, 13, 14, 15, 16]
 
 statement ok
 DETACH client
