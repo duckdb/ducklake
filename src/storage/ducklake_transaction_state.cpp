@@ -618,6 +618,11 @@ void DuckLakeTransactionState::CheckBranchForksExist(const DuckLakeCommitContext
 		auto fork = make_pair(branch.parent_id.GetIndex(), branch.parent_branch_snapshot.GetIndex());
 		if (existing.find(fork) == existing.end()) {
 			bool reset = ResetsBranch(branch.name);
+			if (reset) {
+				// the snapshot of a reset also leaves with its branch, the rows of now tell that from an expiry
+				auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchesQuery());
+				CheckBranchConflicts(DuckLakeMetadataManager::ReadBranches(*result));
+			}
 			throw TransactionException("Transaction conflict - attempting to %s branch %s %s snapshot %d"
 			                           " - but another transaction has expired the snapshot",
 			                           reset ? "reset" : "create", branch.name, reset ? "to" : "at", fork.second);

@@ -202,10 +202,26 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [11])
 ----
 11
 
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 statement error con1
 COMMIT
 ----
 Transaction conflict - attempting to reset branch x to snapshot 11 - but another transaction has expired the snapshot
+
+statement ok
+CALL disable_logging()
+
+# the attempt that misses the snapshot lists the branches a second time, the row of x stands and tells no drop
+query I
+SELECT count(*) - 2 FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'
+----
+{reset_batches}
 
 # dev holds the snapshots 8 and 9 under the id 8, a reset of dev reads its head, then main commits an insert
 loop k 8 10

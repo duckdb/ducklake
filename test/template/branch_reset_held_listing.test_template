@@ -1,4 +1,4 @@
-# A reset call whose branch leaves behind its held branch listing on dl and pg, needs {schema} and {refused}
+# A reset whose branch leaves behind a held branch listing on dl and pg, needs {schema}, {refused} and gate_wait
 
 statement ok
 CREATE TABLE dl.t(i INTEGER)
@@ -354,6 +354,314 @@ query IIII
 0	main	NULL	NULL
 6	NULL	0	11
 7	dev	6	13
+
+# dev holds 14 and 15 under the id 7, the commit of a reset to its snapshot 14 lists dev, then a drop of dev lands
+loop k 14 16
+
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_snapshot SELECT {k}, NOW(), schema_version,
+    next_catalog_id, next_file_id, 7 FROM {schema}.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 4')
+
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 7)')
+
+endloop
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 14)
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv', 1, {wait})
+
+endloop
+
+# snapshot 14 of the id 7 left with the drop, the commit is not told of an expiry
+onlyif threadid=0
+statement error
+COMMIT
+----
+Transaction conflict - attempting to reset branch with name dev - but another transaction has dropped it already
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# the drop of the name swept the row of the id 6 with it
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+
+# dev stands under the id 8 at snapshot 16 of main and holds 17 to 19
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+loop k 17 20
+
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_snapshot SELECT {k}, NOW(), schema_version,
+    next_catalog_id, next_file_id, 8 FROM {schema}.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 4')
+
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 8)')
+
+endloop
+
+# the commit of a reset of dev to its snapshot 18 lists dev, then a reset of dev below its fork lands
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 18)
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_2.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_2.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+Transaction conflict - attempting to reset branch with name dev - but another transaction has dropped it already
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_2.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_2.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 15)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+9	dev	0	15
+
+# dev holds 16 and 17 under the id 9, the commit of a reset to its snapshot 16 lists dev, then dev commits 18 by hand
+loop k 16 18
+
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_snapshot SELECT {k}, NOW(), schema_version,
+    next_catalog_id, next_file_id, 9 FROM {schema}.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 4')
+
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 9)')
+
+endloop
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 16)
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_3.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_3.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+attempting to reset branch with name dev - but another transaction has committed snapshot 18 on it
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_3.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_3.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_snapshot SELECT 18, NOW(), schema_version,
+    next_catalog_id, next_file_id, 9 FROM {schema}.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 4')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_snapshot_changes VALUES (18, NULL, NULL, NULL, NULL, 9)')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+9	dev	0	15
+
+# the commit of a reset of dev to snapshot 14 of main, below its fork, lists dev, then a drop of dev lands
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 14)
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_4.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_4.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+Transaction conflict - attempting to reset branch with name dev - but another transaction has dropped it already
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_4.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_4.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+
+# none of the resets that ended left a snapshot, main holds those of the other thread up to its last drop
+query I
+SELECT * FROM postgres_query('pg', 'SELECT max(snapshot_id) FROM {schema}.ducklake_snapshot WHERE branch_id = 0')
+----
+19
 
 statement ok
 DETACH dl

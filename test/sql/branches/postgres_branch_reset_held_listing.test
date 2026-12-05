@@ -17,6 +17,8 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 
+include test/template/gate_wait.test_template
+
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_reset_held_rr CASCADE')
 
