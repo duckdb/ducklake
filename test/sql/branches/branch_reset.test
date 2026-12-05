@@ -767,6 +767,45 @@ CALL ducklake_reset_branch('dl', 'x', timestamp => getvariable('time_behind_main
 statement ok
 ROLLBACK
 
+# x stands at snapshot 3, a caller that expects another head is told so
+statement error
+CALL ducklake_reset_branch('dl', 'x', version => 2, expected_snapshot => 4)
+----
+Branch "x" is at snapshot 3, not the expected snapshot 4
+
+# the snapshot its transaction expired is told ahead of that head, by a version and by a time
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement error
+CALL ducklake_reset_branch('dl', 'x', version => 2, expected_snapshot => 4)
+----
+Cannot reset to snapshot 2, it is expired by this transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement error
+CALL ducklake_reset_branch('dl', 'x', timestamp => getvariable('time_behind_main_2'), expected_snapshot => 4)
+----
+{expired_by_time}
+
+statement ok
+ROLLBACK
+
 # an expiry behind the reset in its transaction keeps the snapshot the new row continues from
 statement ok
 BEGIN
