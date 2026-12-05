@@ -462,6 +462,41 @@ SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(id ORDER BY id) FR
 ----
 5	[1]
 
+# a DELETE, an UPDATE or a MERGE of a temporary table plans no write of the lake and keeps the call
+statement ok
+CREATE TEMP TABLE tmp AS SELECT k AS i FROM range(5) r(k)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM tmp USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE tmp.i = p.rows_inserted
+
+statement ok
+UPDATE tmp SET i = 100 FROM ducklake_cherry_pick('lake', 'dev', 6) p WHERE tmp.i = p.rows_inserted + 1
+
+statement ok
+MERGE INTO tmp USING ducklake_cherry_pick('lake', 'dev', 6) p ON tmp.i = p.rows_inserted - 1 WHEN MATCHED THEN DELETE
+
+# so does a SELECT whose WITH clause holds such a DELETE
+query TTIII
+WITH d AS (DELETE FROM tmp WHERE i = 100) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	1	0	0
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM tmp), (SELECT list(id ORDER BY id) FROM lake.t)
+----
+[3, 4]	[1, 10, 10, 10, 10]
+
+statement ok
+ROLLBACK
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM tmp), (SELECT list(id ORDER BY id) FROM lake.t)
+----
+[0, 1, 2, 3, 4]	[1]
+
 # an INSERT, a CREATE TABLE AS and a COPY of the rows a pick returns keep the call, none of them deletes rows
 statement ok
 BEGIN
