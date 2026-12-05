@@ -115,10 +115,50 @@ SELECT server_commits(), batch_tables()
 ----
 1	NULL
 
+# an insert beside a creation of a branch is committed by its client, the batch holds the row of the branch more
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t8 VALUES (7, 7, 7)
+
+statement ok
+CALL ducklake_create_branch('lake', 'side')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT server_commits()
+----
+0
+
+query I
+SELECT unnest(batch_tables())
+----
+ducklake_snapshot
+ducklake_id_counter
+ducklake_branch
+ducklake_table_stats
+ducklake_table_column_stats
+ducklake_data_file
+ducklake_file_visibility
+ducklake_file_column_stats
+ducklake_snapshot_changes
+
 query I
 SELECT list(id ORDER BY rowid) FROM lake.t8
 ----
-[1, 2, 3, 4, 23, 5, 20, 31, 20, 6]
+[1, 2, 3, 4, 23, 5, 20, 31, 20, 6, 7]
 
 query I
 SELECT list(id ORDER BY rowid) FROM lake.t12
