@@ -11,9 +11,6 @@ DuckLakeTransactionManager::DuckLakeTransactionManager(AttachedDatabase &db_p, D
 }
 
 Transaction &DuckLakeTransactionManager::StartTransaction(ClientContext &context) {
-	// a name the transaction used for another database is refused before DuckDB records this transaction
-	auto attached = db.shared_from_this();
-	MetaTransaction::Get(context).UseDatabase(attached);
 	auto transaction = make_shared_ptr<DuckLakeTransaction>(ducklake_catalog, *this, context);
 	transaction->Start();
 	if (Settings::Get<ImmediateTransactionModeSetting>(context) && get_snapshot && ducklake_catalog.IsInitialized() &&
@@ -23,6 +20,9 @@ Transaction &DuckLakeTransactionManager::StartTransaction(ClientContext &context
 		transaction->GetSnapshot();
 		get_snapshot = true;
 	}
+	// a name the transaction used for another database is refused before DuckDB records this transaction
+	auto attached = db.shared_from_this();
+	MetaTransaction::Get(context).UseDatabase(attached);
 	auto &result = *transaction;
 	lock_guard<mutex> l(transaction_lock);
 	transactions[result] = std::move(transaction);
