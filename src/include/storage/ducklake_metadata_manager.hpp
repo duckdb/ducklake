@@ -962,9 +962,7 @@ public:
 	//! Fails unless the row of the table holds the number the commit read
 	static string MoveColumnCounterSql(TableIndex table_id, const DuckLakeColumnCounterMove &move);
 	static string MissingColumnCounterRowText(TableIndex table_id);
-	//! The statement that reads every branch of the catalog
 	static string BranchesQuery();
-	//! The branches in the rows of BranchesQuery
 	static vector<DuckLakeBranchInfo> ReadBranches(QueryResult &result);
 	//! Every branch of the catalog
 	vector<DuckLakeBranchInfo> LoadBranches();
