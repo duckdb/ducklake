@@ -376,7 +376,7 @@ public:
 	void DropBranch(const string &name);
 	//! Moves the name of a branch to a new branch at the snapshot of the AT clause in its lineage, at the expected head
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
-	//! The committed branches this transaction has not dropped, ordered by id, then the branches it creates
+	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 
 	//! The catalog of the attached metadata database

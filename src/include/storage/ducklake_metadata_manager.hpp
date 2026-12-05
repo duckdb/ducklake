@@ -981,11 +981,11 @@ public:
 	static string WriteBranchChanges(const vector<DuckLakeBranchInfo> &created, idx_t first_branch_id,
 	                                 const set<idx_t> &deleted, const set<idx_t> &retired,
 	                                 const DuckLakeInlinedTables &inlined_tables);
-	//! The row a drop adds under the next snapshot key of its branch to the changes it keeps
+	//! The row a drop or a reset adds under the next snapshot key of its branch to the changes that stay
 	static string WriteDroppedBranchKeys(const map<idx_t, idx_t> &dropped_keys);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
-	//! The resolved chain of every branch other than main
+	//! The resolved chain of every branch other than main, fails for a reset or dropped attach that read no head yet
 	vector<DuckLakeBranchChain> LoadBranchChains();
 	//! The snapshots of a branch that the chains of the other branches continue from, the root caps for main
 	set<idx_t> LoadBranchCaps(idx_t branch_id);
