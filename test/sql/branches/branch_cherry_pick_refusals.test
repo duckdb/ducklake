@@ -445,7 +445,7 @@ EXPLAIN DELETE FROM lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE 
 ----
 ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
 
-# so is such a statement whose pick is the input of a table function, the engine plans that input from a copy
+# so is such a statement whose pick is the input of a table function
 statement error
 DELETE FROM lake.t USING summary((SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6))) p WHERE lake.t.id = 1
 ----
