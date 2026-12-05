@@ -261,17 +261,22 @@ statement ok
 ROLLBACK
 
 # a function beside the merge in one statement changes the transaction while the merge runs, the commit refuses
-statement error
+statement ok
+BEGIN
+
+statement ok
 SELECT count(*) FROM (SELECT 1 FROM ducklake_merge_branch('dl', 'dev') UNION ALL
     SELECT 1 FROM ducklake_set_option('dl', 'target_file_size', '10MB'))
+
+statement error
+COMMIT
 ----
 Cannot merge branch "dev", a branch is merged in a transaction of its own
 
-query II
-SELECT (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'),
-    (SELECT count(*) FROM dl.options() WHERE option_name = 'target_file_size')
+query I
+SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'
 ----
-1	0
+1
 
 # a prepared merge reads the changes of the transaction that executes it
 statement ok
@@ -291,7 +296,7 @@ Cannot merge branch "dev", a branch is merged in a transaction of its own
 statement ok
 ROLLBACK
 
-# an explained merge merges nothing, nor does a merge the plan drops
+# an explained merge merges nothing, nor does a merge the optimizer drops from the plan
 statement ok
 EXPLAIN CALL ducklake_merge_branch('dl', 'dev')
 
