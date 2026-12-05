@@ -118,10 +118,10 @@ FROM meta.ducklake_snapshot WHERE branch_id = 0
 ----
 6	5	1
 
-query II
-SELECT count(*), count(*) FILTER (WHERE i IN (1, 2)) FROM dl.t
+query III
+SELECT count(*), count(*) FILTER (WHERE i IN (1, 2)), count(DISTINCT rowid) FROM dl.t
 ----
-1998	2
+1998	2	1998
 
 include test/template/branch_write_invariants.test_template
 

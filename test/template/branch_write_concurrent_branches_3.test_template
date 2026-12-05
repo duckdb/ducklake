@@ -45,6 +45,13 @@ SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.d), (SELECT min(i) 
 ----
 1	99	0	98	10
 
+# each of them with its own row id
+query III
+SELECT (SELECT count(DISTINCT rowid) FROM dl.t), (SELECT count(DISTINCT rowid) FROM dl.d),
+       (SELECT count(DISTINCT rowid) FROM dl.n)
+----
+1	99	10
+
 # each branch holds thirty snapshots without a hole behind its fork, main none behind the creations of the branches
 query IIIIT
 SELECT branch_id, count(*), min(snapshot_id), max(snapshot_id), max(snapshot_id) - min(snapshot_id) + 1 = count(*)

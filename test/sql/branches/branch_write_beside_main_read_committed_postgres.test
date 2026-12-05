@@ -501,6 +501,12 @@ SELECT count(*), count(DISTINCT rowid) FROM rel.t
 ----
 9	9
 
+# qa reads the row of its fork alone
+query II
+SELECT count(*), count(DISTINCT rowid) FROM qa.t
+----
+1	1
+
 # every delete of qa landed, main reads its eight rows of n
 query I
 SELECT count(*) FROM qa.n
