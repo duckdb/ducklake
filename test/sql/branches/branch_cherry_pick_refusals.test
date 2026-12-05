@@ -518,6 +518,22 @@ SELECT list(id ORDER BY id) FROM lake.t
 statement ok
 ROLLBACK
 
+# a pick that its statement asks no row of is dropped from the plan, a DELETE in the WITH clause then runs alone
+statement ok
+BEGIN
+
+query TTIII
+WITH d AS (DELETE FROM lake.t WHERE id = 1) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) LIMIT 0
+----
+
+query I
+SELECT count(*) FROM lake.t
+----
+0
+
+statement ok
+ROLLBACK
+
 # a flush of inlined data that finds no inlined table plans no write and keeps the call beside it
 statement ok
 BEGIN
