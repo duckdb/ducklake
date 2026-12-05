@@ -415,8 +415,6 @@ public:
 	vector<DuckLakePickedCommit> picked_commits;
 	//! The commit of the pick a statement holds in its plan, expires with the plan
 	weak_ptr<DuckLakePickedCommit> bound_pick;
-	//! That commit once the steps of the pick are planned, a delete, an update or a merge planned behind it is refused
-	weak_ptr<DuckLakePickedCommit> planned_pick;
 	//! The inlined table of a flush a statement holds in its plan, expires with the plan
 	weak_ptr<DuckLakeInlinedTableInfo> bound_flush;
 	//! The id that the commit attempt gives the first branch it creates
