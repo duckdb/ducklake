@@ -119,10 +119,10 @@ public:
 		for (auto &row : rows) {
 			auto deleted = row[ROWS_DELETED_COLUMN].GetValue<idx_t>();
 			if (deleted != row[ROWS_CHECKED_COLUMN].GetValue<idx_t>()) {
-				// the statements known to take rows from the table between the check and the delete are refused
+				// a write beside the call is refused, only a commit that changes the feed between its reads ends here
 				// LCOV_EXCL_START
-				throw InvalidInputException("ducklake_cherry_pick: its statement changed table \"%s\" while the call "
-				                            "ran, call it in a statement of its own",
+				throw InvalidInputException("ducklake_cherry_pick: the rows it removes from table \"%s\" changed while "
+				                            "the call ran, call it again in a statement of its own",
 				                            row[1].ToString());
 				// LCOV_EXCL_STOP
 			}
