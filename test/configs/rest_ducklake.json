@@ -521,6 +521,7 @@
         "test/sql/add_files/add_files_name_map_cleanup_after_reattach.test",
         "test/sql/add_files/add_files_name_map_fetched_twice.test",
         "test/sql/add_files/add_files_name_map_missing_parent.test",
+        "test/sql/add_files/add_files_name_map_one_statement.test",
         "test/sql/add_files/add_files_repeated_columns.test",
         "test/sql/add_files/add_files_retyped_bounds.test",
         "test/sql/add_files/add_files_value_out_of_type_range.test",

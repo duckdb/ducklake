@@ -1070,11 +1070,15 @@ void DuckLakeTransaction::ThrowUnsupportedBranchWrites() const {
 	    "attach the branch with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to write it");
 }
 
+bool DuckLakeTransaction::HasNewNameMaps() const {
+	lock_guard<mutex> guard(name_map_lock);
+	return !new_name_maps.name_maps.empty();
+}
+
 bool DuckLakeTransaction::ChangesMadeBesidesExpiry() const {
 	return state->SchemaChangesMade() || state->local_changes.HasChanges() || !state->dropped_files.empty() ||
-	       !new_name_maps.name_maps.empty() || !state->new_snapshot_tags.empty() ||
-	       !state->dropped_snapshot_tags.empty() || !state->new_branches.empty() || !state->dropped_branches.empty() ||
-	       metadata_manager->HasPendingChanges();
+	       HasNewNameMaps() || !state->new_snapshot_tags.empty() || !state->dropped_snapshot_tags.empty() ||
+	       !state->new_branches.empty() || !state->dropped_branches.empty() || metadata_manager->HasPendingChanges();
 }
 
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {
@@ -2798,6 +2802,7 @@ idx_t DuckLakeTransaction::GetLocalCatalogId() {
 }
 
 idx_t DuckLakeTransaction::ReadNextColumnId(TableIndex table_id) {
+	lock_guard<mutex> guard(next_column_id_lock);
 	auto entry = state->next_column_ids.find(table_id);
 	if (entry == state->next_column_ids.end()) {
 		entry = state->next_column_ids.emplace(table_id, metadata_manager->GetNextColumnId(table_id)).first;
@@ -3380,6 +3385,7 @@ MappingIndex DuckLakeTransaction::AddNameMap(unique_ptr<DuckLakeNameMap> name_ma
 	if (map_index.IsValid()) {
 		return map_index;
 	}
+	lock_guard<mutex> guard(name_map_lock);
 	map_index = new_name_maps.TryGetCompatibleNameMap(*name_map);
 	if (map_index.IsValid()) {
 		// found a compatible map already - return it
@@ -3393,10 +3399,13 @@ MappingIndex DuckLakeTransaction::AddNameMap(unique_ptr<DuckLakeNameMap> name_ma
 }
 
 shared_ptr<const DuckLakeNameMap> DuckLakeTransaction::GetMappingById(MappingIndex mapping_id) {
-	// search the transaction-local name maps
-	auto entry = new_name_maps.name_maps.find(mapping_id);
-	if (entry != new_name_maps.name_maps.end()) {
-		return entry->second;
+	{
+		// search the transaction-local name maps
+		lock_guard<mutex> guard(name_map_lock);
+		auto entry = new_name_maps.name_maps.find(mapping_id);
+		if (entry != new_name_maps.name_maps.end()) {
+			return entry->second;
+		}
 	}
 	// search the catalog name maps
 	auto name_map = ducklake_catalog.TryGetMappingById(*this, mapping_id);

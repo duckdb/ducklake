@@ -269,6 +269,83 @@ SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_colu
 ----
 1	12
 
+# a table whose rows are inlined, dev2 forks main at its head, the snapshot its commit by hand continues
+statement ok
+CREATE TABLE dl.i (k INTEGER, v VARCHAR)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'i')
+
+statement ok
+INSERT INTO dl.i VALUES (1, 'x')
+
+query IIII rest_db:rest_server_con
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
+----
+7	7	3	8
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (2, 'dev2', 0, 7)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.i ADD COLUMN a INTEGER
+
+statement ok
+ALTER TABLE dl.i ADD COLUMN b INTEGER
+
+# dev2 adds a column to i by hand between the ALTERs and the COMMIT, it takes the number 3
+statement ok rest_db:rest_server_con
+BEGIN;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) VALUES (8, NOW(), 8, 3, 8, 2);
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 3 THEN '4' ELSE 'Transaction conflict - another commit moved the column id counter of table 2' END AS BIGINT) WHERE table_id = 2;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column VALUES (3, 8, 2, 3, 'y', 'int32', NULL, NULL, true, NULL,
+    'literal', 'duckdb', 2);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions VALUES (8, 8, 2, 2);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (8, 'altered_table:2', NULL, NULL, NULL, 2);
+COMMIT;
+
+# the client sends its row inlined, the server stores its values by position and its statistics by number
+statement ok
+INSERT INTO dl.i VALUES (2, 'y', 1, 1000)
+
+statement ok
+COMMIT
+
+# the aggregates read the two values that were inserted
+query IIII
+SELECT min(a), max(a), min(b), max(b) FROM dl.i
+----
+1	1	1000	1000
+
+# FIXME: a filter on the first new column finds no row, its statistics are those of the second, 1 was inserted
+query II
+SELECT (SELECT count(*) FROM dl.i WHERE a = 1), (SELECT count(*) FROM dl.i WHERE b = 1000)
+----
+0	1
+
+query II rest_db:rest_server_con
+SELECT (SELECT count(*) FROM rest_lake.i WHERE a = 1), (SELECT count(*) FROM rest_lake.i WHERE b = 1000)
+----
+0	1
+
+# the server numbered the columns 4 and 5, the bounds the client sent under 4 are those of its second column
+query IIII rest_db:rest_server_con
+SELECT c.column_id, c.column_name, s.min_value, s.max_value FROM __ducklake_metadata_rest_lake.ducklake_column c
+LEFT JOIN __ducklake_metadata_rest_lake.ducklake_table_column_stats s
+    ON s.table_id = c.table_id AND s.column_id = c.column_id
+WHERE c.table_id = 2 AND c.branch_id = 0 ORDER BY c.column_id
+----
+1	k	1	2
+2	v	x	y
+4	a	1000	1000
+5	b	NULL	NULL
+
 statement ok
 DETACH dl
 
