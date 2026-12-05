@@ -164,6 +164,47 @@ snapshot 3 of branch "dev": it updates row 4 of table "u", which the attached br
 statement ok
 ROLLBACK
 
+# text is compared under the collation of the session that picks, a letter in the other case is distinct by default
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.u SET s = 'E' WHERE id = 5
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+snapshot 3 of branch "dev": it updates row 4 of table "u", which the attached branch holds with other values
+
+statement ok
+ROLLBACK
+
+# under a collation that ignores case it is not, the pick lands and writes the letter of the commit over it
+statement ok
+SET default_collation = 'nocase'
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.u SET s = 'E' WHERE id = 5
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	u	0	5	0
+
+query T
+SELECT s FROM lake.u WHERE id = 15
+----
+e
+
+statement ok
+ROLLBACK
+
+statement ok
+RESET default_collation
+
 # an interval of one length in another form is not distinct, the pick lands over it
 statement ok
 BEGIN
