@@ -129,7 +129,7 @@ EXPLAIN (SQL) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3)
 ----
 The extension operator does not implement SQL reconstruction
 
-# a statement that asks for no row of the result does not run the pick
+# a statement that asks for no row of a call in its FROM clause drops the call from its plan and does not run it
 query I
 SELECT count(*) FROM (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3) LIMIT 0)
 ----
@@ -140,6 +140,48 @@ query I
 SELECT id FROM lake.current_snapshot()
 ----
 3
+
+# a call in a WITH clause that the query reads runs to its end as a DELETE there does, also when no row is asked for
+statement ok
+BEGIN
+
+query TTIII
+WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3)) SELECT * FROM p LIMIT 0
+----
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 2, 3, 4, 5, 12]
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query TTIII
+WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3)) SELECT * FROM p WHERE false
+----
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 2, 3, 4, 5, 12]
+
+statement ok
+ROLLBACK
+
+# a WITH clause that the query does not read is not bound, its call is not run
+query I
+WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3)) SELECT 42
+----
+42
+
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(id ORDER BY id) FROM lake.t)
+----
+3	[1, 2, 3, 4, 5]
 
 # the pick of snapshot 3 of dev returns one row for its table
 query TTIII
