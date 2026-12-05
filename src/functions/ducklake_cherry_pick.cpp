@@ -425,7 +425,7 @@ static unique_ptr<LogicalOperator> ScanPickedChanges(ClientContext &context, Bin
 	read_info.include_local_changes = false;
 	read_info.chain = make_uniq<DuckLakeBranchChain>(commit.chain);
 	if (scan_type == DuckLakeScanType::SCAN_DELETIONS) {
-		// the reader names the removed rows of a file behind the filters it is given
+		// a deletion scan takes no pushed filters, as the deletion feed function reads it
 		scan_function.filter_pushdown = false;
 	}
 	auto file_list = make_shared_ptr<DuckLakeMultiFileList>(read_info, vector<DuckLakeDataFile>(), nullptr);
