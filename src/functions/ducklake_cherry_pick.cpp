@@ -38,6 +38,15 @@ static vector<LogicalType> CherryPickResultTypes() {
 static constexpr idx_t ROWS_INSERTED_COLUMN = 2;
 static constexpr idx_t ROWS_UPDATED_COLUMN = 3;
 static constexpr idx_t ROWS_DELETED_COLUMN = 4;
+//! The column behind them in the row of a step, the count of the removed rows that the check of the table held
+static constexpr idx_t ROWS_CHECKED_COLUMN = 5;
+
+//! The row a step of a pick returns for its table
+static vector<LogicalType> CherryPickStepTypes() {
+	auto types = CherryPickResultTypes();
+	types.push_back(LogicalType::BIGINT);
+	return types;
+}
 
 class DuckLakeCherryPickGlobalState : public GlobalSinkState {
 public:
@@ -50,7 +59,7 @@ public:
 	idx_t offset = 0;
 };
 
-//! Collects the rows of the tables of a pick and records the pick behind the last of them
+//! Collects the rows of the tables of a pick, fails where a delete missed a checked row, then records the pick
 class DuckLakeCherryPick : public PhysicalOperator {
 public:
 	DuckLakeCherryPick(PhysicalPlan &physical_plan, const vector<LogicalType> &types, DuckLakeCatalog &catalog,
@@ -108,8 +117,16 @@ public:
 		auto &rows = input.global_state.Cast<DuckLakeCherryPickGlobalState>().rows;
 		idx_t changed_rows = 0;
 		for (auto &row : rows) {
+			auto deleted = row[ROWS_DELETED_COLUMN].GetValue<idx_t>();
+			if (deleted != row[ROWS_CHECKED_COLUMN].GetValue<idx_t>()) {
+				// another call of the statement took rows from the table between the check and the delete
+				throw InvalidInputException("ducklake_cherry_pick: its statement changed table \"%s\" while the call "
+				                            "ran, call it in a statement of its own",
+				                            row[1].ToString());
+			}
+			row.pop_back();
 			// the delete of a table also removed the old versions of the rows the commit updated
-			auto deleted = row[ROWS_DELETED_COLUMN].GetValue<idx_t>() - row[ROWS_UPDATED_COLUMN].GetValue<idx_t>();
+			deleted -= row[ROWS_UPDATED_COLUMN].GetValue<idx_t>();
 			row[ROWS_DELETED_COLUMN] = Value::BIGINT(NumericCast<int64_t>(deleted));
 			for (idx_t col_idx = ROWS_INSERTED_COLUMN; col_idx < row.size(); col_idx++) {
 				changed_rows += row[col_idx].GetValue<idx_t>();
@@ -197,6 +214,8 @@ public:
 
 class DuckLakeCherryPickCheckState : public GlobalSinkState {
 public:
+	//! The count of the removed rows
+	idx_t row_count = 0;
 	//! The lowest row id among the removed rows that a transaction numbered for itself
 	optional_idx local_row;
 	//! The lowest row id among the removed rows that the attached branch does not hold as the commit found them
@@ -205,12 +224,12 @@ public:
 	bool refused_row_updated = false;
 };
 
-//! Refuses a pick unless the attached branch holds every row the commit removed from a table as the commit found it
+//! Counts the rows a commit removed from a table, refuses the pick unless the attached branch holds each as it was
 class DuckLakeCherryPickCheck : public PhysicalOperator {
 public:
 	DuckLakeCherryPickCheck(PhysicalPlan &physical_plan, const vector<LogicalType> &types,
 	                        DuckLakePickedCommit commit_p, string table_name_p, PhysicalOperator &child)
-	    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, types, 0), commit(std::move(commit_p)),
+	    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, types, 1), commit(std::move(commit_p)),
 	      table_name(std::move(table_name_p)) {
 		children.push_back(child);
 	}
@@ -221,6 +240,9 @@ public:
 public:
 	SourceResultType GetDataInternal(ExecutionContext &context, DataChunk &chunk,
 	                                 OperatorSourceInput &input) const override {
+		auto &gstate = sink_state->Cast<DuckLakeCherryPickCheckState>();
+		chunk.data[0].Append(Value::BIGINT(NumericCast<int64_t>(gstate.row_count)));
+		chunk.SetChildCardinality(1);
 		return SourceResultType::FINISHED;
 	}
 
@@ -230,6 +252,7 @@ public:
 
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override {
 		auto &gstate = input.global_state.Cast<DuckLakeCherryPickCheckState>();
+		gstate.row_count += chunk.size();
 		// a removed row by its row id, whether the attached branch holds it and its values, whether it was updated
 		auto row_ids = chunk.data[0].Values<int64_t>();
 		auto held = chunk.data[1].Values<bool>();
@@ -287,12 +310,12 @@ public:
 	}
 };
 
-//! The check of a table ahead of its writes, it returns no row of the result
+//! The check of a table ahead of its writes, returns the count of the removed rows it held
 class DuckLakeLogicalCherryPickCheck : public DuckLakeLogicalPickOperator {
 public:
 	DuckLakeLogicalCherryPickCheck(TableIndex table_index, shared_ptr<DuckLakePickedCommit> commit_p,
 	                               string table_name_p)
-	    : DuckLakeLogicalPickOperator(table_index, CherryPickResultTypes()), commit(std::move(commit_p)),
+	    : DuckLakeLogicalPickOperator(table_index, {LogicalType::BIGINT}), commit(std::move(commit_p)),
 	      table_name(std::move(table_name_p)) {
 	}
 
@@ -560,14 +583,14 @@ static unique_ptr<LogicalOperator> ScanWrittenRows(ClientContext &context, Binde
 	return std::move(result);
 }
 
-//! The row of the result for a step of a table that returns the count of the rows it wrote
+//! The row a step of a table returns, the count of the step stands in its column
 static unique_ptr<LogicalOperator> PlanStepResult(Binder &binder, DuckLakeTableEntry &table,
                                                   unique_ptr<LogicalOperator> step, idx_t count_column) {
 	auto count = ColumnRefs(*step);
 	vector<unique_ptr<Expression>> row;
 	row.push_back(make_uniq<BoundConstantExpression>(Value(table.schema.GetSchemaName())));
 	row.push_back(make_uniq<BoundConstantExpression>(Value(table.name.GetIdentifierName())));
-	for (idx_t column = ROWS_INSERTED_COLUMN; column < CherryPickResultTypes().size(); column++) {
+	for (idx_t column = ROWS_INSERTED_COLUMN; column < CherryPickStepTypes().size(); column++) {
 		if (column == count_column) {
 			row.push_back(std::move(count[0]));
 		} else {
@@ -585,7 +608,9 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
                             bool table_inserted_into, bool table_deleted_from,
                             vector<unique_ptr<LogicalOperator>> &steps) {
 	if (table_deleted_from) {
-		steps.push_back(PlanPickedCheck(context, binder, transaction, commit, table, table_inserted_into));
+		steps.push_back(PlanStepResult(
+		    binder, table, PlanPickedCheck(context, binder, transaction, commit, table, table_inserted_into),
+		    ROWS_CHECKED_COLUMN));
 		// one delete per table, a second one would replace the delete files of the first
 		steps.push_back(PlanStepResult(binder, table, PlanPickedDelete(context, binder, transaction, *commit, table),
 		                               ROWS_DELETED_COLUMN));
@@ -642,7 +667,7 @@ static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableF
 		                changes.tables_deleted_from.count(table_id) > 0, steps);
 	}
 	return_names = {"schema_name", "table_name", "rows_inserted", "rows_updated", "rows_deleted"};
-	auto child = input.binder->UnionOperators(std::move(steps), return_names.size());
+	auto child = input.binder->UnionOperators(std::move(steps), CherryPickStepTypes().size());
 	auto pick = make_uniq<DuckLakeLogicalCherryPick>(bind_index, catalog, std::move(commit));
 	// the references keep the columns of the steps through the optimizer
 	pick->expressions = ColumnRefs(*child);
