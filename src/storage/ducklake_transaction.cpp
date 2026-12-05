@@ -1612,7 +1612,7 @@ void DuckLakeTransaction::FlushChanges() {
 	if (ducklake_catalog.OnBranch()) {
 		// a commit on a branch writes data files, delete files and file events alone
 		bool writes_files_alone = transaction_changes.OnlyWritesFiles() && GetFlushedInlinedTables().empty() &&
-		                          GetFlushedInlinedFileDeletions().empty() && new_name_maps.name_maps.empty() &&
+		                          GetFlushedInlinedFileDeletions().empty() && !HasNewNameMaps() &&
 		                          ConfigOptionLockSql().empty() && !ExpiresSnapshotsOnCommit();
 		if (!writes_files_alone) {
 			// LCOV_EXCL_START
