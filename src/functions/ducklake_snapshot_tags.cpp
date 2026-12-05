@@ -60,10 +60,7 @@ static unique_ptr<FunctionData> ReplaceTagBind(ClientContext &context, TableFunc
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
 	result->snapshot_id =
 	    DuckLakeTableFunctionUtil::SnapshotFromOptions(context, input, catalog, "ducklake_replace_tag");
-	Value expected;
-	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "expected_snapshot", "integer", expected)) {
-		result->expected_snapshot_id = expected.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
-	}
+	result->expected_snapshot_id = DuckLakeTableFunctionUtil::GetSnapshotIdOption(input, "expected_snapshot");
 	return std::move(result);
 }
 

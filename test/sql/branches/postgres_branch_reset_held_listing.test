@@ -1,0 +1,55 @@
+# name: test/sql/branches/postgres_branch_reset_held_listing.test
+# description: a reset whose branch is dropped or reset behind its branch listing ends with that conflict at both levels
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/gate_wait.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_reset_held_rr CASCADE')
+
+# the catalog at the isolation level of its attach, which is repeatable read
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_reset_held_rr', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema branch_reset_held_rr
+
+# a transaction keeps its snapshot, a call that asks for the head it read is refused with that head
+statement ok
+SET VARIABLE refused = 'Branch "dev" is at snapshot 14 already'
+
+set variable refused <variable:refused>
+
+include test/template/branch_reset_held_listing.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_reset_held_rc CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_read_committed_files',
+    METADATA_SCHEMA 'branch_reset_held_rc', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema branch_reset_held_rc
+
+# every statement reads the rows of the moment, a call that is refused lists the branches again and tells the reset
+statement ok
+SET VARIABLE refused = 'attempting to reset branch with name dev - but another transaction has reset it already'
+
+set variable refused <variable:refused>
+
+include test/template/branch_reset_held_listing.test_template

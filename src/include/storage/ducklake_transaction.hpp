@@ -242,6 +242,8 @@ public:
 	                             SnapshotBound bound = SnapshotBound::TIME_TRAVEL);
 	//! The newest snapshot that the transaction sees, also when the catalog is opened at a fixed snapshot
 	idx_t GetNewestVisibleSnapshotId();
+	//! Whether the transaction has read its latest snapshot
+	bool HasLatestSnapshot();
 
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
 
@@ -374,9 +376,11 @@ public:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags();
 	//! Creates a branch that continues from the snapshot of the attached branch
 	void CreateBranch(const string &name, idx_t parent_branch_snapshot);
-	//! Drops the branch of the name unless it is main or another branch continues from it
+	//! Drops the branch of the name unless it is main, a named branch continues from it or this transaction reset it
 	void DropBranch(const string &name);
-	//! The committed branches this transaction has not dropped, ordered by id, then the branches it creates
+	//! Moves the name of a branch to a new branch at the snapshot of the AT clause in its lineage, at the expected head
+	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
+	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 
 	//! The catalog of the attached metadata database
@@ -478,6 +482,14 @@ private:
 	optional_idx ResolveChangedSnapshotName(const string &name);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
+	//! Queues a branch that continues from the snapshot of its parent
+	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot);
+	//! Loads the branches and returns the committed one a drop or a reset names, fails for main and an unknown name
+	const DuckLakeBranchInfo &LoadCommittedBranch(const string &name, const char *change,
+	                                              vector<DuckLakeBranchInfo> &branches);
+	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it
+	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
+	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none
