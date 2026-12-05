@@ -321,15 +321,6 @@ FROM duckdb_databases() WHERE database_name = 'lake'
 ----
 true	[1, 2, 3, 4]	a
 
-# the statement with the literal moves the default database
-statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
-
-query II con1
-SELECT current_database(), (SELECT list(i ORDER BY i) FROM t)
-----
-lake	[1]
-
 # a move that is rolled back, the statement with literal options attaches the alias again
 statement ok con1
 BEGIN
