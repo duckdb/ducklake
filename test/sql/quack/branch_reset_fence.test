@@ -406,11 +406,11 @@ INSERT INTO main.ducklake_snapshot_changes VALUES (9, ''created_branch:"dev",dro
 statement ok
 CALL ducklake_drop_branch('dl', 'dev')
 
-# the batch of the reset ends at its commit on the key of the id 5, which the drop took
+# the drop took snapshot 9 of main and the key 10 of the id 5, the batch of the reset ends at its commit on either key
 statement error
 CALL quack_query_by_name('srv1', 'COMMIT')
 ----
-Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "5, 10"
+<REGEX>:.*Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "(5, 10|0, 9)".*
 
 # the drop took the rows without a name with it, no named branch continued from them
 query IIII
