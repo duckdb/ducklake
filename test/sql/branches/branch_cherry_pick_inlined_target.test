@@ -1,0 +1,207 @@
+# name: test/sql/branches/branch_cherry_pick_inlined_target.test
+# description: a cherry pick removes rows main holds in its inlined tables and writes as the attach of main writes
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of dev are made as commits of main through an attach of their own and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE seed.t (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO seed.t VALUES (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6)
+
+statement ok
+SET VARIABLE fork_bytes = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 1)
+
+# snapshot 3 updates row 2, 4 deletes row 1, 5 updates row 3 and inserts a row, 6 deletes row 4, 7 deletes row 5
+statement ok
+UPDATE seed.t SET a = 30 WHERE id = 3
+
+statement ok
+DELETE FROM seed.t WHERE id = 2
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE seed.t SET a = 40 WHERE id = 4
+
+statement ok
+INSERT INTO seed.t VALUES (9, 9)
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM seed.t WHERE id = 5
+
+statement ok
+DELETE FROM seed.t WHERE id = 6
+
+statement ok
+DETACH seed
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+# main counts the rows and bytes of its own file again
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 6, file_size_bytes = getvariable('fork_bytes') WHERE table_id = 1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_at (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# main writes three rows again with the values they had, its attach inlines the versions under their row ids
+statement ok
+UPDATE inlining.t SET a = 3 WHERE id = 3
+
+statement ok
+UPDATE inlining.t SET a = 2 WHERE id = 2
+
+statement ok
+UPDATE inlining.t SET a = 4 WHERE id = 4
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 2
+ORDER BY snapshot_id
+----
+3	inlined_insert:1,inlined_delete:1
+4	inlined_insert:1,inlined_delete:1
+5	inlined_insert:1,inlined_delete:1
+
+query III
+SELECT rowid, id, a FROM lake.t ORDER BY rowid
+----
+0	1	1
+1	2	2
+2	3	3
+3	4	4
+4	5	5
+5	6	6
+
+# an update of a row main holds inlined lands, an attach that does not inline writes the new version to a file
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	0	1	0
+
+# a delete of a row main holds inlined lands
+query TTIII
+CALL ducklake_cherry_pick('inlining', 'dev', 4)
+----
+main	t	0	0	1
+
+# on the attach that inlines the new version and the inserted row are inlined, the updated row under its row id
+query TTIII
+CALL ducklake_cherry_pick('inlining', 'dev', 5)
+----
+main	t	1	1	0
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 5
+ORDER BY snapshot_id
+----
+6	inserted_into_table:1,inlined_delete:1
+7	inlined_delete:1
+8	inlined_insert:1,inlined_delete:1
+
+query III
+SELECT rowid, id, a FROM lake.t ORDER BY rowid
+----
+0	1	1
+2	3	30
+3	4	40
+4	5	5
+5	6	6
+10	9	9
+
+# main deletes a row of the file inline, a commit that deletes that row finds it gone
+statement ok
+DELETE FROM inlining.t WHERE id = 5
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+Cannot cherry pick snapshot 6 of branch "dev": it deletes row 4 of table "t", which the attached branch does not hold
+
+# the delete of a pick writes a delete file beside the deletions main keeps inline for the file
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+main	t	0	0	1
+
+query III
+SELECT rowid, id, a FROM lake.t ORDER BY rowid
+----
+0	1	1
+2	3	30
+3	4	40
+10	9	9
+
+query III
+SELECT rowid, id, a FROM inlining.t ORDER BY rowid
+----
+0	1	1
+2	3	30
+3	4	40
+10	9	9
+
+# the feed of main reads the picks as the changes of the commits, the inserted row under a row id of main
+query IITII
+SELECT snapshot_id, rowid, change_type, id, a FROM lake.table_changes('t', 6, 10) ORDER BY ALL
+----
+6	2	update_postimage	3	30
+6	2	update_preimage	3	3
+7	1	delete	2	2
+8	3	update_postimage	4	40
+8	3	update_preimage	4	4
+8	10	insert	9	9
+9	4	delete	5	5
+10	5	delete	6	6
+
+# dev reads what it read
+query III
+SELECT rowid, id, a FROM dev_at.t ORDER BY rowid
+----
+0	1	1
+2	3	30
+3	4	40
+8	9	9
+
+statement ok
+DETACH dev_at
+
+statement ok
+DETACH inlining
+
+statement ok
+DETACH lake
