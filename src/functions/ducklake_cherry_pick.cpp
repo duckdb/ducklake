@@ -120,11 +120,9 @@ public:
 			auto deleted = row[ROWS_DELETED_COLUMN].GetValue<idx_t>();
 			if (deleted != row[ROWS_CHECKED_COLUMN].GetValue<idx_t>()) {
 				// a write beside the call is refused, only a commit that changes the feed between its reads ends here
-				// LCOV_EXCL_START
 				throw InvalidInputException("ducklake_cherry_pick: the rows it removes from table \"%s\" changed while "
 				                            "the call ran, call it again in a statement of its own",
 				                            row[1].ToString());
-				// LCOV_EXCL_STOP
 			}
 			row.pop_back();
 			// the delete of a table also removed the old versions of the rows the commit updated
