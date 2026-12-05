@@ -761,3 +761,10 @@ SELECT (SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t), (SELECT count(DI
 true	true
 
 endloop
+
+# no snapshot of any lineage is without its changes row
+query I
+SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE c.snapshot_id IS NULL
+----
+0

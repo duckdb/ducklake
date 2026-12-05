@@ -99,6 +99,15 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE 
 ----
 [5, 6, 7, 8]
 
+# each snapshot of late has its changes row
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 ORDER BY snapshot_id
+----
+5	inserted_into_table:1
+6	inserted_into_table:1
+7	deleted_from_table:1
+8	deleted_from_table:1
+
 # late still reads the row main deleted and none of the rows its own writers deleted
 query II
 SELECT list((i, rowid) ORDER BY i), count(DISTINCT rowid) = count(*) FROM late.t
