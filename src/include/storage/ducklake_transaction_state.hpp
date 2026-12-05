@@ -259,7 +259,8 @@ public:
 	//! Fails when the row of a branch that a reset names is gone or holds another name
 	static void CheckResetBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
 	//! Fails when a drop, a reset or a creation of this commit conflicts with a committed branch or one it creates
-	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const;
+	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches,
+	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;
 	//! Fails when a new branch continues from a snapshot that was expired, or dropped with its branch, meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
 	//! The id of the first branch this commit creates

@@ -494,12 +494,12 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	// every branch change commits a snapshot, so a change these rows miss fails the snapshot insert of the attempt
 	auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchesQuery());
 	auto branches = DuckLakeMetadataManager::ReadBranches(*result);
-	CheckBranchConflicts(branches);
+	auto continuing = ContinuingBranches(branches);
+	CheckBranchConflicts(branches, continuing);
 	CheckBranchForksExist(context);
 	dropped_branch_keys = DroppedBranchKeys(context, branches);
 	retired_branches.clear();
 	deleted_branches.clear();
-	auto continuing = ContinuingBranches(branches);
 	for (auto &branch : branches) {
 		auto branch_id = branch.branch_id;
 		bool reset = ResetsBranch(branch_id);
@@ -578,7 +578,9 @@ void DuckLakeTransactionState::CheckResetBranchRow(const vector<DuckLakeBranchIn
 	}
 }
 
-void DuckLakeTransactionState::CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const {
+void DuckLakeTransactionState::CheckBranchConflicts(
+    const vector<DuckLakeBranchInfo> &branches,
+    const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const {
 	for (auto &branch : dropped_branches) {
 		if (ResetsBranch(branch.branch_id)) {
 			// a reset retires the row for a named branch that continues from it
@@ -590,7 +592,7 @@ void DuckLakeTransactionState::CheckBranchConflicts(const vector<DuckLakeBranchI
 			ThrowNameConflict(branch.name, "drop branch", "dropped it already");
 		}
 		// a named branch that continues from the row ends a drop
-		if (FindContinuingBranch(branches, branch.branch_id)) {
+		if (continuing.find(branch.branch_id) != continuing.end()) {
 			ThrowNameConflict(branch.name, "drop branch", "created a branch that continues from it");
 		}
 		if (!StringUtil::CIEquals(committed->name, branch.name)) {
@@ -621,7 +623,8 @@ void DuckLakeTransactionState::CheckBranchForksExist(const DuckLakeCommitContext
 			if (reset) {
 				// the snapshot of a reset also leaves with its branch, the rows of now tell that from an expiry
 				auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchesQuery());
-				CheckBranchConflicts(DuckLakeMetadataManager::ReadBranches(*result));
+				auto branches = DuckLakeMetadataManager::ReadBranches(*result);
+				CheckBranchConflicts(branches, ContinuingBranches(branches));
 			}
 			throw TransactionException("Transaction conflict - attempting to %s branch %s %s snapshot %d"
 			                           " - but another transaction has expired the snapshot",
