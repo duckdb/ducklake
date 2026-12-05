@@ -1,0 +1,383 @@
+# Picks with a read held in the server while their branch changes on dl and pg, needs {schema}, {level}, {files}
+
+# the commits of the branches are made as commits of main through an attach of their own and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_SCHEMA '{schema}', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 1 to 6 create a table of four rows each, a table has the id of its snapshot
+loop k 1 7
+
+statement ok
+CREATE TABLE seed.t{k} AS SELECT * FROM (VALUES (1, 1, 1), (2, 2, 2), (3, 3, 3), (4, 4, 4)) v(id, a, b)
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TABLE {schema}.fork_stats AS SELECT * FROM {schema}.ducklake_table_stats')
+
+# the branch of a table holds two commits on it, the second inserts a row, updates row 2 and deletes row 3
+loop k 1 7
+
+statement ok
+INSERT INTO seed.t{k} VALUES (10, 10, 10)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO seed.t{k} VALUES (12, 12, 12)
+
+statement ok
+UPDATE seed.t{k} SET a = 30 WHERE id = 3
+
+statement ok
+DELETE FROM seed.t{k} WHERE id = 4
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+DETACH seed
+
+# the snapshots 5 + 2k and 6 + 2k with their changes and their files become those of the branch k
+foreach rows ducklake_snapshot ducklake_snapshot_changes ducklake_file_visibility ducklake_delete_file_visibility
+
+statement ok
+CALL postgres_execute('pg', 'UPDATE {schema}.{rows} SET branch_id = (snapshot_id - 5) / 2
+    WHERE snapshot_id > 6 AND branch_id = 0')
+
+endloop
+
+# every branch continues from snapshot 6 of main
+loop k 1 7
+
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_branch VALUES ({k}, ''dev{k}'', 0, 6)')
+
+endloop
+
+# main counts the rows and bytes of its own files again
+statement ok
+CALL postgres_execute('pg', 'UPDATE {schema}.ducklake_table_stats stats SET record_count = fork.record_count,
+    file_size_bytes = fork.file_size_bytes FROM {schema}.fork_stats fork WHERE fork.table_id = stats.table_id')
+
+# a statement that reads the changes rows waits in the server when it is the one an arming counts down to
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE {schema}.read_began MINVALUE -9 START 1')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE {schema}.read_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION {schema}.hold_read() RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $f$
+DECLARE
+    statement TEXT := statement_timestamp()::TEXT;
+BEGIN
+    IF current_setting(''ducklake_test.statement'', true) IS DISTINCT FROM statement THEN
+        PERFORM set_config(''ducklake_test.statement'', statement, false);
+        IF nextval(''{schema}.read_began'') = 0 THEN
+            FOR tick IN 1..2400 LOOP
+                IF (SELECT is_called FROM {schema}.read_released) THEN
+                    RETURN true;
+                END IF;
+                PERFORM pg_sleep(0.05);
+            END LOOP;
+            RAISE EXCEPTION ''the read of the changes rows was never released'';
+        END IF;
+    END IF;
+    RETURN true;
+END $f$')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE {schema}.ducklake_snapshot_changes RENAME TO ducklake_snapshot_changes_rows')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW {schema}.ducklake_snapshot_changes WITH (security_barrier) AS
+    SELECT * FROM {schema}.ducklake_snapshot_changes_rows WHERE {schema}.hold_read()')
+
+# the other thread starts once the armed read waits
+statement ok
+SET VARIABLE began = 'CALL postgres_execute(''pg'', ''DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT last_value >= 0 FROM {schema}.read_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''''no read of the changes rows waited'''';
+END $w$'')'
+
+set variable began <variable:began>
+
+statement ok
+SET VARIABLE release = 'CALL postgres_execute(''pg'', ''DO $r$
+BEGIN
+    PERFORM nextval(''''{schema}.read_released'''');
+END $r$'')'
+
+set variable release <variable:release>
+
+# what a commit behind a drop of its branch ends with, a transaction that keeps its snapshot meets it in every order
+statement ok
+CREATE OR REPLACE MACRO removed(snapshot, branch) AS format(
+    'cherry pick snapshot {} of branch {} - but another transaction has removed the snapshot', snapshot, branch)
+
+# the drop lands behind the read of the changes row of the commit, its snapshot row is read behind it
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_began'', -1), setval(''{schema}.read_released'', 1, false)')
+
+statement ok
+SET VARIABLE answer = if('{level}' = 'read_committed', 'snapshot 8 of branch "dev1": the snapshot was expired',
+    removed(8, 'dev1'))
+
+set variable answer <variable:answer>
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('dl', 'dev1', 8)
+----
+{answer}
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev1')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# the drop lands ahead of every scan of the rows of the commit
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_began'', -2), setval(''{schema}.read_released'', 1, false)')
+
+statement ok
+SET VARIABLE answer = if('{level}' = 'read_committed', 'snapshot 10 of branch "dev2": it changed no rows',
+    removed(10, 'dev2'))
+
+set variable answer <variable:answer>
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('dl', 'dev2', 10)
+----
+{answer}
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev2')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# the drop lands behind the scans of the check and ahead of the scan of the delete, which removes no row
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_began'', -3), setval(''{schema}.read_released'', 1, false)')
+
+statement ok
+SET VARIABLE answer = if('{level}' = 'read_committed', 'the rows it removes from table "t3" changed while the call ran',
+    removed(12, 'dev3'))
+
+set variable answer <variable:answer>
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('dl', 'dev3', 12)
+----
+{answer}
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev3')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# the drop lands behind the scan of the delete, the call removes two rows and reads none to write
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_began'', -5), setval(''{schema}.read_released'', 1, false)')
+
+statement ok
+SET VARIABLE returned = if('{level}' = 'read_committed', '0 0 2', '1 1 1')
+
+set variable returned <variable:returned>
+
+statement ok
+SET VARIABLE answer = removed(14, 'dev4')
+
+set variable answer <variable:answer>
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query T
+SELECT format('{} {} {}', rows_inserted, rows_updated, rows_deleted) FROM ducklake_cherry_pick('dl', 'dev4', 14)
+----
+{returned}
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+{answer}
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev4')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# the drop lands ahead of the last scan, the call writes the new version of the updated row twice
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_began'', -7), setval(''{schema}.read_released'', 1, false)')
+
+statement ok
+SET VARIABLE returned = if('{level}' = 'read_committed', '2 1 1', '1 1 1')
+
+set variable returned <variable:returned>
+
+statement ok
+SET VARIABLE answer = removed(16, 'dev5')
+
+set variable answer <variable:answer>
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query T
+SELECT format('{} {} {}', rows_inserted, rows_updated, rows_deleted) FROM ducklake_cherry_pick('dl', 'dev5', 16)
+----
+{returned}
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+{answer}
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev5')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# no call left a change of a table, the five snapshots of main behind the fork are the drops
+loop k 1 6
+
+query I
+SELECT list((rowid, id, a) ORDER BY rowid) FROM dl.t{k}
+----
+[(0, 1, 1), (1, 2, 2), (2, 3, 3), (3, 4, 4)]
+
+endloop
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 6 ORDER BY snapshot_id
+----
+7	{branches_dropped=[dev1]}
+8	{branches_dropped=[dev2]}
+9	{branches_dropped=[dev3]}
+10	{branches_dropped=[dev4]}
+11	{branches_dropped=[dev5]}
+
+# every file under the data path is one that a row of the catalog names
+statement ok
+SET VARIABLE file_rows = (SELECT * FROM postgres_query('pg', 'SELECT (SELECT count(*) FROM {schema}.ducklake_data_file)
+    + (SELECT count(*) FROM {schema}.ducklake_delete_file)'))
+
+query I
+SELECT count(*) - getvariable('file_rows') FROM glob('{files}/**')
+----
+0
+
+# the snapshot before the commit loses its row behind the reads of the two snapshot rows and ahead of the scans
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_began'', -2), setval(''{schema}.read_released'', 1, false)')
+
+concurrentloop threadid 0 2
+
+# a transaction that keeps its snapshot lands what its call read, an attempt that reads the rows of now ends the pick
+onlyif threadid=0
+statement maybe
+CALL ducklake_cherry_pick('dl', 'dev6', 18)
+----
+cherry pick snapshot 18 of branch dev6 - but another transaction has removed the snapshot before it
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DELETE FROM {schema}.ducklake_snapshot WHERE branch_id = 6 AND snapshot_id = 17')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+SET VARIABLE lands = if('{level}' = 'read_committed', 0, 1)
+
+query II
+SELECT (SELECT count(*) FROM dl.t6 WHERE a = 30) - getvariable('lands'),
+    (SELECT id FROM dl.current_snapshot()) - 11 - getvariable('lands')
+----
+0	0
+
+statement ok
+DETACH dl
