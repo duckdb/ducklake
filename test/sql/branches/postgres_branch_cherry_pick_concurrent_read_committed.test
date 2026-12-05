@@ -1,0 +1,30 @@
+# name: test/sql/branches/postgres_branch_cherry_pick_concurrent_read_committed.test
+# description: under READ COMMITTED the first commit attempt of a cherry pick reads what other transactions committed
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, META_ISOLATION_LEVEL 'READ COMMITTED')
+
+# every statement reads the rows of the moment, no attempt of a pick reads before a commit that landed
+set variable stale_attempts 0
+
+# and the first attempt reads a row that was removed behind the call
+set variable view_lands 0
+
+include test/template/branch_cherry_pick_concurrent.test_template
+
+statement ok
+DETACH lake

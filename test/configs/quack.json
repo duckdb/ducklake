@@ -65,6 +65,7 @@
         "test/sql/branches/branch_cherry_pick_sqlite.test",
         "test/sql/branches/branch_cherry_pick_feed_chain_sqlite.test",
         "test/sql/branches/branch_cherry_pick_two_attaches_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_concurrent_sqlite.test",
         "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test",
         "test/sql/retry/retry_conflict_read_branch_events_sqlite.test",
@@ -131,6 +132,7 @@
         "test/sql/branches/id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/postgres_branch_cherry_pick_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_feed_chain_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_concurrent_read_committed.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
         "test/sql/concurrent/id_counter_concurrent_postgres.test"
       ]
@@ -400,6 +402,12 @@
       "reason": "The calls of one statement on two attaches of a quack catalog run their metadata queries at once, one of them ends with INTERRUPT Error: superseded by a new query",
       "paths": [
         "test/sql/branches/branch_cherry_pick_two_attaches.test"
+      ]
+    },
+    {
+      "reason": "A call of a Quack client reads what is committed when it runs, so no attempt of a pick reads the rows of its call behind another commit and a pick ends in its first attempt behind a snapshot row that was removed alone, test/sql/quack/branch_cherry_pick.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_concurrent.test"
       ]
     }
   ]

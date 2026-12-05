@@ -241,6 +241,10 @@ public:
 	                       DuckLakeSnapshot transaction_snapshot, const DuckLakeCommitContext &context) const;
 	//! Fails when a snapshot tagged by this transaction was expired meanwhile
 	void CheckTaggedSnapshotsExist(const DuckLakeCommitContext &context) const;
+	//! The snapshot of a picked commit, then the snapshot before it in its lineage if it has one, each with its branch
+	static vector<pair<idx_t, idx_t>> PickedSnapshots(const DuckLakePickedCommit &commit);
+	//! Fails when a commit picked by this transaction or the snapshot before it lost its snapshot row meanwhile
+	void CheckPickedSnapshotsExist(const DuckLakeCommitContext &context) const;
 	//! The pairs of branch and snapshot that still exist among the given ones
 	static set<pair<idx_t, idx_t>> ExistingSnapshots(const std::function<unique_ptr<QueryResult>(string)> &executor,
 	                                                 const vector<pair<idx_t, idx_t>> &targets);

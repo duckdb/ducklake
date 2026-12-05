@@ -391,6 +391,8 @@ public:
 	void BindWithoutPick(ClientContext &context, const string &function_name);
 	//! Records a pick, whose commit takes the author, message and extra info of the picked commit if it has none
 	void AddPickedCommit(const DuckLakePickedCommit &commit);
+	//! Whether this transaction picked a commit, whose snapshots every attempt of its commit reads
+	bool HasPickedCommits();
 	//! Fails with the reason a commit is not picked
 	[[noreturn]] static void ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason);
 
