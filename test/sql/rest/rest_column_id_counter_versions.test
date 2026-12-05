@@ -1,0 +1,134 @@
+# name: test/sql/rest/rest_column_id_counter_versions.test
+# description: a REST client of a served 1.0 or 1.1 catalog numbers from the number its server sent with the table
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+foreach version 1.0 1.1
+
+# the server serves a catalog of the version under the name of the template
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS rest_lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files', DUCKLAKE_VERSION '{version}')
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS old
+
+statement ok
+CREATE TABLE old.t AS SELECT 1 AS k, {'a': 1, 'z': 10::BIGINT} AS s
+
+statement ok
+COPY (SELECT 9 AS k, {'a': 9, 'z': 90::BIGINT} AS s) TO '{TEST_DIR}/{BASE_TEST_NAME}_{version}.parquet' (FORMAT PARQUET)
+
+# the client loads the catalog of the head with the number of t
+query III
+SELECT k, s.a, s.z FROM old.t
+----
+1	1	10
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a catalog below 2.0 has no counter, its server sends one above the highest column id of the table and of its files
+query II
+SELECT t->>'$.table_name', t->>'$.next_column_id'
+FROM (SELECT unnest(from_json(response->'$.catalog.tables', '["JSON"]')) AS t
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest?include_catalog=true', ''))
+----
+t	5
+
+# statements that read the number, one rolled back, one failed, one that numbers nothing and an added file
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE old.t ADD COLUMN s.b INTEGER
+
+statement ok
+ROLLBACK
+
+statement error
+ALTER TABLE old.t ALTER s TYPE STRUCT(a INTEGER, n INTEGER, z INTEGER)
+----
+only widening type promotions are allowed
+
+statement ok
+ALTER TABLE old.t ADD COLUMN IF NOT EXISTS s.a INTEGER
+
+statement ok
+CALL ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_{version}.parquet')
+
+# a column and a field of one transaction go on from the number the server sent
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE old.t ADD COLUMN c INTEGER
+
+statement ok
+ALTER TABLE old.t ADD COLUMN s.b INTEGER
+
+statement ok
+INSERT INTO old.t VALUES (2, {'a': 2, 'z': 20, 'b': 3}, 42)
+
+statement ok
+COMMIT
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the one catalog the server sent is that of the request by hand, the client asked for none
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'MAX(column_id) + 1')
+----
+1
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query IIIII
+SELECT k, s.a, s.z, s.b, c FROM old.t ORDER BY k
+----
+1	1	10	NULL	NULL
+2	2	20	3	42
+9	9	90	NULL	NULL
+
+query IIIII rest_db:rest_server_con
+SELECT k, s.a, s.z, s.b, c FROM rest_lake.t ORDER BY k
+----
+1	1	10	NULL	NULL
+2	2	20	3	42
+9	9	90	NULL	NULL
+
+# the server gave the column and the field the numbers under which the file of the client holds them
+query II rest_db:rest_server_con
+SELECT column_id, column_name FROM __ducklake_metadata_rest_lake.ducklake_column ORDER BY column_id
+----
+1	k
+2	s
+3	a
+4	z
+5	c
+6	b
+
+query II rest_db:rest_server_con
+SELECT column_id, min_value FROM __ducklake_metadata_rest_lake.ducklake_file_column_stats WHERE column_id >= 5
+ORDER BY column_id
+----
+5	42
+6	3
+
+statement ok
+DETACH old
+
+endloop
+
+include test/template/rest_teardown.test_template
