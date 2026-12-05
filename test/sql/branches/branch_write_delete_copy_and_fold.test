@@ -51,9 +51,9 @@ SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_del
 
 # dev forks from main at 4
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+CALL ducklake_create_branch('dl', 'dev')
 
-# past the fork main inlines position 2 at 5 and replaces its delete file with position 3 at 6
+# past the fork main inlines position 2 at 6 and replaces its delete file with position 3 at 7
 statement ok
 DELETE FROM dli.t WHERE i = 2
 
@@ -63,7 +63,7 @@ DELETE FROM dl.t WHERE i = 3
 query III
 SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
 ----
-0	2	6
+0	2	7
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
