@@ -1620,6 +1620,8 @@ void DuckLakeTransaction::FlushChanges() {
 		// LCOV_EXCL_STOP
 	}
 	if (!state->merged_branches.empty() && ChangesMadeBesidesMerges()) {
+		// a failed commit never reaches the rollback, so the files of the refused transaction go here
+		CleanupFiles();
 		throw InvalidInputException("Cannot merge branch \"%s\", a branch is merged in a transaction of its own",
 		                            state->merged_branches[0].name);
 	}

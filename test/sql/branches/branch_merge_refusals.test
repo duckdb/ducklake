@@ -181,7 +181,10 @@ Cannot merge branch "dev", this transaction merges it already
 statement ok
 ROLLBACK
 
-# a change behind the merge fails the commit
+# a change behind the merge fails the commit, which removes the file the change wrote
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
 statement ok
 BEGIN
 
@@ -195,6 +198,11 @@ statement error
 COMMIT
 ----
 Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+query I
+SELECT count(*) = getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true
 
 query IT
 SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
