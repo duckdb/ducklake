@@ -8,6 +8,9 @@ statement ok
 SET ducklake_retry_wait_ms = 0
 
 statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
 CREATE TABLE dl.t (i INTEGER)
 
 # ten data files, file k holds the rows 10k + 1 to 10k + 6
@@ -73,11 +76,23 @@ DELETE FROM dev.t WHERE i = 34
 statement ok
 DELETE FROM kid.t WHERE i = 45
 
-# the rewrite of main takes the five files, where its reads show the end event of dev it leaves file 1
-query TI con_main
-SELECT files_processed IN (4, 5), files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.5)
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one snapshot the rewrite of main takes the five files
+skipif catalog=quack
+query II con_main
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.5)
 ----
-true	1
+5	1
+
+# where reads show concurrent commits the rewrite sees the end event of dev and leaves file 1
+onlyif catalog=quack
+query II con_main
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.5)
+----
+4	1
+
+endloop
 
 statement ok con_main
 COMMIT
