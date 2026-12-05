@@ -595,41 +595,19 @@ CALL ducklake_cherry_pick('lake', 'gone', 35)
 ----
 main	d	0	0	1
 
-# a flush that finds no inlined row of d writes its delete files at its bind, one statement holds it and the pick
-statement ok
-BEGIN
-
-query TI
+# a flush that finds no inlined row of d writes its delete files at its bind, no statement holds it and the pick
+statement error
 SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('inlining', table_name => 'd')
 UNION ALL SELECT table_name, rows_deleted FROM ducklake_cherry_pick('inlining', 'gone', 36)
 ----
-d	3
+ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
 
-query I
-SELECT list(id ORDER BY id) FROM inlining.d
-----
-[1, 6, 11, 12, 13, 21, 23]
-
-statement ok
-ROLLBACK
-
-# so does a statement that binds the pick ahead of the flush
-statement ok
-BEGIN
-
-query TI
+# nor does a statement that binds the pick ahead of the flush
+statement error
 SELECT table_name, rows_deleted FROM ducklake_cherry_pick('inlining', 'gone', 36)
 UNION ALL SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('inlining', table_name => 'd')
 ----
-d	3
-
-query I
-SELECT list(id ORDER BY id) FROM inlining.d
-----
-[1, 6, 11, 12, 13, 21, 23]
-
-statement ok
-ROLLBACK
+ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
 
 # behind a flush of its transaction the pick of 36 still reads the inlined deletion the fourth file had at the fork
 statement ok

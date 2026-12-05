@@ -629,20 +629,90 @@ WITH d AS (DELETE FROM lake.t WHERE id = 1) SELECT * FROM ducklake_cherry_pick('
 ----
 ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
 
-# a flush of inlined data that finds no inlined table plans no write and keeps the call beside it
-statement ok
-BEGIN
-
-query TI
+# a flush of inlined data shares no statement with a pick, also one that finds no inlined table, in either order
+statement error
 SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('lake')
 UNION ALL SELECT table_name, rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 6)
 ----
-t	1
+Binder Error: ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
 
-query I
-SELECT list(id ORDER BY id) FROM lake.t
+statement error
+SELECT p.table_name FROM ducklake_cherry_pick('lake', 'dev', 6) p, ducklake_flush_inlined_data('lake') f
 ----
-[1, 10]
+Binder Error: ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+# nor do the two compactions, which find no file to write here, as a join and as a union in either order
+statement error
+SELECT p.table_name FROM ducklake_cherry_pick('lake', 'dev', 6) p, ducklake_rewrite_data_files('lake', 't') r
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_rewrite_data_files, call it in a statement of its own
+
+statement error
+SELECT table_name FROM ducklake_rewrite_data_files('lake', delete_threshold => 0)
+UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 6)
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_rewrite_data_files, call it in a statement of its own
+
+statement error
+SELECT p.table_name FROM ducklake_merge_adjacent_files('lake') m, ducklake_cherry_pick('lake', 'dev', 6) p
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_merge_adjacent_files, call it in a statement of its own
+
+statement error
+SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 6)
+UNION ALL SELECT table_name FROM ducklake_merge_adjacent_files('lake', 't')
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_merge_adjacent_files, call it in a statement of its own
+
+# so is a call the plan drops, a pick as the input of a table function and a call through the macro of the catalog
+statement error
+SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 6)
+UNION ALL SELECT * FROM (SELECT table_name FROM ducklake_flush_inlined_data('lake') LIMIT 0)
+----
+ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+statement error
+SELECT * FROM summary((SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6))) p, ducklake_rewrite_data_files('lake') r
+----
+ducklake_cherry_pick: not beside ducklake_rewrite_data_files, call it in a statement of its own
+
+statement error
+SELECT m.table_name FROM lake.merge_adjacent_files() m, picked p
+----
+ducklake_cherry_pick: not beside ducklake_merge_adjacent_files, call it in a statement of its own
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(id ORDER BY id) FROM lake.t)
+----
+5	[1]
+
+# each of the three is a statement of its own beside the picks of its transaction
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+CALL ducklake_rewrite_data_files('lake', 't')
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	gone	1	0	0
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gone)
+----
+[1, 10]	1
 
 statement ok
 ROLLBACK

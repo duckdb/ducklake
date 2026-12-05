@@ -633,6 +633,38 @@ SELECT (SELECT id FROM lake.current_snapshot()) = getvariable('snapshot_before')
 ----
 true	[1, 10, 11, 10, 11]
 
+# a compaction that has files to write is refused beside a pick as one that has none, main deletes a row for it
+statement ok
+DELETE FROM lake.t WHERE rowid = 16
+
+statement error
+SELECT p.table_name FROM ducklake_cherry_pick('lake', 'dev', 8) p,
+    ducklake_rewrite_data_files('lake', 't', delete_threshold => 0) r
+----
+ducklake_cherry_pick: not beside ducklake_rewrite_data_files, call it in a statement of its own
+
+statement error
+SELECT table_name FROM ducklake_merge_adjacent_files('lake', 't')
+UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 8)
+----
+ducklake_cherry_pick: not beside ducklake_merge_adjacent_files, call it in a statement of its own
+
+# each of the two finds its files in a statement of its own
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('lake', 't')
+----
+t	2	1
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('lake', 't', delete_threshold => 0)
+----
+t	1	1
+
+query I
+SELECT list(id ORDER BY rowid) FROM lake.t
+----
+[1, 10, 11, 10]
+
 # dev reads what it read
 query II
 SELECT (SELECT list(id ORDER BY id) FROM dev_at.t), (SELECT list(id ORDER BY id) FROM dev_at.o)

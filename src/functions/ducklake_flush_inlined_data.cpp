@@ -300,8 +300,6 @@ string DuckLakeDataFlusher::GetFlushSortOrderSQL(const DuckLakeTableEntry &table
 }
 
 unique_ptr<LogicalOperator> DuckLakeDataFlusher::GenerateFlushCommand() {
-	// the flush would write rows to a file that a cherry pick of its statement removes from the inlined table
-	transaction.BindWithoutPick(context, "ducklake_flush_inlined_data");
 	auto table_entry = catalog.GetTableAtSchemaVersion(transaction, table_id, inlined_table.schema_version);
 	if (!table_entry) {
 		throw InternalException("DuckLakeDataFlusher: failed to find table entry for given schema version");
@@ -477,6 +475,8 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	ducklake_catalog.VerifyWritable();
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
+	// a flush and a cherry pick share no statement, also where the flush finds no inlined table
+	transaction.BindWithoutPick(context, "ducklake_flush_inlined_data");
 	if (ducklake_catalog.IsREST()) {
 		return_names.push_back("schema_name");
 		return_names.push_back("table_name");
