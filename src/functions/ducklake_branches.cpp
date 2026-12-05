@@ -22,6 +22,14 @@ static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog
 	}
 }
 
+//! Branches are created and dropped on an attach of main
+static void RefuseBranchAttach(const DuckLakeCatalog &catalog) {
+	if (catalog.OnBranch()) {
+		catalog.ThrowUnsupportedOnBranch("creating or dropping branches",
+		                                 "create and drop branches on an attach of main");
+	}
+}
+
 static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
                                          DatabaseModificationType modification) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
@@ -30,16 +38,13 @@ static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBi
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
 	}
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog, modification);
-	if (catalog.OnBranch()) {
-		catalog.ThrowUnsupportedOnBranch("creating or dropping branches",
-		                                 "create and drop branches on an attach of main");
-	}
 	return catalog;
 }
 
 static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = GetBranchCatalog(context, input, DatabaseModificationType::CREATE_CATALOG_ENTRY);
+	RefuseBranchAttach(catalog);
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(input.inputs[1], "branch");
@@ -58,6 +63,7 @@ static void CreateBranchExecute(ClientContext &context, TableFunctionInput &data
 static unique_ptr<FunctionData> DropBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = GetBranchCatalog(context, input, DatabaseModificationType::DROP_CATALOG_ENTRY);
+	RefuseBranchAttach(catalog);
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);

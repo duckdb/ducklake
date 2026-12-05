@@ -260,6 +260,7 @@
         "test/sql/branches/branch_nested_segment_cap.test",
         "test/sql/branches/branch_only_file_attach.test",
         "test/sql/branches/branch_protection.test",
+        "test/sql/branches/branch_ref_names_hand_rows.test",
         "test/sql/branches/branch_refork_historical.test",
         "test/sql/branches/branch_replacement_segment_cap.test",
         "test/sql/branches/branch_replacement_writes_no_branch_rows.test",
@@ -279,6 +280,9 @@
         "test/sql/concurrent/column_id_counter_concurrent.test",
         "test/sql/concurrent/id_counter_concurrent.test",
         "test/sql/rest/rest_column_id_counter.test",
+        "test/sql/rest/rest_column_id_counter_moved_row.test",
+        "test/sql/rest/rest_column_id_counter_relay.test",
+        "test/sql/rest/rest_column_id_counter_window.test",
         "test/sql/rest/rest_conflict_read_branch_events.test",
         "test/sql/rest/rest_flush_rehomes_branch_end.test",
         "test/sql/rest/rest_id_counter.test",
@@ -290,7 +294,6 @@
         "test/sql/retry/id_counter_conflict.test",
         "test/sql/retry/id_counter_row_ids.test",
         "test/sql/retry/retry_conflict_read_branch_events.test",
-        "test/sql/branches/branch_ref_names_hand_rows.test",
         "test/sql/branches/branch_write_attach.test",
         "test/sql/branches/branch_write_beside_checkpoint.test",
         "test/sql/branches/branch_write_beside_rewrite.test",
@@ -518,7 +521,8 @@
         "test/sql/quack/branch_write_delete_scans.test",
         "test/sql/quack/quack_branch_commit_client_loop.test",
         "test/sql/rest/rest_main_beside_branch_files.test",
-        "test/sql/retry/retry_main_beside_branch_delete_files.test"
+        "test/sql/retry/retry_main_beside_branch_delete_files.test",
+        "test/sql/branches/branch_invariants_flushed_versions.test"
       ]
     }
   ]
