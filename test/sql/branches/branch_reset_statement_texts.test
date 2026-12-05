@@ -403,10 +403,12 @@ FROM (SELECT timestamp, CASE WHEN query LIKE '%c.snapshot_id > 4 AND c.branch_id
 # the batch is five statements, the snapshot of main, the name taken, the new row, the key of the old id and the changes
 query I
 SELECT trim(statement, chr(10) || ' ')
-FROM (SELECT unnest(string_split(batch_text(regexp_replace(query, 'VALUES \(5, [^,]+,', 'VALUES (5, now,')), ';'))
-        AS statement
-    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'UPDATE \S+ducklake_branch\b'))
+FROM (SELECT string_split(batch_text(regexp_replace(query, 'VALUES \(5, [^,]+,', 'VALUES (5, now,')), ';')
+        AS statements
+    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'UPDATE \S+ducklake_branch\b')),
+    unnest(statements) WITH ORDINALITY AS statement_list(statement, ordinality)
 WHERE trim(statement, chr(10) || ' ') <> ''
+ORDER BY ordinality
 ----
 INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (5, now, 1, 2, 1, 0)
 UPDATE ducklake_branch SET branch_name = NULL WHERE branch_id = 2
