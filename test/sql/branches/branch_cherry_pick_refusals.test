@@ -470,13 +470,30 @@ SELECT * FROM p
 ----
 ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
 
-# a view, a table macro, the query function and a lateral join over the call end the same way
+# a view and a table macro over the call pick as the call does
 statement ok
 CREATE TEMP VIEW picked AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
 
 statement ok
 CREATE TEMP MACRO pick_of(snapshot) AS TABLE SELECT * FROM ducklake_cherry_pick('lake', 'dev', snapshot)
 
+statement ok
+BEGIN
+
+query TTIII
+SELECT * FROM picked
+----
+main	t	1	0	0
+
+query TTIII
+SELECT * FROM pick_of(10)
+----
+main	gone	1	0	0
+
+statement ok
+ROLLBACK
+
+# a DELETE or an UPDATE over them, over the query function and over a lateral join of the call is refused as well
 statement error
 DELETE FROM lake.t USING picked p WHERE lake.t.id = 1
 ----
@@ -497,23 +514,6 @@ DELETE FROM lake.t USING (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) p
 WHERE lake.t.id = 1
 ----
 ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
-
-# alone the view and the macro pick as the call does
-statement ok
-BEGIN
-
-query TTIII
-SELECT * FROM picked
-----
-main	t	1	0	0
-
-query TTIII
-SELECT * FROM pick_of(10)
-----
-main	gone	1	0	0
-
-statement ok
-ROLLBACK
 
 # a prepared statement of that kind is planned and refused when it is executed
 statement ok
