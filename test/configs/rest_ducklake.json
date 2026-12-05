@@ -817,6 +817,7 @@
         "test/sql/branches/branch_cherry_pick_feed_chain_sqlite.test",
         "test/sql/branches/branch_cherry_pick_two_attaches_sqlite.test",
         "test/sql/branches/branch_cherry_pick_concurrent_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_sqlite_journal.test",
         "test/sql/branches/column_id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/postgres_branch_cherry_pick_read_committed.test",
