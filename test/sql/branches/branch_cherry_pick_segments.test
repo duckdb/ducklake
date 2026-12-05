@@ -157,6 +157,17 @@ SELECT id FROM lake.current_snapshot()
 ----
 9
 
+# a number above the head of the name is no snapshot of its lineage, the retired id holds one under it
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 10
+----
+1
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+No snapshot found at version 10 of branch "dev"
+
 # the id 2 of dev commits snapshot 10 again, made as a commit of main, it inserts into f and deletes from g
 statement ok
 SET VARIABLE count_f = (SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 1)
@@ -230,9 +241,9 @@ SELECT (SELECT list(i ORDER BY i) FROM lake.f), (SELECT list(i ORDER BY i) FROM 
 ----
 [4, 5, 6, 99]	[1, 3]
 
-# a number above the head of the name is no snapshot of its lineage, the retired id held one
+# a number above the heads of both ids names no snapshot of the lineage either
 query I
-SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 11
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id IN (1, 2) AND snapshot_id = 11
 ----
 0
 
