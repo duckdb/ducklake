@@ -1009,6 +1009,25 @@ SELECT rowid, id, s FROM lake.w ORDER BY rowid
 8	7	g
 9	8	h
 
+# a message set in the statement of a pick stays as one set ahead of the pick does, in either order of the two calls
+query T
+SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 5)
+UNION ALL SELECT 'set' FROM ducklake_set_commit_message('lake', 'me', 'beside')
+----
+t
+
+query T
+SELECT 'set' FROM ducklake_set_commit_message('lake', 'me', 'ahead')
+UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 5)
+----
+t
+
+query TTT
+SELECT author, commit_message, commit_extra_info FROM ducklake_snapshots('lake') ORDER BY snapshot_id DESC LIMIT 2
+----
+me	ahead	NULL
+me	beside	NULL
+
 # fix reads what it read, no file holds an event of two branches
 query II
 SELECT (SELECT list(id ORDER BY id) FROM fix_at.m), (SELECT list(id ORDER BY id) FROM fix_at.w)

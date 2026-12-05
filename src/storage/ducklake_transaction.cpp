@@ -2067,6 +2067,8 @@ DuckLakeSnapshotCommit &DuckLakeTransaction::GetCommitInfo() {
 }
 
 void DuckLakeTransaction::SetCommitMessage(const DuckLakeSnapshotCommit &option) {
+	// a cherry pick of the same statement checks and sets the info under this lock
+	lock_guard<mutex> guard(snapshot_tag_lock);
 	state->commit_info = option;
 }
 
@@ -2440,7 +2442,7 @@ void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
 		// the extra info of an earlier pick stays until a picked commit holds an author or a message
 		return;
 	}
-	SetCommitMessage(commit_info);
+	state->commit_info = commit_info;
 }
 
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
