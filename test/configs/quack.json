@@ -365,6 +365,12 @@
       ]
     },
     {
+      "reason": "Quack expires snapshots when the transaction commits, so a reset by a time ahead of a snapshot its transaction expires is taken, test/sql/quack/branch_reset_time_deferred_expiry.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_reset_time_expired_in_transaction.test"
+      ]
+    },
+    {
       "reason": "A call of a Quack client reads what is committed when it runs, so a commit of main reads the id counter row a commit of a branch moved while its transaction was open and no attempt of it fails, test/sql/quack/id_counter_commits.test covers the catalog and test/sql/branches/branch_functions_id_counters.test the branch functions beside the counters",
       "paths": [
         "test/sql/retry/id_counter_conflict.test",
