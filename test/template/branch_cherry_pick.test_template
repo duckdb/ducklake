@@ -726,6 +726,13 @@ MERGE INTO lake.m USING ducklake_cherry_pick('lake', 'fix', 21) p ON lake.m.id =
 ----
 ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
 
+# nor is the recursive term of a recursive CTE a place for the pick, the engine runs that term once per iteration
+statement error
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r, ducklake_cherry_pick('lake', 'fix', 21) WHERE n < 3)
+SELECT * FROM r
+----
+ducklake_cherry_pick: a statement runs the call once, call it in a statement of its own
+
 # none of them ran, main holds its rows under the row ids they had
 query IT
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, a, s) ORDER BY rowid) FROM lake.m)

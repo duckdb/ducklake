@@ -13,6 +13,7 @@
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/parallel/meta_pipeline.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -127,6 +128,15 @@ public:
 
 	bool IsSink() const override {
 		return true;
+	}
+
+	void BuildPipelines(Pipeline &current, MetaPipeline &meta_pipeline) override {
+		if (meta_pipeline.HasRecursiveCTE()) {
+			// the recursive term of a recursive CTE runs its operators once per iteration and in no order
+			throw InvalidInputException(
+			    "ducklake_cherry_pick: a statement runs the call once, call it in a statement of its own");
+		}
+		PhysicalOperator::BuildPipelines(current, meta_pipeline);
 	}
 
 	string GetName() const override {

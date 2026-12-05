@@ -478,6 +478,60 @@ SELECT list((id, s) ORDER BY id) FROM lake.t
 statement ok
 ROLLBACK
 
+# a statement runs a pick once, below the recursive term of a recursive CTE the call ends the statement as it starts
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement error
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r, ducklake_cherry_pick('lake', 'dev', 6) WHERE n < 3)
+SELECT * FROM r
+----
+Invalid Input Error: ducklake_cherry_pick: a statement runs the call once, call it in a statement of its own
+
+# so does a call in a subquery of that term and in a term that would run once
+statement error
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL
+    SELECT n + (SELECT sum(rows_inserted) FROM ducklake_cherry_pick('lake', 'dev', 6)) FROM r WHERE n < 3)
+SELECT * FROM r
+----
+ducklake_cherry_pick: a statement runs the call once, call it in a statement of its own
+
+statement error
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r, ducklake_cherry_pick('lake', 'dev', 6) WHERE n < 1)
+SELECT * FROM r
+----
+ducklake_cherry_pick: a statement runs the call once, call it in a statement of its own
+
+# nothing ran, no row and no file is written
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(id ORDER BY id) FROM lake.t)
+----
+5	[1]
+
+query I
+SELECT count(*) = getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true
+
+# the other term of a recursive CTE runs once, a pick in it lands once
+statement ok
+BEGIN
+
+query I
+WITH RECURSIVE r(n) AS (SELECT rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 6)
+    UNION ALL SELECT n + 1 FROM r WHERE n < 3)
+SELECT list(n ORDER BY n) FROM r
+----
+[1, 2, 3]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 10]
+
+statement ok
+ROLLBACK
+
 # a pick that a statement prepared or explained leaves the later statements of its transaction free to pick
 statement ok
 BEGIN
