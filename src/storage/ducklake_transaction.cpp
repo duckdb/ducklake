@@ -2359,7 +2359,7 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 	state->dropped_branches.push_back(*committed);
 }
 
-vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, bool dry_run) {
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, bool dry_run, bool changes_made) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	if (StringUtil::CIEquals(name, "main")) {
 		throw InvalidInputException("The main branch cannot be merged");
@@ -2401,7 +2401,8 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 		return snapshots;
 	}
 	DuckLakeTransactionState::ThrowMergeConflict(merge);
-	if (!state->merged_branches.empty() || ChangesMadeBesidesMerges()) {
+	// what the functions beside the merge in its statement change is left to the commit
+	if (!state->merged_branches.empty() || changes_made) {
 		throw InvalidInputException("Cannot merge branch \"%s\", a branch is merged in a transaction of its own",
 		                            committed->name);
 	}

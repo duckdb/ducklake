@@ -377,7 +377,9 @@ public:
 	//! Drops the branch of the name unless it is main or another branch continues from it
 	void DropBranch(const string &name);
 	//! The snapshots a merge of the branch gives main, the commit of the transaction merges unless it is a dry run
-	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, bool dry_run);
+	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, bool dry_run, bool changes_made);
+	//! Whether the transaction changed or is to change anything besides the branches it merges
+	bool ChangesMadeBesidesMerges() const;
 	//! The committed branches this transaction has not dropped, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 
@@ -500,8 +502,6 @@ private:
 	bool ChangesMadeBesidesExpiry() const;
 	//! Whether the commit holds a change besides the branches it merges and the snapshots it expires
 	bool CommitChangesMade() const;
-	//! Whether the transaction changed or is to change anything besides the branches it merges
-	bool ChangesMadeBesidesMerges() const;
 	//! Whether this transaction added a name map
 	bool HasNewNameMaps() const;
 

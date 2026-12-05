@@ -85,6 +85,8 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 	DuckLakeCatalog &catalog;
 	string name;
 	bool dry_run = false;
+	//! Whether the transaction held another change when the statement was bound
+	bool changes_made = false;
 };
 
 struct DuckLakeMergeBranchState : public GlobalTableFunctionState {
@@ -115,8 +117,11 @@ static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFun
 	return_types.emplace_back(LogicalType::VARCHAR);
 	names.emplace_back("rewritten_files");
 	return_types.emplace_back(LogicalType::BIGINT);
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	// the commit conflicts with branch changes after the snapshot the merge was validated against
-	DuckLakeTransaction::Get(context, catalog).GetSnapshot();
+	transaction.GetSnapshot();
+	// no other function of the statement runs yet, while the merge executes they write what this reads
+	result->changes_made = transaction.ChangesMadeBesidesMerges();
 	return std::move(result);
 }
 
@@ -130,7 +135,7 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 	if (!state.merged) {
 		state.merged = true;
 		auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
-		for (auto &snapshot : transaction.MergeBranch(data.name, data.dry_run)) {
+		for (auto &snapshot : transaction.MergeBranch(data.name, data.dry_run, data.changes_made)) {
 			vector<Value> row;
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.source_snapshot)));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.snapshot)));

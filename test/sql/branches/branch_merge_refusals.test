@@ -111,7 +111,7 @@ A DuckLake attached at a branch does not support merging branches yet: merge bra
 statement ok
 DETACH dev
 
-# the calls of one statement share its transaction and run one after the other, so it takes one merge alone
+# the calls of one statement share its transaction and the merges wait for each other, so it takes one merge alone
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (9, 'other', 0, 4)
 
@@ -260,9 +260,45 @@ Cannot merge branch "dev", a branch is merged in a transaction of its own
 statement ok
 ROLLBACK
 
-# an explained merge merges nothing
+# a function beside the merge in one statement changes the transaction while the merge runs, the commit refuses
+statement error
+SELECT count(*) FROM (SELECT 1 FROM ducklake_merge_branch('dl', 'dev') UNION ALL
+    SELECT 1 FROM ducklake_set_option('dl', 'target_file_size', '10MB'))
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+query II
+SELECT (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'),
+    (SELECT count(*) FROM dl.options() WHERE option_name = 'target_file_size')
+----
+1	0
+
+# a prepared merge reads the changes of the transaction that executes it
+statement ok
+PREPARE merge_dev AS SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement error
+EXECUTE merge_dev
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# an explained merge merges nothing, nor does a merge the plan drops
 statement ok
 EXPLAIN CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT count(*) FROM (SELECT * FROM ducklake_merge_branch('dl', 'dev') LIMIT 0)
+----
+0
 
 query II
 SELECT (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'), (SELECT id FROM dl.current_snapshot())
@@ -286,7 +322,7 @@ SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'
 
 # a branch without a commit is merged by the snapshot of the merge alone
 query I
-SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
+EXECUTE merge_dev
 ----
 0
 
