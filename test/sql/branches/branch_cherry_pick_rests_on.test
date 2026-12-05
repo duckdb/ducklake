@@ -245,6 +245,29 @@ WITH u AS (UPDATE lake.t SET b = 0 WHERE id = 3) SELECT * FROM ducklake_cherry_p
 ----
 Cannot cherry pick snapshot 7 of branch "dev": it deletes row 2 of table "t", which the attached branch does not hold
 
+# a PIVOT without an IN list is two statements of the engine, each runs the call, a commit that inserts lands twice
+statement ok
+BEGIN
+
+query TIII
+PIVOT (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 8)) ON table_name USING sum(rows_inserted)
+----
+main	0	0	2
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM lake.t WHERE id IN (10, 11)
+----
+4	4
+
+statement ok
+ROLLBACK
+
+# a commit that deletes is refused by the check of the second of the two, which finds its row gone
+statement error
+PIVOT (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 7)) ON table_name USING sum(rows_deleted)
+----
+Cannot cherry pick snapshot 7 of branch "dev": it deletes row 2 of table "t", which the attached branch does not hold
+
 # none of these statements left a row of its own
 query IT
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t)
