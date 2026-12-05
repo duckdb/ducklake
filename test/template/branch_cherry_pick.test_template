@@ -891,6 +891,19 @@ WHERE d.table_id = 3 AND v.branch_id = 0 AND NOT v.is_delete
 statement ok
 INSERT INTO inlining.w VALUES (7, 'g')
 
+# as one statement the two calls are refused, also where the flush names another table than the pick writes
+statement error
+SELECT * FROM ducklake_flush_inlined_data('inlining', table_name => 'w') f,
+    ducklake_cherry_pick('inlining', 'fix', 27) p
+----
+ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+statement error
+SELECT * FROM ducklake_cherry_pick('inlining', 'fix', 27) p,
+    ducklake_flush_inlined_data('inlining', table_name => 't') f
+----
+ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
 statement ok
 BEGIN
 

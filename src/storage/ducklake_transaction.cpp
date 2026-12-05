@@ -2335,11 +2335,21 @@ void DuckLakeTransaction::ThrowCannotCherryPick(const DuckLakePickedCommit &comm
 	                            commit.branch_name, reason);
 }
 
+//! Fails for a statement that holds a cherry pick and a flush of inlined rows
+[[noreturn]] static void ThrowPickBesideFlush() {
+	// the flush would write rows to a file that the pick removes from the inlined table, in no order
+	throw BinderException(
+	    "ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own");
+}
+
 shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::ReadPickedCommit(const string &branch_name, idx_t snapshot_id) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	if (!state->bound_pick.expired()) {
 		// the picks of one statement would run in no order
 		throw BinderException("ducklake_cherry_pick: one call per statement, call it again for the next commit");
+	}
+	if (!state->bound_flush.expired()) {
+		ThrowPickBesideFlush();
 	}
 	auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, branch_name);
 	if (pending) {
@@ -2399,6 +2409,17 @@ void DuckLakeTransaction::VerifyNoPlannedPick() {
 		throw BinderException(
 		    "ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own");
 	}
+}
+
+shared_ptr<DuckLakeInlinedTableInfo>
+DuckLakeTransaction::BindInlinedDataFlush(const DuckLakeInlinedTableInfo &inlined_table) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	if (!state->bound_pick.expired()) {
+		ThrowPickBesideFlush();
+	}
+	auto result = make_shared_ptr<DuckLakeInlinedTableInfo>(inlined_table);
+	state->bound_flush = result;
+	return result;
 }
 
 void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {

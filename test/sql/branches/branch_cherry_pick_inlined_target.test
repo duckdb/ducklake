@@ -108,6 +108,162 @@ SELECT rowid, id, a FROM lake.t ORDER BY rowid
 4	5	5
 5	6	6
 
+# a statement holds no pick beside a flush that has an inlined table to write, the later call is refused at its bind
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement error
+SELECT * FROM ducklake_flush_inlined_data('lake') f, ducklake_cherry_pick('lake', 'dev', 3) p
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3) p, ducklake_flush_inlined_data('lake') f
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+# so is a union of the two calls in either order, for a commit that only deletes and on the attach that inlines
+statement error
+SELECT table_name FROM ducklake_flush_inlined_data('lake') UNION ALL
+    SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4)
+----
+ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+statement error
+SELECT table_name FROM ducklake_cherry_pick('inlining', 'dev', 4) UNION ALL
+    SELECT table_name FROM ducklake_flush_inlined_data('inlining')
+----
+ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+# a flush in a CTE or in a subquery and a flush of the one table are refused the same way, as is the EXPLAIN
+statement error
+WITH f AS MATERIALIZED (SELECT * FROM ducklake_flush_inlined_data('lake'))
+SELECT * FROM f, ducklake_cherry_pick('lake', 'dev', 3) p
+----
+ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+statement error
+SELECT (SELECT sum(rows_flushed) FROM ducklake_flush_inlined_data('lake')) FROM ducklake_cherry_pick('lake', 'dev', 3)
+----
+ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3) p, ducklake_flush_inlined_data('lake', table_name => 't') f
+----
+ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+statement error
+EXPLAIN SELECT * FROM ducklake_flush_inlined_data('lake') f, ducklake_cherry_pick('lake', 'dev', 3) p
+----
+ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+# a statement of that kind is refused when it is prepared
+statement error
+PREPARE flush_beside_pick AS
+SELECT * FROM ducklake_flush_inlined_data('lake') f, ducklake_cherry_pick('lake', 'dev', 3) p
+----
+ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+# nothing ran, main holds its rows and its inlined versions and no file is written
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, a) ORDER BY rowid) FROM lake.t)
+----
+5	[(0, 1, 1), (1, 2, 2), (2, 3, 3), (3, 4, 4), (4, 5, 5), (5, 6, 6)]
+
+query I
+SELECT count(*) = getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true
+
+# the two calls as two statements of one transaction land, the flush ahead of the picks of an update and a delete
+statement ok
+BEGIN
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('lake')
+----
+3
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	0	0	1
+
+query II
+SELECT count(*) = count(DISTINCT rowid), list((rowid, id, a) ORDER BY rowid) FROM lake.t
+----
+true	[(0, 1, 1), (2, 3, 30), (3, 4, 4), (4, 5, 5), (5, 6, 6)]
+
+statement ok
+ROLLBACK
+
+# and the picks ahead of the flush, which then writes the one inlined row the picks left
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	0	0	1
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('lake')
+----
+1
+
+query II
+SELECT count(*) = count(DISTINCT rowid), list((rowid, id, a) ORDER BY rowid) FROM lake.t
+----
+true	[(0, 1, 1), (2, 3, 30), (3, 4, 4), (4, 5, 5), (5, 6, 6)]
+
+statement ok
+ROLLBACK
+
+# a pick or a flush that a statement prepared or explained leaves the next statement free to hold the other call
+statement ok
+BEGIN
+
+statement ok
+PREPARE bound_flush AS SELECT * FROM ducklake_flush_inlined_data('lake')
+
+statement ok
+EXPLAIN SELECT * FROM ducklake_flush_inlined_data('lake')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	0	1	0
+
+statement ok
+PREPARE bound_pick AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4)
+
+statement ok
+EXPLAIN SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4)
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('lake')
+----
+2
+
+statement ok
+ROLLBACK
+
+statement ok
+DEALLOCATE bound_flush
+
+statement ok
+DEALLOCATE bound_pick
+
 # an update of a row main holds inlined lands, an attach that does not inline writes the new version to a file
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 3)

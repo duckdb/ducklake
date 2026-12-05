@@ -216,23 +216,25 @@ string DuckLakeFlushData::GetName() const {
 //===--------------------------------------------------------------------===//
 class DuckLakeLogicalFlush : public LogicalExtensionOperator {
 public:
-	DuckLakeLogicalFlush(TableIndex table_index, DuckLakeTableEntry &table, DuckLakeInlinedTableInfo inlined_table_p,
-	                     string encryption_key_p, optional_idx partition_id_p)
+	DuckLakeLogicalFlush(TableIndex table_index, DuckLakeTableEntry &table,
+	                     shared_ptr<DuckLakeInlinedTableInfo> inlined_table_p, string encryption_key_p,
+	                     optional_idx partition_id_p)
 	    : table_index(table_index), table(table), inlined_table(std::move(inlined_table_p)),
 	      encryption_key(std::move(encryption_key_p)), partition_id(partition_id_p) {
 	}
 
 	TableIndex table_index;
 	DuckLakeTableEntry &table;
-	DuckLakeInlinedTableInfo inlined_table;
+	//! Shared with the transaction, which refuses a cherry pick while this plan holds it
+	shared_ptr<DuckLakeInlinedTableInfo> inlined_table;
 	string encryption_key;
 	optional_idx partition_id;
 
 public:
 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
 		auto &child = planner.CreatePlan(*children[0]);
-		return planner.Make<DuckLakeFlushData>(types, table, std::move(inlined_table), std::move(encryption_key),
-		                                       partition_id, child);
+		return planner.Make<DuckLakeFlushData>(types, table, *inlined_table, std::move(encryption_key), partition_id,
+		                                       child);
 	}
 
 	string GetName() const override {
@@ -300,6 +302,7 @@ string DuckLakeDataFlusher::GetFlushSortOrderSQL(const DuckLakeTableEntry &table
 }
 
 unique_ptr<LogicalOperator> DuckLakeDataFlusher::GenerateFlushCommand() {
+	auto flushed_table = transaction.BindInlinedDataFlush(inlined_table);
 	auto table_entry = catalog.GetTableAtSchemaVersion(transaction, table_id, inlined_table.schema_version);
 	if (!table_entry) {
 		throw InternalException("DuckLakeDataFlusher: failed to find table entry for given schema version");
@@ -328,7 +331,7 @@ unique_ptr<LogicalOperator> DuckLakeDataFlusher::GenerateFlushCommand() {
 	copy->children.push_back(std::move(root));
 
 	// followed by the compaction operator (that writes the results back to the
-	auto compaction = make_uniq<DuckLakeLogicalFlush>(binder.GenerateTableIndex(), table, inlined_table,
+	auto compaction = make_uniq<DuckLakeLogicalFlush>(binder.GenerateTableIndex(), table, std::move(flushed_table),
 	                                                  std::move(copy_input.encryption_key), partition_id);
 	compaction->children.push_back(std::move(copy));
 	return std::move(compaction);

@@ -384,6 +384,8 @@ public:
 	void SetPlannedPick(const shared_ptr<DuckLakePickedCommit> &commit);
 	//! Fails for a delete, an update or a merge that a statement plans behind its cherry pick
 	void VerifyNoPlannedPick();
+	//! The inlined table of a flush as the plan of a statement holds it, fails beside the cherry pick of that plan
+	shared_ptr<DuckLakeInlinedTableInfo> BindInlinedDataFlush(const DuckLakeInlinedTableInfo &inlined_table);
 	//! Records a pick, whose commit takes the author, message and extra info of the picked commit if it has none
 	void AddPickedCommit(const DuckLakePickedCommit &commit);
 	//! Fails with the reason a commit is not picked
