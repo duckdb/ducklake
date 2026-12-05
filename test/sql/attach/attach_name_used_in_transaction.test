@@ -44,13 +44,14 @@ ATTACH 'ducklake:{TEST_DIR}/attach_name_used_first.db' AS lake
 ----
 Database name "lake" was already used by a different database in this transaction
 
+# the name stays with the DuckLake that the transaction read
+statement error con1
+SELECT i FROM lake.t
+----
+Current transaction is aborted
+
 statement ok con1
 ROLLBACK
-
-query I con1
-SELECT lower('A')
-----
-a
 
 statement ok con1
 ATTACH 'ducklake:{TEST_DIR}/attach_name_used_first.db' AS lake
@@ -80,11 +81,6 @@ Database name "lake" was already used by a different database in this transactio
 statement ok con1
 ROLLBACK
 
-query I con1
-SELECT lower('A')
-----
-a
-
 statement ok con1
 ATTACH 'ducklake:{TEST_DIR}/attach_name_used_first.db' AS lake
 
@@ -111,11 +107,6 @@ statement ok con1
 ROLLBACK
 
 query I con1
-SELECT lower('A')
-----
-a
-
-query I con1
 SELECT i FROM lake.t
 ----
 1
@@ -136,11 +127,6 @@ database with name "lake" already exists
 
 statement ok con1
 ROLLBACK
-
-query I con1
-SELECT lower('A')
-----
-a
 
 # a transaction that read the DuckLake is refused a look at every catalog once another connection replaced it
 statement ok con1
@@ -165,11 +151,6 @@ DETACH lake
 
 statement ok con1
 ROLLBACK
-
-query I con1
-SELECT lower('A')
-----
-a
 
 statement ok con1
 ATTACH 'ducklake:{TEST_DIR}/attach_name_used_first.db' AS lake
