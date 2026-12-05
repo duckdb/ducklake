@@ -71,7 +71,7 @@ FROM (SELECT row_number() OVER (ORDER BY timestamp) AS position,
       FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach)
 
 statement ok con1
-SET ducklake_retry_wait_ms = 0
+SET SESSION ducklake_retry_wait_ms = 0
 
 # an insert of dev behind an insert of main, the transaction of dev began before main committed
 statement ok con1
@@ -240,7 +240,7 @@ FROM lineages()
 
 # with one retry the later commit of each pair lands as well, the log holds what each commit read
 statement ok con1
-SET ducklake_max_retry_count = 1
+SET SESSION ducklake_max_retry_count = 1
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
@@ -549,7 +549,7 @@ FROM lineages()
 
 # without a retry, ten pairs of a later commit on con1 and a commit of another lineage that lands in front of it
 statement ok con1
-SET ducklake_max_retry_count = 0
+SET SESSION ducklake_max_retry_count = 0
 
 loop pair 0 10
 

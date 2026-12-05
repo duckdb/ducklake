@@ -95,3 +95,4 @@ jobs:
       run: |
         createdb ducklakedb
         build/release/test/unittest --test-config test/configs/postgres.json --test-dir ./ "test/sql/*"
+        build/release/test/unittest --test-config test/configs/postgres_read_write.json --test-dir ./ test/sql/branches/branch_write_read_committed_postgres.test

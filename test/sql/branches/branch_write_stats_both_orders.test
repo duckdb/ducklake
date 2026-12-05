@@ -33,8 +33,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the logged statements of a catalog that name a branch or branch 0 past the cap, and its reads of the two counters
-# a Quack client logs the statements of a commit of dev and no statement of a staged commit of main
+# the logged statements of a catalog, a Quack client logs those of dev and none of a staged commit of main
 statement ok
 CREATE MACRO commit_reads(name) AS TABLE
 SELECT CASE WHEN counted THEN branch_names ELSE 0 END AS branch_names,

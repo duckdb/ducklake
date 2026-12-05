@@ -241,9 +241,10 @@ SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
 19
 
-# a statement log is compared where the catalog is a DuckDB file, SQLite or Postgres
+# a statement log is compared where the catalog is a DuckDB file, SQLite, Postgres or Quack
 statement ok
-CREATE MACRO counted() AS (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres')
+CREATE MACRO counted() AS
+    (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres', 'quack')
 
 # the statements of a drop from the head read of its branch on, by kind, a kind of no interest is left out
 statement ok
