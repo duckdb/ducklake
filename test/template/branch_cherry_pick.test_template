@@ -129,7 +129,13 @@ EXPLAIN (SQL) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3)
 ----
 The extension operator does not implement SQL reconstruction
 
-# a call that is bound or explained writes nothing
+# a statement that asks for no row of the result does not run the pick
+query I
+SELECT count(*) FROM (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3) LIMIT 0)
+----
+0
+
+# a call that is bound, explained or not run writes nothing
 query I
 SELECT id FROM lake.current_snapshot()
 ----
