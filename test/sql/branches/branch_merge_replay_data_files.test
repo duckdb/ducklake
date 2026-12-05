@@ -260,7 +260,8 @@ CREATE TEMP TABLE data_file_ids AS SELECT data_file_id FROM meta.ducklake_data_f
 
 query II
 SELECT count(*), count(*) FILTER (WHERE s.data_file_id NOT IN (SELECT data_file_id FROM data_file_ids))
-FROM meta.ducklake_files_scheduled_for_deletion s, branch_file b WHERE parse_filename(s.path) = parse_filename(b.path)
+FROM meta.ducklake_files_scheduled_for_deletion s, branch_file b
+WHERE ends_with('/' || replace(s.path, '\', '/'), '/main/t/' || b.path)
 ----
 1	1
 

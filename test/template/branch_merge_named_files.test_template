@@ -12,7 +12,8 @@ LEFT JOIN meta.ducklake_delete_file d USING (delete_file_id) WHERE v.branch_id =
 
 query TI
 SELECT count(*) > 0, count(*) FILTER (WHERE n.path IS NULL OR NOT EXISTS (
-    SELECT 1 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g WHERE ends_with(g.file, n.path)))
+    SELECT 1 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g
+    WHERE ends_with('/' || replace(g.file, '\', '/'), '/' || replace(n.path, '\', '/'))))
 FROM named_files n
 ----
 true	0

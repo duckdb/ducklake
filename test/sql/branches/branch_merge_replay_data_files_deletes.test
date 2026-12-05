@@ -157,13 +157,20 @@ statement ok
 SET VARIABLE new_delete_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path
     FROM meta.ducklake_delete_file)
 
+# the end of a path from the directory of the lake on, which every platform spells the same behind its separators
+statement ok
+SET VARIABLE old_tail = '{BASE_TEST_NAME}_files/main/t/' || parse_filename(getvariable('old_file'))
+
+statement ok
+SET VARIABLE new_tail = '{BASE_TEST_NAME}_files/main/t/' || parse_filename(getvariable('new_file'))
+
 # the new delete file names the new data file inside, the old one still names the old data file
 query IIII
 SELECT getvariable('new_file') <> getvariable('old_file'),
-    (SELECT list(DISTINCT parse_filename(file_path)) FROM read_parquet(getvariable('old_delete_file'))) =
-        [parse_filename(getvariable('old_file'))],
-    (SELECT list(DISTINCT parse_filename(file_path)) FROM read_parquet(getvariable('new_delete_file'))) =
-        [parse_filename(getvariable('new_file'))],
+    (SELECT bool_and(ends_with(replace(file_path, '\', '/'), getvariable('old_tail')))
+        FROM read_parquet(getvariable('old_delete_file'))),
+    (SELECT bool_and(ends_with(replace(file_path, '\', '/'), getvariable('new_tail')))
+        FROM read_parquet(getvariable('new_delete_file'))),
     (SELECT list(pos) FROM read_parquet(getvariable('new_delete_file')))
 ----
 true	true	true	[1]
@@ -183,7 +190,8 @@ SELECT branch_id, snapshot_id FROM meta.ducklake_delete_file_visibility
 # the old data file and the old delete file are scheduled for deletion
 query I
 SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
-WHERE parse_filename(path) IN (parse_filename(getvariable('old_file')), parse_filename(getvariable('old_delete_file')))
+WHERE ends_with('/' || replace(path, '\', '/'), '/main/t/' || parse_filename(getvariable('old_file'))) OR
+    ends_with('/' || replace(path, '\', '/'), '/main/t/' || parse_filename(getvariable('old_delete_file')))
 ----
 2
 
