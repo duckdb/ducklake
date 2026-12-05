@@ -54,6 +54,12 @@ SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 ----
 2	2
 
+# the stats row of t in front of the transaction of dev
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	2000	2000
+
 statement ok con1
 BEGIN
 
@@ -77,6 +83,12 @@ query II
 SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 ----
 2	3
+
+# the commit numbered no row and left the stats row of t as main stored it
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	2000	2000
 
 query III
 SELECT count(*), count(*) FILTER (WHERE i IN (1, 2, 7, 1005)), count(DISTINCT rowid) FROM dev.t
@@ -117,6 +129,13 @@ SELECT count(*), max(snapshot_id), (SELECT count(*) FROM meta.ducklake_snapshot 
 FROM meta.ducklake_snapshot WHERE branch_id = 0
 ----
 6	5	1
+
+# no snapshot of either lineage is without its changes row
+query II
+SELECT count(*), count(*) FILTER (WHERE c.snapshot_id IS NULL)
+FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+----
+7	0
 
 query III
 SELECT count(*), count(*) FILTER (WHERE i IN (1, 2)), count(DISTINCT rowid) FROM dl.t
