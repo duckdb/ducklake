@@ -478,6 +478,24 @@ SELECT list((id, s) ORDER BY id) FROM lake.t
 statement ok
 ROLLBACK
 
+# a flush of inlined data that finds no inlined table plans no write and keeps the call beside it
+statement ok
+BEGIN
+
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('lake')
+UNION ALL SELECT table_name, rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 6)
+----
+t	1
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 10]
+
+statement ok
+ROLLBACK
+
 # a statement runs a pick once, below the recursive term of a recursive CTE the call ends the statement as it starts
 statement ok
 SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
