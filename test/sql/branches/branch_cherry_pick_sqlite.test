@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_sqlite.test
-# description: on SQLite in WAL mode a cherry pick writes the rows a commit of a branch inserted as one commit of main
+# description: on SQLite in WAL mode a cherry pick writes the row changes of a commit of a branch as one commit of main
 # group: [branches]
 
 require ducklake

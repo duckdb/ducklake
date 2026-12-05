@@ -105,6 +105,12 @@ EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 3)
 ----
 logical_opt	<REGEX>:.*Ducklake Cherry Pick.*
 
+# a commit that only inserted is planned without a check, a delete and a write of new versions
+query II
+EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+logical_opt	<!REGEX>:.*(Cherry Pick Check|Cherry Pick Update|Delete).*
+
 statement ok
 SET explain_output = 'physical_only'
 
@@ -112,6 +118,11 @@ query II
 EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 3)
 ----
 physical_plan	<REGEX>:.*Ducklake Cherry Pick.*
+
+query II
+EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+physical_plan	<!REGEX>:.*(Cherry Pick Check|Ducklake Delete).*
 
 statement error
 EXPLAIN (SQL) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3)
@@ -626,7 +637,7 @@ SELECT rowid, id, a, s FROM lake.m ORDER BY rowid
 3	4	4	d
 9	5	5	e
 
-# the plans of a pick that updates show its check and the write of the new versions
+# the plans of a pick that updates show its check, its delete and the write of the new versions
 statement ok
 SET explain_output = 'optimized_only'
 
@@ -634,6 +645,11 @@ query II
 EXPLAIN CALL ducklake_cherry_pick('lake', 'fix', 21)
 ----
 logical_opt	<REGEX>:.*Ducklake Cherry Pick Check.*
+
+query II
+EXPLAIN CALL ducklake_cherry_pick('lake', 'fix', 21)
+----
+logical_opt	<REGEX>:.*Delete.*
 
 query II
 EXPLAIN CALL ducklake_cherry_pick('lake', 'fix', 21)
@@ -647,6 +663,22 @@ query II
 EXPLAIN CALL ducklake_cherry_pick('lake', 'fix', 21)
 ----
 physical_plan	<REGEX>:.*Ducklake Cherry Pick Check.*
+
+query II
+EXPLAIN CALL ducklake_cherry_pick('lake', 'fix', 21)
+----
+physical_plan	<REGEX>:.*Ducklake Delete.*
+
+query II
+EXPLAIN CALL ducklake_cherry_pick('lake', 'fix', 21)
+----
+physical_plan	<REGEX>:.*Ducklake Insert.*
+
+# a commit that only deleted is planned without a write of rows
+query II
+EXPLAIN CALL ducklake_cherry_pick('lake', 'fix', 22)
+----
+physical_plan	<!REGEX>:.*Ducklake Insert.*
 
 # two picks that rest on each other share a transaction, the second deletes the version the first wrote
 statement ok

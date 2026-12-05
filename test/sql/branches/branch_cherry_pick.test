@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick.test
-# description: a cherry pick writes the rows a commit of a branch inserted as one ordinary commit of main
+# description: a cherry pick writes the rows a commit of a branch inserted, updated and deleted as one commit of main
 # group: [branches]
 
 require ducklake
