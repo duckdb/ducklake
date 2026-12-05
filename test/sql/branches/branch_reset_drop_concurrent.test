@@ -70,11 +70,18 @@ INSERT INTO own_meta.ducklake_snapshot_changes VALUES (4, 'created_branch:"dev",
 statement ok
 CALL ducklake_drop_branch('own', 'dev')
 
-# the batch of the reset ends at its commit on the key of the id 1, which the drop took
+# the drop took snapshot 4 of main and the key 6 of the id 1, the batch of the reset ends at its commit on either key
 statement error con2
 COMMIT
 ----
-Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "1, 6"
+<REGEX>:.*Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "(1, 6|0, 4)".*
+
+# snapshot 4 of main records the drop and the id 1 holds the key 6 above its changes rows, both are of the drop
+query II
+SELECT (SELECT changes_made FROM own_meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 4),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM own_meta.ducklake_snapshot_changes WHERE branch_id = 1)
+----
+dropped_branch:"dev"	[3, 4, 5, 6]
 
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM own_meta.ducklake_branch ORDER BY branch_id

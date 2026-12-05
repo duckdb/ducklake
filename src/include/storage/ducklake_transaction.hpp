@@ -242,6 +242,8 @@ public:
 	                             SnapshotBound bound = SnapshotBound::TIME_TRAVEL);
 	//! The newest snapshot that the transaction sees, also when the catalog is opened at a fixed snapshot
 	idx_t GetNewestVisibleSnapshotId();
+	//! Whether the transaction has read its latest snapshot
+	bool HasLatestSnapshot();
 
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
 
@@ -372,11 +374,11 @@ public:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags();
 	//! Creates a branch that continues from the snapshot of the attached branch
 	void CreateBranch(const string &name, idx_t parent_branch_snapshot);
-	//! Drops the branch of the name unless it is main or another branch continues from it
+	//! Drops the branch of the name unless it is main, a named branch continues from it or this transaction reset it
 	void DropBranch(const string &name);
-	//! Moves the name of a branch to a new branch that continues from the snapshot in the lineage of the old one
-	void ResetBranch(const string &name, idx_t snapshot_id);
-	//! The committed branches this transaction has not dropped, ordered by id, then the branches it creates
+	//! Moves the name of a branch to a new branch at the snapshot of the AT clause in its lineage, at the expected head
+	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
+	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 	//! Reads the commit a cherry pick names, fails for a commit that is not picked and a second call of a statement
 	shared_ptr<DuckLakePickedCommit> ReadPickedCommit(ClientContext &context, const string &branch_name,
@@ -498,6 +500,9 @@ private:
 	//! Loads the branches and returns the committed one a drop or a reset names, fails for main and an unknown name
 	const DuckLakeBranchInfo &LoadCommittedBranch(const string &name, const char *change,
 	                                              vector<DuckLakeBranchInfo> &branches);
+	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it
+	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
+	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none
@@ -516,6 +521,8 @@ private:
 	//! What the commit attempt expires, what the statements expired for the first attempt
 	DuckLakeExpiry ExpiredSnapshotsForCommit(idx_t attempt, idx_t latest_snapshot_id);
 	bool ChangesMadeBesidesExpiry() const;
+	//! Whether this transaction added a name map
+	bool HasNewNameMaps() const;
 
 	void AlterEntryInternal(DuckLakeTableEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
 	void AlterEntryInternal(DuckLakeViewEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
@@ -538,6 +545,8 @@ private:
 	mutex delete_attempted_lock;
 	//! The tag functions of one statement execute in parallel
 	mutex snapshot_tag_lock;
+	//! The ducklake_add_data_files calls of one statement read the next column id of a table in parallel
+	mutex next_column_id_lock;
 	//! The expiry criteria of this transaction, applied by its commit
 	vector<DuckLakeSnapshotFilter> expiry_filters;
 	//! The snapshots the statements of this transaction expired, and the latest snapshot the first expiry saw
@@ -573,6 +582,8 @@ private:
 	case_insensitive_map_t<optional_idx> committed_branch_names;
 	//! The snapshots the transaction expired, which its commit records in the snapshot changes
 	set<idx_t> expired_snapshot_ids;
+	//! The ducklake_add_data_files calls of one statement add their name maps in parallel while scans look them up
+	mutable mutex name_map_lock;
 	//! New set of transaction-local name maps
 	DuckLakeNameMapSet new_name_maps;
 	//! Name maps deleted by direct metadata operations, applied to the catalog cache on commit

@@ -817,14 +817,20 @@ public:
 	//! Throws when the newest expired snapshot a time travel by timestamp could see is its resolved snapshot or newer
 	void CheckSnapshotAfterExpiredGap(const DuckLakeSnapshot &snapshot, const Value &timestamp,
 	                                  idx_t newest_snapshot_id, const set<idx_t> &expired_in_transaction);
+	//! The same over the snapshots a given chain reads
+	void CheckSnapshotAfterExpiredGap(const DuckLakeSnapshot &snapshot, const Value &timestamp,
+	                                  idx_t newest_snapshot_id, const set<idx_t> &expired_in_transaction,
+	                                  const DuckLakeBranchChain &chain);
 	//! The tables whose values the snapshots after `after_snapshot` up to `last_snapshot` may have removed
 	//! Returns false if their changes cannot all be read
 	bool GetTablesWithRemovedValues(idx_t after_snapshot, idx_t last_snapshot, set<TableIndex> &result);
 	virtual unique_ptr<DuckLakeSnapshot> GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
 	                                                 idx_t newest_snapshot_id);
 	//! The snapshot of the AT clause among the snapshots a chain reads up to the newest one, unset when it reads none
-	unique_ptr<DuckLakeSnapshot> FindSnapshot(BoundAtClause &at_clause, SnapshotBound bound, idx_t newest_snapshot_id,
-	                                          const DuckLakeBranchChain &chain);
+	unique_ptr<DuckLakeSnapshot> FindSnapshot(const BoundAtClause &at_clause, SnapshotBound bound,
+	                                          idx_t newest_snapshot_id, const DuckLakeBranchChain &chain);
+	//! Fails for an AT clause that names no snapshot
+	[[noreturn]] static void ThrowSnapshotNotFound(const BoundAtClause &at_clause);
 	//! The newest snapshot a chain reads, unset when it reads none
 	unique_ptr<DuckLakeSnapshot> GetHeadSnapshot(const DuckLakeBranchChain &chain);
 	//! Reads the commit a pick names by the branch and the id of its snapshot, false when the branch holds none
@@ -896,7 +902,7 @@ public:
 	idx_t ResolveSnapshotVersion(const Value &version, idx_t newest_snapshot_id);
 	//! The snapshot a live snapshot tag of the name reads, unset when no live tag has the name
 	optional_idx ResolveSnapshotTagName(const string &name);
-	//! The snapshot a branch of the name reads or a live tag if the tags are asked again, unset when no branch has it
+	//! The snapshot a branch or the attach of the name reads, a live tag found when ask_tags_again is set answers first
 	optional_idx ResolveBranchName(const string &name, idx_t newest_snapshot_id, bool ask_tags_again);
 	//! Fails for the name of a branch that reads a snapshot outside the attached chain
 	[[noreturn]] static void ThrowBranchNotAttached(const string &name);
@@ -972,12 +978,12 @@ public:
 	//! Fails unless the row of the table holds the number the commit read
 	static string MoveColumnCounterSql(TableIndex table_id, const DuckLakeColumnCounterMove &move);
 	static string MissingColumnCounterRowText(TableIndex table_id);
-	//! The statement that reads every branch of the catalog
 	static string BranchesQuery();
-	//! The branches in the rows of BranchesQuery
 	static vector<DuckLakeBranchInfo> ReadBranches(QueryResult &result);
 	//! Every branch of the catalog
 	vector<DuckLakeBranchInfo> LoadBranches();
+	//! Fails for an attach whose branch was reset or dropped, allow_missing passes a dropped branch whose row is gone
+	void VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches, bool allow_missing = false) const;
 	//! The statement that reads the newest snapshot a branch holds itself, NULL when it holds none
 	static string NewestOwnSnapshotQuery(idx_t branch_id);
 	//! A catalog table with the columns that hold the id of a branch
@@ -987,15 +993,15 @@ public:
 	};
 	//! The catalog tables with a branch column, the branch row last, a branch drop clears all but the snapshot changes
 	static vector<BranchKeyedTable> BranchKeyedTables();
-	//! The statements of the branches a commit drops, retires and creates, but for the snapshot keys of the old rows
+	//! The statements of the branches a commit deletes, retires and creates, but for the snapshot keys of the old rows
 	static string WriteBranchChanges(const vector<DuckLakeBranchInfo> &created, idx_t first_branch_id,
-	                                 const map<idx_t, idx_t> &dropped_keys, const set<idx_t> &retired,
+	                                 const set<idx_t> &deleted, const set<idx_t> &retired,
 	                                 const DuckLakeInlinedTables &inlined_tables);
-	//! The row a drop adds under the next snapshot key of its branch to the changes it keeps
+	//! The row a drop or a reset adds under the next snapshot key of its branch to the changes that stay
 	static string WriteDroppedBranchKeys(const map<idx_t, idx_t> &dropped_keys);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
-	//! The resolved chain of every branch other than main
+	//! The resolved chain of every branch other than main, fails for a reset or dropped attach that read no head yet
 	vector<DuckLakeBranchChain> LoadBranchChains();
 	//! The snapshots of a branch that the chains of the other branches continue from, the root caps for main
 	set<idx_t> LoadBranchCaps(idx_t branch_id);

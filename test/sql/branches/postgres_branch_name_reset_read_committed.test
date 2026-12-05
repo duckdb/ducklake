@@ -1,5 +1,5 @@
 # name: test/sql/branches/postgres_branch_name_reset_read_committed.test
-# description: a read by branch name answers from the row that holds the name when a reset commits between its reads
+# description: a read by branch name answers from the row that holds the name when the name moves between its reads
 # group: [branches]
 
 require ducklake
@@ -165,6 +165,63 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 2	(empty)	0	3
 9	kid	2	3
 10	dev	0	2
+
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''branch_name_reset_rc.listing_began'', 1, false),
+    setval(''branch_name_reset_rc.listing_released'', 1, false)')
+
+concurrentloop threadid 0 2
+
+# the reader lists dev under the id 10, behind the drop and the creation the id 11 reads snapshot 4 for dev
+onlyif threadid=0
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[2, 3, 4]
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM branch_name_reset_rc.listing_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the reader never listed the branches'';
+END $w$')
+
+# one transaction drops dev and creates it again, as a reset does it leaves the name under a new id
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 4)
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_name_reset_rc.listing_released''); END $r$')
+
+endloop
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+2	(empty)	0	3
+9	kid	2	3
+11	dev	0	4
 
 statement ok
 DETACH dl

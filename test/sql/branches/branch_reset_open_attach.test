@@ -14,6 +14,12 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
+# the catalog keeps the snapshot of an open transaction, its dry run of an expiry lists by the rows before the reset
+statement ok
+SET VARIABLE open_dry_run = '[3, 4, 6]'
+
+set variable open_dry_run <variable:open_dry_run>
+
 include test/template/branch_reset_open_attach_own_snapshot.test_template
 
 # the catalog keeps the snapshot of the open transaction, it reads the dropped commit on to its end, also by the name

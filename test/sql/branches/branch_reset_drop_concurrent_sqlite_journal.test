@@ -58,8 +58,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error
 CALL ducklake_reset_branch('dl', 'dev', version => 4)
 ----
-Attach the catalog with META_JOURNAL_MODE 'WAL' to let open transactions and a commit run at the same time.
-Failed to commit: Failed to execute query: database is locked
+<REGEX>:[\s\S]*META_JOURNAL_MODE[\s\S]*\nFailed to commit: Failed to execute query: database is locked[\s\S]*
 
 statement ok
 CALL disable_logging()
@@ -90,8 +89,7 @@ CALL ducklake_drop_branch('dl', 'dev')
 statement error
 CALL ducklake_reset_branch('dl', 'dev', version => 4)
 ----
-Attach the catalog with META_JOURNAL_MODE 'WAL' to let open transactions and a commit run at the same time.
-Failed to commit: Failed to execute query: database is locked
+<REGEX>:[\s\S]*META_JOURNAL_MODE[\s\S]*\nFailed to commit: Failed to execute query: database is locked[\s\S]*
 
 statement ok con1
 ROLLBACK
@@ -106,8 +104,7 @@ CALL ducklake_reset_branch('dl', 'dev', version => 4)
 statement error
 CALL ducklake_drop_branch('dl', 'dev')
 ----
-Attach the catalog with META_JOURNAL_MODE 'WAL' to let open transactions and a commit run at the same time.
-Failed to commit: Failed to execute query: database is locked
+<REGEX>:[\s\S]*META_JOURNAL_MODE[\s\S]*\nFailed to commit: Failed to execute query: database is locked[\s\S]*
 
 statement ok con1
 COMMIT

@@ -1061,11 +1061,15 @@ bool DuckLakeTransaction::ChangesMade() const {
 	return ChangesMadeBesidesExpiry() || ExpiresSnapshotsOnCommit();
 }
 
+bool DuckLakeTransaction::HasNewNameMaps() const {
+	lock_guard<mutex> guard(name_map_lock);
+	return !new_name_maps.name_maps.empty();
+}
+
 bool DuckLakeTransaction::ChangesMadeBesidesExpiry() const {
 	return state->SchemaChangesMade() || state->local_changes.HasChanges() || !state->dropped_files.empty() ||
-	       !new_name_maps.name_maps.empty() || !state->new_snapshot_tags.empty() ||
-	       !state->dropped_snapshot_tags.empty() || !state->new_branches.empty() || !state->dropped_branches.empty() ||
-	       metadata_manager->HasPendingChanges();
+	       HasNewNameMaps() || !state->new_snapshot_tags.empty() || !state->dropped_snapshot_tags.empty() ||
+	       !state->new_branches.empty() || !state->dropped_branches.empty() || metadata_manager->HasPendingChanges();
 }
 
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {
@@ -2294,7 +2298,8 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 	state->dropped_branches.push_back(committed);
 }
 
-void DuckLakeTransaction::ResetBranch(const string &name, idx_t snapshot_id) {
+void DuckLakeTransaction::ResetBranch(const string &name, const BoundAtClause &at_clause,
+                                      optional_idx expected_snapshot_id) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, name);
 	if (pending) {
@@ -2307,15 +2312,37 @@ void DuckLakeTransaction::ResetBranch(const string &name, idx_t snapshot_id) {
 	}
 	vector<DuckLakeBranchInfo> branches;
 	auto &committed = LoadCommittedBranch(name, "reset", branches);
+	try {
+		ResetCommittedBranch(branches, committed, at_clause, expected_snapshot_id);
+	} catch (InvalidInputException &) {
+		// a refusal rests on rows read behind the listing, a drop or a reset of the branch since then is told first
+		DuckLakeTransactionState::CheckResetBranchRow(GetMetadataManager().LoadBranches(), committed);
+		throw;
+	}
+}
+
+void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+                                               const DuckLakeBranchInfo &committed, const BoundAtClause &at_clause,
+                                               optional_idx expected_snapshot_id) {
 	auto &metadata_manager = GetMetadataManager();
 	// the snapshot cache answers for the attached chain, so the chain of the branch is read past it
 	auto chain = DuckLakeBranchChain::Resolve(branches, committed.branch_id);
 	auto head = metadata_manager.GetHeadSnapshot(chain);
 	unique_ptr<DuckLakeSnapshot> target;
 	if (head) {
-		BoundAtClause version("version", Value::UBIGINT(snapshot_id));
-		target = metadata_manager.FindSnapshot(version, SnapshotBound::TIME_TRAVEL, head->snapshot_id, chain);
+		target = metadata_manager.FindSnapshot(at_clause, SnapshotBound::TIME_TRAVEL, head->snapshot_id, chain);
 	}
+	if (at_clause.Unit() == "timestamp") {
+		if (!target) {
+			DuckLakeMetadataManager::ThrowSnapshotNotFound(at_clause);
+		}
+		// a time before a snapshot the lineage lost to an expiry is refused, as on an attach of the branch
+		lock_guard<mutex> snapshot_guard(snapshot_lock);
+		metadata_manager.CheckSnapshotAfterExpiredGap(*target, at_clause.GetValue(), head->snapshot_id,
+		                                              expired_snapshot_ids, chain);
+	}
+	// a version that names no snapshot is still checked against the expiry of this transaction
+	auto snapshot_id = target ? target->snapshot_id : at_clause.GetValue().GetValue<idx_t>();
 	if (chain.OwnerOf(snapshot_id) == ducklake_catalog.AttachedBranchId()) {
 		// an expiry of this transaction removes snapshots of the attached branch alone, at once unless deferred
 		CheckNotExpiredInTransaction(snapshot_id, "reset to");
@@ -2325,6 +2352,10 @@ void DuckLakeTransaction::ResetBranch(const string &name, idx_t snapshot_id) {
 	}
 	if (target->snapshot_id == head->snapshot_id) {
 		throw InvalidInputException("Branch \"%s\" is at snapshot %d already", committed.name, snapshot_id);
+	}
+	if (expected_snapshot_id.IsValid() && expected_snapshot_id.GetIndex() != head->snapshot_id) {
+		throw InvalidInputException("Branch \"%s\" is at snapshot %d, not the expected snapshot %d", committed.name,
+		                            head->snapshot_id, expected_snapshot_id.GetIndex());
 	}
 	// the new row continues from the branch that owns the snapshot, the commit retires or drops the row of the name
 	QueueNewBranch(committed.name, target->branch_id, target->snapshot_id);
@@ -2821,6 +2852,11 @@ idx_t DuckLakeTransaction::GetNewestVisibleSnapshotId() {
 	return GetLatestSnapshot().snapshot_id;
 }
 
+bool DuckLakeTransaction::HasLatestSnapshot() {
+	lock_guard<mutex> guard(snapshot_lock);
+	return snapshot != nullptr;
+}
+
 optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name) {
 	auto local_tag = state->new_snapshot_tags.find(name);
 	if (local_tag != state->new_snapshot_tags.end()) {
@@ -2929,6 +2965,7 @@ idx_t DuckLakeTransaction::GetLocalCatalogId() {
 }
 
 idx_t DuckLakeTransaction::ReadNextColumnId(TableIndex table_id) {
+	lock_guard<mutex> guard(next_column_id_lock);
 	auto entry = state->next_column_ids.find(table_id);
 	if (entry == state->next_column_ids.end()) {
 		entry = state->next_column_ids.emplace(table_id, metadata_manager->GetNextColumnId(table_id)).first;
@@ -3510,6 +3547,7 @@ MappingIndex DuckLakeTransaction::AddNameMap(unique_ptr<DuckLakeNameMap> name_ma
 	if (map_index.IsValid()) {
 		return map_index;
 	}
+	lock_guard<mutex> guard(name_map_lock);
 	map_index = new_name_maps.TryGetCompatibleNameMap(*name_map);
 	if (map_index.IsValid()) {
 		// found a compatible map already - return it
@@ -3523,10 +3561,13 @@ MappingIndex DuckLakeTransaction::AddNameMap(unique_ptr<DuckLakeNameMap> name_ma
 }
 
 shared_ptr<const DuckLakeNameMap> DuckLakeTransaction::GetMappingById(MappingIndex mapping_id) {
-	// search the transaction-local name maps
-	auto entry = new_name_maps.name_maps.find(mapping_id);
-	if (entry != new_name_maps.name_maps.end()) {
-		return entry->second;
+	{
+		// search the transaction-local name maps
+		lock_guard<mutex> guard(name_map_lock);
+		auto entry = new_name_maps.name_maps.find(mapping_id);
+		if (entry != new_name_maps.name_maps.end()) {
+			return entry->second;
+		}
 	}
 	// search the catalog name maps
 	auto name_map = ducklake_catalog.TryGetMappingById(*this, mapping_id);

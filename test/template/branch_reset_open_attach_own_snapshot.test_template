@@ -1,4 +1,4 @@
-# Open attaches up to a reset to the fork on dl and meta, needs {DUCKLAKE_CONNECTION}
+# Open attaches up to a reset to the fork on dl and meta, needs {DUCKLAKE_CONNECTION} and {open_dry_run}
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -152,7 +152,14 @@ SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'dev')
 ----
 [1, 2, 3, 4, 30, 40, 50, 60, 70]
 
-# the read by name moves neither the head nor the table of the transaction
+# the dry run of an expiry answers in that transaction as well, the including file holds what its catalog lists
+query I con1
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('at_dev', dry_run => true,
+    versions => [3, 4, 5, 6, 7])
+----
+{open_dry_run}
+
+# neither the read by name nor the dry run moves the head or the table of the transaction
 query II con1
 SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
 ----
@@ -232,12 +239,28 @@ SELECT branch_id, branch_name FROM ducklake_branches('at_dev') ORDER BY branch_i
 2	kid
 3	dev
 
-# the dry run of an expiry reads no head either, it lists the snapshots of the row without a name that nothing keeps
-query I
-SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('at_dev', dry_run => true,
-    versions => [3, 4, 5, 6, 7])
+# a transaction that begins with the dry run of an expiry reads no head, the listing of the branches it issues ends it
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', dry_run => true, versions => [3, 4, 5, 6, 7])
 ----
-[3, 6]
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+statement ok
+CALL disable_logging()
+
+# it issued no head read, the probe for branches and one listing of them name the branch table
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %'),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0	2
 
 # the attach of kid reads on through the row without a name, as a new attach of kid does
 query III

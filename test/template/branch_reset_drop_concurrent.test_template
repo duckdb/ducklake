@@ -103,7 +103,7 @@ CALL ducklake_reset_branch('dl', 'dev', version => 6)
 statement ok
 CALL ducklake_drop_branch('dl', 'dev')
 
-# the row of the id 3 stands without the name and no branch continues from it, its key is taken
+# the drop of the name swept the rows of the ids 2 and 3 with it, the drop that read the row of the id 3 finds none
 statement error con1
 COMMIT
 ----
@@ -113,8 +113,6 @@ query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
 0	main	NULL	NULL
-2	NULL	0	4
-3	NULL	2	5
 
 # dev stands under the id 5 and continues from snapshot 8 of main
 statement ok
@@ -151,8 +149,6 @@ query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
 0	main	NULL	NULL
-2	NULL	0	4
-3	NULL	2	5
 6	dev	0	7
 
 # a reset reads the row of dev, then another reset of dev to its own snapshot 9 lands
@@ -170,7 +166,7 @@ COMMIT
 ----
 Transaction conflict - attempting to reset branch with name dev - but another transaction has reset it already
 
-# dev stands under the id 7, a reset reads its row, then a reset of dev to the snapshot of main below it lands
+# dev stands under the id 7, a reset reads its row, then a reset of dev to snapshot 7 of main lands and sweeps the id 6
 statement ok con1
 BEGIN
 
@@ -189,12 +185,9 @@ query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
 0	main	NULL	NULL
-2	NULL	0	4
-3	NULL	2	5
-6	NULL	0	7
 8	dev	0	7
 
-# x continues from snapshot 12 of main, a reset of x reads snapshot 11 of main, then an expiry removes that snapshot
+# x continues from snapshot 12 of main, two resets of x read snapshot 11 of main, then an expiry removes that snapshot
 statement ok
 CALL ducklake_create_branch('dl', 'x')
 
@@ -204,15 +197,58 @@ BEGIN
 statement ok con1
 CALL ducklake_reset_branch('dl', 'x', version => 11)
 
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'x', version => 11)
+
 query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [11])
 ----
 11
 
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 statement error con1
 COMMIT
 ----
 Transaction conflict - attempting to reset branch x to snapshot 11 - but another transaction has expired the snapshot
+
+statement ok
+CALL disable_logging()
+
+# the attempt that misses the snapshot lists the branches a second time, the row of x stands and tells no drop
+query I
+SELECT count(*) - 2 FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'
+----
+{reset_batches}
+
+# x has the id 9, it commits snapshot 13 by hand behind the call of the second reset
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 13, NOW(), schema_version, next_catalog_id, next_file_id, 9
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (13, NULL, NULL, NULL, NULL, 9)
+
+# that commit meets both conflicts, the missing snapshot is told ahead of the commit of x
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to reset branch x to snapshot 11 - but another transaction has expired the snapshot
+
+# the commit of x is taken back by hand
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 9
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 9
 
 # dev holds the snapshots 8 and 9 under the id 8, a reset of dev reads its head, then main commits an insert
 loop k 8 10
@@ -259,9 +295,6 @@ query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
 0	main	NULL	NULL
-2	NULL	0	4
-3	NULL	2	5
-6	NULL	0	7
 8	NULL	0	7
 9	x	0	12
 10	dev	8	8
@@ -301,6 +334,112 @@ ORDER BY branch_id
 10	dev	8	8
 20	kid	9	12
 21	x	0	10
+
+# leaf continues from x by hand, a reset of x below its fork reads leaf, then a drop of leaf lands
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (30, 'leaf', 21, 10)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'x', version => 9)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'leaf')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the attempt that lands reads no branch that continues from the row of the id 21 and deletes it as a drop does
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id >= 9
+ORDER BY branch_id
+----
+9	NULL	0	12
+10	dev	8	8
+20	kid	9	12
+31	x	0	9
+
+# an attempt that read leaf sends a batch that takes the name of the row, the batch that lands deletes the row
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'UPDATE \S+ducklake_branch SET branch_name = NULL')
+----
+{reset_batches}
+
+query II
+SELECT regexp_matches(query, 'DELETE FROM \S+ducklake_branch WHERE branch_id = 21'),
+    regexp_matches(query, 'UPDATE \S+ducklake_branch SET branch_name = NULL')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_branch ')
+ORDER BY timestamp DESC LIMIT 1
+----
+true	false
+
+# old continues from snapshot 20 of main and holds the snapshots 21 and 22 by hand
+statement ok
+CALL ducklake_create_branch('dl', 'old')
+
+loop k 21 23
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 32
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 32)
+
+endloop
+
+# a drop reads the row of old, then a reset of old to its own snapshot 21 lands
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'old')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'old', version => 21)
+
+# a build without the sweep drops the name and leaves the row that lost it, by hand the row of the id 33 and its key
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 33
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (22, 33)
+
+# the row of the id 32 stands without the name and no named branch continues from it, its key is taken
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to drop branch with name old - but another transaction has dropped it already
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id >= 31
+ORDER BY branch_id
+----
+31	x	0	9
+32	NULL	0	20
+
+# the next branch change sweeps the row that build left, its changes rows keep its id out of reach
+statement ok
+CALL ducklake_create_branch('dl', 'last')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id >= 31
+ORDER BY branch_id
+----
+31	x	0	9
+34	last	0	22
 
 statement ok
 DETACH dl

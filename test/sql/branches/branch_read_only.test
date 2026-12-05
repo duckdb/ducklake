@@ -77,6 +77,11 @@ CALL ducklake_reset_branch('dev', NULL)
 ----
 Cannot write to "dev", which is attached in read-only mode
 
+statement error
+CALL ducklake_reset_branch('dev', 'dev', version => 0, timestamp => now(), expected_snapshot => 1)
+----
+Cannot write to "dev", which is attached in read-only mode
+
 # the listing shows every branch of the catalog
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dev')

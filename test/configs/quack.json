@@ -115,8 +115,10 @@
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
         "test/sql/branches/postgres_branch_name_reset_read_committed.test",
         "test/sql/branches/postgres_branch_read_committed.test",
-        "test/sql/branches/postgres_branch_reset_read_committed.test",
+        "test/sql/branches/postgres_branch_reset_held_listing.test",
         "test/sql/branches/postgres_branch_reset_open_attach_read_committed.test",
+        "test/sql/branches/postgres_branch_reset_read_committed.test",
+        "test/sql/branches/postgres_branch_reset_wait.test",
         "test/sql/branches/branchless_commit_texts_postgres.test",
         "test/sql/retry/branch_shared_ids_recompute_row_counter_postgres.test",
         "test/sql/retry/id_counter_conflict_postgres.test",
@@ -347,20 +349,31 @@
     {
       "reason": "Quack starts no commit batch beside the transaction a second connection holds open on its catalog",
       "paths": [
-        "test/sql/branches/branch_drop_commit_concurrent.test",
+        "test/sql/branches/branch_drop_commit_concurrent.test"
+      ]
+    },
+    {
+      "reason": "Quack starts no commit batch beside the transaction a second connection holds open on its catalog, test/sql/quack/branch_reset_fence.test covers the catalog with one call of the server for each commit of the branch",
+      "paths": [
         "test/sql/branches/branch_reset_commit_concurrent.test"
       ]
     },
     {
-      "reason": "Quack shows concurrent commits, a transaction open across a reset to the fork reads on without the commits the reset dropped, test/sql/quack/branch_reset_open_attach.test covers the catalog",
+      "reason": "Quack shows concurrent commits, a transaction open across a reset lists the dry run of an expiry by the rows behind the reset and reads on without the commits a reset to the fork dropped, test/sql/quack/branch_reset_open_attach.test covers the catalog",
       "paths": [
         "test/sql/branches/branch_reset_open_attach.test"
       ]
     },
     {
-      "reason": "A call of a Quack client reads what is committed when it runs, so the first attempt of a reset behind a commit of main reads the new head and no batch of it fails",
+      "reason": "A call of a Quack client reads what is committed when it runs, so the first attempt of a reset behind a commit of main reads the new head and no batch of it fails, test/sql/quack/branch_reset_drop_concurrent.test covers the catalog",
       "paths": [
         "test/sql/branches/branch_reset_drop_concurrent.test"
+      ]
+    },
+    {
+      "reason": "Quack expires snapshots when the transaction commits, so a reset by a time ahead of a snapshot its transaction expires is taken, test/sql/quack/branch_reset_time_deferred_expiry.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_reset_time_expired_in_transaction.test"
       ]
     },
     {
