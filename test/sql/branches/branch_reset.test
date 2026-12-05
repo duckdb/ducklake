@@ -106,6 +106,26 @@ SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_reset_bran
 ----
 Success	BOOLEAN
 
+# a statement that asks no row of the function does not run it, the branch rows and the head of main stay
+statement ok
+SELECT * FROM ducklake_reset_branch('dl', 'dev', version => 4) LIMIT 0
+
+statement ok
+SELECT * FROM ducklake_reset_branch('dl', 'dev', version => 4) WHERE false
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	plain	0	4
+3	kid	1	5
+
+query I
+SELECT max(snapshot_id) FROM ducklake_snapshots('dl')
+----
+5
+
 # a call names its branch and the snapshot to go back to, the name is asked for first
 statement error
 CALL ducklake_reset_branch('dl', NULL, version => 2)
