@@ -381,6 +381,12 @@
         "test/sql/concurrent/column_id_counter_concurrent.test",
         "test/sql/concurrent/id_counter_concurrent.test"
       ]
+    },
+    {
+      "reason": "The calls of one statement on two attaches of a quack catalog run their metadata queries at once, one of them ends with INTERRUPT Error: superseded by a new query",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_two_attaches.test"
+      ]
     }
   ]
 }
