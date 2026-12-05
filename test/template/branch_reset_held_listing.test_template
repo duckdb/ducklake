@@ -657,11 +657,122 @@ query IIII
 ----
 0	main	NULL	NULL
 
+# dev stands under the id 10 at snapshot 19 of main and holds 20 and 21
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+loop k 20 22
+
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_snapshot SELECT {k}, NOW(), schema_version,
+    next_catalog_id, next_file_id, 10 FROM {schema}.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 4')
+
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 10)')
+
+endloop
+
+# a time at which snapshot 20 was the head of dev, read from the catalog
+statement ok
+SET VARIABLE time_dev_20 = (SELECT * FROM postgres_query('pg', 'SELECT snapshot_time
+    FROM {schema}.ducklake_snapshot WHERE branch_id = 10 AND snapshot_id = 20'))
+
+set variable time_dev_20 <variable:time_dev_20>
+
+# the call names that time and lists dev under the id 10, then the name is dropped and created again under the id 11
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# without the row of the id 10 the time names the end of its chain, the call is not told that dev is at snapshot 19
+onlyif threadid=0
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => '{time_dev_20}'::TIMESTAMPTZ)
+----
+Transaction conflict - attempting to reset branch with name dev - but another transaction has dropped it already
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+11	dev	0	21
+
+# a time at which snapshot 2 was the head of main, read from the catalog
+statement ok
+SET VARIABLE time_main_2 = (SELECT * FROM postgres_query('pg', 'SELECT snapshot_time
+    FROM {schema}.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2'))
+
+set variable time_main_2 <variable:time_main_2>
+
+# the call names that time and lists dev under the id 11, then snapshot 3 of main is expired and dev is dropped
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# that time is ahead of the gap the expiry leaves, the call is told the drop and not the gap
+onlyif threadid=0
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => '{time_main_2}'::TIMESTAMPTZ)
+----
+Transaction conflict - attempting to reset branch with name dev - but another transaction has dropped it already
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [3])
+----
+3
+
+# the other thread names the same time while dev stands and is refused with the gap
+onlyif threadid=1
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => '{time_main_2}'::TIMESTAMPTZ)
+----
+<REGEX>:.*snapshot 3 was expired and its commit time is not kept.*reaches snapshot 4 .*snapshot 2 or an older.*
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+
 # none of the resets that ended left a snapshot, main holds those of the other thread up to its last drop
 query I
 SELECT * FROM postgres_query('pg', 'SELECT max(snapshot_id) FROM {schema}.ducklake_snapshot WHERE branch_id = 0')
 ----
-19
+24
 
 statement ok
 DETACH dl
