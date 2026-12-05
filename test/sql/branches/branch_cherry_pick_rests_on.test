@@ -294,9 +294,18 @@ SELECT rowid, id, a, b FROM lake.t ORDER BY rowid
 15	10	10	10
 16	11	11	11
 
+# a pick is prepared while main holds a row as the commit found it, its check reads the rows of its execution
+statement ok
+PREPARE prepared_pick AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 7)
+
 # a row that main changed since the fork is not deleted, with the values of the commit again it is
 statement ok
 UPDATE lake.t SET a = 33 WHERE id = 3
+
+statement error
+EXECUTE prepared_pick
+----
+snapshot 7 of branch "dev": it deletes row 2 of table "t", which the attached branch holds with other values
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 7)
@@ -307,9 +316,12 @@ statement ok
 UPDATE lake.t SET a = 3 WHERE id = 3
 
 query TTIII
-CALL ducklake_cherry_pick('lake', 'dev', 7)
+EXECUTE prepared_pick
 ----
 main	t	0	0	1
+
+statement ok
+DEALLOCATE prepared_pick
 
 # a row that main deleted since the fork is not held
 statement ok
