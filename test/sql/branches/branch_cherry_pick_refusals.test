@@ -996,6 +996,26 @@ CALL ducklake_cherry_pick('lake', 'dev', 47)
 ----
 Cannot cherry pick snapshot 47 of branch "dev": it holds the change , only inserts, updates and deletes of rows
 
+# a comma at the end of a list is no entry, as the parser of the list has it, and the commit lands
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,'
+    WHERE snapshot_id = 6 AND branch_id = 1
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	1	0	0
+
+statement ok
+ROLLBACK
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1'
+    WHERE snapshot_id = 6 AND branch_id = 1
+
 # the first snapshot of a branch without a parent has no snapshot before it, its lineage holds no column of t
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (3, 'root', NULL, NULL)
