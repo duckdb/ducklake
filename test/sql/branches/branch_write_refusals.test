@@ -286,6 +286,21 @@ A DuckLake attached at a branch does not support creating or dropping branches y
 
 include test/template/branch_lake_state.test_template
 
+# resetting a branch, the refusal answers ahead of the checks of the name and of the options
+statement error
+CALL ducklake_reset_branch('dev', 'dev', version => 1)
+----
+A DuckLake attached at a branch does not support resetting branches yet: reset a branch on an attach of main
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_reset_branch('dev', NULL)
+----
+A DuckLake attached at a branch does not support resetting branches yet: reset a branch on an attach of main
+
+include test/template/branch_lake_state.test_template
+
 # also in a transaction that cannot write
 statement ok
 BEGIN TRANSACTION READ ONLY
@@ -397,7 +412,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-46	1
+48	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok
