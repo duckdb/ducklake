@@ -81,10 +81,10 @@ statement ok
 CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
 
 query II
-SELECT getvariable('scheduled_files') > 0, getvariable('files_before') - count(*) - getvariable('scheduled_files')
+SELECT getvariable('scheduled_files'), getvariable('files_before') - count(*) - getvariable('scheduled_files')
 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
-true	0
+2	0
 
 # the file that snapshot 6 emptied is gone, the feed of main now reads the two updates as inserts
 query IITIIT
