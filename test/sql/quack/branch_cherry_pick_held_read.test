@@ -105,11 +105,14 @@ statement ok
 CREATE MACRO reads_begun() AS (SELECT began FROM quack_query('{DUCKLAKE_CONNECTION}',
     'SELECT COALESCE(last_value, 0) AS began FROM duckdb_sequences() WHERE sequence_name = ''read_began'''))
 
-# a thread polls with it inside loop wait 0 60 until the armed read pauses, round 59 fails
+# one statement that waits in the server until the armed read pauses, it fails when none paused within a minute
 statement ok
-CREATE MACRO read_wait(wait) AS sleep_ms(CASE WHEN (SELECT paused FROM quack_query('{DUCKLAKE_CONNECTION}',
-    'SELECT k <= (SELECT last_value FROM duckdb_sequences() WHERE sequence_name = ''read_began'') AS paused
-    FROM main.read_arm')) THEN 0 WHEN wait = 59 THEN error('no read paused') ELSE wait * wait * 4 // 5 END)
+CREATE MACRO read_paused() AS (SELECT waited FROM quack_query('{DUCKLAKE_CONNECTION}',
+    'WITH RECURSIVE w(i, paused) AS (SELECT 0, false UNION ALL
+    SELECT i + 1, (SELECT k <= COALESCE((SELECT last_value FROM duckdb_sequences()
+        WHERE sequence_name = ''read_began''), 0) FROM main.read_arm)
+    FROM w WHERE NOT paused AND i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(paused) THEN max(i) ELSE error(''no read paused'') END AS waited FROM w'))
 
 # the first call of the lake loads its catalog behind the snapshot rows of the commit, the drop lands in that load
 statement ok
@@ -125,13 +128,9 @@ CALL ducklake_cherry_pick('lake', 'dev1', 6)
 ----
 <REGEX>:.*cherry pick snapshot 6 of branch dev1 - but another transaction has dropped or reset the branch\n
 
-loop wait 0 60
-
 onlyif threadid=1
 statement ok
-SELECT read_wait({wait})
-
-endloop
+SELECT read_paused()
 
 onlyif threadid=1
 statement ok
@@ -172,13 +171,9 @@ CALL ducklake_cherry_pick('lake', 'dev2', 8)
 ----
 ducklake_cherry_pick: the rows it removes from table "t2" changed while the call ran
 
-loop wait 0 60
-
 onlyif threadid=1
 statement ok
-SELECT read_wait({wait})
-
-endloop
+SELECT read_paused()
 
 onlyif threadid=1
 statement ok
@@ -210,13 +205,9 @@ COMMIT
 ----
 <REGEX>:.*cherry pick snapshot 10 of branch dev3 - but another transaction has removed the snapshot\n
 
-loop wait 0 60
-
 onlyif threadid=1
 statement ok
-SELECT read_wait({wait})
-
-endloop
+SELECT read_paused()
 
 onlyif threadid=1
 statement ok
@@ -241,13 +232,9 @@ CALL ducklake_cherry_pick('lake', 'dev4', 12)
 ----
 <REGEX>:.*cherry pick snapshot 12 of branch dev4 - but another transaction has dropped or reset the branch\n
 
-loop wait 0 60
-
 onlyif threadid=1
 statement ok
-SELECT read_wait({wait})
-
-endloop
+SELECT read_paused()
 
 onlyif threadid=1
 statement ok
