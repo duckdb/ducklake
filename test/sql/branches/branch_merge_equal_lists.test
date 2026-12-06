@@ -1,0 +1,162 @@
+# name: test/sql/branches/branch_merge_equal_lists.test
+# description: a snapshot of a branch names the oldest of the commits of main that hold the same change list
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+# two snapshots of the branch delete from t, one inserts into u, one into t, and the last does both
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+INSERT INTO dev.u VALUES (10)
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+INSERT INTO dev.u VALUES (12)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+# main inserts into u and t in turns and deletes twice from u, so each change list is held twice or more
+statement ok
+INSERT INTO dl.u VALUES (20)
+
+statement ok
+INSERT INTO dl.t VALUES (21)
+
+statement ok
+INSERT INTO dl.u VALUES (22)
+
+statement ok
+INSERT INTO dl.t VALUES (23)
+
+statement ok
+DELETE FROM dl.u WHERE i = 3
+
+statement ok
+INSERT INTO dl.t VALUES (24)
+
+statement ok
+DELETE FROM dl.u WHERE i = 2
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 5
+ORDER BY snapshot_id
+----
+6	inserted_into_table:2
+7	inserted_into_table:1
+8	inserted_into_table:2
+9	inserted_into_table:1
+10	deleted_from_table:2
+11	inserted_into_table:1
+12	deleted_from_table:2
+
+# every snapshot names the oldest commit of main it cannot follow
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+5	13	snapshot 7 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+6	14	snapshot 10 of main - attempting to insert into table with index "2" - but another transaction has deleted from it
+7	15	snapshot 7 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+8	16	NULL
+9	17	snapshot 7 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*attempting to merge branch "dev" - but its snapshot 5 meets snapshot 7 of main - attempting to delete from table with index "1" - but another transaction has inserted into it.*
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+# a branch that only inserts follows every commit of main, however often main repeats a change list
+statement ok
+CALL ducklake_create_branch('dl', 'calm')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS calm (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'calm')
+
+loop k 30 33
+
+statement ok
+INSERT INTO calm.t VALUES (${k})
+
+endloop
+
+statement ok
+DETACH calm
+
+loop k 40 46
+
+statement ok
+INSERT INTO dl.t VALUES (${k})
+
+endloop
+
+query I
+SELECT count(conflict) FROM ducklake_merge_branch('dl', 'calm', dry_run => true)
+----
+0
+
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'calm')
+----
+3	0
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 21, 23, 24, 30, 31, 32, 40, 41, 42, 43, 44, 45]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.u
+----
+[1, 20, 22]
+
+statement ok
+DETACH dl
