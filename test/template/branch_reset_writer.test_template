@@ -460,12 +460,23 @@ SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)),
 ----
 [1, 2, 3, 4, 50, 51]	[1, 2, 3, 4, 5, 6]	[1, 2, 3, 4]
 
-# a writer of the id 3 reads the head 9 in a transaction that stays open
+# twin has the id 4 and continues from snapshot 8 of main, it commits its snapshot 9
+statement ok
+CALL ducklake_create_branch('dl', 'twin')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS twin (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_meta}', BRANCH 'twin', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO twin.t VALUES (100)
+
+# a writer of twin reads the head 9 in a transaction that stays open
 statement ok con_pair
 BEGIN
 
 statement ok con_pair
-INSERT INTO dev.t VALUES (120)
+INSERT INTO twin.t VALUES (101)
 
 statement ok
 SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
@@ -475,34 +486,38 @@ statement ok
 BEGIN
 
 statement ok
-CALL ducklake_drop_branch('dl', 'dev')
+CALL ducklake_drop_branch('dl', 'twin')
 
 statement ok
-CALL ducklake_create_branch('dl', 'dev')
+CALL ducklake_create_branch('dl', 'twin')
 
 statement ok
 COMMIT
 
+# the rows of dev stand as they stood, the name twin stands under the id 5
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
 0	main	NULL	NULL
-4	dev	0	8
+1	NULL	0	4
+2	NULL	1	7
+3	dev	2	8
+5	twin	0	9
 
 # the commit of the writer ends with the text of a reset as well
 statement error con_pair
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+<REGEX>:.*transaction\.\nThe branch "twin" that DuckLake "twin" is attached at was reset: detach and attach it again.*
 
-# it removed its file, the id 3 holds no snapshot, its changes rows are its one commit and the key of the drop
+# it removed its file, the id 4 holds no snapshot, its changes rows are its one commit and the key of the drop
 query I
 SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 ----
 1
 
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 3),
-    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 3)
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 4),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 4)
 ----
 0	[9, 10]
