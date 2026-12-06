@@ -877,7 +877,6 @@
         "test/sql/branches/branch_chain_corrupt.test",
         "test/sql/branches/branch_cherry_pick.test",
         "test/sql/branches/branch_cherry_pick_changed_twice.test",
-        "test/sql/branches/branch_cherry_pick_encrypted.test",
         "test/sql/branches/branch_cherry_pick_feed_chain.test",
         "test/sql/branches/branch_cherry_pick_inlined_target.test",
         "test/sql/branches/branch_cherry_pick_many_rows.test",
@@ -1018,6 +1017,7 @@
     {
       "reason": "Attaches an encrypted DuckLake, but the REST server creates the DuckLake without encryption",
       "paths": [
+        "test/sql/branches/branch_cherry_pick_encrypted.test",
         "test/sql/compaction/compaction_encrypted.test",
         "test/sql/data_inlining/data_inlining_encryption.test",
         "test/sql/data_inlining/data_inlining_flush_partitioned_deletes_encrypted.test",

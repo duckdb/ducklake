@@ -24,9 +24,10 @@ set variable view_lands 0
 
 include test/template/branch_cherry_pick_concurrent.test_template
 
-# the tables that the statements of a logged commit batch write, in their order
+# the tables that the statements of a logged commit batch write, in their order, without the prefix of their names
 statement ok
-CREATE MACRO batch_tables() AS (SELECT regexp_extract_all(query, '(INSERT INTO|UPDATE) "main"\.(ducklake_\w+)', 2)
+CREATE MACRO batch_tables() AS (SELECT array_to_string(regexp_extract_all(query,
+    '(INSERT INTO|UPDATE) "main"\.ducklake_(\w+)', 2), ' ')
     FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'BEGIN TRANSACTION;'))
 
 # the commits that call the commit function of the server among the logged statements
@@ -56,16 +57,9 @@ SELECT server_commits()
 0
 
 query I
-SELECT unnest(batch_tables())
+SELECT batch_tables()
 ----
-ducklake_snapshot
-ducklake_id_counter
-ducklake_table_stats
-ducklake_table_column_stats
-ducklake_data_file
-ducklake_file_visibility
-ducklake_file_column_stats
-ducklake_snapshot_changes
+snapshot id_counter table_stats table_column_stats data_file file_visibility file_column_stats snapshot_changes
 
 # a pick of the commit of dev that deletes row 2 from t12
 statement ok
@@ -89,13 +83,9 @@ SELECT server_commits()
 0
 
 query I
-SELECT unnest(batch_tables())
+SELECT batch_tables()
 ----
-ducklake_snapshot
-ducklake_id_counter
-ducklake_delete_file
-ducklake_delete_file_visibility
-ducklake_snapshot_changes
+snapshot id_counter delete_file delete_file_visibility snapshot_changes
 
 # an insert of main is committed by the server, its client sends no batch
 statement ok
@@ -143,17 +133,9 @@ SELECT server_commits()
 0
 
 query I
-SELECT unnest(batch_tables())
+SELECT batch_tables()
 ----
-ducklake_snapshot
-ducklake_id_counter
-ducklake_branch
-ducklake_table_stats
-ducklake_table_column_stats
-ducklake_data_file
-ducklake_file_visibility
-ducklake_file_column_stats
-ducklake_snapshot_changes
+snapshot id_counter branch table_stats table_column_stats data_file file_visibility file_column_stats snapshot_changes
 
 query I
 SELECT list(id ORDER BY rowid) FROM lake.t8

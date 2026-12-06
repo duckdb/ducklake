@@ -442,8 +442,7 @@ PIVOT (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 7)) ON table_name USING
 ----
 Cannot cherry pick snapshot 7 of branch "dev": it deletes row 2 of table "t", which the attached branch does not hold
 
-# a scan that starts behind the pick of its statement reads neither the version the pick removed nor the one it wrote
-# FIXME: a scan takes the files of its transaction when it is bound and the deletes of its transaction when it starts
+# FIXME: a scan bound ahead of the pick of its statement and started behind it reads neither version of an updated row
 statement ok
 BEGIN
 

@@ -704,9 +704,9 @@ public:
 	virtual Identifier GetInlinedDeletionTableName(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                               bool include_local_changes = true,
 	                                               optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
-	//! Whether the catalog keeps the verdicts of the deletion table probes across transactions
+	//! Whether the catalog keeps the verdicts of the deletion table probes across transactions, not for a given chain
 	bool KeepsInlinedDeletionVerdicts(optional_ptr<const DuckLakeBranchChain> read_chain = nullptr) const;
-	//! Whether the inlined deletion table exists, for the reads of the transaction's snapshot
+	//! Whether the inlined deletion table exists, for the reads of the transaction's snapshot, now for a given chain
 	bool InlinedDeletionTableExists(const Identifier &table_name,
 	                                optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	//! Whether the inlined deletion table exists now, for the checks of a commit

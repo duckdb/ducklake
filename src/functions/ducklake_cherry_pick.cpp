@@ -48,6 +48,11 @@ static vector<LogicalType> CherryPickStepTypes() {
 	return types;
 }
 
+//! Fails for a commit that holds no row to write
+[[noreturn]] static void ThrowChangedNoRows(const DuckLakePickedCommit &commit) {
+	DuckLakeTransaction::ThrowCannotCherryPick(commit, "it changed no rows");
+}
+
 class DuckLakeCherryPickGlobalState : public GlobalSinkState {
 public:
 	//! One row per table of the picked commit
@@ -136,7 +141,7 @@ public:
 		if (changed_rows == 0) {
 			// the rows were listed behind the branches, a drop or a reset of the branch since then is told first
 			transaction.CheckPickedBranchRow(commit);
-			DuckLakeTransaction::ThrowCannotCherryPick(commit, "it changed no rows");
+			ThrowChangedNoRows(commit);
 		}
 		transaction.AddPickedCommit(commit);
 		return SinkFinalizeType::READY;
@@ -164,6 +169,17 @@ public:
 	}
 };
 
+//! References to the columns an operator returns
+static vector<unique_ptr<Expression>> ColumnRefs(LogicalOperator &op) {
+	op.ResolveOperatorTypes();
+	auto bindings = op.GetColumnBindings();
+	vector<unique_ptr<Expression>> refs;
+	for (idx_t i = 0; i < bindings.size(); i++) {
+		refs.push_back(make_uniq<BoundColumnRefExpression>(op.types[i], bindings[i]));
+	}
+	return refs;
+}
+
 //! A logical operator of a pick, it returns columns of the given types under a table index of its own
 class DuckLakeLogicalPickOperator : public LogicalExtensionOperator {
 public:
@@ -181,6 +197,16 @@ public:
 
 	void ResolveTypes() override {
 		types = column_types;
+	}
+
+	string GetExtensionName() const override {
+		return "ducklake";
+	}
+
+	//! Takes the child with references to its columns, which keep them through the optimizer
+	void SetChild(unique_ptr<LogicalOperator> child) {
+		expressions = ColumnRefs(*child);
+		children.push_back(std::move(child));
 	}
 };
 
@@ -208,10 +234,6 @@ public:
 
 	string GetName() const override {
 		return "DUCKLAKE_CHERRY_PICK";
-	}
-
-	string GetExtensionName() const override {
-		return "ducklake";
 	}
 };
 
@@ -263,7 +285,7 @@ public:
 		auto updated = chunk.data[3].Values<bool>();
 		for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++) {
 			auto row_id = NumericCast<idx_t>(row_ids[row_idx].GetValue());
-			if (row_id >= DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START) {
+			if (DuckLakeConstants::IsTransactionLocalRowId(row_ids[row_idx].GetValue())) {
 				if (!gstate.local_row.IsValid() || row_id < gstate.local_row.GetIndex()) {
 					gstate.local_row = row_id;
 				}
@@ -404,17 +426,6 @@ static DuckLakeTableEntry &GetPickedTable(DuckLakeTransaction &transaction, cons
 	return table;
 }
 
-//! References to the columns an operator returns
-static vector<unique_ptr<Expression>> ColumnRefs(LogicalOperator &op) {
-	op.ResolveOperatorTypes();
-	auto bindings = op.GetColumnBindings();
-	vector<unique_ptr<Expression>> refs;
-	for (idx_t i = 0; i < bindings.size(); i++) {
-		refs.push_back(make_uniq<BoundColumnRefExpression>(op.types[i], bindings[i]));
-	}
-	return refs;
-}
-
 //! A scan of the table that returns its columns when asked for them and the given virtual columns behind them
 static unique_ptr<LogicalOperator> PlanScan(Binder &binder, DuckLakeTableEntry &table, TableFunction scan_function,
                                             unique_ptr<FunctionData> bind_data, bool table_columns,
@@ -437,14 +448,20 @@ static unique_ptr<LogicalOperator> PlanScan(Binder &binder, DuckLakeTableEntry &
 	return std::move(scan);
 }
 
+//! The scan function of the table and its bind data
+static TableFunction BindTableScan(ClientContext &context, DuckLakeTableEntry &table,
+                                   unique_ptr<FunctionData> &bind_data) {
+	EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, QualifiedName(table.name));
+	return table.GetScanFunctionById(context, bind_data, lookup);
+}
+
 //! The scan of the rows the picked commit inserted into the table or removed from it
 static unique_ptr<LogicalOperator> ScanPickedChanges(ClientContext &context, Binder &binder,
                                                      DuckLakeTransaction &transaction,
                                                      const DuckLakePickedCommit &commit, DuckLakeTableEntry &table,
                                                      DuckLakeScanType scan_type, bool table_columns, bool row_ids) {
 	unique_ptr<FunctionData> bind_data;
-	EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, QualifiedName(table.name));
-	auto scan_function = table.GetScanFunctionById(context, bind_data, lookup);
+	auto scan_function = BindTableScan(context, table, bind_data);
 	auto &read_info = scan_function.function_info->Cast<DuckLakeFunctionInfo>();
 	// the commit is read over the chain of its branch, without the changes of this transaction
 	read_info.scan_type = scan_type;
@@ -477,8 +494,7 @@ static unique_ptr<LogicalOperator> ScanPickedChanges(ClientContext &context, Bin
 static unique_ptr<LogicalOperator> ScanAttachedRows(ClientContext &context, Binder &binder, DuckLakeTableEntry &table,
                                                     bool table_columns, const vector<column_t> &virtual_columns) {
 	unique_ptr<FunctionData> bind_data;
-	EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, QualifiedName(table.name));
-	auto scan_function = table.GetScanFunctionById(context, bind_data, lookup);
+	auto scan_function = BindTableScan(context, table, bind_data);
 	return PlanScan(binder, table, std::move(scan_function), std::move(bind_data), table_columns, virtual_columns);
 }
 
@@ -487,7 +503,11 @@ static unique_ptr<Expression> CompareValues(ClientContext &context, Binder &bind
                                             unique_ptr<Expression> left, unique_ptr<Expression> right) {
 	ExpressionBinder expression_binder(binder, context);
 	ErrorData error;
-	return expression_binder.CreateBoundComparison(comparison, std::move(left), std::move(right), error);
+	auto result = expression_binder.CreateBoundComparison(comparison, std::move(left), std::move(right), error);
+	if (!result) {
+		error.Throw(); // LCOV_EXCL_LINE: the engine finds a common type for the two sides of every equality
+	}
+	return result;
 }
 
 static unique_ptr<LogicalOperator> JoinRowIds(ClientContext &context, Binder &binder, JoinType join_type,
@@ -542,9 +562,7 @@ static unique_ptr<LogicalOperator> PlanPickedCheck(ClientContext &context, Binde
 	verdicts->children.push_back(std::move(rows));
 	auto check =
 	    make_uniq<DuckLakeLogicalCherryPickCheck>(binder.GenerateTableIndex(), commit, table.name.GetIdentifierName());
-	// the references keep the columns of the verdicts through the optimizer
-	check->expressions = ColumnRefs(*verdicts);
-	check->children.push_back(std::move(verdicts));
+	check->SetChild(std::move(verdicts));
 	return std::move(check);
 }
 
@@ -621,10 +639,7 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 	if (table_deleted_from && table_inserted_into) {
 		// the new versions follow the delete, which must not read them under the row ids it deletes
 		auto update = make_uniq<DuckLakeLogicalCherryPickUpdate>(binder.GenerateTableIndex(), table);
-		auto updated_rows = ScanWrittenRows(context, binder, transaction, *commit, table, true);
-		// the references keep the columns of the rows through the optimizer
-		update->expressions = ColumnRefs(*updated_rows);
-		update->children.push_back(std::move(updated_rows));
+		update->SetChild(ScanWrittenRows(context, binder, transaction, *commit, table, true));
 		steps.push_back(PlanStepResult(binder, table, std::move(update), ROWS_UPDATED_COLUMN));
 	}
 	if (table_inserted_into) {
@@ -640,7 +655,7 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 	}
 }
 
-//! Reads the listed commit and plans the steps that write its changes, fails for a commit that is not picked
+//! Reads the bound commit and plans the steps that write its changes, fails for a commit that is not picked
 static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Binder &binder,
                                                     DuckLakeTransaction &transaction,
                                                     const shared_ptr<DuckLakePickedCommit> &commit) {
@@ -655,7 +670,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	auto tables = changes.inserted_tables;
 	tables.insert(changes.tables_deleted_from.begin(), changes.tables_deleted_from.end());
 	if (tables.empty()) {
-		DuckLakeTransaction::ThrowCannotCherryPick(*commit, "it changed no rows");
+		ThrowChangedNoRows(*commit);
 	}
 	// the steps of a table run one after the other, as the members of an ordered union
 	vector<unique_ptr<LogicalOperator>> steps;
@@ -675,7 +690,7 @@ static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableF
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(input.inputs[2]);
 	auto snapshot_id = input.inputs[2].DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
-	auto commit = transaction.ListPickedCommit(context, branch_name, snapshot_id);
+	auto commit = transaction.BindPickedCommit(context, branch_name, snapshot_id);
 	unique_ptr<LogicalOperator> child;
 	try {
 		child = PlanPickedCommit(context, *input.binder, transaction, commit);
@@ -686,9 +701,7 @@ static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableF
 	}
 	return_names = {"schema_name", "table_name", "rows_inserted", "rows_updated", "rows_deleted"};
 	auto pick = make_uniq<DuckLakeLogicalCherryPick>(bind_index, catalog, std::move(commit));
-	// the references keep the columns of the steps through the optimizer
-	pick->expressions = ColumnRefs(*child);
-	pick->children.push_back(std::move(child));
+	pick->SetChild(std::move(child));
 	return std::move(pick);
 }
 

@@ -64,8 +64,7 @@ SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, a) ORD
 ----
 3	[(0, 1, 1), (1, 2, 2), (2, 3, 3), (3, 4, 4)]
 
-# the calls of one statement on two attaches are two transactions, the pick commits and the flush meets a conflict
-# FIXME: a flush registers no change of its database, so the engine takes calls on two attaches in one statement
+# FIXME: a flush registers no change of its database, calls on two attaches run in one statement as two transactions
 statement error
 SELECT table_name FROM ducklake_flush_inlined_data('inlining')
 UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 3)
