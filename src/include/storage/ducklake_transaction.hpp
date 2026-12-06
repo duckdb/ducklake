@@ -381,12 +381,12 @@ public:
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
-	//! Lists the branch a cherry pick names and returns its commit unread, fails for a second call of a statement
-	shared_ptr<DuckLakePickedCommit> ListPickedCommit(ClientContext &context, const string &branch_name,
+	//! Binds the one cherry pick a statement may hold, resolves the chain of its branch and returns the commit unread
+	shared_ptr<DuckLakePickedCommit> BindPickedCommit(ClientContext &context, const string &branch_name,
 	                                                  idx_t snapshot_id);
-	//! Reads the listed commit and the snapshot before it over the chain of its branch, fails unless it is picked
+	//! Reads the bound commit and the snapshot before it over the chain of its branch, fails unless it is picked
 	void ReadPickedCommit(DuckLakePickedCommit &commit);
-	//! Fails with a conflict when the branch of the listed commit was dropped or reset since
+	//! Fails with a conflict when the branch of the bound commit was dropped or reset since
 	void CheckPickedBranchRow(const DuckLakePickedCommit &commit);
 	//! Sets the query whose statement holds a cherry pick, MAXIMUM_QUERY_ID while the steps of that pick are planned
 	void SetPickQuery(idx_t query);

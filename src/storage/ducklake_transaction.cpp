@@ -2380,7 +2380,7 @@ static bool IsRunningQuery(ClientContext &context, idx_t query) {
 	throw BinderException("ducklake_cherry_pick: not beside %s, call it in a statement of its own", function_name);
 }
 
-shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::ListPickedCommit(ClientContext &context,
+shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::BindPickedCommit(ClientContext &context,
                                                                        const string &branch_name, idx_t snapshot_id) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	if (!state->bound_pick.expired()) {

@@ -640,7 +640,7 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 	}
 }
 
-//! Reads the listed commit and plans the steps that write its changes, fails for a commit that is not picked
+//! Reads the bound commit and plans the steps that write its changes, fails for a commit that is not picked
 static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Binder &binder,
                                                     DuckLakeTransaction &transaction,
                                                     const shared_ptr<DuckLakePickedCommit> &commit) {
@@ -675,7 +675,7 @@ static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableF
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(input.inputs[2]);
 	auto snapshot_id = input.inputs[2].DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
-	auto commit = transaction.ListPickedCommit(context, branch_name, snapshot_id);
+	auto commit = transaction.BindPickedCommit(context, branch_name, snapshot_id);
 	unique_ptr<LogicalOperator> child;
 	try {
 		child = PlanPickedCommit(context, *input.binder, transaction, commit);
