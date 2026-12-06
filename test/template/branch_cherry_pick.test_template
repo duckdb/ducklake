@@ -1060,3 +1060,148 @@ DETACH inlining
 
 statement ok
 DETACH dev_at
+
+# two schemas hold a table t each beside a third table of main, the branch names continues from snapshot 39
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE SCHEMA seed.s1
+
+statement ok
+CREATE SCHEMA seed.s2
+
+statement ok
+CREATE TABLE seed.s1.t (id INTEGER, a INTEGER)
+
+statement ok
+CREATE TABLE seed.s2.t (id INTEGER, a INTEGER)
+
+statement ok
+CREATE TABLE seed.main."we ird" ("k ey" INTEGER, "v,al" VARCHAR)
+
+statement ok
+INSERT INTO seed.s1.t VALUES (1, 1), (2, 2), (3, 3), (4, 4)
+
+statement ok
+INSERT INTO seed.s2.t VALUES (1, 1), (2, 2), (3, 3), (4, 4)
+
+statement ok
+INSERT INTO seed.main."we ird" VALUES (1, 'x'), (2, 'y')
+
+# the rows and bytes the statistics of main hold at the fork for each of the three tables
+loop k 6 9
+
+statement ok
+SET VARIABLE fork_rows_{k} = (SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = {k})
+
+statement ok
+SET VARIABLE fork_bytes_{k} = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = {k})
+
+endloop
+
+# its snapshot 40 inserts, updates and deletes in s1.t, inserts and deletes two rows in s2.t, updates the third table
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO seed.s1.t VALUES (12, 12)
+
+statement ok
+UPDATE seed.s1.t SET a = 30 WHERE id = 3
+
+statement ok
+DELETE FROM seed.s1.t WHERE id = 4
+
+statement ok
+INSERT INTO seed.s2.t VALUES (13, 13), (14, 14)
+
+statement ok
+DELETE FROM seed.s2.t WHERE id IN (1, 2)
+
+statement ok
+UPDATE seed.main."we ird" SET "v,al" = 'changed' WHERE "k ey" = 2
+
+statement ok
+COMMIT
+
+statement ok
+DETACH seed
+
+foreach rows ducklake_snapshot ducklake_snapshot_changes ducklake_file_visibility ducklake_delete_file_visibility
+
+statement ok
+UPDATE meta.{rows} SET branch_id = 3 WHERE snapshot_id > 39 AND branch_id = 0
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (3, 'names', 0, 39)
+
+# main counts the rows and bytes of its own files again
+loop k 6 9
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = getvariable('fork_rows_{k}'),
+    file_size_bytes = getvariable('fork_bytes_{k}') WHERE table_id = {k}
+
+endloop
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id > 5 ORDER BY table_id
+----
+6	4	6
+7	4	6
+8	2	3
+
+# main renames the third table behind the fork, its columns are those of the commit
+statement ok
+ALTER TABLE lake.main."we ird" RENAME TO "re named"
+
+# main changes the row the commit updates, the refusal names the table as main does and the branch as its row does
+statement ok
+UPDATE lake.main."re named" SET "v,al" = 'other' WHERE "k ey" = 2
+
+statement error
+CALL ducklake_cherry_pick('lake', 'NAMES', 40)
+----
+of branch "names": it updates row 1 of table "re named", which the attached branch holds with other values
+
+# nothing of the refused call stays
+query III
+SELECT (SELECT count(*) FROM lake.s1.t), (SELECT count(*) FROM lake.s2.t), (SELECT id FROM lake.current_snapshot())
+----
+4	4	41
+
+statement ok
+UPDATE lake.main."re named" SET "v,al" = 'y' WHERE "k ey" = 2
+
+# one row per table with its own counts, two tables of one name stand apart by their schema
+query TTIII
+CALL ducklake_cherry_pick('lake', 'NAMES', 40)
+----
+s1	t	1	1	1
+s2	t	2	0	2
+main	re named	0	1	0
+
+query III
+SELECT rowid, id, a FROM lake.s1.t ORDER BY rowid
+----
+0	1	1
+1	2	2
+2	3	30
+7	12	12
+
+query III
+SELECT rowid, id, a FROM lake.s2.t ORDER BY rowid
+----
+2	3	3
+3	4	4
+6	13	13
+7	14	14
+
+query IIT
+SELECT rowid, "k ey", "v,al" FROM lake.main."re named" ORDER BY rowid
+----
+0	1	x
+1	2	changed
