@@ -100,19 +100,19 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 statement ok
 SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 
-# the writer that read the head 9 meets the key of the reset, its commit ends at the row without the name
+# the commit of the writer that read the head 9 ends at the row without the name, the reset holds the key above 9
 statement error con_head
 COMMIT
 ----
 <REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
 
-# the writer that read the head 8 inside the removed range meets snapshot 9 of the row and ends the same way
+# the writer that read the head 8 inside the removed range ends the same way, the row holds a snapshot 9
 statement error con_inside
 COMMIT
 ----
 <REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
 
-# the writer that read the head 6 below the target meets snapshot 7 of the row
+# the writer that read the head 6 below the target ends the same way, the row holds a snapshot 7
 statement error con_below
 COMMIT
 ----
