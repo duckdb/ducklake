@@ -19,7 +19,10 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
 # the attaches of the branches share the metadata catalog of main
 set variable branch_meta meta
 
-# a call of a client reads what is committed when it runs, the first attempt of a pick reads the rows of now
+# a call of a client reads what is committed when it runs, no attempt of a pick reads before a commit that landed
+set variable stale_attempts 0
+
+# and the first attempt reads the rows of now
 set variable view_lands 0
 
 include test/template/branch_cherry_pick_onto_branch.test_template

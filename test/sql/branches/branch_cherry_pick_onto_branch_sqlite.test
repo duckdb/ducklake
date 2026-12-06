@@ -25,7 +25,10 @@ set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
 # the attaches of the branches share the metadata catalog of main
 set variable branch_meta meta
 
-# the first write of a pick behind any other commit meets the lock, the attempt behind it reads the rows of now
+# the first write of a pick behind any other commit meets the lock
+set variable stale_attempts 1
+
+# the attempt behind it reads the rows of now
 set variable view_lands 0
 
 include test/template/branch_cherry_pick_onto_branch.test_template

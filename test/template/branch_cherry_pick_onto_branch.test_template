@@ -1,4 +1,4 @@
-# Picks onto a branch on lake and meta, needs {DUCKLAKE_CONNECTION}, {branch_meta}, {view_lands}, lake with inlining 0
+# Picks onto a branch on lake and meta, needs {branch_meta}, {stale_attempts}, {view_lands}, lake with inlining 0
 
 # the setting is global, a commit of any connection is sent again without a wait
 statement ok
@@ -555,8 +555,24 @@ main	t	1	0	0
 statement ok
 INSERT INTO dev.t VALUES (60, 60, 'k')
 
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 statement ok con1
 COMMIT
+
+statement ok
+CALL disable_logging()
+
+# every attempt reads the two snapshot rows, the one that lands behind the attempts that read before the append
+query I
+SELECT count(*) - 1 FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%(branch_id = 0 AND snapshot_id = 11) OR (branch_id = 0 AND snapshot_id = 10)%'
+----
+{stale_attempts}
 
 query IT
 SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(id ORDER BY id) FROM dev.t)
