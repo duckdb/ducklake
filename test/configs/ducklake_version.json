@@ -210,6 +210,7 @@
         "test/sql/branches/branch_chain_corrupt.test",
         "test/sql/branches/branch_cherry_pick.test",
         "test/sql/branches/branch_cherry_pick_branch_change.test",
+        "test/sql/branches/branch_cherry_pick_call_reads.test",
         "test/sql/branches/branch_cherry_pick_changed_twice.test",
         "test/sql/branches/branch_cherry_pick_concurrent.test",
         "test/sql/branches/branch_cherry_pick_encrypted.test",
