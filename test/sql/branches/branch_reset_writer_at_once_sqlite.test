@@ -26,6 +26,13 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 SET ducklake_max_retry_count = 2000
 
+# each retry waits ten milliseconds, the wait does not grow from one attempt to the next
+statement ok
+SET ducklake_retry_wait_ms = 10
+
+statement ok
+SET ducklake_retry_backoff = 1.0
+
 # the attaches of the branch share the metadata catalog of main
 set variable writer_meta meta
 
