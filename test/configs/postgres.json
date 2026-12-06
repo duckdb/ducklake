@@ -102,6 +102,7 @@
         "test/sql/branches/branch_reset_commit_concurrent_sqlite.test",
         "test/sql/branches/branch_reset_drop_concurrent_sqlite.test",
         "test/sql/branches/branch_reset_drop_concurrent_sqlite_journal.test",
+        "test/sql/branches/branch_reset_drop_files_retry_sqlite.test",
         "test/sql/branches/branch_reset_open_attach_sqlite.test",
         "test/sql/branches/branch_reset_writer_at_once_sqlite.test",
         "test/sql/branches/branch_reset_writer_sqlite.test",
