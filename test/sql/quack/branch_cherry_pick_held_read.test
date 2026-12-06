@@ -293,6 +293,103 @@ CALL ducklake_reset_branch('other', 'dev4', version => 11)
 
 endloop
 
+# a table of twenty rows in a file, main keeps the delete of its first row inlined, written beside the base table
+statement ok
+{free_files}
+
+statement ok
+CREATE TABLE other.t5 (id INTEGER, a INTEGER) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO other.t5 SELECT k, k FROM range(20) r(k)
+
+statement ok
+DELETE FROM other.t5 WHERE id = 0
+
+# dev5 is a branch of the function, its commit deletes every row the file still holds and so ends the file
+statement ok
+CALL ducklake_create_branch('other', 'dev5')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev5 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'other_meta', BRANCH 'dev5', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev5.t5 WHERE id > 0
+
+statement ok
+DETACH dev5
+
+statement ok
+{hold_files}
+
+# the file ended on dev5 without a delete file, the one inlined deletion on it is the row of main
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE table_id = 5 AND branch_id = 6 AND is_delete),
+    (SELECT count(*) FROM meta.ducklake_delete_file WHERE table_id = 5),
+    (SELECT list((row_id, begin_snapshot, branch_id)) FROM meta.ducklake_inlined_delete_5)
+----
+1	0	[(0, 12, 0)]
+
+# the lake loads its catalog with this read
+query II
+SELECT count(*), min(id) FROM lake.t5
+----
+19	1
+
+# the drop lands in the first listing of the deletion scan, the read of the earlier inlined deletions follows it
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_began'')')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# that read still returns the row of main, the check holds the nineteen rows and the delete lists none
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'dev5', 13)
+----
+ducklake_cherry_pick: the rows it removes from table "t5" changed while the call ran
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT read_wait({wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{free_files}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'dev5')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# a statement is logged when it returns, the listing that waited named the ended file behind the batch of the drop
+query I
+SELECT list(read || if(elapsed_ms >= 5000, ' that waited', '') ORDER BY timestamp) FROM (SELECT timestamp, elapsed_ms,
+    CASE WHEN query LIKE '%WITH inlined_dels AS%' THEN 'listing'
+    WHEN query LIKE '%DELETE FROM %ducklake_branch WHERE branch_id = 6%' THEN 'drop'
+    WHEN query LIKE '%SELECT file_id, row_id, begin_snapshot%FROM %ducklake_inlined_delete_5%' THEN 'earlier deletions'
+    END AS read FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE read IS NOT NULL
+----
+[drop, listing that waited, earlier deletions, listing]
+
+query II
+SELECT count(*), min(id) FROM lake.t5
+----
+19	1
+
 # no call left a change of a table
 loop k 1 5
 
@@ -311,6 +408,11 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 7	{branches_dropped=[dev3]}
 8	{tables_altered=[4]}
 9	{branches_created=[dev4], branches_dropped=[dev4]}
+10	{tables_created=[main.t5]}
+11	{tables_inserted_into=[5]}
+12	{inlined_delete=[5]}
+13	{branches_created=[dev5]}
+14	{branches_dropped=[dev5]}
 
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
