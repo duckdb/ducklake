@@ -263,7 +263,7 @@ public:
 		auto updated = chunk.data[3].Values<bool>();
 		for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++) {
 			auto row_id = NumericCast<idx_t>(row_ids[row_idx].GetValue());
-			if (row_id >= DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START) {
+			if (DuckLakeConstants::IsTransactionLocalRowId(row_ids[row_idx].GetValue())) {
 				if (!gstate.local_row.IsValid() || row_id < gstate.local_row.GetIndex()) {
 					gstate.local_row = row_id;
 				}
