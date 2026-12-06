@@ -118,12 +118,12 @@ CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SEL
 
 concurrentloop threadid 0 2
 
-# the call finds no row to write, lists the branches again and ends as a commit behind the drop ends
+# the call finds no row to write, lists the branches again and is told that its branch was dropped or reset
 onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev1', 6)
 ----
-<REGEX>:.*cherry pick snapshot 6 of branch dev1 - but another transaction has removed the snapshot\n
+<REGEX>:.*cherry pick snapshot 6 of branch dev1 - but another transaction has dropped or reset the branch\n
 
 loop wait 0 60
 
@@ -239,7 +239,7 @@ onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev4', 12)
 ----
-<REGEX>:.*cherry pick snapshot 12 of branch dev4 - but another transaction has removed the snapshot\n
+<REGEX>:.*cherry pick snapshot 12 of branch dev4 - but another transaction has dropped or reset the branch\n
 
 loop wait 0 60
 

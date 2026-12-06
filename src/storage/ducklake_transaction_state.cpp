@@ -529,7 +529,9 @@ void DuckLakeTransactionState::CheckPickedBranchRow(const vector<DuckLakeBranchI
 	// the row of a dropped branch is gone, the row of a reset one holds its name no more
 	auto branch = DuckLakeBranchChain::FindBranch(branches, commit.chain.BranchId());
 	if (!branch || !StringUtil::CIEquals(branch->name, commit.branch_name)) {
-		ThrowPickConflict(commit, "snapshot");
+		throw TransactionException("Transaction conflict - attempting to cherry pick snapshot %d of branch %s"
+		                           " - but another transaction has dropped or reset the branch",
+		                           commit.snapshot.snapshot_id, commit.branch_name);
 	}
 }
 

@@ -121,18 +121,33 @@ END $r$'')'
 
 set variable release <variable:release>
 
+# what a commit behind a drop of its branch ends with, a transaction that keeps its snapshot meets it in every order
+statement ok
+CREATE OR REPLACE MACRO removed(snapshot, branch) AS format(
+    'cherry pick snapshot {} of branch {} - but another transaction has removed the snapshot', snapshot, branch)
+
+# what a refused call ends with where its second listing finds the branch row gone or without its name
+statement ok
+CREATE OR REPLACE MACRO changed(snapshot, branch) AS format(
+    'cherry pick snapshot {} of branch {} - but another transaction has dropped or reset the branch', snapshot, branch)
+
 # the drop lands behind the read of the changes row of the commit, its snapshot row is read behind it
 statement ok
 CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_began'', -1), setval(''{schema}.read_released'', 1, false)')
 
+statement ok
+SET VARIABLE answer = if('{level}' = 'read_committed', changed(8, 'dev1'), removed(8, 'dev1'))
+
+set variable answer <variable:answer>
+
 concurrentloop threadid 0 2
 
-# a call that misses the row lists the branches again and ends as the commit of one that kept its snapshot ends
+# a call that misses the row lists the branches again and ends there, one that kept its snapshot ends at its commit
 onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('dl', 'dev1', 8)
 ----
-<REGEX>:.*cherry pick snapshot 8 of branch dev1 - but another transaction has removed the snapshot\n
+{answer}
 
 onlyif threadid=1
 statement ok
@@ -152,6 +167,11 @@ endloop
 statement ok
 CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_began'', -2), setval(''{schema}.read_released'', 1, false)')
 
+statement ok
+SET VARIABLE answer = if('{level}' = 'read_committed', changed(10, 'dev2'), removed(10, 'dev2'))
+
+set variable answer <variable:answer>
+
 concurrentloop threadid 0 2
 
 # a call that reads no row to write lists the branches again and ends the same way
@@ -159,7 +179,7 @@ onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('dl', 'dev2', 10)
 ----
-<REGEX>:.*cherry pick snapshot 10 of branch dev2 - but another transaction has removed the snapshot\n
+{answer}
 
 onlyif threadid=1
 statement ok
@@ -174,11 +194,6 @@ statement ok
 {release}
 
 endloop
-
-# what a commit behind a drop of its branch ends with, a transaction that keeps its snapshot meets it in every order
-statement ok
-CREATE OR REPLACE MACRO removed(snapshot, branch) AS format(
-    'cherry pick snapshot {} of branch {} - but another transaction has removed the snapshot', snapshot, branch)
 
 # the drop lands behind the scans of the check and ahead of the scan of the delete, which removes no row
 statement ok
