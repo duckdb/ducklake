@@ -53,7 +53,7 @@ x
 statement ok
 USE ducklake
 
-# Every scan of ducklake_column sent to Postgres has the branch and snapshot filter; the LIMIT 0 probe reads no rows
+# Every scan of ducklake_column sent to Postgres but the LIMIT 0 probe has the branch and snapshot filter
 query I
 SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
 	(SELECT bool_or(contains(query, printf('"branch_id" = 0 AND "begin_snapshot" <= %d', getvariable('latest'))))

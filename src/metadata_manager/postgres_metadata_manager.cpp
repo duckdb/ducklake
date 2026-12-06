@@ -1,6 +1,7 @@
 #include "metadata_manager/postgres_metadata_manager.hpp"
 #include "common/ducklake_util.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_metadata_info.hpp"
@@ -228,6 +229,15 @@ string PostgresMetadataManager::CastStatsToTarget(const string &stats, const Log
 
 PostgresMetadataManager::PostgresMetadataManager(DuckLakeTransaction &transaction)
     : DuckLakeMetadataManager(transaction) {
+}
+
+unique_ptr<QueryResult> PostgresMetadataManager::AttachMetadata(const string &attach_query) {
+	// the scanner reads the setting when the database is attached
+	auto &metadata_context = *transaction.GetConnection().context;
+	ExtensionHelper::TryAutoLoadExtension(metadata_context, "postgres_scanner");
+	// Postgres plans whole pushed-down queries without statistics of freshly filled inlined tables
+	DuckLakeUtil::SetExtensionSetting(metadata_context, "pg_enable_remote_pushdown", Value::BOOLEAN(false));
+	return DuckLakeMetadataManager::AttachMetadata(attach_query);
 }
 
 bool PostgresMetadataManager::ShowsConcurrentCommits() const {
