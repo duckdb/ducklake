@@ -374,5 +374,70 @@ SELECT (SELECT count(*) FROM dl.t6 WHERE a = 30) - getvariable('lands'),
 ----
 0	0
 
+# dev7 has no table, it continues from snapshot 6 of main and holds the snapshots 7 and 8 by hand
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_branch VALUES (7, ''dev7'', 0, 6)')
+
+loop k 7 9
+
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_snapshot SELECT {k}, NOW(), schema_version,
+    next_catalog_id, next_file_id, 7 FROM {schema}.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 6')
+
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_snapshot_changes_rows
+    VALUES ({k}, NULL, NULL, NULL, NULL, 7)')
+
+endloop
+
+# a reset of dev7 to its snapshot 7 lands behind the read of the changes row of snapshot 3, which main holds
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_began'', -1), setval(''{schema}.read_released'', 1, false)')
+
+statement ok
+SET VARIABLE answer = if('{level}' = 'read_committed', changed(3, 'dev7'),
+    'Cannot cherry pick snapshot 3 of branch "dev7": the attached branch holds it already')
+
+set variable answer <variable:answer>
+
+concurrentloop threadid 0 2
+
+# the call is refused for a snapshot main holds, its second listing reads the reset where it reads the rows of now
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('dl', 'dev7', 3)
+----
+{answer}
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('dl', 'dev7', version => 7)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# the reset took the name of the row the call listed and removed no snapshot row
+query IIII
+SELECT * FROM postgres_query('pg', 'SELECT branch_id, branch_name, parent_id, parent_branch_snapshot
+    FROM {schema}.ducklake_branch ORDER BY branch_id')
+----
+0	main	NULL	NULL
+6	dev6	0	6
+7	NULL	0	6
+8	dev7	7	7
+
+query I
+SELECT * FROM postgres_query('pg', 'SELECT count(*) FROM {schema}.ducklake_snapshot
+    WHERE (branch_id = 0 AND snapshot_id = 3) OR branch_id = 7')
+----
+3
+
 statement ok
 DETACH dl
