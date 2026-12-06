@@ -604,3 +604,26 @@ query II
 SELECT (SELECT count(*) FROM lake.t11 WHERE b = 9), (SELECT id FROM lake.current_snapshot()) - 33
 ----
 {view_lands}	{view_lands}
+
+# the picked snapshot loses its row behind the call of a pick and nothing else commits
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'own', 30)
+----
+main	t8	1	0	0
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 3 AND snapshot_id = 30
+
+# the same two ends, with the text of the picked snapshot
+statement maybe con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 30 of branch own - but another transaction has removed the snapshot\n
+
+query II
+SELECT (SELECT count(*) FROM lake.t8 WHERE id = 30), (SELECT id FROM lake.current_snapshot()) - 33 - {view_lands}
+----
+{view_lands}	{view_lands}
