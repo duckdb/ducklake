@@ -168,6 +168,12 @@ void ConflictCheck(T index, const MAP &conflict_map, const char *action, const c
 	                           action, name, conflict_action);
 }
 
+[[noreturn]] void ThrowPickConflict(const DuckLakePickedCommit &commit, const char *removed) {
+	throw TransactionException("Transaction conflict - attempting to cherry pick snapshot %d of branch %s"
+	                           " - but another transaction has removed the %s",
+	                           commit.snapshot.snapshot_id, commit.branch_name, removed);
+}
+
 void NameConflictCheck(const string &name, const case_insensitive_set_t &conflict_set, const char *action,
                        const char *conflict_action) {
 	if (conflict_set.find(name) == conflict_set.end()) {
@@ -512,11 +518,18 @@ void DuckLakeTransactionState::CheckPickedSnapshotsExist(const DuckLakeCommitCon
 		auto snapshots = PickedSnapshots(commit);
 		for (idx_t i = 0; i < snapshots.size(); i++) {
 			if (existing.find(snapshots[i]) == existing.end()) {
-				throw TransactionException("Transaction conflict - attempting to cherry pick snapshot %d of branch %s"
-				                           " - but another transaction has removed the snapshot%s",
-				                           commit.snapshot.snapshot_id, commit.branch_name, i == 0 ? "" : " before it");
+				ThrowPickConflict(commit, i == 0 ? "snapshot" : "snapshot before it");
 			}
 		}
+	}
+}
+
+void DuckLakeTransactionState::CheckPickedBranchRow(const vector<DuckLakeBranchInfo> &branches,
+                                                    const DuckLakePickedCommit &commit) {
+	// the row of a dropped branch is gone, the row of a reset one holds its name no more
+	auto branch = DuckLakeBranchChain::FindBranch(branches, commit.chain.BranchId());
+	if (!branch || !StringUtil::CIEquals(branch->name, commit.branch_name)) {
+		ThrowPickConflict(commit, "snapshot");
 	}
 }
 

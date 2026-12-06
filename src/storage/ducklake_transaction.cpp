@@ -2380,7 +2380,7 @@ static bool IsRunningQuery(ClientContext &context, idx_t query) {
 	throw BinderException("ducklake_cherry_pick: not beside %s, call it in a statement of its own", function_name);
 }
 
-shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::ReadPickedCommit(ClientContext &context,
+shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::ListPickedCommit(ClientContext &context,
                                                                        const string &branch_name, idx_t snapshot_id) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	if (!state->bound_pick.expired()) {
@@ -2400,7 +2400,6 @@ shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::ReadPickedCommit(ClientCon
 	}
 	vector<DuckLakeBranchInfo> branches;
 	auto &branch = LoadNamedBranch(branch_name, branches);
-	auto &metadata_manager = GetMetadataManager();
 	auto result = make_shared_ptr<DuckLakePickedCommit>();
 	auto &commit = *result;
 	commit.branch_name = branch.name;
@@ -2409,8 +2408,15 @@ shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::ReadPickedCommit(ClientCon
 	commit.snapshot.snapshot_id = snapshot_id;
 	commit.snapshot.branch_id = commit.chain.OwnerOf(snapshot_id);
 	state->bound_pick = result;
+	return result;
+}
+
+void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit) {
+	auto &metadata_manager = GetMetadataManager();
+	auto snapshot_id = commit.snapshot.snapshot_id;
 	if (!metadata_manager.ReadPickedCommit(commit)) {
-		throw InvalidInputException("No snapshot found at version %d of branch \"%s\"", snapshot_id, branch.name);
+		throw InvalidInputException("No snapshot found at version %d of branch \"%s\"", snapshot_id,
+		                            commit.branch_name);
 	}
 	if (commit.snapshot_expired) {
 		ThrowCannotCherryPick(commit, "the snapshot was expired");
@@ -2420,7 +2426,7 @@ shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::ReadPickedCommit(ClientCon
 	}
 	if (snapshot_id == 0) {
 		// the first snapshot of a lineage has none before it
-		return result;
+		return;
 	}
 	// an expiry of the snapshot before a commit can remove files the commit emptied, so its feed is whole no longer
 	commit.previous_branch_id = commit.chain.OwnerOf(snapshot_id - 1);
@@ -2436,7 +2442,10 @@ shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::ReadPickedCommit(ClientCon
 		ThrowCannotCherryPick(commit,
 		                      StringUtil::Format("snapshot %d, the snapshot before it, was expired", snapshot_id - 1));
 	}
-	return result;
+}
+
+void DuckLakeTransaction::CheckPickedBranchRow(const DuckLakePickedCommit &commit) {
+	DuckLakeTransactionState::CheckPickedBranchRow(GetMetadataManager().LoadBranches(), commit);
 }
 
 void DuckLakeTransaction::SetPickQuery(idx_t query) {

@@ -245,6 +245,8 @@ public:
 	static vector<pair<idx_t, idx_t>> PickedSnapshots(const DuckLakePickedCommit &commit);
 	//! Fails when a commit picked by this transaction or the snapshot before it lost its snapshot row meanwhile
 	void CheckPickedSnapshotsExist(const DuckLakeCommitContext &context) const;
+	//! Fails as for a removed snapshot when the branch row a cherry pick listed is gone or holds another name
+	static void CheckPickedBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakePickedCommit &commit);
 	//! The pairs of branch and snapshot that still exist among the given ones
 	static set<pair<idx_t, idx_t>> ExistingSnapshots(const std::function<unique_ptr<QueryResult>(string)> &executor,
 	                                                 const vector<pair<idx_t, idx_t>> &targets);

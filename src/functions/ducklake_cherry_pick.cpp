@@ -132,10 +132,13 @@ public:
 				changed_rows += row[col_idx].GetValue<idx_t>();
 			}
 		}
+		auto &transaction = DuckLakeTransaction::Get(context, catalog);
 		if (changed_rows == 0) {
+			// the rows were listed behind the branches, a drop or a reset of the branch since then is told first
+			transaction.CheckPickedBranchRow(commit);
 			DuckLakeTransaction::ThrowCannotCherryPick(commit, "it changed no rows");
 		}
-		DuckLakeTransaction::Get(context, catalog).AddPickedCommit(commit);
+		transaction.AddPickedCommit(commit);
 		return SinkFinalizeType::READY;
 	}
 
@@ -637,16 +640,11 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 	}
 }
 
-static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableFunctionBindInput &input,
-                                                  TableIndex bind_index, vector<Identifier> &return_names) {
-	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(
-	    context, input, DatabaseModificationType::INSERT_DATA | DatabaseModificationType::DELETE_DATA);
-	auto branch_name = DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch");
-	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(input.inputs[2]);
-	auto snapshot_id = input.inputs[2].DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
-	auto &transaction = DuckLakeTransaction::Get(context, catalog);
-	auto commit = transaction.ReadPickedCommit(context, branch_name, snapshot_id);
-
+//! Reads the listed commit and plans the steps that write its changes, fails for a commit that is not picked
+static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Binder &binder,
+                                                    DuckLakeTransaction &transaction,
+                                                    const shared_ptr<DuckLakePickedCommit> &commit) {
+	transaction.ReadPickedCommit(*commit);
 	string other_change;
 	if (SnapshotChangeInformation::FindChangeNotPicked(commit->changes_made, other_change)) {
 		DuckLakeTransaction::ThrowCannotCherryPick(
@@ -663,11 +661,30 @@ static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableF
 	vector<unique_ptr<LogicalOperator>> steps;
 	for (auto &table_id : tables) {
 		auto &table = GetPickedTable(transaction, *commit, table_id);
-		PlanPickedTable(context, *input.binder, transaction, commit, table, changes.inserted_tables.count(table_id) > 0,
+		PlanPickedTable(context, binder, transaction, commit, table, changes.inserted_tables.count(table_id) > 0,
 		                changes.tables_deleted_from.count(table_id) > 0, steps);
 	}
+	return binder.UnionOperators(std::move(steps), CherryPickStepTypes().size());
+}
+
+static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableFunctionBindInput &input,
+                                                  TableIndex bind_index, vector<Identifier> &return_names) {
+	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(
+	    context, input, DatabaseModificationType::INSERT_DATA | DatabaseModificationType::DELETE_DATA);
+	auto branch_name = DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch");
+	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(input.inputs[2]);
+	auto snapshot_id = input.inputs[2].DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	auto commit = transaction.ListPickedCommit(context, branch_name, snapshot_id);
+	unique_ptr<LogicalOperator> child;
+	try {
+		child = PlanPickedCommit(context, *input.binder, transaction, commit);
+	} catch (InvalidInputException &) {
+		// a refusal rests on rows read behind the listing, a drop or a reset of the branch since then is told first
+		transaction.CheckPickedBranchRow(*commit);
+		throw;
+	}
 	return_names = {"schema_name", "table_name", "rows_inserted", "rows_updated", "rows_deleted"};
-	auto child = input.binder->UnionOperators(std::move(steps), CherryPickStepTypes().size());
 	auto pick = make_uniq<DuckLakeLogicalCherryPick>(bind_index, catalog, std::move(commit));
 	// the references keep the columns of the steps through the optimizer
 	pick->expressions = ColumnRefs(*child);
