@@ -211,7 +211,15 @@ CALL quack_query_by_name('srv{i}', getvariable('step'))
 
 endloop
 
-# one of them renamed the table into place, it holds one row, the pair of the head of main
+# the next attach runs the step once more when every session lost a statement to another one
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+DETACH dl
+
+# the table that was renamed into place holds one row, the pair of the head of main
 query III
 CALL quack_query_by_name('srv0', 'SELECT count(*), min(next_catalog_id), min(next_file_id) FROM ducklake_id_counter')
 ----
@@ -237,6 +245,13 @@ CALL quack_query_by_name('srv{i}', getvariable('step'))
 
 endloop
 
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+DETACH dl
+
 query III
 CALL quack_query_by_name('srv0', 'SELECT count(*), min(next_catalog_id), min(next_file_id) FROM ducklake_id_counter')
 ----
@@ -244,7 +259,7 @@ CALL quack_query_by_name('srv0', 'SELECT count(*), min(next_catalog_id), min(nex
 
 endloop
 
-# the table a session renamed into place is the id counter, the catalog attaches as it is and commits on main
+# the table that was renamed into place is the id counter, the catalog attaches as it is and commits on main
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     DATA_INLINING_ROW_LIMIT 0)
