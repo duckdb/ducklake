@@ -328,10 +328,11 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 6 
 10	{branches_dropped=[dev4]}
 11	{branches_dropped=[dev5]}
 
-# every file under the data path is one that a row of the catalog names
+# every file under the data path is one that a row of the catalog names, also as scheduled for its removal by a drop
 statement ok
 SET VARIABLE file_rows = (SELECT * FROM postgres_query('pg', 'SELECT (SELECT count(*) FROM {schema}.ducklake_data_file)
-    + (SELECT count(*) FROM {schema}.ducklake_delete_file)'))
+    + (SELECT count(*) FROM {schema}.ducklake_delete_file)
+    + (SELECT count(*) FROM {schema}.ducklake_files_scheduled_for_deletion)'))
 
 query I
 SELECT count(*) - getvariable('file_rows') FROM glob('{files}/**')
