@@ -540,9 +540,6 @@ SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(id ORDER BY id) FRO
 ----
 10	[1, 2, 5, 12, 20, 21]
 
-statement ok
-SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
-
 # a picked insert while dev appends lands behind the append
 statement ok con1
 BEGIN
