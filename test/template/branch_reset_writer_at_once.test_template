@@ -79,10 +79,10 @@ COMMIT
 ----
 <REGEX>:.*attempting to reset branch with name race - but another transaction has committed snapshot \d+ on it.*
 
-# a commit of race starts later from round to round, behind the delete of main in the second pass
+# a commit of race starts later from round to round, by more in the second pass, where main deletes first
 onlyif threadid=1
 statement ok
-SELECT sleep_ms({round} * 12 + {shared} * 70)
+SELECT sleep_ms({round} * 12 + {shared} * {round} * 20)
 
 # it ends when the reset lands ahead of it
 onlyif threadid=1
