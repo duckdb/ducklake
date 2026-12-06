@@ -238,6 +238,9 @@ SELECT (SELECT id FROM sub.current_snapshot()), (SELECT list(i ORDER BY i) FROM 
 statement ok
 DETACH sub
 
+# the invariants hold while sub continues from the row without a name
+include test/template/branch_write_invariants.test_template
+
 # the names of the files the rows of the ids 1 and 5 added, recorded in front of the commit that deletes both rows
 statement ok
 CREATE TEMP TABLE added_files AS SELECT v.branch_id, f.path FROM meta.ducklake_data_file f
