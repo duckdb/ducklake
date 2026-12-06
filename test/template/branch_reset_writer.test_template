@@ -80,6 +80,29 @@ BEGIN
 statement ok con_head
 INSERT INTO dev.t VALUES (92)
 
+# an update and a merge read the head 9 as well, each writes a delete file on the file of snapshot 9 and new rows
+statement ok con_update
+BEGIN
+
+statement ok con_update
+UPDATE dev.t SET i = 93 WHERE i = 90
+
+statement ok con_merge
+BEGIN
+
+statement ok con_merge
+MERGE INTO dev.t USING (SELECT 91 AS i UNION ALL SELECT 94) src ON t.i = src.i
+WHEN MATCHED THEN UPDATE SET i = 95 WHEN NOT MATCHED THEN INSERT VALUES (src.i)
+
+# a reader reads the head 9 in a transaction that stays open
+statement ok con_reader
+BEGIN
+
+query I con_reader
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 4, 50, 51, 70, 71, 90, 91]
+
 query III
 SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
     (SELECT list(i ORDER BY i) FROM dev.d)
@@ -122,6 +145,17 @@ WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snaps
 ----
 {writer_attempts}
 
+# the update and the merge that read the head 9 end the same way
+statement error con_update
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+statement error con_merge
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
 # the writer that read the head 8 inside the removed range ends the same way, the row holds a snapshot 9
 statement error con_inside
 COMMIT
@@ -140,11 +174,30 @@ COMMIT
 ----
 {deleting_writer}
 
-# each refused commit removed its file
+# each refused commit removed its files, two of the update and three of the merge among them
 query I
 SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 ----
-4
+9
+
+# the reader goes on at the head it read, the reset deleted no row, a write of its transaction ends at the commit
+query I con_reader
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 4, 50, 51, 70, 71, 90, 91]
+
+statement ok con_reader
+INSERT INTO dev.t VALUES (96)
+
+statement error con_reader
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+query I
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+9
 
 # nothing of a refused commit stays, the id 1 holds its five snapshots and the key of the reset above them
 query III
