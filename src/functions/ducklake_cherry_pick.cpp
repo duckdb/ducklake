@@ -182,6 +182,10 @@ public:
 	void ResolveTypes() override {
 		types = column_types;
 	}
+
+	string GetExtensionName() const override {
+		return "ducklake";
+	}
 };
 
 class DuckLakeLogicalCherryPick : public DuckLakeLogicalPickOperator {
@@ -208,10 +212,6 @@ public:
 
 	string GetName() const override {
 		return "DUCKLAKE_CHERRY_PICK";
-	}
-
-	string GetExtensionName() const override {
-		return "ducklake";
 	}
 };
 
