@@ -60,6 +60,7 @@
         "test/sql/branches/branch_reset_drop_concurrent_sqlite.test",
         "test/sql/branches/branch_reset_drop_concurrent_sqlite_journal.test",
         "test/sql/branches/branch_reset_open_attach_sqlite.test",
+        "test/sql/branches/branch_reset_writer_at_once_sqlite.test",
         "test/sql/branches/branch_reset_writer_sqlite.test",
         "test/sql/branches/column_id_counter_hand_commit_read_sqlite.test",
         "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
@@ -117,6 +118,7 @@
         "test/sql/branches/postgres_branch_reset_open_attach_read_committed.test",
         "test/sql/branches/postgres_branch_reset_read_committed.test",
         "test/sql/branches/postgres_branch_reset_wait.test",
+        "test/sql/branches/postgres_branch_reset_writer_at_once_read_committed.test",
         "test/sql/branches/postgres_branch_reset_writer_read_committed.test",
         "test/sql/branches/branchless_commit_texts_postgres.test",
         "test/sql/retry/branch_shared_ids_recompute_row_counter_postgres.test",
@@ -385,6 +387,12 @@
       "reason": "A call of a Quack client reads what is committed when it runs, so a writer of a branch row without a name ends in its first attempt and a reset behind a commit of its branch sends no batch, test/sql/quack/branch_reset_writer.test covers the catalog",
       "paths": [
         "test/sql/branches/branch_reset_writer.test"
+      ]
+    },
+    {
+      "reason": "Two DuckLake attaches on one quack metadata catalog share a server session, whose server aborts the statement in flight when the next request arrives, test/sql/quack/branch_reset_writer_at_once.test covers the catalog with a metadata catalog of its own for the attaches of the branch",
+      "paths": [
+        "test/sql/branches/branch_reset_writer_at_once.test"
       ]
     },
     {

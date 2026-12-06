@@ -1,0 +1,181 @@
+# A reset and a real commit of its branch at once on dl and meta, alone and with a delete of main, needs {writer_meta}
+
+# race forks from main at its head, r holds one file of main with sixteen rows
+statement ok
+CREATE TABLE dl.r (i INTEGER)
+
+statement ok
+INSERT INTO dl.r SELECT range FROM range(0, 16)
+
+statement ok
+SET VARIABLE fork = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+# the rows of race have the ids above every id the catalog holds now
+statement ok
+SET VARIABLE base = (SELECT max(branch_id) FROM meta.ducklake_branch)
+
+statement ok
+CALL ducklake_create_branch('dl', 'race')
+
+# the snapshot race continues from, its first commit of a round and the commit that meets the reset of the round
+statement ok
+SET VARIABLE first = getvariable('fork') + 1
+
+statement ok
+SET VARIABLE late = getvariable('fork') + 3
+
+set variable fork <variable:fork>
+
+set variable base <variable:base>
+
+set variable first <variable:first>
+
+set variable late <variable:late>
+
+# what each round ended with
+statement ok
+CREATE TEMP TABLE rounds (shared INTEGER, round INTEGER, reset_landed BOOLEAN, commit_landed BOOLEAN)
+
+# in the rounds of the second pass the reset shares its transaction with a delete of main from r
+loop shared 0 2
+
+loop round 0 4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS race (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_meta}', BRANCH 'race', DATA_INLINING_ROW_LIMIT 0)
+
+# two commits of race, the row that holds the name has no other snapshot of its own
+statement ok
+INSERT INTO race.r VALUES (100 + {round})
+
+statement ok
+INSERT INTO race.r VALUES (200 + {round})
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+onlyif shared=1
+statement ok
+BEGIN
+
+# the delete of main writes the id counter row and the stats row of r, which a commit of race writes too
+onlyif threadid=0
+onlyif shared=1
+statement ok
+DELETE FROM dl.r WHERE i = {round}
+
+# a reset of race to the first commit of the round, it ends when the commit of the other thread lands ahead of it
+onlyif threadid=0
+statement maybe
+CALL ducklake_reset_branch('dl', 'race', version => {first})
+----
+<REGEX>:.*attempting to reset branch with name race - but another transaction has committed snapshot \d+ on it.*
+
+onlyif threadid=0
+onlyif shared=1
+statement maybe
+COMMIT
+----
+<REGEX>:.*attempting to reset branch with name race - but another transaction has committed snapshot \d+ on it.*
+
+# a commit of race starts later from round to round, behind the delete of main in the second pass
+onlyif threadid=1
+statement ok
+SELECT sleep_ms({round} * 12 + {shared} * 70)
+
+# it ends when the reset lands ahead of it
+onlyif threadid=1
+statement maybe
+INSERT INTO race.r VALUES (300 + {round})
+----
+<REGEX>:.*The branch "race" that DuckLake "race" is attached at was reset: detach and attach it again.*
+
+endloop
+
+# the reset landed when the name continues from the first commit, the commit when a row of race holds its snapshot
+statement ok
+SET VARIABLE reset_landed = (SELECT count(*) = 1 FROM meta.ducklake_branch
+    WHERE branch_name = 'race' AND parent_branch_snapshot = {first})
+
+statement ok
+SET VARIABLE commit_landed = (SELECT count(*) = 1 FROM meta.ducklake_snapshot
+    WHERE branch_id > {base} AND snapshot_id = {late})
+
+statement ok
+INSERT INTO rounds VALUES ({shared}, {round}, getvariable('reset_landed'), getvariable('commit_landed'))
+
+# one of the two landed
+query T
+SELECT getvariable('reset_landed') OR getvariable('commit_landed')
+----
+true
+
+# no row holds a snapshot at or above its key, a row of race holds a changes row for each of its snapshots
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot s JOIN meta.ducklake_snapshot_changes k USING (branch_id)
+        WHERE k.changes_made IS NULL AND s.snapshot_id >= k.snapshot_id),
+       (SELECT count(*) FROM meta.ducklake_snapshot s WHERE s.branch_id > {base} AND NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_snapshot_changes c
+            WHERE c.branch_id = s.branch_id AND c.snapshot_id = s.snapshot_id AND c.changes_made IS NOT NULL))
+----
+0	0
+
+# a commit that ended removed its file
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+DETACH race
+
+# a new attach reads the first commit of the round behind a reset that landed, else the three commits of race
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS race (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_meta}', BRANCH 'race', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT id FROM race.current_snapshot()) = CASE WHEN getvariable('reset_landed') THEN {first} ELSE {late} END,
+       (SELECT list(i ORDER BY i) FILTER (WHERE i >= 100) FROM race.r)
+       = CASE WHEN getvariable('reset_landed') THEN [100 + {round}]
+              ELSE [100 + {round}, 200 + {round}, 300 + {round}] END
+----
+true	true
+
+statement ok
+DETACH race
+
+# a reset to the fork deletes the rows of the round, the next round numbers its commits as this one did
+statement ok
+CALL ducklake_reset_branch('dl', 'race', version => {fork})
+
+query III
+SELECT count(*), max(parent_id), max(parent_branch_snapshot) FROM meta.ducklake_branch WHERE branch_id > {base}
+----
+1	0	{fork}
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+endloop
+
+endloop
+
+# in each of the eight rounds one of the two landed
+query II
+SELECT count(*), count(*) FILTER (WHERE NOT reset_landed AND NOT commit_landed) FROM rounds
+----
+8	0
+
+# main lost a row of r in each round whose reset landed with the delete in its transaction
+query T
+SELECT (SELECT count(*) FROM dl.r) = 16 - (SELECT count(*) FROM rounds WHERE shared = 1 AND reset_landed)
+----
+true
+
+# no file of a round is left on storage beside what main reads
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0

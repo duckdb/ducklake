@@ -1,0 +1,24 @@
+# name: test/sql/branches/branch_reset_writer_at_once.test
+# description: a reset and a real commit of its branch at once, one of them lands and the other ends with its text
+# group: [branches]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the attaches of the branch share the metadata catalog of main
+set variable writer_meta meta
+
+include test/template/branch_reset_writer_at_once.test_template
+
+include test/template/branch_write_invariants.test_template
