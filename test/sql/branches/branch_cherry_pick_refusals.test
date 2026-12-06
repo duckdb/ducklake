@@ -1365,6 +1365,28 @@ CALL ducklake_cherry_pick('lake', 'upd', 26)
 ----
 Cannot cherry pick snapshot 26 of branch "upd": row 1000000000000000001 of table "q" has a transaction local row id
 
+# a view holds no rows, a list by hand that names the id of one is refused as a table main does not hold
+statement ok
+CREATE VIEW lake.v AS SELECT 42 AS answer
+
+query I
+SELECT view_id FROM meta.ducklake_view WHERE view_name = 'v'
+----
+5
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 27, NOW(), schema_version, next_catalog_id, next_file_id, 4
+    FROM meta.ducklake_snapshot WHERE branch_id = 4 AND snapshot_id = 26
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (27, 'inserted_into_table:5', NULL, NULL, NULL, 4)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'upd', 27)
+----
+Cannot cherry pick snapshot 27 of branch "upd": table 5 does not exist on the attached branch
+
 statement ok
 DETACH dev_at
 
