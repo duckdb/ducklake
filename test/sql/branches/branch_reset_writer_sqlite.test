@@ -1,0 +1,37 @@
+# name: test/sql/branches/branch_reset_writer_sqlite.test
+# description: on SQLite in WAL mode a reset beside real writers of its branch ends a writer of the old row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which no statement of this test may end with
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the WAL journal mode lets a commit run while another transaction is open
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal',
+    META_BUSY_TIMEOUT 100)
+
+# the attaches of the branch share the metadata catalog of main
+set variable writer_meta meta
+
+# the first attempt of a reset behind a commit of its branch sends a batch, which meets the lock
+set variable reset_batches 1
+
+# the retry of a delete reads the insert that landed on its lineage ahead of the branch rows, t has the index 1
+statement ok
+SET VARIABLE deleting_writer = 'attempting to delete from table with index "1" - but another transaction has ' ||
+    'inserted into it'
+
+set variable deleting_writer <variable:deleting_writer>
+
+include test/template/branch_reset_writer.test_template

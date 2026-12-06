@@ -433,6 +433,7 @@
         "test/sql/branches/branch_reset_statement_texts.test",
         "test/sql/branches/branch_reset_sweep.test",
         "test/sql/branches/branch_reset_time_expired_in_transaction.test",
+        "test/sql/branches/branch_reset_writer.test",
         "test/sql/branches/branch_spec_rows.test",
         "test/sql/branches/branch_stale_tag.test",
         "test/sql/branches/branch_stale_tag_same_transaction.test",

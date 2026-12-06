@@ -1,0 +1,41 @@
+# name: test/sql/branches/postgres_branch_reset_writer_read_committed.test
+# description: under READ COMMITTED a reset of main beside real writers of its branch, which commit at repeatable read
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+# an attach of a branch writes on a metadata catalog of its own, which reads at the default level
+set variable writer_meta meta_writer
+
+# the reads of an attempt see a commit of the branch that landed behind the call, a reset ends without a batch
+set variable reset_batches 0
+
+# the retry of a delete reads the insert that landed on its lineage ahead of the branch rows, t has the index 1
+statement ok
+SET VARIABLE deleting_writer = 'attempting to delete from table with index "1" - but another transaction has ' ||
+    'inserted into it'
+
+set variable deleting_writer <variable:deleting_writer>
+
+include test/template/branch_reset_writer.test_template
+
+# main read at READ COMMITTED and the attaches of the branch at repeatable read
+query TT
+SELECT (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_writer', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read
