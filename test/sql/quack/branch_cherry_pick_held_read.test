@@ -81,33 +81,24 @@ endloop
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'other_meta')
 
-# a read of the data files or of the sort expressions pauses in the server when it is the one an arming counts to
+# a read of the sort expressions pauses in the server when it is the one an arming counts to
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.read_began')
 
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE main.read_arm AS SELECT 0::BIGINT AS k')
 
-foreach held ducklake_data_file ducklake_sort_expression
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'ALTER TABLE main.ducklake_sort_expression
+    RENAME TO ducklake_sort_expression_rows')
 
 statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', 'ALTER TABLE main.{held} RENAME TO {held}_rows')
-
-statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE VIEW main.{held} AS SELECT * FROM main.{held}_rows
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE VIEW main.ducklake_sort_expression AS
+    SELECT * FROM main.ducklake_sort_expression_rows
     WHERE (SELECT CASE WHEN nextval(''main.read_began'') = (SELECT k FROM main.read_arm)
     THEN sleep_ms(5000) IS NULL ELSE true END)')
 
-endloop
-
-# a drop deletes the rows of the files of its branch, so it takes the table of the data files back under its name
-statement ok
-SET VARIABLE free_files = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', ''BEGIN; DROP VIEW main.ducklake_data_file;
-    ALTER TABLE main.ducklake_data_file_rows RENAME TO ducklake_data_file; COMMIT'')'
-
-set variable free_files <variable:free_files>
-
-# and the view stands again behind the round
+# and so does a read of the data files once this statement has put a view of the same kind in the place of their table
 statement ok
 SET VARIABLE hold_files = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', ''BEGIN;
     ALTER TABLE main.ducklake_data_file RENAME TO ducklake_data_file_rows;
@@ -116,6 +107,13 @@ SET VARIABLE hold_files = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', ''BEGIN;
     THEN sleep_ms(5000) IS NULL ELSE true END); COMMIT'')'
 
 set variable hold_files <variable:hold_files>
+
+# a drop deletes the rows of the files its branch added, so it takes the table of the data files back under its name
+statement ok
+SET VARIABLE free_files = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', ''BEGIN; DROP VIEW main.ducklake_data_file;
+    ALTER TABLE main.ducklake_data_file_rows RENAME TO ducklake_data_file; COMMIT'')'
+
+set variable free_files <variable:free_files>
 
 # the reads counted so far
 statement ok
@@ -151,14 +149,11 @@ SELECT read_paused()
 
 onlyif threadid=1
 statement ok
-{free_files}
-
-onlyif threadid=1
-statement ok
 CALL ducklake_drop_branch('other', 'dev1')
 
 endloop
 
+# from here on a read of the data files pauses as well
 statement ok
 {hold_files}
 
@@ -345,10 +340,7 @@ onlyif threadid=1
 statement ok
 SELECT read_paused()
 
-onlyif threadid=1
-statement ok
-{free_files}
-
+# dev5 added no file, its drop deletes no row of the data files and leaves their view in its place
 onlyif threadid=1
 statement ok
 CALL ducklake_drop_branch('other', 'dev5')
