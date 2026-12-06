@@ -702,6 +702,7 @@
         "test/sql/issues/issue_843_postgres_legacy_inlined_types.test",
         "test/sql/metadata/ducklake_settings_postgres.test",
         "test/sql/metadata/ducklake_settings_postgres_scanner_type.test",
+        "test/sql/metadata/postgres_metadata_remote_pushdown.test",
         "test/sql/metadata/metadata_schema_scoped_attach.test",
         "test/sql/metadata/postgres_attach_cache_clear.test",
         "test/sql/metadata/postgres_cache_clear_scope.test",
