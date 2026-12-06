@@ -51,6 +51,17 @@ CALL ducklake_reset_branch('dl', 'dev', version => 1, timestamp => now(), expect
 ----
 DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
 
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 1)
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+# the gate answers ahead of the checks of the name and of the snapshot of a pick
+statement error
+CALL ducklake_cherry_pick('dl', NULL, -1)
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
 query I
 SELECT COUNT(*) FROM ducklake_branches('dl')
 ----
@@ -84,5 +95,38 @@ CALL ducklake_reset_branch('dl', 'dev', version => 1)
 ----
 DuckLake 1.1 does not support branches
 
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 1)
+----
+DuckLake 1.1 does not support branches
+
 statement ok
 DETACH dl
+
+# a 1.0 catalog answers with its version, a DuckDB file holds it under every configuration
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v10.db' AS v10 (DATA_PATH '{DATA_PATH}/branch_version_gate_v10_files',
+    DUCKLAKE_VERSION '1.0')
+
+statement error
+CALL ducklake_create_branch('v10', 'dev')
+----
+DuckLake 1.0 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+CALL ducklake_drop_branch('v10', 'dev')
+----
+DuckLake 1.0 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+CALL ducklake_reset_branch('v10', 'dev', version => 1)
+----
+DuckLake 1.0 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+CALL ducklake_cherry_pick('v10', 'dev', 1)
+----
+DuckLake 1.0 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement ok
+DETACH v10

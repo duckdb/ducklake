@@ -1,0 +1,20 @@
+# name: test/sql/branches/branch_cherry_pick.test
+# description: a cherry pick writes the rows a commit of a branch inserted, updated and deleted as one commit of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_cherry_pick.test_template
+
+statement ok
+DETACH lake

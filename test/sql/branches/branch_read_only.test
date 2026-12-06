@@ -83,6 +83,17 @@ CALL ducklake_reset_branch('dev', 'dev', version => 0, timestamp => now(), expec
 ----
 Cannot write to "dev", which is attached in read-only mode
 
+# nor does it pick a commit, the refusal answers ahead of the checks of the name and of the snapshot
+statement error
+CALL ducklake_cherry_pick('dev', 'dev', 1)
+----
+Cannot write to "dev", which is attached in read-only mode
+
+statement error
+CALL ducklake_cherry_pick('dev', NULL, -1)
+----
+Cannot write to "dev", which is attached in read-only mode
+
 # the listing shows every branch of the catalog
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dev')
@@ -113,6 +124,11 @@ CALL ducklake_reset_branch('ro', 'dev', version => 0)
 ----
 Cannot write to "ro", which is attached in read-only mode
 
+statement error
+CALL ducklake_cherry_pick('ro', 'dev', 1)
+----
+Cannot write to "ro", which is attached in read-only mode
+
 statement ok
 DETACH ro
 
@@ -132,6 +148,11 @@ Cannot write to "at_one", which is attached in read-only mode
 
 statement error
 CALL ducklake_reset_branch('at_one', 'dev', version => 0)
+----
+Cannot write to "at_one", which is attached in read-only mode
+
+statement error
+CALL ducklake_cherry_pick('at_one', 'dev', 1)
 ----
 Cannot write to "at_one", which is attached in read-only mode
 
@@ -176,6 +197,26 @@ BEGIN TRANSACTION READ ONLY
 
 statement error
 CALL ducklake_reset_branch('dl', 'second', version => 1)
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+# nothing commits on a branch yet, second holds its snapshot 3 by hand
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 3, NOW(), schema_version, next_catalog_id, next_file_id, 2
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, 'inserted_into_table:1', NULL, NULL, NULL, 2)
+
+# and picks no commit
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_cherry_pick('dl', 'second', 3)
 ----
 transaction is launched in read-only mode
 

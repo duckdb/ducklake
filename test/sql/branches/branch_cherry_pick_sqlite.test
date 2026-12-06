@@ -1,0 +1,30 @@
+# name: test/sql/branches/branch_cherry_pick_sqlite.test
+# description: on SQLite in WAL mode a cherry pick writes the row changes of a commit of a branch as one commit of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+# the catalog runs in the WAL journal mode
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal')
+
+query I
+SELECT * FROM sqlite_query('meta', 'PRAGMA journal_mode')
+----
+wal
+
+# the template attaches main and the branch again at this catalog
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+include test/template/branch_cherry_pick.test_template
+
+statement ok
+DETACH lake

@@ -128,6 +128,20 @@ vector<ParsedChange> ParseChangesList(const string &changes_made) {
 
 } // namespace
 
+bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, string &entry) {
+	// an entry ends at an unquoted comma, its kind is compared by name since a newer build can have written others
+	idx_t pos = 0;
+	while (pos < changes_made.size()) {
+		entry = ParseChangeValue(changes_made, pos);
+		if (!StringUtil::StartsWith(entry, "inserted_into_table:") &&
+		    !StringUtil::StartsWith(entry, "deleted_from_table:")) {
+			return true;
+		}
+		pos++;
+	}
+	return false;
+}
+
 SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const string &changes_made) {
 	auto change_list = ParseChangesList(changes_made);
 

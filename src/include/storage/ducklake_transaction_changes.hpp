@@ -116,6 +116,8 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t dropped_branches;
 	set<idx_t> expired_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
+	//! Whether a change list holds an entry that a cherry pick does not take, the first such entry is returned
+	static bool FindChangeNotPicked(const string &changes_made, string &entry);
 };
 
 } // namespace duckdb

@@ -16,8 +16,10 @@
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "common/index.hpp"
+#include "common/ducklake_branch_chain.hpp"
 #include "common/ducklake_data_file.hpp"
 #include "common/ducklake_name_map.hpp"
+#include "common/ducklake_snapshot.hpp"
 #include "storage/ducklake_inlined_data.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/common/enums/order_type.hpp"
@@ -711,6 +713,30 @@ struct DuckLakeSnapshotCommit {
 	Value commit_extra_info;
 	//! If the user set the commit info for the snapshot
 	bool is_commit_info_set = false;
+};
+
+//! A commit of a branch as a cherry pick reads it in the lineage of the name
+struct DuckLakePickedCommit {
+	//! The stored name of the branch and the chain it reads
+	string branch_name;
+	DuckLakeBranchChain chain = DuckLakeBranchChain::Main();
+	//! The snapshot of the commit under the branch that owns it
+	DuckLakeSnapshot snapshot;
+	//! Whether an expiry removed the snapshot row, the changes row outlives it
+	bool snapshot_expired = false;
+	//! The branch that owns the snapshot before it in the chain, unset for the first snapshot of a lineage
+	optional_idx previous_branch_id;
+	//! The change list, author, message and extra info of the commit
+	string changes_made;
+	DuckLakeSnapshotCommit commit_info;
+};
+
+//! A column or a nested field of a table as its column row holds it
+struct DuckLakeColumnRow {
+	Identifier name;
+	LogicalType type;
+	//! The field that holds it, unset for a column
+	optional_idx parent_column;
 };
 
 struct DuckLakeConfigOption {
