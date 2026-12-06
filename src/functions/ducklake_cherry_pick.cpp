@@ -487,7 +487,11 @@ static unique_ptr<Expression> CompareValues(ClientContext &context, Binder &bind
                                             unique_ptr<Expression> left, unique_ptr<Expression> right) {
 	ExpressionBinder expression_binder(binder, context);
 	ErrorData error;
-	return expression_binder.CreateBoundComparison(comparison, std::move(left), std::move(right), error);
+	auto result = expression_binder.CreateBoundComparison(comparison, std::move(left), std::move(right), error);
+	if (!result) {
+		error.Throw(); // LCOV_EXCL_LINE: the engine finds a common type for the two sides of every equality
+	}
+	return result;
 }
 
 static unique_ptr<LogicalOperator> JoinRowIds(ClientContext &context, Binder &binder, JoinType join_type,
