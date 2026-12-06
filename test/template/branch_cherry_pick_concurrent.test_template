@@ -15,7 +15,7 @@ SET VARIABLE fork_bytes_{k} = (SELECT file_size_bytes FROM meta.ducklake_table_s
 
 endloop
 
-# dev, 13 to 19 delete, update and insert on t1 to t7 for the seven orders of a pick beside a commit of main
+# dev, 13 to 19 delete, update and insert on t1 to t7 for the orders of a pick beside a commit of main
 statement ok
 DELETE FROM seed.t1 WHERE id = 3
 
@@ -301,6 +301,40 @@ FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
 8	0
 
+# a picked delete while main adds a column
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+main	t4	0	0	1
+
+statement ok
+ALTER TABLE lake.t4 ADD COLUMN c INTEGER
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "4" - but another transaction has altered it
+
+# a picked insert while main drops the table
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 18)
+----
+main	t6	1	0	0
+
+statement ok
+DROP TABLE lake.t6
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to insert into table with index "6" - but another transaction has dropped it
+
 # a picked insert while main appends lands
 statement ok con1
 BEGIN
@@ -368,10 +402,12 @@ SELECT rowid, id, a, b FROM lake.t9 ORDER BY rowid
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 20 ORDER BY snapshot_id
 ----
-21	{tables_inserted_into=[8]}
-22	{tables_inserted_into=[8]}
-23	{tables_inserted_into=[10]}
-24	{tables_inserted_into=[9], tables_deleted_from=[9]}
+21	{tables_altered=[4]}
+22	{tables_dropped=[6]}
+23	{tables_inserted_into=[8]}
+24	{tables_inserted_into=[8]}
+25	{tables_inserted_into=[10]}
+26	{tables_inserted_into=[9], tables_deleted_from=[9]}
 
 # main holds the rows of t12 inlined under their row ids, a flush lands behind the call of a pick that deletes one
 statement ok
@@ -523,15 +559,15 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 6	low	0	12
 
 query IT
-SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 24 ORDER BY snapshot_id
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 26 ORDER BY snapshot_id
 ----
-25	{tables_deleted_from=[12], inlined_insert=[12]}
-26	{flushed_inlined=[12]}
-27	{tables_inserted_into=[10]}
-28	{branches_dropped=[gone]}
-29	{branches_created=[own], branches_dropped=[own]}
-30	{tables_inserted_into=[8]}
-31	{branches_created=[low], branches_dropped=[low]}
+27	{tables_deleted_from=[12], inlined_insert=[12]}
+28	{flushed_inlined=[12]}
+29	{tables_inserted_into=[10]}
+30	{branches_dropped=[gone]}
+31	{branches_created=[own], branches_dropped=[own]}
+32	{tables_inserted_into=[8]}
+33	{branches_created=[low], branches_dropped=[low]}
 
 # no pick that ended left a file
 statement ok
@@ -565,6 +601,6 @@ COMMIT
 attempting to cherry pick snapshot 26 of branch dev - but another transaction has removed the snapshot before it
 
 query II
-SELECT (SELECT count(*) FROM lake.t11 WHERE b = 9), (SELECT id FROM lake.current_snapshot()) - 31
+SELECT (SELECT count(*) FROM lake.t11 WHERE b = 9), (SELECT id FROM lake.current_snapshot()) - 33
 ----
 {view_lands}	{view_lands}
