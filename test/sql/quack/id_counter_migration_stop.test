@@ -259,7 +259,7 @@ CALL quack_query_by_name('srv0', 'SELECT count(*), min(next_catalog_id), min(nex
 
 endloop
 
-# the table a session renamed into place is the id counter, the catalog attaches as it is and commits on main
+# the table that was renamed into place is the id counter, the catalog attaches as it is and commits on main
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     DATA_INLINING_ROW_LIMIT 0)
