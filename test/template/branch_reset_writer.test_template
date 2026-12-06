@@ -1,4 +1,4 @@
-# A reset beside real writers of its branch on dl and meta, needs {writer_meta}, {reset_batches} and {deleting_writer}
+# A reset beside real writers on dl and meta, needs {writer_meta}, {writer_attempts}, {reset_batches}, {deleting_writer}
 
 # the setting is global, a commit of any connection is sent again without a wait
 statement ok
@@ -100,11 +100,27 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 statement ok
 SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 # the commit of the writer that read the head 9 ends at the row without the name, the reset holds the key above 9
 statement error con_head
 COMMIT
 ----
 <REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+statement ok
+CALL disable_logging()
+
+# each attempt of that commit lists the branch rows once, the including file gives the attempts for its catalog
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'
+----
+{writer_attempts}
 
 # the writer that read the head 8 inside the removed range ends the same way, the row holds a snapshot 9
 statement error con_inside

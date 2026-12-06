@@ -21,6 +21,9 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 # an attach of a branch writes on a metadata catalog of its own, which reads at the default level
 set variable writer_meta meta_writer
 
+# a writer keeps its snapshot at repeatable read, its first attempt behind a reset meets the key and the second ends
+set variable writer_attempts 2
+
 # the reads of an attempt see a commit of the branch that landed behind the call, a reset ends without a batch
 set variable reset_batches 0
 

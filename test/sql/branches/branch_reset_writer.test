@@ -17,7 +17,10 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 # the attaches of the branch share the metadata catalog of main
 set variable writer_meta meta
 
-# a transaction keeps its snapshot, so the first attempt of a reset behind a commit of its branch sends a batch
+# a transaction keeps its snapshot, the first attempt of a writer behind a reset meets the key and the second ends
+set variable writer_attempts 2
+
+# and the first attempt of a reset behind a commit of its branch sends a batch
 set variable reset_batches 1
 
 # the retry of a delete reads the insert that landed on its lineage ahead of the branch rows, t has the index 1
