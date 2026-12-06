@@ -1,5 +1,6 @@
 #include "storage/ducklake_scan.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/main/database.hpp"
 #include "storage/ducklake_catalog.hpp"
@@ -40,7 +41,7 @@ static InsertionOrderPreservingMap<string> DuckLakeFunctionToString(TableFunctio
 }
 
 //! The get_metrics of the parquet scan that ducklake_scan is built on
-static table_function_get_metrics_t parquet_get_metrics = nullptr;
+static atomic<table_function_get_metrics_t> parquet_get_metrics {nullptr};
 
 static void DuckLakeGetMetrics(TableFunctionGetMetricsInput &input) {
 	if (!input.global_state) {
@@ -52,11 +53,12 @@ static void DuckLakeGetMetrics(TableFunctionGetMetricsInput &input) {
 	auto &file_list = gstate.file_list.Cast<DuckLakeMultiFileList>();
 
 	// take the counters from the parquet scan, the file info below replaces its own
-	if (parquet_get_metrics) {
+	auto get_parquet_metrics = parquet_get_metrics.load();
+	if (get_parquet_metrics) {
 		OperatorMetrics parquet_metrics;
 		TableFunctionGetMetricsInput parquet_input(input.context, input.bind_data, input.local_state,
 		                                           input.global_state, parquet_metrics);
-		parquet_get_metrics(parquet_input);
+		get_parquet_metrics(parquet_input);
 		input.operator_metrics.rows_scanned = parquet_metrics.rows_scanned;
 		input.operator_metrics.row_groups_scanned += parquet_metrics.row_groups_scanned;
 		input.operator_metrics.total_row_groups_to_scan = parquet_metrics.total_row_groups_to_scan;
@@ -256,7 +258,7 @@ TableFunction DuckLakeFunctions::GetDuckLakeScanFunction(DatabaseInstance &insta
 		auto &parquet_scan = parquet_entry->Cast<TableFunctionCatalogEntry>();
 		function = *parquet_scan.functions.GetFunctionByOffset(0);
 		function.get_multi_file_reader = DuckLakeMultiFileReader::CreateInstance;
-		parquet_get_metrics = function.get_metrics;
+		parquet_get_metrics.store(function.get_metrics);
 	}
 
 	function.statistics = DuckLakeStatistics;

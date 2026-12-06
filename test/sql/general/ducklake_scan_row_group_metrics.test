@@ -26,9 +26,9 @@ INSERT INTO ducklake.tbl SELECT i FROM range(20480, 40960) t(i)
 query II
 EXPLAIN ANALYZE SELECT k FROM ducklake.tbl WHERE k BETWEEN 7000 AND 7100
 ----
-analyzed_plan	<REGEX>:.*Total Files Read: 1.*Row Groups Scanned: 1 / 10.*
+analyzed_plan	<REGEX>:.*Total Files Read: 1 .*Row Groups Scanned: 1 / 10 .*
 
 query II
 EXPLAIN ANALYZE SELECT k FROM ducklake.tbl WHERE k % 2048 = 7
 ----
-analyzed_plan	<REGEX>:.*Total Files Read: 2.*Row Groups Scanned: 20 / 20.*
+analyzed_plan	<REGEX>:.*Total Files Read: 2 .*Row Groups Scanned: 20 / 20 .*
