@@ -1,0 +1,234 @@
+# name: test/sql/branches/branch_cherry_pick_onto_branch_local_changes.test
+# description: a cherry pick onto a branch checks and writes over the changes its own transaction made before it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c'), (4, 4, 'd')
+
+# main deletes its first row ahead of the fork, a delete file on its one data file
+statement ok
+DELETE FROM lake.t WHERE id = 1
+
+# dev continues from snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+# snapshot 5 of main inserts, 6 inserts, updates and deletes, 7 deletes the row that 6 updated
+statement ok
+INSERT INTO lake.t VALUES (5, 5, 'e')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (12, 12, 'z')
+
+statement ok
+UPDATE lake.t SET a = 30 WHERE id = 3
+
+statement ok
+DELETE FROM lake.t WHERE id = 4
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM lake.t WHERE id = 3
+
+# snapshot 8 updates the row that 6 inserted, 9 deletes the last row of the first data file
+statement ok
+UPDATE lake.t SET a = 13 WHERE id = 12
+
+statement ok
+DELETE FROM lake.t WHERE id = 2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query IIIT
+SELECT rowid, id, a, s FROM dev.t ORDER BY rowid
+----
+1	2	2	b
+2	3	3	c
+3	4	4	d
+
+# the pick of snapshot 7 deletes row 2 with the values the pick of snapshot 6 gave it in the same transaction
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 6)
+----
+main	t	1	1	1
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 7)
+----
+main	t	0	0	1
+
+query IIIT
+SELECT rowid, id, a, s FROM dev.t ORDER BY rowid
+----
+1	2	2	b
+1000000000000000000	12	12	z
+
+# the row the first pick inserted stands under another row id than on main, the commit that updates it is refused
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 8)
+----
+snapshot 8 of branch "main": it updates row 5 of table "t", which the attached branch does not hold
+
+statement ok
+ROLLBACK
+
+# a row that the transaction deleted is not held for the commit of main that deletes it
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE id = 2
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 9)
+----
+snapshot 9 of branch "main": it deletes row 1 of table "t", which the attached branch does not hold
+
+statement ok
+ROLLBACK
+
+query IIIT
+SELECT rowid, id, a, s FROM dev.t ORDER BY rowid
+----
+1	2	2	b
+2	3	3	c
+3	4	4	d
+
+# three picks in one transaction, the last one deletes the only row the first data file still holds on dev
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 6)
+----
+main	t	1	1	1
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 7)
+----
+main	t	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 9)
+----
+main	t	0	0	1
+
+statement ok
+COMMIT
+
+query IIIT
+SELECT rowid, id, a, s FROM dev.t ORDER BY rowid
+----
+8	12	12	z
+
+# they are one commit of dev, whose feed reads the row that was updated and then deleted as one delete
+query IITIIT
+SELECT snapshot_id, rowid, change_type, id, a, s FROM dev.table_changes('t', 4, 4) ORDER BY rowid
+----
+4	1	delete	2	2	b
+4	2	delete	3	3	c
+4	3	delete	4	4	d
+4	8	insert	12	12	z
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
+----
+1	4	inserted_into_table:1,deleted_from_table:1
+
+# snapshot 10 of main inserts, its pick lands in a transaction that inserted a row and deleted it again
+statement ok
+INSERT INTO lake.t VALUES (20, 20, 'q')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (99, 99, 'l')
+
+statement ok
+DELETE FROM dev.t WHERE id = 99
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 10)
+----
+main	t	1	0	0
+
+statement ok
+COMMIT
+
+query IIIT
+SELECT rowid, id, a, s FROM dev.t ORDER BY rowid
+----
+8	12	12	z
+10	20	20	q
+
+# the commit of dev holds the picked row alone
+query IITIIT
+SELECT snapshot_id, rowid, change_type, id, a, s FROM dev.table_changes('t', 5, 5)
+----
+5	10	insert	20	20	q
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
+ORDER BY snapshot_id
+----
+1	4	inserted_into_table:1,deleted_from_table:1
+1	5	inserted_into_table:1
+
+# a new attach of dev reads the same rows
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query IIT
+SELECT id, a, s FROM dev.t ORDER BY id
+----
+12	12	z
+20	20	q
+
+# main holds the snapshots it held and reads what it read
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+10
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[5, 12, 20]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
