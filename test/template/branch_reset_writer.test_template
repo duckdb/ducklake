@@ -381,3 +381,28 @@ query II
 SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
 ----
 9	[1, 2, 3, 4, 50, 51, 70, 71, 80, 81, 99]
+
+# the expiry and the cleanup of main keep the fork of the first row and every file the name reads through its rows
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+# main keeps the snapshot the first row continues from, its head of that moment and the snapshot of the expiry
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
+----
+[4, 7, 8]
+
+query III
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
+    (SELECT list(i ORDER BY i) FROM dev.d)
+----
+9	[1, 2, 3, 4, 50, 51, 70, 71, 80, 81, 99]	[2, 3, 4, 5, 6]
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM dev.d AT (VERSION => 5)), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[1, 2, 3, 4, 50, 51]	[1, 2, 3, 4, 5, 6]	[1, 2, 3, 4]
