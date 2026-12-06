@@ -77,16 +77,16 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 concurrentloop threadid 0 2
 
-# the subquery stalls, then the scan of the target lists the files, the second scan reads the list of the plan
+# main waits 3000 ms for the delete to end its plan, the stall of 8000 ms holds the scans until main has flushed
 onlyif threadid=0
 statement ok
 DELETE FROM dev.t USING (SELECT hash(j) AS h, file_row_number AS frn FROM dev.t) src
-WHERE hash(t.j) = src.h AND src.frn >= 0 AND t.i IN (SELECT 1000 WHERE sleep_ms(5000) IS NULL)
+WHERE hash(t.j) = src.h AND src.frn >= 0 AND t.i IN (SELECT 1000 WHERE sleep_ms(8000) IS NULL)
 
 # main flushes its inlined rows into a data file while the delete stalls
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(2000)
+SELECT sleep_ms(3000)
 
 onlyif threadid=1
 statement ok
