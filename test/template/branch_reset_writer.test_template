@@ -459,3 +459,50 @@ SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)),
     (SELECT list(i ORDER BY i) FROM dev.d AT (VERSION => 5)), (SELECT list(i ORDER BY i) FROM dl.t)
 ----
 [1, 2, 3, 4, 50, 51]	[1, 2, 3, 4, 5, 6]	[1, 2, 3, 4]
+
+# a writer of the id 3 reads the head 9 in a transaction that stays open
+statement ok con_pair
+BEGIN
+
+statement ok con_pair
+INSERT INTO dev.t VALUES (120)
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a drop and a creation of the name in one transaction leave the name under another id, as a reset does
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	dev	0	8
+
+# the commit of the writer ends with the text of a reset as well
+statement error con_pair
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+# it removed its file, the id 3 holds no snapshot, its changes rows are its one commit and the key of the drop
+query I
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+1
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 3),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 3)
+----
+0	[9, 10]
