@@ -39,6 +39,9 @@ static InsertionOrderPreservingMap<string> DuckLakeFunctionToString(TableFunctio
 	return result;
 }
 
+//! The get_metrics of the parquet scan that ducklake_scan is built on
+static table_function_get_metrics_t parquet_get_metrics = nullptr;
+
 static void DuckLakeGetMetrics(TableFunctionGetMetricsInput &input) {
 	if (!input.global_state) {
 		// LCOV_EXCL_START
@@ -48,9 +51,15 @@ static void DuckLakeGetMetrics(TableFunctionGetMetricsInput &input) {
 	auto &gstate = input.global_state->Cast<MultiFileGlobalState>();
 	auto &file_list = gstate.file_list.Cast<DuckLakeMultiFileList>();
 
-	// This replaces the multi-file scan's own get_metrics, so it also has to report the rows scanned that one would
-	if (input.local_state) {
-		input.operator_metrics.rows_scanned = input.local_state->Cast<MultiFileLocalState>().rows_scanned;
+	// take the counters from the parquet scan, the file info below replaces its own
+	if (parquet_get_metrics) {
+		OperatorMetrics parquet_metrics;
+		TableFunctionGetMetricsInput parquet_input(input.context, input.bind_data, input.local_state,
+		                                           input.global_state, parquet_metrics);
+		parquet_get_metrics(parquet_input);
+		input.operator_metrics.rows_scanned = parquet_metrics.rows_scanned;
+		input.operator_metrics.row_groups_scanned += parquet_metrics.row_groups_scanned;
+		input.operator_metrics.total_row_groups_to_scan = parquet_metrics.total_row_groups_to_scan;
 	}
 
 	// Count different types of files
@@ -247,6 +256,7 @@ TableFunction DuckLakeFunctions::GetDuckLakeScanFunction(DatabaseInstance &insta
 		auto &parquet_scan = parquet_entry->Cast<TableFunctionCatalogEntry>();
 		function = *parquet_scan.functions.GetFunctionByOffset(0);
 		function.get_multi_file_reader = DuckLakeMultiFileReader::CreateInstance;
+		parquet_get_metrics = function.get_metrics;
 	}
 
 	function.statistics = DuckLakeStatistics;
