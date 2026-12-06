@@ -32,3 +32,5 @@ SET VARIABLE deleting_writer = 'The branch "dev" that DuckLake "dev" is attached
 set variable deleting_writer <variable:deleting_writer>
 
 include test/template/branch_reset_writer.test_template
+
+include test/template/branch_write_invariants.test_template

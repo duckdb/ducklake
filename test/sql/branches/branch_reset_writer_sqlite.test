@@ -38,3 +38,5 @@ SET VARIABLE deleting_writer = 'attempting to delete from table with index "1" -
 set variable deleting_writer <variable:deleting_writer>
 
 include test/template/branch_reset_writer.test_template
+
+include test/template/branch_write_invariants.test_template

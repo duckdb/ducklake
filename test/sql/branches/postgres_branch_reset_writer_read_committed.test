@@ -36,6 +36,8 @@ set variable deleting_writer <variable:deleting_writer>
 
 include test/template/branch_reset_writer.test_template
 
+include test/template/branch_write_invariants.test_template
+
 # main read at READ COMMITTED and the attaches of the branch at repeatable read
 query TT
 SELECT (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')),
