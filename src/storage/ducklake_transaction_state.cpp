@@ -168,10 +168,10 @@ void ConflictCheck(T index, const MAP &conflict_map, const char *action, const c
 	                           action, name, conflict_action);
 }
 
-[[noreturn]] void ThrowPickConflict(const DuckLakePickedCommit &commit, const char *removed) {
+[[noreturn]] void ThrowPickConflict(const DuckLakePickedCommit &commit, const char *conflict_action) {
 	throw TransactionException("Transaction conflict - attempting to cherry pick snapshot %d of branch %s"
-	                           " - but another transaction has removed the %s",
-	                           commit.snapshot.snapshot_id, commit.branch_name, removed);
+	                           " - but another transaction has %s",
+	                           commit.snapshot.snapshot_id, commit.branch_name, conflict_action);
 }
 
 void NameConflictCheck(const string &name, const case_insensitive_set_t &conflict_set, const char *action,
@@ -518,7 +518,7 @@ void DuckLakeTransactionState::CheckPickedSnapshotsExist(const DuckLakeCommitCon
 		auto snapshots = PickedSnapshots(commit);
 		for (idx_t i = 0; i < snapshots.size(); i++) {
 			if (existing.find(snapshots[i]) == existing.end()) {
-				ThrowPickConflict(commit, i == 0 ? "snapshot" : "snapshot before it");
+				ThrowPickConflict(commit, i == 0 ? "removed the snapshot" : "removed the snapshot before it");
 			}
 		}
 	}
@@ -529,9 +529,7 @@ void DuckLakeTransactionState::CheckPickedBranchRow(const vector<DuckLakeBranchI
 	// the row of a dropped branch is gone, the row of a reset one holds its name no more
 	auto branch = DuckLakeBranchChain::FindBranch(branches, commit.chain.BranchId());
 	if (!branch || !StringUtil::CIEquals(branch->name, commit.branch_name)) {
-		throw TransactionException("Transaction conflict - attempting to cherry pick snapshot %d of branch %s"
-		                           " - but another transaction has dropped or reset the branch",
-		                           commit.snapshot.snapshot_id, commit.branch_name);
+		ThrowPickConflict(commit, "dropped or reset the branch");
 	}
 }
 
