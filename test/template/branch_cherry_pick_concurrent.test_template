@@ -569,18 +569,22 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 32	{tables_inserted_into=[8]}
 33	{branches_created=[low], branches_dropped=[low]}
 
-# no pick that ended left a file
+# no pick that ended left a file, the files of the branches that were dropped stand scheduled for their removal
 statement ok
 SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
 
 statement ok
 SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
 
-query I
-SELECT count(*) - getvariable('data_files') - getvariable('delete_files')
+statement ok
+SET VARIABLE scheduled_files = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query II
+SELECT getvariable('scheduled_files'),
+    count(*) - getvariable('data_files') - getvariable('delete_files') - getvariable('scheduled_files')
 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
-0
+4	0
 
 # the snapshot before the commit loses its row behind the call of a pick and nothing else commits
 statement ok con1
