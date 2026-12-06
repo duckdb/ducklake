@@ -906,16 +906,16 @@ A branch with the name "side" does not exist
 statement ok
 ROLLBACK
 
-# an attach at a branch cannot write and is no target, the refusal answers ahead of the checks of the name
+# an attach at a branch picks onto its branch, which holds every snapshot of its own lineage
 statement error
 CALL ducklake_cherry_pick('dev_at', 'dev', 6)
 ----
-Cannot write to "dev_at", which is attached in read-only mode
+Cannot cherry pick snapshot 6 of branch "dev": the attached branch holds it already
 
 statement error
-CALL ducklake_cherry_pick('dev_at', NULL, NULL)
+CALL ducklake_cherry_pick('dev_at', 'main', 2)
 ----
-Cannot write to "dev_at", which is attached in read-only mode
+Cannot cherry pick snapshot 2 of branch "main": the attached branch holds it already
 
 # a table the commit names that main does not hold, by hand, dropped behind the fork or by the picking transaction
 statement ok
