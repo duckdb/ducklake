@@ -391,6 +391,7 @@ static void AddColumnRows(const vector<DuckLakeColumnInfo> &columns, optional_id
 		row.name = column.name;
 		row.type = DuckLakeTypes::FromString(column.type);
 		row.parent_column = parent_column;
+		row.initial_default = column.initial_default;
 		rows.emplace(column.id.index, std::move(row));
 		AddColumnRows(column.children, column.id.index, rows);
 	}
@@ -405,7 +406,7 @@ static DuckLakeTableEntry &GetPickedTable(DuckLakeTransaction &transaction, cons
 		    commit, StringUtil::Format("table %d does not exist on the attached branch", table_id.index));
 	}
 	auto &table = entry->Cast<DuckLakeTableEntry>();
-	// the files of the commit are read with this entry, so it has to hold the columns the commit wrote
+	// this entry reads the files of the commit, so its columns and initial defaults have to be those of the commit
 	auto picked_columns = transaction.GetMetadataManager().GetTableColumnRows(table_id, commit.snapshot, commit.chain);
 	map<idx_t, DuckLakeColumnRow> columns;
 	AddColumnRows(table.GetTableColumns(), optional_idx(), columns);
@@ -415,7 +416,8 @@ static DuckLakeTableEntry &GetPickedTable(DuckLakeTransaction &transaction, cons
 		same_columns = same_columns && column != columns.end() &&
 		               column->second.name.GetIdentifierName() == picked.second.name.GetIdentifierName() &&
 		               column->second.type == picked.second.type &&
-		               column->second.parent_column == picked.second.parent_column;
+		               column->second.parent_column == picked.second.parent_column &&
+		               Value::NotDistinctFrom(column->second.initial_default, picked.second.initial_default);
 	}
 	if (!same_columns) {
 		DuckLakeTransaction::ThrowCannotCherryPick(

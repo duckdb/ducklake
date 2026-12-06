@@ -1,0 +1,301 @@
+# name: test/sql/branches/branch_cherry_pick_initial_default.test
+# description: a cherry pick refuses a commit of a lineage that holds another initial default for a column than main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of dev are made as commits of main through an attach of their own and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE seed.t (i INTEGER)
+
+statement ok
+CREATE TABLE seed.u (i INTEGER)
+
+statement ok
+CREATE TABLE seed.n (i INTEGER, s STRUCT(x INTEGER))
+
+# snapshot 4 writes a file per table
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO seed.t VALUES (0), (1)
+
+statement ok
+INSERT INTO seed.u VALUES (0), (1)
+
+statement ok
+INSERT INTO seed.n VALUES (0, {'x': 0}), (1, {'x': 1})
+
+statement ok
+COMMIT
+
+# snapshot 5 adds a column to t and to u and a field to the struct of n, each with a default its file does not hold
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE seed.t ADD COLUMN a INTEGER DEFAULT 16777217
+
+statement ok
+ALTER TABLE seed.u ADD COLUMN a INTEGER DEFAULT 16777217
+
+statement ok
+ALTER TABLE seed.n ADD COLUMN s.f INTEGER DEFAULT 16777217
+
+statement ok
+COMMIT
+
+foreach id 1 2
+
+statement ok
+SET VARIABLE fork_bytes_{id} = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = {id})
+
+endloop
+
+# snapshot 6 changes the three types from INTEGER to DOUBLE
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE seed.t ALTER COLUMN a TYPE DOUBLE
+
+statement ok
+ALTER TABLE seed.u ALTER COLUMN a TYPE DOUBLE
+
+statement ok
+ALTER TABLE seed.n ALTER COLUMN s TYPE STRUCT(x INTEGER, f DOUBLE)
+
+statement ok
+COMMIT
+
+statement ok
+COPY (SELECT 2::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_sparse.parquet' (FORMAT PARQUET)
+
+# snapshot 7 deletes a row of the file of t and snapshot 8 adds a file that holds the column i alone
+statement ok
+DELETE FROM seed.t WHERE i = 0
+
+statement ok
+CALL ducklake_add_data_files('seed', 't', '{TEST_DIR}/{BASE_TEST_NAME}_sparse.parquet', allow_missing => true)
+
+# the snapshots 9 and 10 do the same to u, snapshot 11 deletes a row of the file of n
+statement ok
+DELETE FROM seed.u WHERE i = 0
+
+statement ok
+CALL ducklake_add_data_files('seed', 'u', '{TEST_DIR}/{BASE_TEST_NAME}_sparse.parquet', allow_missing => true)
+
+statement ok
+DELETE FROM seed.n WHERE i = 0
+
+# snapshot 12 inserts a row into t, its file holds the column
+statement ok
+INSERT INTO seed.t VALUES (3, 3.5)
+
+statement ok
+DETACH seed
+
+foreach rows ducklake_snapshot ducklake_snapshot_changes ducklake_file_visibility ducklake_delete_file_visibility
+
+statement ok
+UPDATE meta.{rows} SET branch_id = 1 WHERE snapshot_id > 5 AND branch_id = 0
+
+endloop
+
+# the column rows of snapshot 6, the ends it set on the rows of snapshot 5 and its schema version are those of dev
+statement ok
+UPDATE meta.ducklake_column SET branch_id = 1 WHERE begin_snapshot > 5 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_column_visibility SET branch_id = 1 WHERE end_snapshot > 5 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_schema_versions SET branch_id = 1 WHERE begin_snapshot > 5 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 5)
+
+# main counts the rows and bytes of its own files again
+foreach id 1 2
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 2, file_size_bytes = getvariable('fork_bytes_{id}')
+WHERE table_id = {id}
+
+endloop
+
+# main changes the types of t and n through FLOAT in its snapshots 6 and 7 and the type of u at once
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN a TYPE FLOAT
+
+statement ok
+ALTER TABLE lake.n ALTER COLUMN s TYPE STRUCT(x INTEGER, f FLOAT)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN a TYPE DOUBLE
+
+statement ok
+ALTER TABLE lake.u ALTER COLUMN a TYPE DOUBLE
+
+statement ok
+ALTER TABLE lake.n ALTER COLUMN s TYPE STRUCT(x INTEGER, f DOUBLE)
+
+statement ok
+COMMIT
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_at (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the column a of t has one id, name and type on both lineages and another initial default on main than on dev
+query IITT
+SELECT branch_id, begin_snapshot, column_type, initial_default FROM meta.ducklake_column
+WHERE table_id = 1 AND column_id = 2 ORDER BY branch_id, begin_snapshot
+----
+0	5	int32	16777217
+0	6	float32	16777217
+0	7	float64	16777216.0
+1	6	float64	16777217
+
+# a row of a file that does not hold the column reads the default of its lineage
+query IITIR
+SELECT snapshot_id, rowid, change_type, i, a FROM dev_at.table_changes('t', 7, 8) ORDER BY ALL
+----
+7	0	delete	0	16777217.0
+8	2	insert	2	16777217.0
+
+query T
+SELECT list((rowid, i, a) ORDER BY rowid) FROM lake.t
+----
+[(0, 0, 16777216.0), (1, 1, 16777216.0)]
+
+# the commit that deletes a row of the old file found another value in it than main holds, its pick is refused
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+# so is the pick of the commit that adds a file without the column, main would fill its row with another value
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+# the columns are compared and not the files, the pick of the commit whose file holds the column is refused as well
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+# nothing is written, main stands at its snapshot 7 with its rows
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, i, a) ORDER BY rowid) FROM lake.t)
+----
+7	[(0, 0, 16777216.0), (1, 1, 16777216.0)]
+
+# for u both lineages changed the type at once, the row of main holds the text of the DOUBLE by hand
+statement ok
+UPDATE meta.ducklake_column SET initial_default = '16777217.0'
+WHERE table_id = 2 AND column_id = 2 AND branch_id = 0 AND begin_snapshot = 7
+
+# the two stored texts differ and are one value
+query IITT
+SELECT branch_id, begin_snapshot, column_type, initial_default FROM meta.ducklake_column
+WHERE table_id = 2 AND column_id = 2 ORDER BY branch_id, begin_snapshot
+----
+0	5	int32	16777217
+0	7	float64	16777217.0
+1	6	float64	16777217
+
+query IITIR
+SELECT snapshot_id, rowid, change_type, i, a FROM dev_at.table_changes('u', 9, 10) ORDER BY ALL
+----
+9	0	delete	0	16777217.0
+10	2	insert	2	16777217.0
+
+query T
+SELECT list((rowid, i, a) ORDER BY rowid) FROM lake.u
+----
+[(0, 0, 16777217.0), (1, 1, 16777217.0)]
+
+# the values are compared and not their texts, both commits are picked
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+main	u	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	u	1	0	0
+
+# main holds the values the two commits read on dev, the row it inserted under a new row id
+query IITIR
+SELECT snapshot_id, rowid, change_type, i, a FROM lake.table_changes('u', 8, 9) ORDER BY ALL
+----
+8	0	delete	0	16777217.0
+9	3	insert	2	16777217.0
+
+query T
+SELECT list((rowid, i, a) ORDER BY rowid) FROM lake.u
+----
+[(1, 1, 16777217.0), (3, 2, 16777217.0)]
+
+# the field f of the struct of n has another initial default on main than on dev as well
+query IITT
+SELECT branch_id, begin_snapshot, column_type, initial_default FROM meta.ducklake_column
+WHERE table_id = 3 AND column_name = 'f' ORDER BY branch_id, begin_snapshot
+----
+0	5	int32	16777217
+0	6	float32	16777216.0
+0	7	float64	16777216.0
+1	6	float64	16777217.0
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, s FROM dev_at.table_changes('n', 11, 11)
+----
+11	0	delete	0	{'x': 0, 'f': 16777217.0}
+
+query T
+SELECT list((rowid, i, s) ORDER BY rowid) FROM lake.n
+----
+[(0, 0, {'x': 0, 'f': 16777216.0}), (1, 1, {'x': 1, 'f': 16777216.0})]
+
+# the default of a field is compared as the default of a column is
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+of branch "dev": the columns of table "n" on the attached branch are not the columns it had at that snapshot
+
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, i, s) ORDER BY rowid) FROM lake.n)
+----
+9	[(0, 0, {'x': 0, 'f': 16777216.0}), (1, 1, {'x': 1, 'f': 16777216.0})]
+
+statement ok
+DETACH dev_at
+
+statement ok
+DETACH lake
