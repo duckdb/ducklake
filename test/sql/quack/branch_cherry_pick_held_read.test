@@ -100,6 +100,23 @@ CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE VIEW main.{held} AS SELECT * F
 
 endloop
 
+# a drop deletes the rows of the files of its branch, so it takes the table of the data files back under its name
+statement ok
+SET VARIABLE free_files = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', ''BEGIN; DROP VIEW main.ducklake_data_file;
+    ALTER TABLE main.ducklake_data_file_rows RENAME TO ducklake_data_file; COMMIT'')'
+
+set variable free_files <variable:free_files>
+
+# and the view stands again behind the round
+statement ok
+SET VARIABLE hold_files = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', ''BEGIN;
+    ALTER TABLE main.ducklake_data_file RENAME TO ducklake_data_file_rows;
+    CREATE VIEW main.ducklake_data_file AS SELECT * FROM main.ducklake_data_file_rows
+    WHERE (SELECT CASE WHEN nextval(''''main.read_began'''') = (SELECT k FROM main.read_arm)
+    THEN sleep_ms(5000) IS NULL ELSE true END); COMMIT'')'
+
+set variable hold_files <variable:hold_files>
+
 # the reads counted so far
 statement ok
 CREATE MACRO reads_begun() AS (SELECT began FROM quack_query('{DUCKLAKE_CONNECTION}',
@@ -135,9 +152,16 @@ endloop
 
 onlyif threadid=1
 statement ok
+{free_files}
+
+onlyif threadid=1
+statement ok
 CALL ducklake_drop_branch('other', 'dev1')
 
 endloop
+
+statement ok
+{hold_files}
 
 # a call that nothing disturbs counts fourteen reads of the data files, the lake holds its catalog by now
 statement ok
@@ -182,9 +206,16 @@ endloop
 
 onlyif threadid=1
 statement ok
+{free_files}
+
+onlyif threadid=1
+statement ok
 CALL ducklake_drop_branch('other', 'dev2')
 
 endloop
+
+statement ok
+{hold_files}
 
 # the drop lands behind the scan of the delete, the call removes two rows and reads none to write
 statement ok
@@ -220,9 +251,16 @@ endloop
 
 onlyif threadid=1
 statement ok
+{free_files}
+
+onlyif threadid=1
+statement ok
 CALL ducklake_drop_branch('other', 'dev3')
 
 endloop
+
+statement ok
+{hold_files}
 
 # main adds a column to the table of dev4, the next call of the lake loads its catalog again
 statement ok
@@ -281,15 +319,18 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 4	NULL	0	4
 5	dev4	4	11
 
-# every file under the data path is one that a row of the catalog names
+# every file under the data path is one that a row of the catalog names, also as scheduled for its removal by a drop
 statement ok
 SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
 
 statement ok
 SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
 
+statement ok
+SET VARIABLE scheduled_files = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
 query I
-SELECT count(*) - getvariable('data_files') - getvariable('delete_files')
+SELECT count(*) - getvariable('data_files') - getvariable('delete_files') - getvariable('scheduled_files')
 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
 0
