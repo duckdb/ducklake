@@ -324,7 +324,7 @@ CALL quack_query_by_name('srv0', step_rows('ducklake_column_id_counter'))
 
 endloop
 
-# the table a session renamed into place is the column id counter, the catalog attaches as it is and commits on main
+# the table that was renamed into place is the column id counter, the catalog attaches as it is and commits on main
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     DATA_INLINING_ROW_LIMIT 0)
