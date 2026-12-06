@@ -1,0 +1,26 @@
+# name: benchmark/micro/maintenance/merge_branch_many_commits.benchmark
+# description: Merge a branch of 1000 commits into a main that inserted 1000 times since the fork
+# group: [maintenance]
+
+name Merge Branch Many Commits
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+argument work merge_commits_work
+
+include benchmark/micro/fixtures/merge_commits.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+SELECT count(*) AS merged, count(conflict) AS conflicts FROM ducklake_merge_branch('lake', 'dev');
+
+# The rows of t and the snapshots of main show that the merge landed
+result_query IIII
+SELECT merged, conflicts, (SELECT count(*) FROM lake.t), (SELECT count(*) FROM lake.snapshots()) FROM __answer
+----
+1000	0	1001	2007
