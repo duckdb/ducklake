@@ -1,0 +1,710 @@
+# Picks onto a branch on lake and meta, needs {DUCKLAKE_CONNECTION}, {branch_meta}, {view_lands}, lake with inlining 0
+
+# the setting is global, a commit of any connection is sent again without a wait
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c'), (4, 4, 'd')
+
+statement ok
+CREATE TABLE lake.u (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO lake.u VALUES (1, 10), (2, 20)
+
+# dev continues from snapshot 4 of main, sib from snapshot 5, the snapshot that created dev
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_create_branch('lake', 'sib')
+
+# snapshot 7 of main inserts, 8 by ann inserts, updates and deletes, 9 deletes the row 8 updated, 10 updates u
+statement ok
+INSERT INTO lake.t VALUES (5, 5, 'e')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('lake', 'ann', 'mixed commit', extra_info => '{"ticket": 7}')
+
+statement ok
+INSERT INTO lake.t VALUES (12, 12, 'z')
+
+statement ok
+UPDATE lake.t SET a = 30 WHERE id = 3
+
+statement ok
+DELETE FROM lake.t WHERE id = 4
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM lake.t WHERE id = 3
+
+statement ok
+UPDATE lake.u SET v = 11 WHERE id = 1
+
+# snapshot 11 inserts and 12 deletes, for the picks beside a commit of dev
+statement ok
+INSERT INTO lake.t VALUES (6, 6, 'f')
+
+statement ok
+DELETE FROM lake.t WHERE id = 1
+
+# gone continues from snapshot 12 of main and tgt from 13
+statement ok
+CALL ducklake_create_branch('lake', 'gone')
+
+statement ok
+CALL ducklake_create_branch('lake', 'tgt')
+
+# snapshot 16 inserts into a table dev does not hold, 18 into a table that 17 gave a column
+statement ok
+CREATE TABLE lake.w (i INTEGER)
+
+statement ok
+INSERT INTO lake.w VALUES (1)
+
+statement ok
+ALTER TABLE lake.u ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO lake.u VALUES (3, 30, 1)
+
+# snapshot 19 stores its row inlined, through an attach of main that inlines
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO inlining.t VALUES (8, 8, 'h')
+
+statement ok
+DETACH inlining
+
+# snapshot 20 inserts, for the pick beside a commit of main
+statement ok
+INSERT INTO lake.t VALUES (7, 7, 'g')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS sib (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'sib', DATA_INLINING_ROW_LIMIT 0)
+
+# sib commits its snapshots 6 to 9, an insert, an update, a delete from u and an insert with an update of u
+statement ok
+INSERT INTO sib.t VALUES (20, 20, 'q'), (21, 21, 'r')
+
+statement ok
+UPDATE sib.t SET s = 'B' WHERE id = 2
+
+statement ok
+DELETE FROM sib.u WHERE id = 2
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO sib.t VALUES (30, 30, 'u')
+
+statement ok
+UPDATE sib.u SET v = 12 WHERE id = 1
+
+statement ok
+COMMIT
+
+statement ok
+DETACH sib
+
+# gone commits its snapshot 13 and tgt its snapshots 14 and 15
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS gone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'gone', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO gone.t VALUES (40, 40, 'x')
+
+statement ok
+DETACH gone
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO tgt.t VALUES (50, 50, 'y')
+
+statement ok
+INSERT INTO tgt.t VALUES (51, 51, 'y')
+
+# the snapshots, the changes rows and the file events of main, which no pick onto a branch touches, table by table
+foreach rows ducklake_snapshot ducklake_snapshot_changes ducklake_file_visibility ducklake_delete_file_visibility
+
+statement ok
+SET VARIABLE main_{rows} = (SELECT md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR)) FROM meta.{rows} t
+    WHERE branch_id = 0)
+
+endloop
+
+# and the counts and sizes of its table statistics, the row counters move with every insert of any branch
+statement ok
+SET VARIABLE main_stats = (SELECT list((table_id, record_count, file_size_bytes) ORDER BY table_id)
+    FROM meta.ducklake_table_stats)
+
+statement ok
+SET VARIABLE main_column_stats = (SELECT md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+    FROM meta.ducklake_table_column_stats t)
+
+query II
+SELECT count(*), max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+21	20
+
+# what a statement of a call or of a commit attempt reads, the statement itself when it is none of these reads
+statement ok
+CREATE MACRO pick_read(query) AS CASE
+    WHEN query LIKE '%STRING_AGG(changes_made%' THEN 'changes of dev'
+    WHEN query LIKE '%OR branch_id = 1) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %' THEN 'head of dev'
+    WHEN query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'
+        THEN 'branch rows'
+    WHEN query LIKE '%SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,%' THEN 'commit'
+    WHEN query LIKE '%(branch_id = 0 AND snapshot_id = 7) OR (branch_id = 0 AND snapshot_id = 6)%'
+        THEN 'picked snapshots'
+    WHEN query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter%' THEN 'id counter'
+    ELSE query END
+
+# the pick of snapshot 7 of main, called on the attach of dev, returns one row for its table
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 7)
+----
+main	t	1	0	0
+
+statement ok
+CALL disable_logging()
+
+# the call lists the branches for the check of its attach behind the head of dev, then for the branch it names
+query I
+SELECT (list(pick_read(query) ORDER BY timestamp))[1:5] FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+[head of dev, branch rows, branch rows, commit, picked snapshots]
+
+# its commit reads the picked snapshots behind the changes of dev and ahead of the branch rows and the id counter
+query I
+SELECT list(read ORDER BY timestamp) FROM (SELECT pick_read(query) AS read, timestamp
+    FROM duckdb_logs_parsed('DuckLakeMetadata') ORDER BY timestamp OFFSET 5)
+WHERE read IN ('changes of dev', 'picked snapshots', 'branch rows', 'id counter')
+----
+[changes of dev, picked snapshots, branch rows, id counter]
+
+# the row arrives on dev under a new row id, as snapshot 5 of dev
+query IIIT
+SELECT rowid, id, a, s FROM dev.t ORDER BY rowid
+----
+0	1	1	a
+1	2	2	b
+2	3	3	c
+3	4	4	d
+17	5	5	e
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
+----
+1	5	inserted_into_table:1
+
+# the commit that inserts, updates and deletes, the updated row keeps its row id
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 8)
+----
+main	t	1	1	1
+
+query IIIT
+SELECT rowid, id, a, s FROM dev.t ORDER BY rowid
+----
+0	1	1	a
+1	2	2	b
+2	3	30	c
+17	5	5	e
+19	12	12	z
+
+# the feed of dev reads the picked commit as main reads its own
+query IITIIT
+SELECT snapshot_id, rowid, change_type, id, a, s FROM dev.table_changes('t', 5, 6)
+ORDER BY snapshot_id, rowid, change_type
+----
+5	17	insert	5	5	e
+6	2	update_postimage	3	30	c
+6	2	update_preimage	3	3	c
+6	3	delete	4	4	d
+6	19	insert	12	12	z
+
+# the commit that deletes the row the pick before it updated
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 9)
+----
+main	t	0	0	1
+
+# the commits of the sibling, an insert and an update
+query TTIII
+CALL ducklake_cherry_pick('dev', 'sib', 6)
+----
+main	t	2	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'sib', 7)
+----
+main	t	0	1	0
+
+# two picks in one transaction, a delete of the sibling and an update of main, are one commit of dev
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'sib', 8)
+----
+main	u	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 10)
+----
+main	u	0	1	0
+
+statement ok
+COMMIT
+
+# the commit of the sibling that updates the same row of u found another value than dev holds now
+statement error
+CALL ducklake_cherry_pick('dev', 'sib', 9)
+----
+snapshot 9 of branch "sib": it updates row 0 of table "u", which the attached branch holds with other values
+
+query IIIT
+SELECT rowid, id, a, s FROM dev.t ORDER BY rowid
+----
+0	1	1	a
+1	2	2	B
+17	5	5	e
+19	12	12	z
+20	20	20	q
+21	21	21	r
+
+query III
+SELECT rowid, id, v FROM dev.u ORDER BY rowid
+----
+0	1	11
+
+# every pick is one commit of dev with the change list of what it wrote, the author and the message of its commit
+query IITTTT
+SELECT branch_id, snapshot_id, changes_made, author, commit_message, commit_extra_info
+FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+1	5	inserted_into_table:1	NULL	NULL	NULL
+1	6	inserted_into_table:1,deleted_from_table:1	ann	mixed commit	{"ticket": 7}
+1	7	deleted_from_table:1	NULL	NULL	NULL
+1	8	inserted_into_table:1	NULL	NULL	NULL
+1	9	inserted_into_table:1,deleted_from_table:1	NULL	NULL	NULL
+1	10	inserted_into_table:2,deleted_from_table:2	NULL	NULL	NULL
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+[5, 6, 7, 8, 9, 10]
+
+# main holds the snapshots, the changes rows, the file events and the statistics it held, and reads what it read
+foreach rows ducklake_snapshot ducklake_snapshot_changes ducklake_file_visibility ducklake_delete_file_visibility
+
+query I
+SELECT md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR)) = getvariable('main_{rows}') FROM meta.{rows} t
+WHERE branch_id = 0
+----
+true
+
+endloop
+
+query I
+SELECT list((table_id, record_count, file_size_bytes) ORDER BY table_id) = getvariable('main_stats')
+FROM meta.ducklake_table_stats
+----
+true
+
+query I
+SELECT md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR)) = getvariable('main_column_stats')
+FROM meta.ducklake_table_column_stats t
+----
+true
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[2, 5, 6, 7, 8, 12]
+
+# a pick writes no event on a file that another branch added behind the fork of dev
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility e
+JOIN meta.ducklake_file_visibility a ON a.data_file_id = e.data_file_id AND NOT a.is_delete
+WHERE e.branch_id = 1 AND a.branch_id <> 1 AND (a.branch_id <> 0 OR a.snapshot_id > 4)
+----
+0
+
+# a snapshot dev holds is not picked, its own, one of main at or below its fork, also through the name of a sibling
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 4)
+----
+Cannot cherry pick snapshot 4 of branch "main": the attached branch holds it already
+
+statement error
+CALL ducklake_cherry_pick('dev', 'dev', 5)
+----
+Cannot cherry pick snapshot 5 of branch "dev": the attached branch holds it already
+
+statement error
+CALL ducklake_cherry_pick('dev', 'sib', 3)
+----
+Cannot cherry pick snapshot 3 of branch "sib": the attached branch holds it already
+
+# the sibling continues from the snapshot of main that created dev, which is no commit of rows
+statement error
+CALL ducklake_cherry_pick('dev', 'sib', 5)
+----
+snapshot 5 of branch "sib": it holds the change created_branch:"dev", only inserts, updates and deletes of rows
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 17)
+----
+snapshot 17 of branch "main": it holds the change altered_table:2, only inserts, updates and deletes of rows
+
+# main stored the row of its snapshot 19 inlined
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 19)
+----
+snapshot 19 of branch "main": it holds the change inlined_insert:1, only inserts, updates and deletes of rows
+
+# a table main created and a column main added behind the fork of dev
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 16)
+----
+Cannot cherry pick snapshot 16 of branch "main": table 3 does not exist on the attached branch
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 18)
+----
+of branch "main": the columns of table "u" on the attached branch are not the columns it had at that snapshot
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 99)
+----
+No snapshot found at version 99 of branch "main"
+
+statement error
+CALL ducklake_cherry_pick('dev', 'sib', 10)
+----
+No snapshot found at version 10 of branch "sib"
+
+statement error
+CALL ducklake_cherry_pick('dev', 'nope', 7)
+----
+A branch with the name "nope" does not exist
+
+# a transaction that cannot write picks no commit
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 11)
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+# a statement of the attach that deletes, updates or merges holds no pick, as on main
+statement error
+DELETE FROM dev.t USING ducklake_cherry_pick('dev', 'main', 11) p WHERE dev.t.id = 2
+----
+Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+UPDATE dev.t SET s = 'x' FROM ducklake_cherry_pick('dev', 'main', 11) p WHERE dev.t.id = 2
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+MERGE INTO dev.t USING ducklake_cherry_pick('dev', 'main', 11) p ON dev.t.id = 2 WHEN MATCHED THEN UPDATE SET s = 'x'
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+# also where the DELETE stands in the WITH clause and the plan drops the call
+statement error
+WITH d AS (DELETE FROM dev.t WHERE id = 2) SELECT * FROM ducklake_cherry_pick('dev', 'main', 11) LIMIT 0
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+# a statement holds one call and runs it once
+statement error
+SELECT * FROM ducklake_cherry_pick('dev', 'main', 11) UNION ALL SELECT * FROM ducklake_cherry_pick('dev', 'sib', 6)
+----
+Binder Error: ducklake_cherry_pick: one call per statement, call it again for the next commit
+
+statement error
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r, ducklake_cherry_pick('dev', 'main', 11) WHERE n < 3)
+SELECT * FROM r
+----
+Invalid Input Error: ducklake_cherry_pick: a statement runs the call once, call it in a statement of its own
+
+# a removal of a file of dev shares no statement with a pick, in either order
+statement ok
+SET VARIABLE dev_file = (SELECT filename FROM dev.t WHERE id = 2)
+
+statement error
+SELECT filename FROM ducklake_remove_data_files('dev', 't', getvariable('dev_file'))
+UNION ALL SELECT table_name FROM ducklake_cherry_pick('dev', 'main', 11)
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
+
+statement error
+SELECT table_name FROM ducklake_cherry_pick('dev', 'main', 11)
+UNION ALL SELECT filename FROM ducklake_remove_data_files('dev', 't', getvariable('dev_file'))
+----
+ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
+
+# a flush, a compaction, an added file and an expiry are refused on a branch attach, whose text answers beside a pick
+statement error
+SELECT p.table_name FROM ducklake_cherry_pick('dev', 'main', 11) p, ducklake_flush_inlined_data('dev') f
+----
+A DuckLake attached at a branch does not support flushing inlined data yet
+
+statement error
+SELECT table_name FROM ducklake_flush_inlined_data('dev')
+UNION ALL SELECT table_name FROM ducklake_cherry_pick('dev', 'main', 11)
+----
+A DuckLake attached at a branch does not support flushing inlined data yet
+
+statement error
+SELECT p.table_name FROM ducklake_cherry_pick('dev', 'main', 11) p, ducklake_merge_adjacent_files('dev') m
+----
+A DuckLake attached at a branch does not support compacting files yet
+
+statement error
+SELECT p.table_name FROM ducklake_rewrite_data_files('dev') r, ducklake_cherry_pick('dev', 'main', 11) p
+----
+A DuckLake attached at a branch does not support compacting files yet
+
+statement error
+SELECT p.table_name FROM ducklake_cherry_pick('dev', 'main', 11) p,
+    ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet') f
+----
+A DuckLake attached at a branch does not support adding data files yet
+
+statement error
+SELECT p.table_name FROM ducklake_cherry_pick('dev', 'main', 11) p, ducklake_expire_snapshots('dev', versions => [5]) e
+----
+A DuckLake attached at a branch does not support expiring snapshots yet
+
+# a pick beside a delete of its transaction, which reads both, snapshot 11 of main through the name of gone
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE id = 2
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'gone', 11)
+----
+main	t	1	0	0
+
+query I
+SELECT list(id ORDER BY id) FROM dev.t
+----
+[1, 5, 6, 12, 20, 21]
+
+statement ok
+ROLLBACK
+
+# no refused statement wrote on dev and the rollback took the delete and the pick back
+query IT
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(id ORDER BY id) FROM dev.t)
+----
+10	[1, 2, 5, 12, 20, 21]
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a picked insert while dev appends lands behind the append
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('dev', 'main', 11)
+----
+main	t	1	0	0
+
+statement ok
+INSERT INTO dev.t VALUES (60, 60, 'k')
+
+statement ok con1
+COMMIT
+
+query IT
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(id ORDER BY id) FROM dev.t)
+----
+12	[1, 2, 5, 6, 12, 20, 21, 60]
+
+# a picked delete while dev inserts into the table ends with the conflict of a DELETE
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('dev', 'main', 12)
+----
+main	t	0	0	1
+
+statement ok
+INSERT INTO dev.t VALUES (61, 61, 'k')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# and lands when it is called again
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 12)
+----
+main	t	0	0	1
+
+# a commit of main behind the call of a pick is no commit of the lineage of dev, the pick lands
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('dev', 'main', 20)
+----
+main	t	1	0	0
+
+statement ok
+INSERT INTO lake.t VALUES (9, 9, 'i')
+
+statement ok con1
+COMMIT
+
+query IT
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(id ORDER BY id) FROM dev.t)
+----
+15	[2, 5, 6, 7, 12, 20, 21, 60, 61]
+
+# the sibling is dropped behind the call of a pick of its commit, a commit of main that takes no key of dev
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('dev', 'gone', 13)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_drop_branch('lake', 'gone')
+
+# an attempt that reads the rows of its call lands what the call read, one that reads the rows of now ends the pick
+statement maybe con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 13 of branch gone - but another transaction has removed the snapshot\n
+
+query II
+SELECT (SELECT count(*) FROM dev.t WHERE id = 40), (SELECT id FROM dev.current_snapshot()) - 15
+----
+{view_lands}	{view_lands}
+
+# a call behind the drop finds no branch of the name
+statement error
+CALL ducklake_cherry_pick('dev', 'gone', 13)
+----
+A branch with the name "gone" does not exist
+
+# tgt is reset to its snapshot 14 behind the call of a pick onto it, the commit ends at the row without the name
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'sib', 6)
+----
+main	t	2	0	0
+
+statement ok
+CALL ducklake_reset_branch('lake', 'tgt', version => 14)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "tgt" that DuckLake "tgt" is attached at was reset: detach and attach it again.*
+
+# the attach of the old row picks no more
+statement error
+CALL ducklake_cherry_pick('tgt', 'sib', 6)
+----
+The branch "tgt" that DuckLake "tgt" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH tgt
+
+# an attach of the name reads snapshot 14 and takes the pick as snapshot 15 of the new row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'sib', 6)
+----
+main	t	2	0	0
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list(id ORDER BY id) FROM tgt.t)
+----
+15	[2, 5, 6, 12, 20, 21, 50]
+
+statement ok
+DETACH tgt
+
+# main took the commits of its own statements alone, the insert, the drop and the reset
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 20 ORDER BY snapshot_id
+----
+21	{tables_inserted_into=[1]}
+22	{branches_dropped=[gone]}
+23	{branches_created=[tgt], branches_dropped=[tgt]}
+
+# no pick that ended left a file, a file is a data file, a delete file or one a drop or a later delete scheduled
+statement ok
+SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
+
+statement ok
+SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
+
+statement ok
+SET VARIABLE scheduled_files = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query I
+SELECT count(*) - getvariable('data_files') - getvariable('delete_files') - getvariable('scheduled_files')
+FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+# no row id stands twice among the rows dev reads
+query II
+SELECT count(*) - count(DISTINCT rowid), count(*) - 9 - {view_lands} FROM dev.t
+----
+0	0

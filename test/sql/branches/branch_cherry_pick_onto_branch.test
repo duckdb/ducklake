@@ -1,0 +1,31 @@
+# name: test/sql/branches/branch_cherry_pick_onto_branch.test
+# description: a cherry pick called on an attach of a branch writes a commit of main or of a sibling as one commit of it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the attaches of the branches share the metadata catalog of main
+set variable branch_meta meta
+
+# a transaction keeps its snapshot, the first attempt of a pick reads what its call read and lands it
+set variable view_lands 1
+
+include test/template/branch_cherry_pick_onto_branch.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
