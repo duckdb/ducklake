@@ -48,6 +48,11 @@ static vector<LogicalType> CherryPickStepTypes() {
 	return types;
 }
 
+//! Fails for a commit that holds no row to write
+[[noreturn]] static void ThrowChangedNoRows(const DuckLakePickedCommit &commit) {
+	DuckLakeTransaction::ThrowCannotCherryPick(commit, "it changed no rows");
+}
+
 class DuckLakeCherryPickGlobalState : public GlobalSinkState {
 public:
 	//! One row per table of the picked commit
@@ -136,7 +141,7 @@ public:
 		if (changed_rows == 0) {
 			// the rows were listed behind the branches, a drop or a reset of the branch since then is told first
 			transaction.CheckPickedBranchRow(commit);
-			DuckLakeTransaction::ThrowCannotCherryPick(commit, "it changed no rows");
+			ThrowChangedNoRows(commit);
 		}
 		transaction.AddPickedCommit(commit);
 		return SinkFinalizeType::READY;
@@ -659,7 +664,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	auto tables = changes.inserted_tables;
 	tables.insert(changes.tables_deleted_from.begin(), changes.tables_deleted_from.end());
 	if (tables.empty()) {
-		DuckLakeTransaction::ThrowCannotCherryPick(*commit, "it changed no rows");
+		ThrowChangedNoRows(*commit);
 	}
 	// the steps of a table run one after the other, as the members of an ordered union
 	vector<unique_ptr<LogicalOperator>> steps;

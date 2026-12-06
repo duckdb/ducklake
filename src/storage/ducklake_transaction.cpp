@@ -2322,6 +2322,11 @@ void DuckLakeTransaction::ResetBranch(const string &name, const BoundAtClause &a
 	}
 }
 
+//! Fails for a version that names no snapshot in the lineage of a branch
+[[noreturn]] static void ThrowNoSnapshotOfBranch(idx_t snapshot_id, const string &branch_name) {
+	throw InvalidInputException("No snapshot found at version %d of branch \"%s\"", snapshot_id, branch_name);
+}
+
 void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
                                                const DuckLakeBranchInfo &committed, const BoundAtClause &at_clause,
                                                optional_idx expected_snapshot_id) {
@@ -2349,7 +2354,7 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
 		CheckNotExpiredInTransaction(snapshot_id, "reset to");
 	}
 	if (!target) {
-		throw InvalidInputException("No snapshot found at version %d of branch \"%s\"", snapshot_id, committed.name);
+		ThrowNoSnapshotOfBranch(snapshot_id, committed.name);
 	}
 	if (target->snapshot_id == head->snapshot_id) {
 		throw InvalidInputException("Branch \"%s\" is at snapshot %d already", committed.name, snapshot_id);
@@ -2415,8 +2420,7 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit) {
 	auto &metadata_manager = GetMetadataManager();
 	auto snapshot_id = commit.snapshot.snapshot_id;
 	if (!metadata_manager.ReadPickedCommit(commit)) {
-		throw InvalidInputException("No snapshot found at version %d of branch \"%s\"", snapshot_id,
-		                            commit.branch_name);
+		ThrowNoSnapshotOfBranch(snapshot_id, commit.branch_name);
 	}
 	if (commit.snapshot_expired) {
 		ThrowCannotCherryPick(commit, "the snapshot was expired");
