@@ -279,8 +279,7 @@ public:
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
 	//! The statements that remove the files only the deleted branches name, when one of them can hold a snapshot
 	string WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const;
-	//! The next snapshot key of every branch this commit drops, by the id of the branch, and whether a deleted one
-	//! committed, fails when a reset finds a commit its call did not read
+	//! The next key of each dropped branch, whether a deleted one committed, fails behind a commit a reset did not read
 	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,
 	                                    const vector<DuckLakeBranchInfo> &branches, bool &holds_snapshot) const;
 	//! The ids of the snapshots the tags point at, as a SQL list
