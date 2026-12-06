@@ -175,6 +175,7 @@
         "test/sql/branches/postgres_branch_cherry_pick_concurrent_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_held_read.test",
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_onto_branch_expiry_read_committed.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
         "test/sql/concurrent/id_counter_concurrent_postgres.test",
         "test/sql/branches/branch_create_beside_merge_read_committed_postgres.test",
@@ -199,6 +200,7 @@
       "paths": [
         "test/sql/branches/branch_cherry_pick_concurrent.test",
         "test/sql/branches/branch_cherry_pick_onto_branch.test",
+        "test/sql/branches/branch_cherry_pick_onto_branch_expiry.test",
         "test/sql/branches/branch_cherry_pick_two_attaches.test",
         "test/sql/branches/branch_reset_commit_concurrent.test",
         "test/sql/branches/branch_reset_drop_concurrent.test",

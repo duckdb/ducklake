@@ -1,0 +1,33 @@
+# name: test/sql/quack/branch_cherry_pick_onto_branch_expiry.test
+# description: on Quack a cherry pick onto a branch ends behind an expiry of main that removed one of its snapshots
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the attach of the branch shares the metadata catalog of main
+set variable branch_meta meta
+
+# a call of a client reads what is committed when it runs, the first attempt of a pick reads the rows of now
+set variable view_lands 0
+
+include test/template/branch_cherry_pick_onto_branch_expiry.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
