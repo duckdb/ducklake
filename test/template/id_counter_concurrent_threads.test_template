@@ -1,0 +1,182 @@
+# Threads of the concurrent commits test, DuckDB plans the commits by hand, needs the setup and {id_counter_state}
+
+# two threads commit by hand as the branches dev and qa, in the second stage two threads of main commit as well
+loop stage 0 2
+
+# the threads of a round end before the next round starts, so a round starts with no commit open
+loop round 0 8
+
+concurrentloop threadid 0 4
+
+# two threads commit on main, a table takes a catalog id and an insert a file id and a row id
+onlyif threadid<2
+onlyif stage=1
+statement ok
+CREATE TABLE dl.m_{threadid}_{round} (i INTEGER)
+
+onlyif threadid<2
+onlyif stage=1
+statement ok
+INSERT INTO dl.t VALUES ({threadid} * 100 + {round} + 1)
+
+# a statement by hand may fail only with a text of a lost commit, the last is the Postgres scanner behind a cache clear
+loop i 0 4
+
+# a commit of a branch that takes ids reads the head of its lineage, the row and the row counter of t
+onlyif threadid>1
+statement ok
+BEGIN
+
+onlyif threadid>1
+statement maybe
+SET VARIABLE head = (SELECT {'s': snapshot_id, 'v': schema_version, 'c': next_catalog_id, 'f': next_file_id}
+    FROM meta.ducklake_snapshot WHERE branch_id = {threadid} - 1 OR (branch_id = 0 AND snapshot_id = 2)
+    ORDER BY branch_id DESC, snapshot_id DESC LIMIT 1)
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+onlyif threadid>1
+statement maybe
+SET VARIABLE pair = (SELECT {'c': next_catalog_id, 'f': next_file_id} FROM meta.ducklake_id_counter)
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+onlyif threadid>1
+statement maybe
+SET VARIABLE row_counter = (SELECT next_row_id FROM meta.ducklake_table_stats WHERE table_id IN (1))
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+# its snapshot with the pair it ends at and the move
+onlyif threadid>1
+statement maybe
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (getvariable('head').s + 1, NOW(), getvariable('head').v + 1, getvariable('pair').c + 1,
+    getvariable('pair').f + 1, {threadid} - 1)
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+onlyif threadid>1
+statement maybe
+UPDATE meta.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = getvariable('pair').c AND next_file_id = getvariable('pair').f THEN CAST(getvariable('pair').c + 1 AS VARCHAR) ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = getvariable('pair').f + 1
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+# a table under the catalog id it read
+onlyif threadid>1
+statement maybe
+INSERT INTO meta.ducklake_table VALUES (getvariable('pair').c, uuid(), getvariable('head').s + 1, 0,
+    'h_{stage}_{threadid}_{round}_{i}', 'h_{stage}_{threadid}_{round}_{i}/', true, {threadid} - 1)
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+onlyif threadid>1
+statement maybe
+INSERT INTO meta.ducklake_column VALUES (1, getvariable('head').s + 1, getvariable('pair').c, 1, 'k', 'int32', NULL,
+    'NULL', true, NULL, 'literal', 'duckdb', {threadid} - 1)
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+onlyif threadid>1
+statement maybe
+INSERT INTO meta.ducklake_schema_versions VALUES (getvariable('head').s + 1, getvariable('head').v + 1,
+    getvariable('pair').c, {threadid} - 1)
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+# the guarded row counter and the row of a file of t under the file id and the row id it read, nothing reads the file
+onlyif threadid>1
+statement maybe
+UPDATE meta.ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = getvariable('row_counter') THEN CAST(getvariable('row_counter') + 1 AS VARCHAR) ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+onlyif threadid>1
+statement maybe
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) VALUES (getvariable('pair').f, 1, 'h_{stage}_{threadid}_{round}_{i}.parquet', true,
+    'parquet', 1, 1, getvariable('row_counter'))
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+onlyif threadid>1
+statement maybe
+INSERT INTO meta.ducklake_file_visibility VALUES ({threadid} - 1, 1, getvariable('pair').f,
+    getvariable('head').s + 1, false)
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+onlyif threadid>1
+statement maybe
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (getvariable('head').s + 1,
+    'created_table:"main"."h_{stage}_{threadid}_{round}_{i}",inserted_into_table:1', NULL, NULL, NULL, {threadid} - 1)
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+onlyif threadid>1
+statement maybe
+COMMIT
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+# a commit that lost against another one ends here
+onlyif threadid>1
+statement maybe
+ROLLBACK
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+# a commit of the same branch that takes no id, it stores the record of its head and names the stage in its message
+onlyif threadid>1
+statement ok
+BEGIN
+
+onlyif threadid>1
+statement maybe
+SET VARIABLE head = (SELECT {'s': snapshot_id, 'v': schema_version, 'c': next_catalog_id, 'f': next_file_id}
+    FROM meta.ducklake_snapshot WHERE branch_id = {threadid} - 1 OR (branch_id = 0 AND snapshot_id = 2)
+    ORDER BY branch_id DESC, snapshot_id DESC LIMIT 1)
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+onlyif threadid>1
+statement maybe
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (getvariable('head').s + 1, NOW(), getvariable('head').v, getvariable('head').c,
+    getvariable('head').f, {threadid} - 1)
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+onlyif threadid>1
+statement maybe
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (getvariable('head').s + 1, NULL, NULL, 'stage {stage}', NULL, {threadid} - 1)
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+onlyif threadid>1
+statement maybe
+COMMIT
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+onlyif threadid>1
+statement maybe
+ROLLBACK
+----
+<REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+endloop
+
+endloop
+
+endloop
+
+# no id is held twice and nothing is off behind each stage, the first is the work of the branches alone
+query II
+SELECT twice, off FROM ({id_counter_state})
+----
+0	0
+
+endloop
