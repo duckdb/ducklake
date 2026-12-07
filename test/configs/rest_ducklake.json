@@ -634,7 +634,8 @@
         "test/sql/concurrent/column_id_counter_concurrent.test",
         "test/sql/concurrent/id_counter_concurrent.test",
         "test/sql/retry/id_counter_failed_reads.test",
-        "test/sql/compaction/merge_adjacent_beside_branches.test"
+        "test/sql/compaction/merge_adjacent_beside_branches.test",
+        "test/sql/transaction/commit_unknown_publication_files.test"
       ]
     },
     {
@@ -961,7 +962,7 @@
         "test/sql/branches/branch_write_two_branches.test",
         "test/sql/branches/branch_write_concurrent_branches.test",
         "test/sql/branches/branch_write_main_maintenance_frame.test",
-        "test/sql/transaction/commit_unknown_publication_files.test"
+        "test/sql/branches/branch_write_unknown_publication_files.test"
       ]
     },
     {
