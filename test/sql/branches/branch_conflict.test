@@ -1,0 +1,339 @@
+# name: test/sql/branches/branch_conflict.test
+# description: concurrent transactions that create and drop branches, and tags and branches of one name
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+SET immediate_transaction_mode=true
+
+# two transactions create different branches
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'a')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'b')
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+# both continue from the snapshot their transactions read, the second commit was retried behind the first
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+1	a	0	2
+2	b	0	2
+
+# three transactions create one branch name in three spellings, the commits behind the first one fail
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con3
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'same')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'SAME')
+
+statement ok con3
+CALL ducklake_create_branch('dl', 'Same')
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create branch with name SAME - but another transaction has created a branch
+
+statement error con3
+COMMIT
+----
+<REGEX>:.*create branch with name Same - but another transaction has created a branch with this name already.*
+
+# the failed commits took no id and no snapshot
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl') WHERE branch_name ILIKE 'same'
+----
+3	same
+
+query I
+SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
+----
+5
+
+# a branch of a snapshot that another transaction expired is not created
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+# a variable belongs to its connection
+statement ok con1
+SET VARIABLE fork = (SELECT MAX(snapshot_id) - 1 FROM ducklake_snapshots('dl'))
+
+statement ok con2
+SET VARIABLE fork = (SELECT MAX(snapshot_id) - 1 FROM ducklake_snapshots('dl'))
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'expired', version => getvariable('fork'))
+
+query I con2
+SELECT snapshot_id = getvariable('fork') FROM ducklake_expire_snapshots('dl', versions => [getvariable('fork')])
+----
+true
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*create branch expired at snapshot \d+ - but another transaction has expired the snapshot.*
+
+query I
+SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'expired'
+----
+0
+
+# a creation without an option is refused the same way once the head it read was expired
+statement ok con2
+SET VARIABLE fork = (SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'expired_head')
+
+statement ok con2
+INSERT INTO dl.t VALUES (4)
+
+query I con2
+SELECT snapshot_id = getvariable('fork') FROM ducklake_expire_snapshots('dl', versions => [getvariable('fork')])
+----
+true
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to create branch expired_head at snapshot
+
+query I
+SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'expired_head'
+----
+0
+
+# a commit that creates several branches checks the snapshot of each, here the one of the second of three was expired
+statement ok con1
+SET VARIABLE fork = (SELECT MAX(snapshot_id) - 1 FROM ducklake_snapshots('dl'))
+
+statement ok con2
+SET VARIABLE fork = (SELECT MAX(snapshot_id) - 1 FROM ducklake_snapshots('dl'))
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'kept_first')
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'expired_between', version => getvariable('fork'))
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'kept_last')
+
+query I con2
+SELECT snapshot_id = getvariable('fork') FROM ducklake_expire_snapshots('dl', versions => [getvariable('fork')])
+----
+true
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*create branch expired_between at snapshot \d+ - but another transaction has expired the snapshot.*
+
+query I
+SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name IN ('kept_first', 'expired_between', 'kept_last')
+----
+0
+
+# two transactions drop the same branch, the second commit fails
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'same')
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'same')
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop branch with name same - but another transaction has dropped it already
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	a
+2	b
+
+# the first drop left its one changes row under the key above snapshot 4, the commit that failed left none
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
+----
+3	5
+
+# a branch is not dropped once another branch continues from it, the commit behind another commit reads the rows again
+statement ok con1
+BEGIN
+
+statement ok con3
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'a')
+
+statement ok con3
+CALL ducklake_drop_branch('dl', 'A')
+
+statement ok
+INSERT INTO meta.ducklake_branch SELECT 60, 'child', branch_id, 1 FROM meta.ducklake_branch WHERE branch_name = 'a'
+
+statement ok con2
+INSERT INTO dl.t VALUES (5)
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to drop branch with name a - but another transaction has created a branch
+
+statement error con3
+COMMIT
+----
+<REGEX>:.*drop branch with name a - but another transaction has created a branch that continues from it.*
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	a
+2	b
+60	child
+
+# a branch and a tag of one name created by two transactions both commit, whichever commits first
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'ab')
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'AB', version => 1)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('dl', 'ba', version => 1)
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'BA')
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query II
+SELECT (SELECT list(branch_name ORDER BY branch_name) FROM ducklake_branches('dl')
+        WHERE branch_name ILIKE 'ab' OR branch_name ILIKE 'ba'),
+    (SELECT list(tag_name ORDER BY tag_name) FROM ducklake_tags('dl'))
+----
+[BA, ab]	[AB, ba]
+
+# each name reads its tag, which names the snapshot ahead of the first row of the table
+query II
+SELECT (SELECT COUNT(*) FROM dl.t AT (VERSION => 'ab')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 'ba'))
+----
+0	0
+
+# a drop takes the key above the snapshot the branch row names in the attempt that commits, b continued from 2
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'b')
+
+# the row is written again with snapshot 1, the commit of main sends the drop again where it did not see the row yet
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'b', 0, 1)
+
+statement ok con2
+INSERT INTO dl.t VALUES (6)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
+----
+2	2
+
+statement ok
+SET immediate_transaction_mode=false

@@ -102,7 +102,6 @@ void DuckLakeServerSideCommit::SetFilesOwnedByClient(bool files_owned_by_client_
 
 DuckLakeServerSideCommitResult DuckLakeServerSideCommit::Run() {
 	catalog_version = ReadCatalogVersion();
-	branch_keyed_lookups = BranchKeyedLookups();
 	ReadCommitHeader();
 	ReadColumnTypes();
 	ReadStagedDeleteFiles();
@@ -548,7 +547,7 @@ shared_ptr<DuckLakeTableStats> DuckLakeServerSideCommit::GetExistingTableStats(T
 	auto global_stats = DuckLakeMetadataManager::ParseGlobalTableStats(*result);
 	DuckLakeMetadataManager::FillMissingTableSizes(
 	    global_stats, [&](string query) { return RunQuery(std::move(query), "read missing table sizes"); },
-	    SupportsFileVisibilityEvents(catalog_version));
+	    DuckLakeMetadataManager::DataFileSource(SupportsFileVisibilityEvents(catalog_version), "{METADATA_CATALOG}"));
 	for (auto &read_table : read_tables) {
 		existing_table_stats[read_table] = nullptr;
 	}
@@ -567,17 +566,11 @@ DuckLakeVersion DuckLakeServerSideCommit::ReadCatalogVersion() {
 	return DuckLakeVersion::V1_0;
 }
 
-bool DuckLakeServerSideCommit::BranchKeyedLookups() const {
-	// the statements run on the server's own connection, so the engine of its metadata database decides
-	auto &database_manager = DatabaseManager::Get(*fresh_conn.context);
-	auto database = database_manager.GetDatabase(DatabaseManager::GetDefaultDatabase(*fresh_conn.context));
-	auto catalog_type = database ? database->GetCatalog().GetCatalogType() : string();
-	return SupportsBranching(catalog_version) && !DuckLakeMetadataManager::IsDuckDBMetadataType(catalog_type);
-}
-
 DuckLakeSnapshot DuckLakeServerSideCommit::ReadLatestSnapshot() {
-	auto result =
-	    RunQuery(DuckLakeMetadataManager::LatestSnapshotQuery(branch_keyed_lookups, false), "read latest snapshot");
+	// the server side commits on main
+	auto query = SupportsBranching(catalog_version) ? DuckLakeMetadataManager::HeadSnapshotQuery("branch_id = 0")
+	                                                : DuckLakeMetadataManager::LatestSnapshotQuery();
+	auto result = RunQuery(std::move(query), "read latest snapshot");
 	auto snapshot = DuckLakeMetadataManager::ParseSnapshot(*result);
 	if (!snapshot) {
 		throw IOException("Server-side ducklake_commit: no snapshot found");
@@ -595,8 +588,9 @@ unique_ptr<DuckLakeStats> DuckLakeServerSideCommit::BuildStatsMap(vector<DuckLak
 
 vector<Identifier> DuckLakeServerSideCommit::LookupInlinedTableNames(TableIndex table_id) {
 	vector<Identifier> names;
-	auto result = RunQuery(DuckLakeMetadataManager::GetInlinedTableNamesSql(table_id), "lookup inlined table names",
-	                       transaction_snapshot);
+	auto result = RunQuery(DuckLakeMetadataManager::GetInlinedTableNamesSql(
+	                           table_id, SupportsRowVisibility(catalog_version), DuckLakeBranchChain::Main()),
+	                       "lookup inlined table names", transaction_snapshot);
 	for (auto &row : *result) {
 		auto inlined_table_name = row.GetValue<Identifier>(0);
 		if (SupportsRowVisibility(catalog_version)) {
@@ -660,9 +654,8 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 	DuckLakeCommitContext ctx;
 	ctx.skip_drop_empty_inlined = true;
 	ctx.catalog_version = catalog_version;
-	ctx.branch_keyed_lookups = branch_keyed_lookups;
 	ctx.snapshot_and_stats_query = DuckLakeMetadataManager::SnapshotAndStatsAndChangesQuery(
-	    ctx.SupportsV1_1Metadata(), branch_keyed_lookups, false);
+	    ctx.SupportsV1_1Metadata(), ctx.SupportsBranching(), "branch_id = 0", 0);
 	ctx.conflict_query_executor = [this](string q) {
 		return Query(std::move(q), transaction_snapshot);
 	};
@@ -708,9 +701,9 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 	};
 	ctx.get_table_column_schema = [this](TableIndex table_id) {
 		vector<DuckLakeColumnSchemaEntry> schema;
-		auto result =
-		    RunQuery(DuckLakeMetadataManager::GetTableColumnSchemaSql(table_id, SupportsRowVisibility(catalog_version)),
-		             "read table column schema", transaction_snapshot);
+		auto result = RunQuery(DuckLakeMetadataManager::GetTableColumnSchemaSql(
+		                           table_id, SupportsRowVisibility(catalog_version), DuckLakeBranchChain::Main()),
+		                       "read table column schema", transaction_snapshot);
 		for (auto &row : *result) {
 			// parent_column IS NULL => top-level root; otherwise a nested leaf carrying its own leaf type.
 			bool is_root = row.IsNull(3);
@@ -730,10 +723,10 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 		if (InlinedFileDeletionTableExists(table_id)) {
 			inlined_deletion_table = DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id);
 		}
-		auto result =
-		    RunQuery(DuckLakeMetadataManager::GetNetDataFileRowCountSql(
-		                 table_id, inlined_deletion_table, SupportsFileVisibilityEvents(catalog_version), false, true),
-		             "read net data file row count", transaction_snapshot);
+		auto result = RunQuery(DuckLakeMetadataManager::GetNetDataFileRowCountSql(
+		                           table_id, inlined_deletion_table, SupportsFileVisibilityEvents(catalog_version),
+		                           DuckLakeBranchChain::Main(), false, true),
+		                       "read net data file row count", transaction_snapshot);
 		for (auto &row : *result) {
 			return row.GetValue<idx_t>(0);
 		}

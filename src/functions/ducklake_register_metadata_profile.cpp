@@ -25,8 +25,7 @@ static unique_ptr<FunctionData> DuckLakeRegisterMetadataProfileBind(ClientContex
 		}
 	}
 	bool replace = DuckLakeTableFunctionUtil::GetBooleanOption(input, "replace", true);
-	return_types.push_back(LogicalType::BOOLEAN);
-	names.push_back("Success");
+	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
 	return make_uniq<DuckLakeRegisterMetadataProfileData>(StringValue::Get(input.inputs[0]),
 	                                                      StringValue::Get(input.inputs[1]), replace);
 }

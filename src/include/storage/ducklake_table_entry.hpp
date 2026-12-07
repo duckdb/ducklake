@@ -175,9 +175,11 @@ public:
 
 	static DuckLakeColumnInfo ConvertColumn(const Identifier &name, const LogicalType &type,
 	                                        const DuckLakeFieldId &field_id);
-	void RequireNextColumnId(DuckLakeTransaction &transaction);
 	//! The column id of the next added column, every column id the table gave out is below it
 	idx_t GetNextColumnId(DuckLakeTransaction &transaction);
+	optional_idx LocalNextColumnId() const {
+		return next_column_id;
+	}
 
 	const string &DataPath() const;
 	virtual_column_map_t GetVirtualColumns() const override;
@@ -236,12 +238,16 @@ private:
 	//! The entry with the new root field of a column, which starts a new partition spec when bucket hashes change
 	unique_ptr<CatalogEntry> AlterColumnType(DuckLakeTransaction &transaction, CreateTableInfo &info,
 	                                         ColumnDefinition &col, unique_ptr<DuckLakeFieldId> new_root_id,
-	                                         unique_ptr<ColumnChangeInfo> change_info);
+	                                         unique_ptr<ColumnChangeInfo> change_info,
+	                                         optional_idx next_column_id = optional_idx());
 
+	//! The fields a nested target adds are numbered from the next column id, which moves behind them
 	unique_ptr<DuckLakeFieldId> GetNestedEvolution(const DuckLakeFieldId &source_id, const LogicalType &target,
-	                                               ColumnChangeInfo &result, optional_idx parent_idx);
+	                                               ColumnChangeInfo &result, optional_idx parent_idx,
+	                                               optional_idx &next_column_id);
 	unique_ptr<DuckLakeFieldId> TypePromotion(const DuckLakeFieldId &source_id, const LogicalType &target,
-	                                          ColumnChangeInfo &result, optional_idx parent_idx);
+	                                          ColumnChangeInfo &result, optional_idx parent_idx,
+	                                          optional_idx &next_column_id);
 
 	void CheckSupportedType(const LogicalType &type);
 

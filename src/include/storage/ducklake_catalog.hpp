@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "common/ducklake_branch_chain.hpp"
 #include "common/ducklake_encryption.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
@@ -387,6 +388,24 @@ public:
 	bool RecordsExpiredSnapshots() const {
 		return SupportsSnapshotTags();
 	}
+	//! The branch the catalog is attached at, 0 for main
+	idx_t AttachedBranchId() const {
+		return attached_chain.BranchId();
+	}
+	bool OnBranch() const {
+		return attached_chain.OnBranch();
+	}
+	//! The name the BRANCH option of the attach gave, empty without the option
+	const string &AttachedBranchName() const {
+		return options.branch_name;
+	}
+	//! The branches the attached branch reads through, main alone by default
+	const DuckLakeBranchChain &AttachedChain() const {
+		return attached_chain;
+	}
+	void SetAttachedChain(DuckLakeBranchChain chain) {
+		attached_chain = std::move(chain);
+	}
 
 	void OnDetach(ClientContext &context) override;
 
@@ -514,6 +533,8 @@ private:
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
 	                                                         DuckLakeSnapshot snapshot);
 	void LoadNameMaps(DuckLakeTransaction &transaction);
+	//! Requires name_maps_lock
+	void AddNameMapsInternal(vector<DuckLakeColumnMappingInfo> column_mappings);
 	string StatsCacheKey(idx_t next_file_id, TableIndex table_id) const;
 	string RecordCountCacheKey(idx_t snapshot_id) const;
 	string NetRowCountCacheKey(TableIndex table_id) const;
@@ -565,6 +586,8 @@ private:
 	unique_ptr<DuckLakeRESTClient> rest_client;
 	//! The resolved DuckLake spec version of the attached catalog
 	DuckLakeVersion ducklake_version = DuckLakeVersion::V1_0;
+	//! The chain of the branch the catalog is attached at, main by default
+	DuckLakeBranchChain attached_chain = DuckLakeBranchChain::Main();
 	//! A per-instance identifier used to scope ObjectCache keys.
 	string instance_id;
 	mutex cache_entries_lock;

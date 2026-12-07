@@ -7,9 +7,11 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
+#include "common/ducklake_util.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
+#include "storage/ducklake_transaction.hpp"
 
 namespace duckdb {
 
@@ -110,6 +112,52 @@ BoundAtClause DuckLakeTableFunctionUtil::VersionAtClauseFromValue(const Value &i
 		return BoundAtClause("version", *snapshot_id);
 	}
 	}
+}
+
+void DuckLakeTableFunctionUtil::RegisterCatalogWrite(ClientContext &context, TableFunctionBindInput &input,
+                                                     DuckLakeCatalog &catalog, DatabaseModificationType modification) {
+	catalog.VerifyWritable();
+	if (input.binder) {
+		input.binder->GetStatementProperties().RegisterDBModify(catalog, context, modification);
+	}
+}
+
+string DuckLakeTableFunctionUtil::NameFromInput(const Value &input, const char *kind) {
+	if (input.IsNull() || StringValue::Get(input).empty()) {
+		throw BinderException("%s name cannot be NULL or empty", kind);
+	}
+	return StringValue::Get(input);
+}
+
+void DuckLakeTableFunctionUtil::RefuseSnapshotIdName(const Value &input, const char *kind) {
+	// a string that reads as a snapshot id keeps naming that snapshot
+	if (DuckLakeUtil::TryParseSnapshotId(input)) {
+		throw BinderException("A %s cannot be named like a snapshot id, got \"%s\"", kind, input.ToString());
+	}
+}
+
+void DuckLakeTableFunctionUtil::SuccessReturnType(vector<LogicalType> &return_types, vector<Identifier> &names) {
+	return_types.push_back(LogicalType::BOOLEAN);
+	names.push_back("Success");
+}
+
+idx_t DuckLakeTableFunctionUtil::SnapshotFromOptions(ClientContext &context, TableFunctionBindInput &input,
+                                                     DuckLakeCatalog &catalog, const string &function_name) {
+	Value version;
+	Value timestamp;
+	bool has_version = TryGetNonNullOption(input, "version", "integer", version);
+	bool has_timestamp = TryGetTimestampOption(input, "timestamp", timestamp);
+	if (has_version && has_timestamp) {
+		throw BinderException("%s: specify either version or timestamp, not both", function_name);
+	}
+	unique_ptr<BoundAtClause> at_clause;
+	if (has_version) {
+		at_clause = make_uniq<BoundAtClause>(AtClauseFromValue(version));
+	} else if (has_timestamp) {
+		at_clause = make_uniq<BoundAtClause>(AtClauseFromValue(timestamp));
+	}
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	return transaction.GetSnapshot(at_clause.get()).snapshot_id;
 }
 
 DuckLakeCatalog &DuckLakeBaseMetadataFunction::GetCatalog(ClientContext &context, TableFunctionBindInput &input) {

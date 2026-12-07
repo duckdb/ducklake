@@ -39,8 +39,20 @@ public:
 	static string GetTableName(const Value &input);
 	static void VerifySnapshotIdentifier(const Value &input);
 	static BoundAtClause AtClauseFromValue(const Value &input);
-	//! A string is the name of a snapshot tag, any other value a snapshot id
+	//! A string is the name of a snapshot tag or a branch, any other value a snapshot id
 	static BoundAtClause VersionAtClauseFromValue(const Value &input);
+	//! Refuses a read only catalog and registers the modification of the statement
+	static void RegisterCatalogWrite(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
+	                                 DatabaseModificationType modification);
+	//! The name of a tag or a branch, the kind names it in the error
+	static string NameFromInput(const Value &input, const char *kind);
+	//! Refuses a name that reads as a snapshot id
+	static void RefuseSnapshotIdName(const Value &input, const char *kind);
+	//! The Success column of a function that returns no rows
+	static void SuccessReturnType(vector<LogicalType> &return_types, vector<Identifier> &names);
+	//! The snapshot of the version or timestamp option, or else the snapshot the transaction reads
+	static idx_t SnapshotFromOptions(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
+	                                 const string &function_name);
 };
 
 struct MetadataBindData : public TableFunctionData {
@@ -181,6 +193,21 @@ public:
 class DuckLakeTagsFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeTagsFunction();
+};
+
+class DuckLakeCreateBranchFunction : public TableFunction {
+public:
+	DuckLakeCreateBranchFunction();
+};
+
+class DuckLakeDropBranchFunction : public TableFunction {
+public:
+	DuckLakeDropBranchFunction();
+};
+
+class DuckLakeBranchesFunction : public DuckLakeBaseMetadataFunction {
+public:
+	DuckLakeBranchesFunction();
 };
 
 class DuckLakeOptionsFunction : public DuckLakeBaseMetadataFunction {

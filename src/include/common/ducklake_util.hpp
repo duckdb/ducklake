@@ -49,7 +49,7 @@ public:
 	                               optional_ptr<ClientContext> context = nullptr);
 	//! Casts stored text to a type when the value prints as the same text
 	static bool TryReadTextAs(const Value &text, const LogicalType &type, Value &result);
-	//! The snapshot id a VERSION string reads as, such a string is never the name of a snapshot tag
+	//! The snapshot id a VERSION string reads as, such a string is never the name of a snapshot tag or a branch
 	static optional<Value> TryParseSnapshotId(const Value &version);
 	//! The expression of a literal default stored as text, for a column of the given type
 	static unique_ptr<ParsedExpression> LiteralDefaultExpression(const Value &text, const LogicalType &type);
