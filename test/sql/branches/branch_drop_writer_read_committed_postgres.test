@@ -279,12 +279,13 @@ INSERT INTO held_row.t VALUES (31)
 ----
 <REGEX>:.*transaction\.\nThe branch "held_row" that DuckLake "held_row" is attached at was dropped.*
 
-# the drop goes on once a statement of the writer waits for a lock
+# the drop goes on once a statement of the writer waits for a lock, each tick reads the sessions again
 onlyif threadid=2
 statement ok
 CALL postgres_execute('pg', 'DO $r$
 BEGIN
     FOR tick IN 1..1200 LOOP
+        PERFORM pg_stat_clear_snapshot();
         IF (SELECT is_called FROM branch_drop_writer_rc.row_began) AND EXISTS (
             SELECT 1 FROM pg_stat_activity
             WHERE datname = current_database() AND wait_event_type = ''Lock'' AND pid <> pg_backend_pid()) THEN
