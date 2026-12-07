@@ -1,0 +1,43 @@
+# name: test/sql/deletion_inlining/flush_inlined_file_deletes_existing_delete_file_s3.test
+# description: flushing inlined deletes merges the data file's existing delete file, read at its real size on remote storage (#1844)
+# group: [deletion_inlining]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+require-env S3_TEST_SERVER_AVAILABLE 1
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH 's3://mybucket/flush_inlined_file_deletes_existing_delete_file', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT r AS i FROM range(1000) _(r)
+
+# more rows than the inlining limit: a Parquet delete file
+statement ok
+DELETE FROM dl.t WHERE i < 100
+
+# fewer: inlined beside it
+statement ok
+DELETE FROM dl.t WHERE i IN (500, 501)
+
+# the flush reads the existing delete file to merge it; S3 and Azure trust the file size they are given, so a delete
+# file read without its size looks empty ("too small to be a Parquet file")
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+898	493549
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't') WHERE delete_file IS NOT NULL
+----
+1
