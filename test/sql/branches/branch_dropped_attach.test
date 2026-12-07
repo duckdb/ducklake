@@ -171,7 +171,7 @@ The branch "dev" that DuckLake "at_dev" is attached at was dropped
 
 # a statement that reads every attached catalog fails until the attach is detached
 statement error
-SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
+SELECT count(*) FROM duckdb_tables()
 ----
 The branch "dev" that DuckLake "at_dev" is attached at was dropped
 
