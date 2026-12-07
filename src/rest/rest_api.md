@@ -1465,8 +1465,8 @@ A snapshot of the DuckLake, which identifies the state of the catalog to read.
 |-------|------|-------------|
 | `snapshot_id` | `uint64` | The id of the snapshot. |
 | `schema_version` | `uint64` | The schema version of the snapshot, which changes with every change of the catalog. |
-| `next_catalog_id` | `uint64` | The next free id of a catalog entry. |
-| `next_file_id` | `uint64` | The next free id of a file. |
+| `next_catalog_id` | `uint64` | The id counter the snapshot recorded for catalog entries. |
+| `next_file_id` | `uint64` | The id counter the snapshot recorded for files. |
 
 ### `SnapshotBound`
 
@@ -1508,7 +1508,7 @@ A snapshot, with its commit information.
 | `snapshot_id` | `uint64` | The id of the snapshot. |
 | `snapshot_time` | `timestamp` | When the snapshot was committed. |
 | `schema_version` | `uint64` | The schema version of the snapshot. |
-| `next_file_id` | `uint64` | The next free file id of the snapshot. |
+| `next_file_id` | `uint64` | The id counter the snapshot recorded for files. |
 | `changes_made` | `string` (default `""`) | The changes of the snapshot, as in `ducklake_snapshot_changes`. |
 | `author` | `text` (optional) | The author of the commit. |
 | `commit_message` | `text` (optional) | The commit message. |

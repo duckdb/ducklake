@@ -26,11 +26,11 @@ structure Snapshot {
     @required
     schema_version: UInt64
 
-    /// The next free id of a catalog entry.
+    /// The id counter the snapshot recorded for catalog entries.
     @required
     next_catalog_id: UInt64
 
-    /// The next free id of a file.
+    /// The id counter the snapshot recorded for files.
     @required
     next_file_id: UInt64
 }
@@ -889,7 +889,7 @@ structure SnapshotInfo {
     @required
     schema_version: UInt64
 
-    /// The next free file id of the snapshot.
+    /// The id counter the snapshot recorded for files.
     @required
     next_file_id: UInt64
 

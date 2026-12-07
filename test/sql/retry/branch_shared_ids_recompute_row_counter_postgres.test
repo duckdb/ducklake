@@ -1,0 +1,37 @@
+# name: test/sql/retry/branch_shared_ids_recompute_row_counter_postgres.test
+# description: under READ COMMITTED a first attempt of main that recomputes stats keeps the row counter a branch moved
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+include test/template/branch_shared_ids_recompute_row_counter.test_template
+
+statement ok
+CALL disable_logging()
+
+# each of the ten commits of main read the id counter row when it committed and landed in its first attempt
+query I
+SELECT sum(len(regexp_extract_all(query, 'INSERT INTO \S+\.ducklake_snapshot \(')))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+10
+
+statement ok
+DETACH dl
