@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "common/ducklake_branch_chain.hpp"
 #include "storage/ducklake_stats.hpp"
 #include "storage/ducklake_transaction.hpp"
 
@@ -31,6 +32,8 @@ struct DuckLakeCommitContext {
 	string snapshot_and_stats_query;
 	//! Whether the inlined file deletion table of a table exists, it is created lazily
 	std::function<bool(TableIndex)> inlined_file_deletion_table_exists;
+	//! The inlined data tables and inlined deletion tables of the catalog, a branch drop clears their rows
+	std::function<DuckLakeInlinedTables()> list_inlined_tables;
 	//! Returns the latest snapshot for the first commit attempt.
 	std::function<DuckLakeSnapshot()> get_snapshot;
 	//! What the expiries of the transaction delete in the commit attempt, read after the latest snapshot
@@ -54,6 +57,10 @@ struct DuckLakeCommitContext {
 	std::function<bool(const string &)> is_retryable_metadata_error = [](const string &) {
 		return false;
 	};
+	//! Whether the catalog rejected the commit with the error: it rolled back, so nothing was published.
+	std::function<bool(const string &)> is_catalog_rejection = [](const string &) {
+		return false;
+	};
 	//! The commit error without the failed query text that it repeats.
 	std::function<string(const string &)> commit_error_without_query = [](const string &message) {
 		return message;
@@ -69,6 +76,9 @@ struct DuckLakeCommitContext {
 	//! Commits the underlying metadata connection.
 	// LCOV_EXCL_START
 	std::function<void()> commit_connection = []() {
+	};
+	//! Tells the committer whether its changes are in the metadata, or may be, whatever fails after that.
+	std::function<void(DuckLakeCommitOutcome)> report_commit_outcome = [](DuckLakeCommitOutcome) {
 	};
 	//! Rolls back the metadata connection if a transaction is active.
 	std::function<void()> try_rollback = []() {
@@ -89,6 +99,10 @@ struct DuckLakeCommitContext {
 	// LCOV_EXCL_STOP
 	//! Runs a metadata-DB query during post-commit cleanup.
 	std::function<unique_ptr<QueryResult>(string)> query_metadata;
+	//! The data path of a table the transaction snapshot sees, empty if the caller does not know it
+	std::function<string(TableIndex)> get_table_path = [](TableIndex) {
+		return string();
+	};
 	//! Runs cleanup statements that drop metadata tables atomically.
 	std::function<unique_ptr<QueryResult>(string)> execute_in_transaction;
 	//! Runs a snapshot-templated metadata-DB query (handles {SNAPSHOT_ID} substitution).
@@ -174,15 +188,25 @@ struct DuckLakeCommitContext {
 	bool write_snapshot = true;
 	//! Whether the commit batch locks the options of the transaction, also when it writes no snapshot.
 	bool locks_config_options = false;
+	//! Whether the commit batch publishes the changes itself, as the catalog commits each statement.
+	bool publishes_with_batch = false;
 	//! Author / message / extra info for the snapshot row.
 	DuckLakeSnapshotCommit commit_info;
 	//! When true, Commit() skips the post-commit DropEmptySupersededInlinedTables cleanup.
 	bool skip_drop_empty_inlined = false;
 	//! Whether the metadata schema has the >= 1.1 additions.
 	bool supports_v1_1_metadata = false;
+	//! Whether the snapshot tables are keyed by branch and snapshot, the layout of 2.0
+	bool supports_v2_0_metadata = false;
+	//! Whether the file tables keep their visibility as events, the layout of 2.0
+	bool supports_file_visibility_events = false;
+	//! Whether the catalog rows end in companion tables, the layout of 2.0
+	bool supports_row_visibility = false;
+	//! The lineage the commit continues, main for a server side commit
+	DuckLakeBranchChain commit_chain = DuckLakeBranchChain::Main();
 	//! Column names of the inlined data tables under this catalog version.
 	DuckLakeInlinedColNames InlinedColNames() const {
-		return DuckLakeInlinedColNames(supports_v1_1_metadata);
+		return DuckLakeInlinedColNames(supports_v1_1_metadata, supports_row_visibility);
 	}
 };
 
@@ -197,6 +221,10 @@ public:
 
 	void Commit(DuckLakeSnapshot transaction_snapshot, const TransactionChangeInformation &transaction_changes,
 	            const DuckLakeRetryConfig &retry_config, const DuckLakeCommitContext &context);
+	//! Whether the error is of a metadata commit that is durable: DuckDB reports the checkpoint that fails after it
+	static bool IsDurableCommitError(const ErrorData &error);
+	//! Whether a commit that failed with the error may have been published anyway, as after a lost answer
+	static bool CommitMayHaveBeenPublished(const ErrorData &error);
 
 	SnapshotAndStats CheckForConflicts(DuckLakeSnapshot transaction_snapshot,
 	                                   const TransactionChangeInformation &changes,
@@ -205,20 +233,37 @@ public:
 	bool FindConflictWithOtherCommits(DuckLakeSnapshot transaction_snapshot,
 	                                  const TransactionChangeInformation &changes, const DuckLakeCommitContext &context,
 	                                  ErrorData &error);
+	//! The tables that existed before the transaction and whose columns it numbered, with the move of their counter
+	map<TableIndex, DuckLakeColumnCounterMove> GetNumberedTables() const;
+	//! Fails with the conflict of an alter when the counter of a numbered table no longer holds what was read
+	void CheckColumnCounters(const DuckLakeCommitContext &context) const;
 	void CheckForConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
 	                       DuckLakeSnapshot transaction_snapshot, const DuckLakeCommitContext &context) const;
 	//! Fails when a snapshot tagged by this transaction was expired meanwhile
 	void CheckTaggedSnapshotsExist(const DuckLakeCommitContext &context) const;
+	//! The pairs of branch and snapshot that still exist among the given ones
+	static set<pair<idx_t, idx_t>> ExistingSnapshots(const DuckLakeCommitContext &context,
+	                                                 const vector<pair<idx_t, idx_t>> &targets);
+	//! Validates the branch changes against the committed branches, takes the ids of new and the keys of dropped ones
+	void PrepareBranchChanges(const DuckLakeCommitContext &context);
+	//! Fails when a committed branch conflicts with a branch this commit creates or drops
+	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const;
+	//! Fails when a new branch continues from a snapshot that was expired meanwhile
+	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
+	//! The id of the first branch this commit creates
+	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
+	//! The next snapshot key of every branch this commit drops, by the id of the branch
+	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,
+	                                    const vector<DuckLakeBranchInfo> &branches) const;
 	//! The ids of the snapshots the tags point at, as a SQL list
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
 	                        const DuckLakeCommitContext &context) const;
 
-	static SnapshotDeletedFromFiles
-	GetFilesDeletedOrDroppedAfterSnapshot(const std::function<unique_ptr<QueryResult>(string)> &executor);
+	static SnapshotDeletedFromFiles GetFilesDeletedOrDroppedAfterSnapshot(const DuckLakeCommitContext &context);
 
 	string WriteSnapshotChanges(DuckLakeCommitState &commit_state, TransactionChangeInformation &changes,
-	                            const DuckLakeSnapshotCommit &commit_info) const;
+	                            const DuckLakeCommitContext &context) const;
 
 	string CommitChanges(DuckLakeCommitState &commit_state, TransactionChangeInformation &transaction_changes,
 	                     optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats, const DuckLakeCommitContext &context,
@@ -286,7 +331,7 @@ public:
 	                          const vector<Identifier> &inlined_table_names, DuckLakeSnapshot snapshot,
 	                          DuckLakeTableStats &target, const DuckLakeCommitContext &context);
 	vector<DuckLakeDeleteFileInfo>
-	GetNewDeleteFiles(const DuckLakeCommitState &commit_state,
+	GetNewDeleteFiles(DuckLakeCommitState &commit_state,
 	                  vector<DuckLakeOverwrittenDeleteFile> &overwritten_delete_files) const;
 	vector<DuckLakeDeletedInlinedDataInfo> GetNewInlinedDeletes(DuckLakeCommitState &commit_state) const;
 	vector<DuckLakeInlinedFileDeletionInfo> GetNewInlinedFileDeletes(DuckLakeCommitState &commit_state);
@@ -312,6 +357,8 @@ public:
 	string data_path;
 	string separator;
 	DuckLakeSnapshotCommit commit_info;
+	//! The files of the transaction belong to a client, which removes them itself if the commit fails
+	bool files_owned_by_client = false;
 
 	map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>> new_tables;
 	set<TableIndex> dropped_tables;
@@ -341,16 +388,34 @@ public:
 	set<TableIndex> refreshed_table_sizes;
 	//! The tables other transactions changed after the snapshot of a retried commit
 	set<TableIndex> tables_changed_by_others;
+	//! The next column id the statements of the transaction read for a table that existed before it
+	map<TableIndex, idx_t> next_column_ids;
+	//! The tables whose column id counter the commit moves, set when the commit starts
+	map<TableIndex, DuckLakeColumnCounterMove> numbered_tables;
 	//! The snapshot tags this transaction creates, by name
 	case_insensitive_map_t<DuckLakeSnapshotTagInfo> new_snapshot_tags;
 	//! The committed snapshot tags this transaction drops, by their stored name
 	case_insensitive_map_t<DuckLakeSnapshotTagInfo> dropped_snapshot_tags;
 	//! The committed snapshot tags past their expiry time that an expiry in the statements of this transaction drops
 	case_insensitive_map_t<DuckLakeSnapshotTagInfo> expired_snapshot_tags;
+	//! The branches this transaction creates in the order of their creation, each without an id until the commit
+	vector<DuckLakeBranchInfo> new_branches;
+	//! The committed branches this transaction drops
+	vector<DuckLakeBranchInfo> dropped_branches;
+	//! The id that the commit attempt gives the first branch it creates
+	idx_t next_branch_id = DConstants::INVALID_INDEX;
+	//! The snapshot key that the commit attempt takes for every branch it drops, by the id of the branch
+	map<idx_t, idx_t> dropped_branch_keys;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
 	map<TableIndex, TableIndex> committed_tables;
 	//! The oids of the entries the commit created, by their committed id
 	ducklake_entry_oids_t committed_entry_oids;
 };
+
+//! The error of a commit that failed after it published its changes: an IO error, as for a lost response, so that
+//! the client does not remove the files of the transaction
+ErrorData ErrorAfterPublication(const ErrorData &error);
+//! The error of a commit that can be published: an IO error as well, so that its client keeps the files
+ErrorData ErrorOfUnknownPublication(const ErrorData &error);
 
 } // namespace duckdb
