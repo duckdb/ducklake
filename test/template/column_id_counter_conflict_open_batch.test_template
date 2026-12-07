@@ -1,0 +1,74 @@
+# A commit of main without a retry beside an open batch of dev by hand on own and own_meta, needs {open_batch_text}
+
+statement ok
+CREATE TABLE own.t (i INTEGER)
+
+# dev forks main at its head
+statement ok
+INSERT INTO own_meta.ducklake_branch VALUES (1, 'dev', 0, 1)
+
+# main adds a column to t in a transaction that is not retried, its ALTER reads the row of t
+statement ok con1
+SET ducklake_max_retry_count = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE own.t ADD COLUMN j INTEGER
+
+# dev adds a column to t beside it, its batch stays open behind its snapshot and the move
+statement ok
+BEGIN
+
+query I
+SELECT COALESCE((SELECT max(snapshot_id) FROM own_meta.ducklake_snapshot WHERE branch_id = 1), 1)
+----
+1
+
+query II
+SELECT table_id, next_column_id FROM own_meta.ducklake_column_id_counter WHERE table_id IN (1)
+----
+1	2
+
+statement ok
+INSERT INTO own_meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 2, NOW(), 2, next_catalog_id, next_file_id, 1 FROM own_meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 1
+
+statement ok
+UPDATE own_meta.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 2 THEN '3' ELSE 'Transaction conflict - another commit moved the column id counter of table 1' END AS BIGINT) WHERE table_id = 1
+
+# the batch of main is answered at once, its last look finds the row unmoved and the text of the catalog stays
+statement error con1
+COMMIT
+----
+Exceeded the maximum retry count of 0 set by the ducklake_max_retry_count setting.
+Consider increasing the value with: e.g., "SET ducklake_max_retry_count = 10;"
+Failed to flush changes into DuckLake: {open_batch_text}
+
+statement ok
+ROLLBACK
+
+# nothing of either commit stays
+query III
+SELECT (SELECT max(snapshot_id) FROM own_meta.ducklake_snapshot),
+    (SELECT count(*) FROM own_meta.ducklake_column WHERE table_id = 1),
+    (SELECT next_column_id FROM own_meta.ducklake_column_id_counter WHERE table_id = 1)
+----
+1	1	2
+
+# the ALTER run again takes the number of the row
+statement ok con1
+ALTER TABLE own.t ADD COLUMN j INTEGER
+
+query II
+SELECT column_id, column_name FROM own_meta.ducklake_column WHERE table_id = 1 ORDER BY column_id
+----
+1	i
+2	j
+
+query I
+SELECT next_column_id FROM own_meta.ducklake_column_id_counter WHERE table_id = 1
+----
+3
