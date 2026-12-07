@@ -43,6 +43,7 @@ statement ok
 SET VARIABLE follow = 'CALL postgres_execute(''meta'', ''DO $$
 BEGIN
 	FOR i IN 1..1200 LOOP
+		PERFORM pg_stat_clear_snapshot();
 		IF EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
 			WHERE NOT l.granted AND a.datname = current_database()) THEN
 			RETURN;
