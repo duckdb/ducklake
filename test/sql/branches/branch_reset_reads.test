@@ -63,7 +63,7 @@ SELECT id FROM dl.current_snapshot()
 ----
 8
 
-# nothing commits on a branch yet, the commits 9 to 27 of main become the commits of dev below, which forks main at 8
+# the commits 9 to 27 of main become the commits of dev below, which forks main at 8
 statement ok
 INSERT INTO dl.f VALUES (10), (11)
 
@@ -421,7 +421,7 @@ SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FR
 statement ok
 DETACH at_dev
 
-# nothing commits on a branch yet, the id 2 holds the snapshots 17 to 19 by hand and its 17 adds a file with 55 to f
+# the id 2 holds the snapshots 17 to 19 by hand and its 17 adds a file with 55 to f
 statement ok
 COPY (SELECT 55::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_new_17.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
 
