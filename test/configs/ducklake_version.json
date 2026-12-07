@@ -418,6 +418,7 @@
         "test/sql/branches/branch_merge_delete_file.test",
         "test/sql/branches/branch_merge_expire_record.test",
         "test/sql/branches/branch_merge_fast.test",
+        "test/sql/branches/branch_merge_flushed_deletion.test",
         "test/sql/branches/branch_merge_folded_deletions.test",
         "test/sql/branches/branch_merge_inlined_rows.test",
         "test/sql/branches/branch_merge_refusals.test",
