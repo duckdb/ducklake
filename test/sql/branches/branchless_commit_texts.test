@@ -1,0 +1,13 @@
+# name: test/sql/branches/branchless_commit_texts.test
+# description: without a branch the commits of main write branch 0, bound file ids by their counter and probe no branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branchless_commit_texts.test_template

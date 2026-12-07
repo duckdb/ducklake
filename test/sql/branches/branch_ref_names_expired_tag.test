@@ -1,0 +1,98 @@
+# name: test/sql/branches/branch_ref_names_expired_tag.test
+# description: a tag past its time answers its name until an expiry drops it, inside the transaction of the expiry too
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# every insert adds the id of its snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+# dev continues from snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 3)
+
+# two tags past their time, written by hand at snapshot 2, one of them under the name of the branch
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
+    expires_at) VALUES ('dev', 2, 0, 0, 5, TIMESTAMPTZ '2000-01-01 00:00:00+00'),
+    ('old', 2, 0, 0, 5, TIMESTAMPTZ '2000-01-01 00:00:00+00')
+
+# a tag past its time answers until an expiry drops it
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'old')
+----
+[2]
+
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[2]
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [])
+
+# behind its expiry the transaction reads the branch by the name of the tag, which it read before
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[2, 3]
+
+statement ok
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[2, 3]
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') ORDER BY snapshot_id DESC LIMIT 1
+----
+{tags_dropped=[dev, old]}
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
+    expires_at) VALUES ('old', 2, 0, 0, 6, TIMESTAMPTZ '2000-01-01 00:00:00+00')
+
+# and nothing by the name of a dropped tag that no branch has
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'old')
+----
+[2]
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [])
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'old')
+----
+No snapshot tag with the name "old" exists, nor does a branch
+
+statement ok
+ROLLBACK
