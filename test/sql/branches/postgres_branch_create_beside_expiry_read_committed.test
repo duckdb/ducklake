@@ -1,0 +1,310 @@
+# name: test/sql/branches/postgres_branch_create_beside_expiry_read_committed.test
+# description: a creation beside an expiry of main on Postgres under READ COMMITTED, also inside one commit attempt
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_beside_expiry_rc CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_beside_expiry_rc', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+# every insert adds the id of its snapshot and no row is deleted, so no expiry frees a file
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'two', version => 2)
+
+# an open expiry selects again when it commits and keeps the snapshot a branch was created at meanwhile
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [1, 3])
+----
+[1, 3]
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'three', version => 3)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')),
+    (SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 6)
+----
+[0, 2, 3, 4, 5, 6]	{snapshots_expired=[1]}
+
+# a transaction that expires and creates a branch selects again too and keeps snapshot 4 for the branch four
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [4])
+----
+[4]
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'pending', version => 6)
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'four', version => 4)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')),
+    (SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 8)
+----
+[0, 2, 3, 4, 5, 6, 7, 8]	{branches_created=[pending]}
+
+# a branch at a snapshot that a concurrent transaction expired is not created
+statement ok
+CALL ducklake_drop_branch('dl', 'three')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'late', version => 3)
+
+statement ok con2
+CALL ducklake_expire_snapshots('dl', versions => [3])
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to create branch late at snapshot 3 - but another transaction has expired the snapshot
+
+query II
+SELECT branch_name, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0 ORDER BY branch_name
+----
+four	4
+pending	6
+two	2
+
+statement ok
+INSERT INTO dl.t VALUES (11)
+
+statement ok
+INSERT INTO dl.t VALUES (12)
+
+# the delete of snapshot 11 by an expiry waits in the server until it is released
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_beside_expiry_rc.delete_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_beside_expiry_rc.delete_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION branch_beside_expiry_rc.hold_delete() RETURNS trigger
+LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''branch_beside_expiry_rc.delete_began'') = 1 THEN
+        FOR tick IN 1..2400 LOOP
+            IF (SELECT is_called FROM branch_beside_expiry_rc.delete_released) THEN
+                RETURN OLD;
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the delete of the expiry was never released'';
+    END IF;
+    RETURN OLD;
+END $f$')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER hold_delete BEFORE DELETE ON branch_beside_expiry_rc.ducklake_snapshot
+    FOR EACH ROW WHEN (OLD.snapshot_id = 11 AND OLD.branch_id = 0)
+    EXECUTE FUNCTION branch_beside_expiry_rc.hold_delete()')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+# the expiry selected snapshot 11, its commit is sent again behind the creation and keeps the snapshot
+onlyif threadid=0
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [11])
+----
+11
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+# the other thread starts once the delete waits
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM branch_beside_expiry_rc.delete_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the expiry never deleted the snapshot'';
+END $w$')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_create_branch('dl', 'held', version => 11)
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_beside_expiry_rc.delete_released''); END $r$')
+
+endloop
+
+# the delete waited once, the commit sent again selected nothing and wrote no snapshot
+query II
+SELECT * FROM postgres_query('pg', 'SELECT is_called, last_value FROM branch_beside_expiry_rc.delete_began')
+----
+true	1
+
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl') WHERE snapshot_id > 10),
+    (SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 13)
+----
+[11, 12, 13]	{branches_created=[held]}
+
+# the first insert of snapshot 14 waits, it is the batch of a creation behind the checks of its attempt
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_beside_expiry_rc.insert_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_beside_expiry_rc.insert_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION branch_beside_expiry_rc.hold_insert() RETURNS trigger
+LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''branch_beside_expiry_rc.insert_began'') = 1 THEN
+        FOR tick IN 1..2400 LOOP
+            IF (SELECT is_called FROM branch_beside_expiry_rc.insert_released) THEN
+                RETURN NEW;
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the batch of the creation was never released'';
+    END IF;
+    RETURN NEW;
+END $f$')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER hold_insert BEFORE INSERT ON branch_beside_expiry_rc.ducklake_snapshot
+    FOR EACH ROW WHEN (NEW.snapshot_id = 14 AND NEW.branch_id = 0)
+    EXECUTE FUNCTION branch_beside_expiry_rc.hold_insert()')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 12)
+
+# the attempt read snapshot 12, its batch fails on the key of the expiry and the next attempt finds no snapshot
+onlyif threadid=0
+statement error
+COMMIT
+----
+Transaction conflict - attempting to create branch dev at snapshot 12 - but another transaction has expired the snapshot
+
+# the other thread starts once the batch waits
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM branch_beside_expiry_rc.insert_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the creation never sent its batch'';
+END $w$')
+
+onlyif threadid=1
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [12])
+----
+12
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_beside_expiry_rc.insert_released''); END $r$')
+
+endloop
+
+# the insert of the creation and the insert of the expiry reached the trigger, the expiry is snapshot 14
+query II
+SELECT * FROM postgres_query('pg', 'SELECT is_called, last_value FROM branch_beside_expiry_rc.insert_began')
+----
+true	2
+
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')),
+    (SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 14)
+----
+[0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14]	{snapshots_expired=[12]}
+
+query II
+SELECT branch_name, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0 ORDER BY branch_name
+----
+four	4
+held	11
+pending	6
+two	2
+
+# every branch reads the rows of the snapshot it continues from
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'two')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'four')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'pending')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'held'))
+----
+[2]	[2, 3]	[2, 3]	[2, 3, 11]
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_beside_expiry_rc', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'held', READ_ONLY)
+
+query II
+SELECT id, (SELECT list(i ORDER BY i) FROM br.t) FROM br.current_snapshot()
+----
+11	[2, 3, 11]
+
+statement ok
+DETACH br

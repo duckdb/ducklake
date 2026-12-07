@@ -1,0 +1,48 @@
+# name: test/sql/retry/column_id_counter_conflict_sqlite.test
+# description: on a SQLite catalog in WAL mode a commit of main that numbered a column from a moved row meets the lock
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which the attempts of this test meet
+set ignore_error_messages
+
+# the WAL journal mode lets a commit run while another transaction is open
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal',
+    META_BUSY_TIMEOUT 100)
+
+# the first attempt of main reads the number of its ALTER and sends its batch, the retry reads the moved row
+set variable attempt_reads 2
+
+set variable attempt_moves 1
+
+# the first write of a transaction that read before another commit meets the lock, whatever the two write
+set variable unshared_retry_count 10
+
+# the lock of the catalog answers a batch beside an open batch
+statement ok
+SET VARIABLE open_batch_text = 'database is locked'
+
+set variable open_batch_text <variable:open_batch_text>
+
+include test/template/open_batch_hold.test_template
+
+include test/template/gate_wait.test_template
+
+include test/template/column_id_counter_conflict.test_template
+
+include test/template/column_id_counter_conflict_snapshot.test_template
+
+# a catalog of its own, where a batch stays open on a connection while main commits
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS own (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_file_files',
+    METADATA_CATALOG 'own_meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal',
+    META_BUSY_TIMEOUT 100)
+
+include test/template/column_id_counter_conflict_open_batch.test_template
