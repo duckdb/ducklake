@@ -43,6 +43,7 @@ statement ok
 SET VARIABLE follow = 'CALL postgres_execute(''meta'', ''DO $$
 BEGIN
 	FOR i IN 1..1200 LOOP
+		PERFORM pg_stat_clear_snapshot();
 		IF EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
 			WHERE NOT l.granted AND a.datname = current_database()) THEN
 			RETURN;
@@ -60,7 +61,7 @@ CALL truncate_duckdb_logs()
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# the batch of a commit of dev by hand is open and holds snapshot 6 of the id 1 while a reset of dev commits
+# the batch of a commit of dev by hand is open and holds snapshot 6 of the id 1 while a reset of dev waits
 concurrentloop threadid 0 2
 
 onlyif threadid=0
@@ -212,7 +213,7 @@ INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 
 
 endloop
 
-# the batch of a reset of dev to its snapshot 5 is open and holds snapshot 5 of main while a drop of dev commits
+# the batch of a reset of dev to its snapshot 5 is open and holds snapshot 5 of main while a drop of dev waits
 concurrentloop threadid 0 3
 
 onlyif threadid=0
@@ -364,7 +365,7 @@ INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 
 
 endloop
 
-# the batch of a reset of dev to its snapshot 7 is open and holds snapshot 8 of main while a second reset of dev commits
+# the batch of a reset of dev to its snapshot 7 is open and holds snapshot 8 of main while a second reset of dev waits
 concurrentloop threadid 0 3
 
 onlyif threadid=0
