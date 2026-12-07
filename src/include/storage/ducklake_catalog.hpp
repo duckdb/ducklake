@@ -403,6 +403,10 @@ public:
 	bool OnBranch() const {
 		return attached_chain.OnBranch();
 	}
+	//! The name the BRANCH option of the attach gave, empty without the option
+	const string &AttachedBranchName() const {
+		return options.branch_name;
+	}
 	//! The branches the attached branch reads through, main alone by default
 	const DuckLakeBranchChain &AttachedChain() const {
 		return attached_chain;
@@ -537,6 +541,8 @@ private:
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
 	                                                         DuckLakeSnapshot snapshot);
 	void LoadNameMaps(DuckLakeTransaction &transaction);
+	//! Requires name_maps_lock
+	void AddNameMapsInternal(vector<DuckLakeColumnMappingInfo> column_mappings);
 	string StatsCacheKey(idx_t next_file_id, TableIndex table_id) const;
 	string RecordCountCacheKey(idx_t snapshot_id) const;
 	string NetRowCountCacheKey(TableIndex table_id) const;

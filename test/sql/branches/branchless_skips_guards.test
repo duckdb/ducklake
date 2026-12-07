@@ -53,9 +53,9 @@ DELETE FROM dl.u
 statement ok
 INSERT INTO dl.u VALUES (8)
 
-# the branch forks at the creation of u, so it inherits the file the delete ended
+# the branch forks at the snapshot of the first expiry, before u is created
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+CALL ducklake_create_branch('dl', 'dev', version => 3)
 
 statement ok
 CALL truncate_duckdb_logs()

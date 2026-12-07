@@ -306,6 +306,10 @@ struct DuckLakeGlobalStatsInfo {
 	bool record_count_unknown = false;
 	//! The stats row has no file_size_bytes
 	bool missing_table_size = false;
+	//! Whether the table has a stats row, which a commit of a 2.0 catalog reads before it writes one
+	bool stats_row_exists = true;
+	//! The row counter the commit read, set when it numbers rows
+	optional_idx row_id_base;
 	vector<DuckLakeGlobalColumnStatsInfo> column_stats;
 
 	bool MayHaveRows() const {
@@ -347,12 +351,30 @@ struct DuckLakeSnapshotInfo {
 	Value commit_extra_info;
 };
 
+//! The row of the id counter table, the next catalog id and file id of every branch
+struct DuckLakeIdCounter {
+	idx_t next_catalog_id = 0;
+	idx_t next_file_id = 0;
+};
+
+//! The next column id of a table before and after the alters of a transaction
+struct DuckLakeColumnCounterMove {
+	idx_t read = 0;
+	idx_t ended = 0;
+};
+
 struct DuckLakeBranchInfo {
 	idx_t branch_id = 0;
 	string name;
 	//! The parent branch and the snapshot of it the branch continues from, unset on main
 	optional_idx parent_id;
 	optional_idx parent_branch_snapshot;
+};
+
+//! The inlined tables a branch drop clears
+struct DuckLakeInlinedTables {
+	vector<Identifier> payloads;
+	vector<Identifier> deletion_tables;
 };
 
 struct DuckLakeSnapshotTagInfo {

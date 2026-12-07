@@ -206,7 +206,7 @@ RESTSnapshotData DuckLakeRESTEndpoints::GetSnapshotAt(DuckLakeRESTRequest &reque
 		if (TryCast::Operation<string_t, idx_t>(string_t(parameters.value), snapshot_id)) {
 			value = Value::UBIGINT(snapshot_id);
 		} else {
-			// the name of a snapshot tag
+			// the name of a snapshot tag or a branch
 			value = Value(parameters.value);
 		}
 	} else {

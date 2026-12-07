@@ -703,6 +703,10 @@ public:
 	}
 	virtual unordered_set<string> ListInlinedDeletionTables();
 	static unordered_set<string> ReadTableNames(QueryResult &result);
+	//! The statement that reads the registered inlined data tables
+	static string InlinedDataTablesQuery();
+	//! The inlined data tables and inlined deletion tables of the catalog, each sorted by name
+	DuckLakeInlinedTables ListInlinedTables();
 	//! The listing of the inlined deletion tables the transaction's snapshot shares
 	shared_ptr<const unordered_set<string>> InlinedDeletionTables();
 	//! Also drops the empty inlined data tables of the replaced tables
@@ -771,7 +775,14 @@ public:
 	static string InsertSnapshotSql(bool write_branch_id);
 	static string WriteSnapshotChangesSql(const SnapshotChangeInfo &change_info,
 	                                      const DuckLakeSnapshotCommit &commit_info, bool write_branch_id);
-	static string UpdateGlobalTableStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness);
+	//! With the guard a statement that numbered rows fails unless the stats row holds the row counter the commit read
+	static string UpdateGlobalTableStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness,
+	                                        bool guard_row_counter);
+	static string ReadRowCountersSql(const vector<TableIndex> &table_ids);
+	//! A value whose cast fails unless the stats row of the table holds the base
+	static string GuardedRowCounterSql(TableIndex table_id, idx_t base, idx_t next_row_id);
+	//! A value whose cast fails when the table has a stats row
+	static string GuardedFirstRowCounterSql(TableIndex table_id, idx_t next_row_id);
 	static string InsertTableColumnStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness);
 	//! Set the stored table sizes to the size of the live data files, and the known record counts of the given tables
 	//! to the rows of the live data files
@@ -802,7 +813,7 @@ public:
 	                                                 idx_t newest_snapshot_id);
 
 	virtual idx_t GetNextColumnId(TableIndex table_id);
-	//! The next free column id of every table that has columns
+	//! The next free column id of every table, from the column id counter on 2.0 and from its column ids below 2.0
 	unordered_map<idx_t, idx_t> GetNextColumnIds();
 	virtual unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
 	                                                const vector<string> &columns_to_read);
@@ -858,8 +869,14 @@ public:
 	virtual vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(bool with_snapshot_time = true);
 	//! The live snapshot tag with the name, if any
 	unique_ptr<DuckLakeSnapshotTagInfo> GetTaggedSnapshot(const string &name);
-	//! The snapshot id of a VERSION value, a snapshot id or the name of a snapshot tag the attached chain reads
-	idx_t ResolveSnapshotVersion(const Value &version);
+	//! The snapshot id of a VERSION value, a snapshot id or the name of a live snapshot tag or a branch
+	idx_t ResolveSnapshotVersion(const Value &version, idx_t newest_snapshot_id);
+	//! The snapshot a live snapshot tag of the name reads, unset when no live tag has the name
+	optional_idx ResolveSnapshotTagName(const string &name);
+	//! The snapshot a branch of the name reads, a live tag found when ask_tags_again is set answers first
+	optional_idx ResolveBranchName(const string &name, idx_t newest_snapshot_id, bool ask_tags_again);
+	//! Fails for a name that neither a live snapshot tag nor a branch has
+	[[noreturn]] void ThrowUnknownSnapshotName(const string &name);
 	static string WriteSnapshotTagChanges(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &created,
 	                                      const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &dropped);
 	//! Ends the row of a committed tag at the snapshot of the commit
@@ -873,6 +890,8 @@ public:
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots);
 	//! Deletes the ends of a kind whose version row is gone
 	void DeleteOrphanRowEnds(const RowVisibilityKind &kind);
+	//! The statement that deletes those ends, a branch drop runs it in its commit batch
+	static string DeleteOrphanRowEndsSql(const RowVisibilityKind &kind);
 	virtual vector<DuckLakeTableSizeInfo> GetTableSizes(DuckLakeSnapshot snapshot);
 	//! The tables with more than one live data file within the size bounds of the merge
 	unordered_set<idx_t> GetTablesWithMergeCandidates(const DuckLakeMergeAdjacentOptions &options);
@@ -913,8 +932,40 @@ public:
 	static string GetBranchTableStatement();
 	//! Inserts the row of the main branch unless the table has it
 	static string GetMainBranchRowStatement();
+	//! The table whose one row holds the catalog id and file id counters
+	static string GetIdCounterTableStatement();
+	static string ReadIdCounterSql();
+	//! A table that does not hold one row with both counters is corrupt
+	static DuckLakeIdCounter ParseIdCounter(QueryResult &result);
+	//! Fails unless the row holds the counters the commit read
+	static string MoveIdCounterSql(const DuckLakeIdCounter &read, const DuckLakeIdCounter &ended);
+	//! The table that holds the id of the next column of every table
+	static string GetColumnIdCounterTableStatement();
+	static string ReadColumnCountersSql(const vector<TableIndex> &table_ids);
+	//! Several rows of a table or a row without a number are corrupt
+	static map<TableIndex, idx_t> ParseColumnCounters(QueryResult &result);
+	//! Fails unless the row of the table holds the number the commit read
+	static string MoveColumnCounterSql(TableIndex table_id, const DuckLakeColumnCounterMove &move);
+	static string MissingColumnCounterRowText(TableIndex table_id);
+	static string BranchesQuery();
+	static vector<DuckLakeBranchInfo> ReadBranches(QueryResult &result);
 	//! Every branch of the catalog
 	vector<DuckLakeBranchInfo> LoadBranches();
+	//! The statement that reads the newest snapshot a branch holds itself, NULL when it holds none
+	static string NewestOwnSnapshotQuery(idx_t branch_id);
+	//! A catalog table with the columns that hold the id of a branch
+	struct BranchKeyedTable {
+		string table;
+		vector<string> branch_columns;
+	};
+	//! The catalog tables with a branch column, the branch row last, a branch drop clears all but the snapshot changes
+	static vector<BranchKeyedTable> BranchKeyedTables();
+	//! The statements of the branches a commit drops and creates, but for the snapshot keys of the drops
+	static string WriteBranchChanges(const vector<DuckLakeBranchInfo> &created, idx_t first_branch_id,
+	                                 const map<idx_t, idx_t> &dropped_keys,
+	                                 const DuckLakeInlinedTables &inlined_tables);
+	//! The row a drop adds under the next snapshot key of its branch to the changes it keeps
+	static string WriteDroppedBranchKeys(const map<idx_t, idx_t> &dropped_keys);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
 	//! The resolved chain of every branch other than main
@@ -922,7 +973,7 @@ public:
 	//! The snapshots of a branch that the chains of the other branches continue from, the root caps for main
 	set<idx_t> LoadBranchCaps(idx_t branch_id);
 	//! The snapshots of a branch an expiry keeps, its head, the forks and the unexpired tag targets of other branches
-	set<idx_t> GetBranchProtectedSnapshots(idx_t branch_id, timestamp_tz_t start_time);
+	set<idx_t> GetBranchProtectedSnapshots(idx_t branch_id, timestamp_tz_t start_time, const set<idx_t> &pending_forks);
 	//! Keeps the files a branch references through its events or, with the root caps, inherits from main
 	string FileVisibilityGuard(const string &visibility_table, const string &file_id_column, const string &alias = "f",
 	                           bool include_inherited = true);
@@ -1025,6 +1076,20 @@ public:
 	V2_0LineageColumns ProbeV2_0LineageColumns();
 	//! Adds the branch columns the catalog lacks and fills the branch of the existing rows
 	static string V2_0LineageColumnsSql(const V2_0LineageColumns &lineage);
+	//! Whether the catalog holds the id counter table under its name, the one probe of the step
+	struct V2_0IdCounter {
+		bool has_table = false;
+	};
+	V2_0IdCounter ProbeV2_0IdCounter();
+	//! Builds the id counter table a catalog lacks from the head of main, an interrupted step starts over
+	static string V2_0IdCounterSql(const V2_0IdCounter &id_counter);
+	//! Whether the catalog holds the column id counter table under its name, the one probe of the step
+	struct V2_0ColumnIdCounter {
+		bool has_table = false;
+	};
+	V2_0ColumnIdCounter ProbeV2_0ColumnIdCounter();
+	//! Builds the column id counter table a catalog lacks from the column ids it holds, an interrupted step starts over
+	static string V2_0ColumnIdCounterSql(const V2_0ColumnIdCounter &column_id_counter);
 	//! The shape of the catalog against the steps of 2.0, one probe of the metadata schema
 	struct V2_0Layout {
 		V2_0SnapshotAdditions additions;
@@ -1032,6 +1097,8 @@ public:
 		V2_0RowCompanions rows;
 		V2_0LineageColumns lineage;
 		V2_0InlinedCompanion inlined;
+		V2_0IdCounter id_counter;
+		V2_0ColumnIdCounter column_id_counter;
 	};
 	V2_0Layout ProbeV2_0Layout();
 	//! Refuses the names and columns the inlined step cannot take and the inlined rows it does not convert
