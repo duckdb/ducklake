@@ -609,7 +609,7 @@ DELETE FROM lake.t WHERE id = 108
 statement ok
 CALL ducklake_create_branch('lake', 'late')
 
-# the snapshots 24 to 29 of main, on that file a delete, an update, a delete, an update and a delete, and an insert
+# the snapshots 24 to 29 of main, 26 inserts, the others delete, update, delete, update and delete rows of that file
 statement ok
 DELETE FROM lake.t WHERE id = 101
 
