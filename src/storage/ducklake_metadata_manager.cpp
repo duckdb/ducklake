@@ -5027,7 +5027,8 @@ JOIN {METADATA_CATALOG}.ducklake_snapshot snap ON snap.snapshot_id = changes.sna
 WHERE changes.snapshot_id >= %d AND changes.snapshot_id <= %d%s
 AND ',' || regexp_replace(changes.changes_made, '"[^"]*"', '', 'g') || ',' LIKE '%%,rewrite_delete:%d,%%'
 )",
-	                          first_snapshot, last_snapshot, BranchLineageFilter("changes"), table_id.index);
+	                          first_snapshot, last_snapshot,
+	                          BranchLineageFilter("changes") + BranchLineageFilter("snap"), table_id.index);
 }
 
 vector<DuckLakeFileListExtendedEntry>
