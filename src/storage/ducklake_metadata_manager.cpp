@@ -2898,17 +2898,17 @@ static string LiveRowFilter(bool row_visibility, const DuckLakeBranchChain &chai
 }
 
 string DuckLakeMetadataManager::GetTableColumnSchemaSql(TableIndex table_id, bool row_visibility,
-                                                        const DuckLakeBranchChain &chain) {
+                                                        const DuckLakeBranchChain &chain, bool initial_defaults) {
 	// Return the full flattened schema: top-level roots (parent_column IS NULL) and every nested leaf, each with its
 	// own column_id (== FieldIndex) and its own leaf column_type. Callers distinguish roots from leaves via
 	// parent_column. column_order == column_id for every row, so the ordering stays deterministic.
 	return StringUtil::Format(R"(
-SELECT column_id, column_name, column_type, parent_column
+SELECT column_id, column_name, column_type, parent_column%s
 FROM {METADATA_CATALOG}.ducklake_column%s
 WHERE table_id = %d
   AND %s
 ORDER BY column_order ASC)",
-	                          row_visibility ? " col" : "", table_id.index,
+	                          initial_defaults ? ", initial_default" : "", row_visibility ? " col" : "", table_id.index,
 	                          LiveRowFilter(row_visibility, chain, "col", "column",
 	                                        "{SNAPSHOT_ID} >= begin_snapshot\n  AND ({SNAPSHOT_ID} < end_snapshot OR "
 	                                        "end_snapshot IS NULL)"));
@@ -8260,7 +8260,7 @@ map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableI
                                                                           DuckLakeSnapshot snapshot,
                                                                           const DuckLakeBranchChain &chain) {
 	auto row_visibility = transaction.GetCatalog().SupportsRowVisibility();
-	auto result = Query(snapshot, GetTableColumnSchemaSql(table_id, row_visibility, chain));
+	auto result = Query(snapshot, GetTableColumnSchemaSql(table_id, row_visibility, chain, true));
 	result->ThrowIfError("Failed to read the columns of a table from DuckLake: ");
 	map<idx_t, DuckLakeColumnRow> columns;
 	for (auto &row : *result) {
@@ -8268,6 +8268,10 @@ map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableI
 		column.name = row.GetValue<Identifier>(1);
 		column.type = DuckLakeTypes::FromString(row.GetValue<string>(2));
 		column.parent_column = OptIdx(row, 3);
+		if (!row.IsNull(4) && !DuckLakeTypes::IsNested(column.type)) {
+			// the catalog stores the default as text and casts it to the type of a column that holds no fields
+			column.initial_default = Value(row.GetValue<string>(4)).DefaultCastAs(column.type);
+		}
 		columns.emplace(row.GetValue<idx_t>(0), std::move(column));
 	}
 	return columns;

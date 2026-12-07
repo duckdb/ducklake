@@ -737,6 +737,8 @@ struct DuckLakeColumnRow {
 	LogicalType type;
 	//! The field that holds it, unset for a column
 	optional_idx parent_column;
+	//! The value a scan fills in for the rows of a file that does not hold it
+	Value initial_default;
 };
 
 struct DuckLakeConfigOption {

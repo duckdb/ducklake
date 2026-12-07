@@ -1180,10 +1180,11 @@ CALL ducklake_cherry_pick('lake', 'NAMES', 40)
 of branch "names": it updates row 1 of table "re named", which the attached branch holds with other values
 
 # nothing of the refused call stays
-query III
-SELECT (SELECT count(*) FROM lake.s1.t), (SELECT count(*) FROM lake.s2.t), (SELECT id FROM lake.current_snapshot())
+query TTI
+SELECT (SELECT list(id ORDER BY id) FROM lake.s1.t), (SELECT list(id ORDER BY id) FROM lake.s2.t),
+    (SELECT id FROM lake.current_snapshot())
 ----
-4	4	41
+[1, 2, 3, 4]	[1, 2, 3, 4]	41
 
 statement ok
 UPDATE lake.main."re named" SET "v,al" = 'y' WHERE "k ey" = 2
