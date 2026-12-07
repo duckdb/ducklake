@@ -61,6 +61,8 @@ struct FlushedInlinedTableInfo {
 	idx_t flush_snapshot_id;
 	//! A flush that writes no file leaves no rows to delete
 	bool wrote_files = true;
+	//! The ends of other branches on the moved versions, rehomed as deletion rows of the written files
+	vector<DuckLakeRehomedEnd> rehomed_ends;
 };
 
 struct DroppedDataFileStats {
@@ -305,8 +307,9 @@ public:
 	//! Whether the metadata transaction expired snapshots, which a rollback restores
 	bool ExpiredSnapshotsInMetadataTransaction();
 	void MarkMetadataWritten();
-	//! Marks the inlined data flushed up to the snapshot, the commit deletes its rows
-	void MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id, bool wrote_files);
+	//! Marks the inlined data flushed up to the snapshot, the commit deletes its rows and the rehomed ends
+	void MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id, bool wrote_files,
+	                                vector<DuckLakeRehomedEnd> rehomed_ends);
 	bool InlinedTableFlushed(const Identifier &table_name);
 	//! Marks the inlined file deletions of the table flushed up to the snapshot, the commit deletes them
 	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id);
@@ -357,6 +360,12 @@ public:
 	void SetSnapshotTagExpiry(const string &name, const Value &expires_at);
 	//! The live snapshot tags, with the changes of this transaction
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags();
+	//! Creates a branch that continues from the snapshot of the attached branch
+	void CreateBranch(const string &name, idx_t parent_branch_snapshot);
+	//! Drops the branch of the name unless it is main or another branch continues from it
+	void DropBranch(const string &name);
+	//! The committed branches this transaction has not dropped, ordered by id, then the branches it creates
+	vector<DuckLakeBranchInfo> GetBranches();
 
 	//! The catalog of the attached metadata database
 	Catalog &GetMetadataCatalog();
@@ -453,8 +462,10 @@ private:
 	optional_ptr<const DuckLakeSnapshotTagInfo> FindCommittedSnapshotTag(const string &name,
 	                                                                     vector<DuckLakeSnapshotTagInfo> &tags);
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time = true);
-	//! Fails when the expiry of this transaction removes the snapshot a tag is to name
-	void CheckNotExpiredInTransaction(idx_t snapshot_id);
+	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
+	optional_idx ResolveChangedSnapshotName(const string &name);
+	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
+	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none
@@ -525,6 +536,9 @@ private:
 	unique_ptr<DuckLakeTransactionState> state;
 	//! Snapshot cache for the AT (...) conditions that are referenced in the transaction
 	value_map_t<DuckLakeSnapshot> snapshot_cache;
+	//! What the committed tags and the committed branches answered for the names this transaction changed
+	case_insensitive_map_t<optional_idx> committed_tag_names;
+	case_insensitive_map_t<optional_idx> committed_branch_names;
 	//! The snapshots the transaction expired, which its commit records in the snapshot changes
 	set<idx_t> expired_snapshot_ids;
 	//! New set of transaction-local name maps
