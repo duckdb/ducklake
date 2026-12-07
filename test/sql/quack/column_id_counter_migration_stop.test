@@ -1,5 +1,5 @@
 # name: test/sql/quack/column_id_counter_migration_stop.test
-# description: A Quack server keeps what a stopped column id counter step wrote and the next attach starts the step over
+# description: A Quack server rolls the stopped column id counter step of an attach back, the next attach starts over
 # group: [quack]
 
 require ducklake
@@ -53,7 +53,7 @@ SET ducklake_retry_wait_ms = 10
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage = 'memory')
 
-# a second attach of the catalog runs the step, a call of several statements is no transaction on the server
+# a second attach of the catalog runs the step in the server transaction of its batch
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS stopped (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
@@ -84,7 +84,19 @@ SELECT len(statements) FROM step
 ----
 4
 
-# the stop behind the third statement left the pending table with a row for each table
+# the rollback of the batch took the pending table of the stop with it
+statement error
+CALL quack_query_by_name('srv0', 'SELECT count(*) FROM ducklake_column_id_counter_pending')
+----
+does not exist
+
+statement ok
+SET VARIABLE statements = (SELECT statements FROM step)
+
+# a stop behind the third statement, sent by hand, leaves the pending table with a row for each table
+statement ok
+CALL quack_query_by_name('srv0', array_to_string(getvariable('statements')[1:3], ' '))
+
 query II
 CALL quack_query_by_name('srv0', 'SELECT table_id, next_column_id FROM ducklake_column_id_counter_pending
     ORDER BY table_id')
@@ -174,9 +186,6 @@ CALL quack_query_by_name('srv0', 'SELECT table_id, next_column_id FROM ducklake_
 
 statement ok
 DETACH dl
-
-statement ok
-SET VARIABLE statements = (SELECT statements FROM step)
 
 # a stop behind the first statement, sent by hand, drops the pending table of an older stop and leaves neither table
 statement ok
