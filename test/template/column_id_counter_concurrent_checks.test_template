@@ -1,0 +1,90 @@
+# Checks of the concurrent column id counter test behind its setup, needs the state check and the count its file sets
+
+# on tables of their own the commits by hand landed, all that were started where no lock of the catalog ends one
+query I
+SELECT least(count(*), {own_tables_minimum}) FROM meta.ducklake_column WHERE branch_id <> 0 AND table_id IN (1, 2)
+----
+{own_tables_minimum}
+
+# in each round one of the two racing commits landed inside the open transaction of main, no batch behind its ALTERs did
+query III
+SELECT count(DISTINCT split_part(column_name, '_', 2)) FILTER (WHERE starts_with(column_name, 'race_')),
+    count(*) FILTER (WHERE starts_with(column_name, 'race_')),
+    count(*) FILTER (WHERE starts_with(column_name, 'older_') OR starts_with(column_name, 'stale_'))
+FROM meta.ducklake_column WHERE table_id = 4 AND branch_id <> 0
+----
+3	3	0
+
+# four columns of main took their numbers between the columns of the racing commits
+query I
+SELECT count(*) FROM meta.ducklake_column WHERE table_id = 4 AND branch_id = 0
+    AND column_id > (SELECT min(column_id) FROM meta.ducklake_column WHERE table_id = 4
+        AND starts_with(column_name, 'race_'))
+    AND column_id < (SELECT max(column_id) FROM meta.ducklake_column WHERE table_id = 4
+        AND starts_with(column_name, 'race_'))
+----
+4
+
+# main holds its 10 tables, its 6 columns of x, its 7 columns of the first two stages on t and no column twice
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_table WHERE branch_id = 0),
+    (SELECT next_column_id FROM meta.ducklake_column_id_counter WHERE table_id = 3),
+    count(*) FILTER (WHERE NOT starts_with(column_name, 'f_')), count(*) - count(DISTINCT column_name)
+FROM meta.ducklake_column WHERE table_id = 4 AND branch_id = 0
+----
+10	8	7	0
+
+# the columns of main of the third stage that landed, each wrote one snapshot
+statement ok
+SET VARIABLE landed_alters = (SELECT count(*) FROM meta.ducklake_column WHERE table_id = 4 AND branch_id = 0
+    AND starts_with(column_name, 'f_'))
+
+# no column id is held twice, every row is behind the dense ids of its table, main holds its snapshots alone
+query IIII
+SELECT twice, off, main_snapshots - getvariable('landed_alters'), main_changes - getvariable('landed_alters')
+FROM ({column_id_counter_state})
+----
+0	0	23	23
+
+# the snapshots of main have no hole and each names its change
+query II
+SELECT max(snapshot_id) - getvariable('landed_alters'), count(*) FILTER (WHERE changes_made IS NULL)
+FROM meta.ducklake_snapshot_changes WHERE branch_id = 0
+----
+22	0
+
+# a commit by hand went in whole or not at all, each snapshot of a branch has its changes, its column and its version
+query III
+SELECT count(*) - (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0),
+    count(*) - (SELECT count(*) FROM meta.ducklake_column WHERE branch_id <> 0),
+    count(*) - (SELECT count(*) FROM meta.ducklake_schema_versions WHERE branch_id <> 0)
+FROM meta.ducklake_snapshot WHERE branch_id <> 0
+----
+0	0	0
+
+# the snapshots of a branch are one run of keys behind the fork and keep its record, no commit by hand took an id
+query III
+SELECT count(*) FILTER (WHERE snapshots <> last_snapshot - 4 OR first_snapshot <> 5), min(lowest_record),
+    max(highest_record)
+FROM (SELECT count(*) AS snapshots, min(snapshot_id) AS first_snapshot, max(snapshot_id) AS last_snapshot,
+        min([next_catalog_id, next_file_id]) AS lowest_record, max([next_catalog_id, next_file_id]) AS highest_record
+    FROM meta.ducklake_snapshot WHERE branch_id <> 0 GROUP BY branch_id)
+----
+0	[5, 0]	[5, 0]
+
+# main reads the one table with its own columns
+statement ok
+INSERT INTO dl.t (i, m_0, n_2) VALUES (1, 2, 3)
+
+query IIII
+SELECT count(*), sum(i), sum(m_0), sum(n_2) FROM dl.t
+----
+1	1	2	3
+
+query I
+SELECT count(*) - getvariable('landed_alters') FROM duckdb_columns() WHERE database_name = 'dl' AND table_name = 't'
+----
+7
+
+statement ok
+DETACH dl
