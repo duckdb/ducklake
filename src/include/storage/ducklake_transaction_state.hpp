@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "common/ducklake_branch_chain.hpp"
 #include "storage/ducklake_stats.hpp"
 #include "storage/ducklake_transaction.hpp"
 
@@ -201,6 +202,8 @@ struct DuckLakeCommitContext {
 	bool supports_file_visibility_events = false;
 	//! Whether the catalog rows end in companion tables, the layout of 2.0
 	bool supports_row_visibility = false;
+	//! The lineage the commit continues, main for a server side commit
+	DuckLakeBranchChain commit_chain = DuckLakeBranchChain::Main();
 	//! Column names of the inlined data tables under this catalog version.
 	DuckLakeInlinedColNames InlinedColNames() const {
 		return DuckLakeInlinedColNames(supports_v1_1_metadata, supports_row_visibility);
@@ -230,6 +233,10 @@ public:
 	bool FindConflictWithOtherCommits(DuckLakeSnapshot transaction_snapshot,
 	                                  const TransactionChangeInformation &changes, const DuckLakeCommitContext &context,
 	                                  ErrorData &error);
+	//! The tables that existed before the transaction and whose columns it numbered, with the move of their counter
+	map<TableIndex, DuckLakeColumnCounterMove> GetNumberedTables() const;
+	//! Fails with the conflict of an alter when the counter of a numbered table no longer holds what was read
+	void CheckColumnCounters(const DuckLakeCommitContext &context) const;
 	void CheckForConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
 	                       DuckLakeSnapshot transaction_snapshot, const DuckLakeCommitContext &context) const;
 	//! Fails when a snapshot tagged by this transaction was expired meanwhile
@@ -253,9 +260,7 @@ public:
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
 	                        const DuckLakeCommitContext &context) const;
 
-	static SnapshotDeletedFromFiles
-	GetFilesDeletedOrDroppedAfterSnapshot(const std::function<unique_ptr<QueryResult>(string)> &executor,
-	                                      bool file_events);
+	static SnapshotDeletedFromFiles GetFilesDeletedOrDroppedAfterSnapshot(const DuckLakeCommitContext &context);
 
 	string WriteSnapshotChanges(DuckLakeCommitState &commit_state, TransactionChangeInformation &changes,
 	                            const DuckLakeCommitContext &context) const;
@@ -326,7 +331,7 @@ public:
 	                          const vector<Identifier> &inlined_table_names, DuckLakeSnapshot snapshot,
 	                          DuckLakeTableStats &target, const DuckLakeCommitContext &context);
 	vector<DuckLakeDeleteFileInfo>
-	GetNewDeleteFiles(const DuckLakeCommitState &commit_state,
+	GetNewDeleteFiles(DuckLakeCommitState &commit_state,
 	                  vector<DuckLakeOverwrittenDeleteFile> &overwritten_delete_files) const;
 	vector<DuckLakeDeletedInlinedDataInfo> GetNewInlinedDeletes(DuckLakeCommitState &commit_state) const;
 	vector<DuckLakeInlinedFileDeletionInfo> GetNewInlinedFileDeletes(DuckLakeCommitState &commit_state);
@@ -383,6 +388,10 @@ public:
 	set<TableIndex> refreshed_table_sizes;
 	//! The tables other transactions changed after the snapshot of a retried commit
 	set<TableIndex> tables_changed_by_others;
+	//! The next column id the statements of the transaction read for a table that existed before it
+	map<TableIndex, idx_t> next_column_ids;
+	//! The tables whose column id counter the commit moves, set when the commit starts
+	map<TableIndex, DuckLakeColumnCounterMove> numbered_tables;
 	//! The snapshot tags this transaction creates, by name
 	case_insensitive_map_t<DuckLakeSnapshotTagInfo> new_snapshot_tags;
 	//! The committed snapshot tags this transaction drops, by their stored name

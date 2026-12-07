@@ -99,12 +99,12 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	1
 
-# the block of each branch begins with the changes row under its next snapshot key, ahead of the first delete by its id
+# the changes rows under the next snapshot key of each branch end the drops behind the sweep, the lower id first
 query III
 SELECT regexp_extract_all(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \((\d+), (\d+)\);', 1),
     regexp_extract_all(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \((\d+), (\d+)\);', 2),
-    strpos(query, ', 1);') < strpos(query, ' = 1') AND strpos(query, 'ducklake_branch WHERE branch_id = 1;')
-        < strpos(query, ', 50);') AND strpos(query, ', 50);') < strpos(query, ' = 50')
+    strpos(query, 'ducklake_snapshot_tag_visibility AS e') < strpos(query, 'branch_id) VALUES (2, 1);')
+        AND strpos(query, 'branch_id) VALUES (2, 1);') < strpos(query, 'branch_id) VALUES (2, 50);')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
 [2, 2]	[1, 50]	true
