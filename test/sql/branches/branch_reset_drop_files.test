@@ -1079,7 +1079,7 @@ DETACH lone
 statement ok
 CALL ducklake_reset_branch('dl', 'lone', version => 23)
 
-# the row of the name goes by hand with the key a drop takes, as the drop of a build without the sweep leaves the lake
+# the row of the name goes by hand with the key a drop takes, a drop by a build without the sweep leaves these rows
 statement ok
 DELETE FROM meta.ducklake_branch WHERE branch_id = 21
 
