@@ -556,16 +556,9 @@ string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableI
 	return entry->Cast<DuckLakeTableEntry>().DataPath();
 }
 
-idx_t DuckLakeCatalog::GetBeginSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version,
-                                                        DuckLakeTransaction &transaction) {
-	auto &metadata_manager = transaction.GetMetadataManager();
-	return metadata_manager.GetBeginSnapshotForSchemaVersion(table_id, schema_version);
-}
-
 optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
                                                                           TableIndex table_id, idx_t schema_version) {
-	DuckLakeSnapshot snapshot(GetBeginSnapshotForSchemaVersion(table_id, schema_version, transaction), schema_version,
-	                          0, 0);
+	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version);
 	auto entry = GetEntryById(transaction, snapshot, table_id);
 	if (!entry) {
 		// LCOV_EXCL_START
@@ -920,10 +913,12 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 			auto &col = create_table_info->columns.GetColumn(not_null_col);
 			create_table_info->constraints.push_back(make_uniq<NotNullConstraint>(col.Logical()));
 		}
+		// a catalog below 2.0 has one lineage, so its entries keep the number a server sent
+		auto next_column_id = SupportsBranching() ? optional_idx() : table.next_column_id;
 		// create the table and add it to the schema set
 		auto table_entry = make_uniq<DuckLakeTableEntry>(
 		    *this, schema_entry, *create_table_info, table.id, std::move(table.uuid), std::move(table.path),
-		    std::move(field_data), table.next_column_id, std::move(table.inlined_data_tables), LocalChangeType::NONE);
+		    std::move(field_data), next_column_id, std::move(table.inlined_data_tables), LocalChangeType::NONE);
 		AssignStableOid(*table_entry, table.id.index);
 		schema_set->AddEntry(schema_entry, table.id, std::move(table_entry));
 	}
@@ -1051,6 +1046,10 @@ set<idx_t> DuckLakeCatalog::GetLoadedNameMapIds() {
 
 void DuckLakeCatalog::AddNameMaps(vector<DuckLakeColumnMappingInfo> column_mappings) {
 	lock_guard<mutex> guard(name_maps_lock);
+	AddNameMapsInternal(std::move(column_mappings));
+}
+
+void DuckLakeCatalog::AddNameMapsInternal(vector<DuckLakeColumnMappingInfo> column_mappings) {
 	for (auto &column_mapping : column_mappings) {
 		if (name_maps.name_maps.find(column_mapping.mapping_id) == name_maps.name_maps.end()) {
 			name_maps.Add(DuckLakeNameMap::FromColumnMapping(std::move(column_mapping)));
@@ -1066,10 +1065,8 @@ void DuckLakeCatalog::LoadNameMaps(DuckLakeTransaction &transaction) {
 	}
 	// name map entry not found - try to load any new ones
 	auto &metadata_manager = transaction.GetMetadataManager();
-	auto new_name_maps = metadata_manager.GetColumnMappings(loaded_name_map_index);
-	for (auto &column_mapping : new_name_maps) {
-		name_maps.Add(DuckLakeNameMap::FromColumnMapping(std::move(column_mapping)));
-	}
+	// a load also reads maps at or above the next file id of its snapshot, the next load fetches them again
+	AddNameMapsInternal(metadata_manager.GetColumnMappings(loaded_name_map_index));
 	loaded_name_map_index = snapshot.next_file_id;
 }
 

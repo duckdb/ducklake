@@ -1,0 +1,16 @@
+# Sets {hold}, the statement with which a batch by hand stays open beside another batch on the metadata catalog meta
+
+# on Postgres it returns once a batch waits for a row of its session and fails when none comes, elsewhere it pauses
+statement ok
+SET VARIABLE hold = (SELECT CASE WHEN type = 'postgres' THEN 'CALL postgres_execute(''meta'', ''DO $$
+BEGIN
+	FOR i IN 1..1200 LOOP
+		IF EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid))) THEN
+			RETURN;
+		END IF;
+		PERFORM pg_sleep(0.05);
+	END LOOP;
+	RAISE EXCEPTION $m$no batch waited for a row of this one$m$;
+END $$'', prepare=FALSE)' ELSE 'SELECT sleep_ms(2500)' END FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable hold <variable:hold>
