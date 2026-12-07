@@ -232,7 +232,7 @@ PostgresMetadataManager::PostgresMetadataManager(DuckLakeTransaction &transactio
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::AttachMetadata(const string &attach_query) {
-	// the scanner reads the setting when the database is attached
+	// the scanner reads the setting on ATTACH: a metadata catalog the session attached itself keeps its own
 	auto &metadata_context = *transaction.GetConnection().context;
 	ExtensionHelper::TryAutoLoadExtension(metadata_context, "postgres_scanner");
 	// Postgres plans whole pushed-down queries without statistics of freshly filled inlined tables
