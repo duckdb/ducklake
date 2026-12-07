@@ -11,6 +11,8 @@ string DuckLakeMetadataManagerV2_0<Base>::GetCreateTableStatements() {
 	result += DuckLakeMetadataManager::GetSnapshotTagTableStatement() + "\n";
 	result += DuckLakeMetadataManager::GetBranchTableStatement() + "\n";
 	result += DuckLakeMetadataManager::GetMainBranchRowStatement() + "\n";
+	result += DuckLakeMetadataManager::GetIdCounterTableStatement() + "\n";
+	result += DuckLakeMetadataManager::GetColumnIdCounterTableStatement() + "\n";
 	result += DuckLakeMetadataManager::GetFileVisibilityTableStatement() + "\n";
 	result += DuckLakeMetadataManager::GetDeleteFileVisibilityTableStatement() + "\n";
 	for (auto &kind : DuckLakeMetadataManager::RowVisibilityKinds()) {
@@ -85,6 +87,13 @@ template <typename Base>
 string DuckLakeMetadataManagerV2_0<Base>::GetViewColumnTagTableStatement() {
 	return "CREATE TABLE {METADATA_CATALOG}.ducklake_view_column_tag(view_id BIGINT, column_name VARCHAR, "
 	       "begin_snapshot BIGINT, key VARCHAR, value VARCHAR, branch_id BIGINT DEFAULT 0);";
+}
+
+template <typename Base>
+string DuckLakeMetadataManagerV2_0<Base>::GetSchemaVersionsTableStatement() {
+	// branch_id is the branch whose snapshot begin_snapshot is
+	return "CREATE TABLE {METADATA_CATALOG}.ducklake_schema_versions(begin_snapshot BIGINT, schema_version BIGINT, "
+	       "table_id BIGINT, branch_id BIGINT DEFAULT 0);";
 }
 
 template <typename Base>

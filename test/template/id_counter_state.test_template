@@ -1,0 +1,39 @@
+# Sets {id_counter_state}, needs meta, inlining limit 0, integer columns, ids of schemas, tables, views and files alone
+
+# the pair, ids held twice, what is off, snapshots and changes of main, no id may be burned and main may only add files
+statement ok
+SET VARIABLE id_counter_state = $state$WITH catalog_ids AS (SELECT schema_id AS id FROM meta.ducklake_schema
+        UNION ALL SELECT table_id FROM meta.ducklake_table UNION ALL SELECT view_id FROM meta.ducklake_view),
+    file_ids AS (SELECT data_file_id AS id FROM meta.ducklake_data_file
+        UNION ALL SELECT delete_file_id FROM meta.ducklake_delete_file),
+    row_ids AS (SELECT table_id, unnest(range(row_id_start, row_id_start + record_count)) AS id
+        FROM meta.ducklake_data_file),
+    row_counters AS (SELECT table_id, count(*) AS numbered, max(id) AS last_id FROM row_ids GROUP BY table_id),
+    main_counts AS (SELECT f.table_id, sum(f.record_count) AS records, sum(f.file_size_bytes) AS bytes
+        FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v ON v.data_file_id = f.data_file_id
+        WHERE v.branch_id = 0 AND NOT v.is_delete::BOOLEAN GROUP BY f.table_id),
+    main_bounds AS (SELECT c.table_id, c.column_id, min(c.min_value::BIGINT) AS low, max(c.max_value::BIGINT) AS high
+        FROM meta.ducklake_file_column_stats c JOIN meta.ducklake_file_visibility v ON v.data_file_id = c.data_file_id
+        WHERE v.branch_id = 0 AND NOT v.is_delete::BOOLEAN GROUP BY c.table_id, c.column_id)
+SELECT next_catalog_id, next_file_id,
+    (SELECT count(*) FROM (SELECT id FROM catalog_ids GROUP BY id HAVING count(*) > 1))
+        + (SELECT count(*) FROM (SELECT id FROM file_ids GROUP BY id HAVING count(*) > 1))
+        + (SELECT count(*) FROM (SELECT id FROM row_ids GROUP BY table_id, id HAVING count(*) > 1)) AS twice,
+    (SELECT count(*) FROM catalog_ids WHERE id >= next_catalog_id)
+        + (SELECT count(*) FROM file_ids WHERE id >= next_file_id)
+        + (next_catalog_id <> (SELECT count(*) FROM catalog_ids))::INTEGER
+        + (next_file_id <> (SELECT count(*) FROM file_ids))::INTEGER
+        + (SELECT count(*) FROM row_counters r LEFT JOIN meta.ducklake_table_stats s USING (table_id)
+            WHERE s.next_row_id IS NULL OR s.next_row_id <> r.numbered OR s.next_row_id <= r.last_id)
+        + (SELECT count(*) FROM meta.ducklake_table_stats s LEFT JOIN main_counts m USING (table_id)
+            WHERE s.record_count <> COALESCE(m.records, 0) OR s.file_size_bytes <> COALESCE(m.bytes, 0))
+        + (SELECT count(*) FROM (SELECT table_id, column_id, min_value::BIGINT, max_value::BIGINT
+            FROM meta.ducklake_table_column_stats EXCEPT SELECT * FROM main_bounds))
+        + (SELECT count(*) FROM (SELECT table_id, column_id FROM main_bounds
+            EXCEPT SELECT table_id, column_id FROM meta.ducklake_table_column_stats)) AS off,
+    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0) AS main_snapshots,
+    (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 0) AS main_changes
+FROM meta.ducklake_id_counter$state$
+
+# off counts an id at or above its counter, a counter that is not its seed plus its ids and stats that are not of main
+set variable id_counter_state <variable:id_counter_state>
