@@ -1393,7 +1393,7 @@ DETACH dev_at
 statement ok
 DETACH lake
 
-# nor is an attach of main in read only mode
+# an attach of main in read only mode is no target
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS frozen (READ_ONLY)
 
