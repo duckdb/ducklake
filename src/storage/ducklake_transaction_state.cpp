@@ -3661,7 +3661,9 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			}
 			// an internal error is a bug that a retry cannot fix
 			// a retryable metadata error in the conflict check is retried, a conflict that it finds is not
-			bool retry_on_error = error.Type() != ExceptionType::INTERNAL && !context.skip_retry() && retryable;
+			// a commit that may have been published is not sent again
+			bool retry_on_error =
+			    error.Type() != ExceptionType::INTERNAL && !context.skip_retry() && retryable && !publication_unknown;
 			if (retry_on_error) {
 				try {
 					context.verify_retry();
