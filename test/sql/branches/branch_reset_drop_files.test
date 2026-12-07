@@ -554,7 +554,7 @@ SELECT (SELECT id FROM kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM 
 statement ok
 DETACH kid
 
-# the drop of kid, which holds no snapshot, sweeps the row of the id 5, whose snapshots are not read, and lists
+# the drop of kid, which holds no snapshot, sweeps the row of the id 5, reads no snapshot of it and lists its files
 statement ok
 CALL truncate_duckdb_logs()
 
