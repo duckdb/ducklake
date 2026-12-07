@@ -29,15 +29,21 @@ BEGIN
 statement ok con1
 INSERT INTO ducklake.t VALUES (1), (2)
 
-# another connection commits first and moves the counters con1 read
+statement ok con1
+CREATE TABLE ducklake.v AS SELECT 5 AS i
+
+# another connection commits first and moves every counter the commit of con1 takes from
+statement ok
+CREATE TABLE ducklake.w AS SELECT 6 AS i
+
 statement ok
 INSERT INTO ducklake.t VALUES (3)
 
 query III
-SELECT next_catalog_id, next_file_id, (SELECT next_row_id FROM metadata.ducklake_table_stats)
+SELECT next_catalog_id, next_file_id, (SELECT next_row_id FROM metadata.ducklake_table_stats WHERE table_id = 1)
 FROM metadata.ducklake_id_counter
 ----
-2	2	2
+3	3	2
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
@@ -65,27 +71,33 @@ WHERE kind IS NOT NULL
 ----
 read read outcome
 
-# the retry moved the counters from where the other commit left them, once
+# the retry moved the counters from where the other commits left them, once
 query III
-SELECT next_catalog_id, next_file_id, (SELECT next_row_id FROM metadata.ducklake_table_stats)
+SELECT next_catalog_id, next_file_id, (SELECT next_row_id FROM metadata.ducklake_table_stats WHERE table_id = 1)
 FROM metadata.ducklake_id_counter
 ----
-2	3	4
+4	5	4
 
 # the head of main records the pair the counter row holds
 query III
 SELECT s.snapshot_id, s.next_catalog_id = c.next_catalog_id, s.next_file_id = c.next_file_id
 FROM metadata.ducklake_snapshot s, metadata.ducklake_id_counter c ORDER BY s.snapshot_id DESC LIMIT 1
 ----
-4	true	true
+5	true	true
 
-# the file of the retry lies behind the file and the row of the other commit
+# the table of the retry lies behind the table of the other connection
 query II
-SELECT data_file_id, row_id_start FROM metadata.ducklake_data_file ORDER BY data_file_id
+SELECT table_id, table_name FROM metadata.ducklake_table ORDER BY table_id
 ----
-0	0
-1	1
-2	2
+1	t
+2	w
+3	v
+
+# no file id stands twice, the rows of the retry lie behind the row of the other connection
+query III
+SELECT count(*), count(DISTINCT data_file_id), max(data_file_id) FROM metadata.ducklake_data_file
+----
+5	5	4
 
 query II
 SELECT rowid, i FROM ducklake.t ORDER BY rowid
@@ -94,3 +106,8 @@ SELECT rowid, i FROM ducklake.t ORDER BY rowid
 1	3
 2	1
 3	2
+
+query II
+SELECT (SELECT i FROM ducklake.v), (SELECT i FROM ducklake.w)
+----
+5	6
