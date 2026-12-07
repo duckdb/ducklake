@@ -405,6 +405,7 @@
         "test/sql/branches/branch_attach_inlined.test",
         "test/sql/branches/branch_cherry_pick_branch_attach.test",
         "test/sql/branches/branch_cherry_pick_from_branch.test",
+        "test/sql/branches/branch_cherry_pick_from_branch_files.test",
         "test/sql/branches/branch_concurrent_commits.test",
         "test/sql/branches/branch_conflict.test",
         "test/sql/branches/branch_create_beside_cleanup.test",
