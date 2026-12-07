@@ -1,0 +1,163 @@
+# name: test/sql/transaction/lost_commit_reply_id_counters.test
+# description: A published commit whose COMMIT reply was lost moves the id counters once, a lost commit moves none
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/lost_commit_reply_id_counters',
+    METADATA_CATALOG 'metadata', DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t(i INTEGER)
+
+statement ok
+INSERT INTO ducklake.t VALUES (0)
+
+# the id counter row, the row counter of t and the head of main
+statement ok
+CREATE MACRO counters() AS TABLE
+SELECT next_catalog_id, next_file_id,
+    (SELECT next_row_id FROM metadata.ducklake_table_stats WHERE table_id = 1) AS next_row_id,
+    (SELECT max(snapshot_id) FROM metadata.ducklake_snapshot) AS head
+FROM metadata.ducklake_id_counter
+
+# the logged reads and moves of the id counter row and the reads of the outcome of a commit
+statement ok
+CREATE MACRO counter_steps() AS TABLE
+SELECT kind, timestamp FROM (SELECT timestamp, CASE
+        WHEN query LIKE 'SELECT next^_catalog^_id, next^_file^_id FROM %ducklake^_id^_counter;' ESCAPE '^' THEN 'read'
+        WHEN contains(query, 'ducklake_id_counter SET') THEN 'move'
+        WHEN contains(query, 'SELECT count(*) FROM (SELECT path FROM') THEN 'outcome' END AS kind
+    FROM duckdb_logs_parsed('DuckLakeMetadata'))
+WHERE kind IS NOT NULL
+
+query IIII
+FROM counters()
+----
+2	1	1	2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the catalog carries the COMMIT out, only its reply is lost
+statement ok
+SET ducklake_debug_lose_commit_reply = 'after'
+
+statement ok
+INSERT INTO ducklake.t VALUES (1), (2), (3)
+
+statement ok
+CALL disable_logging()
+
+# one attempt, its outcome is read behind the move of the counters
+query I
+SELECT string_agg(kind, ' ' ORDER BY timestamp) FROM counter_steps()
+----
+read move outcome
+
+# the published commit moved the file id and the row counter once
+query IIII
+FROM counters()
+----
+2	2	4	3
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a commit that takes a catalog id as well
+statement ok
+CREATE TABLE ducklake.u AS SELECT 7 AS i
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT string_agg(kind, ' ' ORDER BY timestamp) FROM counter_steps()
+----
+read move outcome
+
+query IIII
+FROM counters()
+----
+3	3	4	4
+
+# the outcome was read under the id the commit gave the table
+query III
+SELECT table_id, record_count, next_row_id FROM metadata.ducklake_table_stats
+WHERE table_id = (SELECT table_id FROM metadata.ducklake_table WHERE table_name = 'u')
+----
+2	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the connection is lost before the catalog carries the COMMIT out
+statement ok
+SET ducklake_debug_lose_commit_reply = 'before'
+
+statement error
+INSERT INTO ducklake.t VALUES (4)
+----
+whether it carried the commit out is unknown
+
+statement ok
+RESET ducklake_debug_lose_commit_reply
+
+statement ok
+CALL disable_logging()
+
+# a commit whose outcome stays unknown is not retried either
+query II
+SELECT count(*) FILTER (WHERE kind = 'read'), count(*) FILTER (WHERE kind = 'move') FROM counter_steps()
+----
+1	1
+
+# the catalog rolled the move back with the commit
+query IIII
+FROM counters()
+----
+3	3	4	4
+
+# the next commit takes the ids the lost commit left
+statement ok
+INSERT INTO ducklake.t VALUES (4)
+
+query IIII
+FROM counters()
+----
+3	4	5	5
+
+query III
+SELECT data_file_id, table_id, row_id_start FROM metadata.ducklake_data_file ORDER BY data_file_id
+----
+0	1	0
+1	1	1
+2	2	0
+3	1	4
+
+query II
+SELECT rowid, i FROM ducklake.t ORDER BY rowid
+----
+0	0
+1	1
+2	2
+3	3
+4	4
+
+query I
+SELECT i FROM ducklake.u
+----
+7
