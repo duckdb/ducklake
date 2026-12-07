@@ -9,7 +9,7 @@
 namespace duckdb {
 
 static void ValidateCanEnableInlining(const DuckLakeCatalog &catalog, DuckLakeTableEntry &table) {
-	DuckLakeUtil::ValidateCanEnableInlining(table.GetColumns(), catalog.SupportsV1_1Metadata(), table.name);
+	DuckLakeUtil::ValidateCanEnableInlining(table.GetColumns(), catalog, table.name);
 }
 
 static void ValidateTablesWithoutOverride(const DuckLakeCatalog &catalog,
@@ -97,8 +97,7 @@ static unique_ptr<FunctionData> DuckLakeSetOptionBind(ClientContext &context, Ta
 		}
 	}
 
-	return_types.push_back(LogicalType::BOOLEAN);
-	names.push_back("Success");
+	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
 	return make_uniq<DuckLakeSetOptionData>(catalog, std::move(config_option));
 }
 

@@ -206,7 +206,7 @@ RESTSnapshotData DuckLakeRESTEndpoints::GetSnapshotAt(DuckLakeRESTRequest &reque
 		if (TryCast::Operation<string_t, idx_t>(string_t(parameters.value), snapshot_id)) {
 			value = Value::UBIGINT(snapshot_id);
 		} else {
-			// the name of a snapshot tag
+			// the name of a snapshot tag or a branch
 			value = Value(parameters.value);
 		}
 	} else {
@@ -627,6 +627,8 @@ RESTListSnapshotsResponse DuckLakeRESTEndpoints::ListSnapshots(DuckLakeRESTReque
 	filter.older_than = parameters.older_than;
 	filter.has_snapshot_ids = parameters.snapshot_ids.has_value;
 	filter.snapshot_ids = parameters.snapshot_ids.value;
+	// the listing and its pages hold the lineage of the served catalog, as ducklake_snapshots does
+	filter.chain_only = true;
 	RESTListSnapshotsResponse result;
 	result.snapshots = request.GetMetadataManager().GetAllSnapshots(filter);
 	GetKeyPage(
@@ -1181,10 +1183,17 @@ void DuckLakeRESTCommit::AddInlinedDeletes(DuckLakeTableEntry &table, const set<
 			if (batch.empty()) {
 				return;
 			}
-			auto result = metadata_manager.Query(StringUtil::Format(
-			    "SELECT %s FROM {METADATA_CATALOG}.%s WHERE %s IN (%s)", SQLIdentifier::ToString(col_names.row_id),
-			    SQLIdentifier::ToString(inlined_table.table_name), SQLIdentifier::ToString(col_names.row_id),
-			    StringUtil::Join(batch, ", ")));
+			// an update can leave an ended version of a row in the payload of an older schema version
+			auto result = metadata_manager.Query(
+			    transaction.GetSnapshot(),
+			    StringUtil::Format("SELECT %s FROM %s inlined_data WHERE %s IN (%s) AND {SNAPSHOT_ID} >= %s AND "
+			                       "({SNAPSHOT_ID} < %s OR %s IS NULL)",
+			                       SQLIdentifier::ToString(col_names.row_id),
+			                       metadata_manager.InlinedRowSource(inlined_table.table_name),
+			                       SQLIdentifier::ToString(col_names.row_id), StringUtil::Join(batch, ", "),
+			                       SQLIdentifier::ToString(col_names.begin_snapshot),
+			                       SQLIdentifier::ToString(col_names.end_snapshot),
+			                       SQLIdentifier::ToString(col_names.end_snapshot)));
 			result->ThrowIfError("Failed to find the inlined rows to delete: ");
 			for (auto &row : *result) {
 				deleted_row_ids.insert(row.GetValue<idx_t>(0));

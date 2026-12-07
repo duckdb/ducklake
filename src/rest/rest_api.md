@@ -282,7 +282,7 @@ Parameters in the URL (the other fields of the request are the JSON body):
 | `cached_metadata_version` | query | `uint64` | The schema version of the latest catalog the client has loaded. If the snapshot has a different schema version, its catalog is returned. |
 | `cached_data_version` | query | `uint64` | The next file id of the snapshot of the latest statistics the client has loaded. If the snapshot has a different next file id, its statistics are returned. |
 | `unit` | query | [`AtUnit`](#atunit) | The unit of the value of the `AT` clause. |
-| `value` | query | `string` | The snapshot id or the name of a snapshot tag (for `version`), or the timestamp (for `timestamp`). |
+| `value` | query | `string` | The snapshot id or the name of a snapshot tag or branch (for `version`), or the timestamp (for `timestamp`). |
 | `bound` | query | [`SnapshotBound`](#snapshotbound) | Whether a timestamp finds the last snapshot before or the first snapshot after it. |
 | `newest_snapshot_id` | query | `uint64` | The newest snapshot that the clause can find, snapshots committed after a client's transaction started are not visible to it. |
 
@@ -1427,8 +1427,8 @@ A snapshot of the DuckLake, which identifies the state of the catalog to read.
 |-------|------|-------------|
 | `snapshot_id` | `uint64` | The id of the snapshot. |
 | `schema_version` | `uint64` | The schema version of the snapshot, which changes with every change of the catalog. |
-| `next_catalog_id` | `uint64` | The next free id of a catalog entry. |
-| `next_file_id` | `uint64` | The next free id of a file. |
+| `next_catalog_id` | `uint64` | The id counter the snapshot recorded for catalog entries. |
+| `next_file_id` | `uint64` | The id counter the snapshot recorded for files. |
 
 ### `SnapshotBound`
 
@@ -1470,7 +1470,7 @@ A snapshot, with its commit information.
 | `snapshot_id` | `uint64` | The id of the snapshot. |
 | `snapshot_time` | `timestamp` | When the snapshot was committed. |
 | `schema_version` | `uint64` | The schema version of the snapshot. |
-| `next_file_id` | `uint64` | The next free file id of the snapshot. |
+| `next_file_id` | `uint64` | The id counter the snapshot recorded for files. |
 | `changes_made` | `string` (default `""`) | The changes of the snapshot, as in `ducklake_snapshot_changes`. |
 | `author` | `text` (optional) | The author of the commit. |
 | `commit_message` | `text` (optional) | The commit message. |

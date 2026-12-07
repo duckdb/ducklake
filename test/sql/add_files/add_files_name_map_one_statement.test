@@ -1,0 +1,88 @@
+# name: test/sql/add_files/add_files_name_map_one_statement.test
+# description: the ducklake_add_data_files calls of one statement add one name map for files with the same columns
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE lake.u (i INTEGER, j INTEGER)
+
+# eight files with the same two columns and without field ids
+loop k 0 8
+
+statement ok
+COPY (SELECT {k}::INTEGER AS i, {k}0::INTEGER AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_{k}.parquet' (FORMAT PARQUET)
+
+endloop
+
+statement ok
+SET threads = 8
+
+# eight calls on one table run on the threads of one statement, the table has no name map yet
+query I
+SELECT count(*) FROM (
+    SELECT * FROM ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_0.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_2.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_3.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_4.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_5.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_6.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_7.parquet'))
+----
+0
+
+# the call that came first added the name map and the others found it, the eight files name it
+query III
+SELECT count(*), count(DISTINCT mapping_id), (SELECT count(*) FROM meta.ducklake_column_mapping)
+FROM meta.ducklake_data_file
+----
+8	1	1
+
+query III
+SELECT count(*), sum(i), sum(j) FROM lake.t
+----
+8	28	280
+
+# four calls on each of two tables, the files of t take its committed name map and those of u add one between them
+query I
+SELECT count(*) FROM (
+    SELECT * FROM ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_0.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('lake', 'u', '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_2.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('lake', 'u', '{TEST_DIR}/{BASE_TEST_NAME}_3.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_4.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('lake', 'u', '{TEST_DIR}/{BASE_TEST_NAME}_5.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_6.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('lake', 'u', '{TEST_DIR}/{BASE_TEST_NAME}_7.parquet'))
+----
+0
+
+query III
+SELECT table_id, count(*), count(DISTINCT mapping_id) FROM meta.ducklake_data_file GROUP BY table_id ORDER BY table_id
+----
+1	12	1
+2	4	1
+
+query I
+SELECT count(*) FROM meta.ducklake_column_mapping
+----
+2
+
+query II
+SELECT (SELECT sum(j) FROM lake.t), (SELECT sum(j) FROM lake.u)
+----
+400	160

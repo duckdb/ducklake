@@ -112,7 +112,7 @@ Tag name cannot be NULL or empty
 statement error
 CALL ducklake_replace_tag('dl', 'release', version => 5, timestamp => NOW())
 ----
-specify either version or timestamp, not both
+ducklake_replace_tag: specify either version or timestamp, not both
 
 statement error
 CALL ducklake_replace_tag('dl', 'release', version => 1000)
