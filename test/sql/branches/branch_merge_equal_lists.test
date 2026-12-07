@@ -124,7 +124,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS calm (DATA_PATH '{DATA_PATH}/{BASE_TE
 loop k 30 33
 
 statement ok
-INSERT INTO calm.t VALUES (${k})
+INSERT INTO calm.t VALUES ({k})
 
 endloop
 
@@ -134,7 +134,7 @@ DETACH calm
 loop k 40 46
 
 statement ok
-INSERT INTO dl.t VALUES (${k})
+INSERT INTO dl.t VALUES ({k})
 
 endloop
 
