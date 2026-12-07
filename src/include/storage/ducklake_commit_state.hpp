@@ -11,10 +11,13 @@
 #include "common/ducklake_data_file.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "common/index.hpp"
+#include "duckdb/main/query_result.hpp"
 #include "storage/ducklake_metadata_info.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_view_entry.hpp"
+
+#include <functional>
 
 namespace duckdb {
 
@@ -69,6 +72,8 @@ struct DuckLakeCommitState {
 	map<idx_t, idx_t> committed_partition_ids;
 	map<MappingIndex, MappingIndex> committed_mapping_indexes;
 	map<TableIndex, vector<DuckLakeDeleteFile>> local_delete_files;
+	//! The ends of other branches a flush rehomes onto its new files, with the file ids this commit allocated
+	map<TableIndex, vector<DuckLakeRehomedFileDeletion>> rehomed_file_deletions;
 	//! The columns this commit widens from FLOAT to DOUBLE
 	map<TableIndex, set<FieldIndex>> float_widened_columns;
 	//! The widened columns with values that read as DOUBLE without FLOAT rounding
@@ -83,6 +88,16 @@ struct DuckLakeCommitState {
 	ducklake_entry_oids_t new_entry_oids;
 	//! The existing tables that get a new inlined data table in this commit
 	set<TableIndex> replaced_inlined_tables;
+	//! Set on a catalog that has the id counter row
+	std::function<unique_ptr<QueryResult>(string)> id_counter_reader;
+	bool read_id_counter = false;
+	DuckLakeIdCounter id_counter_read;
+	bool took_file_id = false;
+
+	//! Reads the id counter row at the first id a commit attempt takes
+	void EnsureIdCounter();
+	idx_t TakeCatalogId();
+	idx_t TakeFileId();
 
 	void AddNewEntry(const CatalogEntry &entry, idx_t id) {
 		new_entry_oids.emplace(make_pair(entry.type, id), entry.oid);

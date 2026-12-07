@@ -1,0 +1,182 @@
+# name: test/sql/rest/rest_column_id_counter_one_statement.test
+# description: the ducklake_add_data_files calls of one statement ask a REST server for one catalog per table
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+include test/template/rest_column_id_counter_statements.test_template
+
+# the server serves a 2.0-dev1 catalog under the name of the template, also where the default version is pinned
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v20.db' AS rest_lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v20_files', DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t AS SELECT 0 AS k, 'x' AS v
+
+statement ok
+CREATE TABLE dl.u AS SELECT 0 AS k, 'x' AS v
+
+loop i 0 8
+
+statement ok
+COPY (SELECT {i} + 1 AS k, 'f' AS v) TO '{TEST_DIR}/{BASE_TEST_NAME}_{i}.parquet' (FORMAT PARQUET)
+
+endloop
+
+# the client loads the catalog of the head, so the snapshot of its next transaction comes without one
+query I
+SELECT count(*) FROM dl.u
+----
+1
+
+statement ok
+SET threads = 8
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# eight calls on one table run on the threads of one statement, the client holds no name map of the table
+query I
+SELECT count(*) FROM (
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_0.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_2.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_3.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_4.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_5.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_6.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_7.parquet'))
+----
+0
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the call that came first asked for the catalog of the head, the others waited for it and took its number
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+2	1	0	0
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# the eight files landed under the one name map the calls added between them
+query II rest_db:rest_server_con
+SELECT count(DISTINCT mapping_id), (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_column_mapping)
+FROM __ducklake_metadata_rest_lake.ducklake_data_file WHERE mapping_id IS NOT NULL
+----
+1	1
+
+# the client reads t and loads the name map of its files
+query II
+SELECT count(*), sum(k) FROM dl.t
+----
+9	36
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# four calls on each of two tables ask for one catalog per table
+query I
+SELECT count(*) FROM (
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_0.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 'u', '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_2.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 'u', '{TEST_DIR}/{BASE_TEST_NAME}_3.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_4.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 'u', '{TEST_DIR}/{BASE_TEST_NAME}_5.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_6.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 'u', '{TEST_DIR}/{BASE_TEST_NAME}_7.parquet'))
+----
+0
+
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+3	2	0	0
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# an ALTER behind such a statement in its transaction goes on from the number the statement read
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_0.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_2.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_3.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_4.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_5.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_6.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_7.parquet'))
+----
+0
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN w INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (100, 'z', 42)
+
+statement ok
+COMMIT
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# one catalog for the transaction, its commit read the row of t and moved it
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+2	1	2	1
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query IIII
+SELECT count(*), count(w), min(w), sum(k) FROM dl.t
+----
+22	1	42	188
+
+query IIII rest_db:rest_server_con
+SELECT count(*), count(w), min(w), sum(k) FROM rest_lake.t
+----
+22	1	42	188
+
+query II
+SELECT count(*), sum(k) FROM dl.u
+----
+5	20
+
+# the files of t share its name map and those of u the one their calls added
+query III rest_db:rest_server_con
+SELECT table_id, count(*), count(DISTINCT mapping_id) FROM __ducklake_metadata_rest_lake.ducklake_data_file
+WHERE mapping_id IS NOT NULL GROUP BY table_id ORDER BY table_id
+----
+1	20	1
+2	4	1
+
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter ORDER BY table_id
+----
+1	4
+2	3
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

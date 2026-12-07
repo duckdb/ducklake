@@ -606,6 +606,21 @@ optional_idx RESTMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, Duck
 	return NumericCast<idx_t>(result.value.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>());
 }
 
+idx_t RESTMetadataManager::GetNextColumnId(TableIndex table_id) {
+	// the server sends the catalog of its head with the number each table has at that moment
+	RESTGetLatestSnapshotRequest request;
+	request.include_catalog = true;
+	auto response = GetClient().GetLatestSnapshot(request);
+	if (response.catalog) {
+		for (auto &table : response.catalog->tables) {
+			if (table.id == table_id && table.next_column_id.IsValid()) {
+				return table.next_column_id.GetIndex();
+			}
+		}
+	}
+	throw TransactionException(MissingColumnCounterRowText(table_id));
+}
+
 vector<DuckLakeInlinedTableInfo> RESTMetadataManager::GetInlinedDataTables(const DuckLakeTableEntry &table,
                                                                            DuckLakeSnapshot snapshot) {
 	auto table_id = table.GetTableId();
@@ -630,6 +645,7 @@ vector<DuckLakeInlinedTableInfo> RESTMetadataManager::GetInlinedDataTables(const
 }
 
 vector<DuckLakeSnapshotInfo> RESTMetadataManager::GetAllSnapshots(const DuckLakeSnapshotFilter &filter) {
+	// the chain restriction of the filter stays unsent, the server applies the lineage of its catalog
 	RESTListSnapshotsRequest request;
 	request.exclude_latest = filter.exclude_latest;
 	request.older_than = filter.older_than;

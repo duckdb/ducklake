@@ -52,6 +52,12 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 4
 4	{tags_created=[v2]}
 5	{tags_created=[latest]}
 
+# a function that changes a tag returns the column Success
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_create_tag('dl', 'described'))
+----
+Success	BOOLEAN
+
 # tag names are unique, case insensitive
 statement error
 CALL ducklake_create_tag('dl', 'V2')
@@ -88,7 +94,7 @@ A snapshot tag with the name "2" does not exist
 statement error
 CALL ducklake_create_tag('dl', 'both', version => 1, timestamp => '2000-01-01 00:00:00+00')
 ----
-specify either version or timestamp, not both
+ducklake_create_tag: specify either version or timestamp, not both
 
 statement error
 CALL ducklake_create_tag('dl', 'missing', version => 999)
