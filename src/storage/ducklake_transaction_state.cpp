@@ -3484,9 +3484,14 @@ ErrorData ErrorAfterPublication(const ErrorData &error) {
 }
 
 ErrorData ErrorOfUnknownPublication(const ErrorData &error) {
-	return ErrorData(ExceptionType::IO, "It is unknown whether the transaction was committed, its commit was sent "
-	                                    "and failed without a rejection: " +
-	                                        error.RawMessage());
+	const string sentence = "It is unknown whether the transaction was committed, its commit was sent and failed "
+	                        "without a rejection: ";
+	auto &message = error.RawMessage();
+	// a message that holds the sentence keeps its text
+	if (StringUtil::Contains(message, sentence)) {
+		return ErrorData(ExceptionType::IO, message);
+	}
+	return ErrorData(ExceptionType::IO, sentence + message);
 }
 
 //! Commits the metadata connection. A commit that is durable although it reports an error is published: the error

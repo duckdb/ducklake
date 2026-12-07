@@ -104,7 +104,9 @@ SET wal_autocheckpoint_entries = 1
 statement ok
 PRAGMA debug_checkpoint_abort = 'before_header_non_fatal'
 
+# the sentence stands behind the prefix of the commit loop and not in front of it
 statement error
 SELECT * FROM ducklake_commit('main', 1, files_owned_by_client => true, max_retry_count => 0)
 ----
+IO Error: Failed to commit DuckLake transaction.
 It is unknown whether the transaction was committed
