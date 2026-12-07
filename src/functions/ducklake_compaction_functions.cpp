@@ -885,17 +885,17 @@ static void RESTCompactionExecute(ClientContext &context, TableFunctionInput &da
 		if (count >= STANDARD_VECTOR_SIZE) {
 			break;
 		}
-		output.SetValue(0, count, Value(result.schema_name));
-		output.SetValue(1, count, Value(result.table_name));
+		output.data[0].Append(Value(result.schema_name));
+		output.data[1].Append(Value(result.table_name));
 		if (data.flush) {
-			output.SetValue(2, count, Value::BIGINT(NumericCast<int64_t>(result.rows_flushed.GetIndex())));
+			output.data[2].Append(Value::BIGINT(NumericCast<int64_t>(result.rows_flushed.GetIndex())));
 		} else {
-			output.SetValue(2, count, Value::BIGINT(NumericCast<int64_t>(result.files_processed.GetIndex())));
-			output.SetValue(3, count, Value::BIGINT(NumericCast<int64_t>(result.files_created.GetIndex())));
+			output.data[2].Append(Value::BIGINT(NumericCast<int64_t>(result.files_processed.GetIndex())));
+			output.data[3].Append(Value::BIGINT(NumericCast<int64_t>(result.files_created.GetIndex())));
 		}
 		count++;
 	}
-	output.SetCardinality(count);
+	output.SetChildCardinality(count);
 }
 
 unique_ptr<LogicalOperator> BindRESTCompaction(ClientContext &context, TableFunctionBindInput &input,
