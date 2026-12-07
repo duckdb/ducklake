@@ -567,7 +567,7 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 			retired_branches.insert(branch_id);
 		}
 	}
-	dropped_branch_keys = DroppedBranchKeys(context, branches, dropped_branch_holds_snapshot);
+	dropped_branch_keys = DroppedBranchKeys(context, branches, deleted_branches, deleted_branch_holds_snapshot);
 	if (!new_branches.empty()) {
 		next_branch_id = AllocateBranchIds(context, branches);
 	}
@@ -709,9 +709,10 @@ idx_t DuckLakeTransactionState::AllocateBranchIds(const DuckLakeCommitContext &c
 
 map<idx_t, idx_t> DuckLakeTransactionState::DroppedBranchKeys(const DuckLakeCommitContext &context,
                                                               const vector<DuckLakeBranchInfo> &branches,
-                                                              bool &holds_snapshot) const {
+                                                              const set<idx_t> &deleted_ids,
+                                                              bool &deleted_holds_snapshot) const {
 	map<idx_t, idx_t> keys;
-	holds_snapshot = false;
+	deleted_holds_snapshot = false;
 	for (auto &dropped : dropped_branches) {
 		// the newest snapshot the branch holds, or else the snapshot it continues from
 		auto head = DuckLakeBranchChain::FindBranch(branches, dropped.branch_id)->parent_branch_snapshot;
@@ -724,9 +725,9 @@ map<idx_t, idx_t> DuckLakeTransactionState::DroppedBranchKeys(const DuckLakeComm
 				holds_own_snapshot = true;
 			}
 		}
-		if (holds_own_snapshot && deleted_branches.find(dropped.branch_id) != deleted_branches.end()) {
+		if (holds_own_snapshot && deleted_ids.find(dropped.branch_id) != deleted_ids.end()) {
 			// a retired branch keeps its files
-			holds_snapshot = true;
+			deleted_holds_snapshot = true;
 		}
 		auto reset_head = reset_branch_heads.find(dropped.branch_id);
 		if (holds_own_snapshot && reset_head != reset_branch_heads.end() && head.GetIndex() != reset_head->second) {
@@ -748,7 +749,7 @@ string DuckLakeTransactionState::WriteDroppedBranchFiles(const DuckLakeCommitCon
 			branch_ids.push_back(branch.branch_id);
 		}
 	}
-	bool lists_files = dropped_branch_holds_snapshot;
+	bool lists_files = deleted_branch_holds_snapshot;
 	for (auto &branch_id : deleted_branches) {
 		if (!DuckLakeBranchChain::FindBranch(dropped_branches, branch_id)) {
 			// the snapshots of a swept row are not read, its files are listed

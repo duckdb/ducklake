@@ -287,7 +287,8 @@ public:
 	string WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const;
 	//! The next key of each dropped branch, whether a deleted one committed, fails behind a commit a reset did not read
 	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,
-	                                    const vector<DuckLakeBranchInfo> &branches, bool &holds_snapshot) const;
+	                                    const vector<DuckLakeBranchInfo> &branches, const set<idx_t> &deleted_ids,
+	                                    bool &deleted_holds_snapshot) const;
 	//! The ids of the snapshots the tags point at, as a SQL list
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
@@ -450,7 +451,7 @@ public:
 	//! The snapshot key that the commit attempt takes for every branch it drops or retires, by the id of the branch
 	map<idx_t, idx_t> dropped_branch_keys;
 	//! Whether the commit attempt read a snapshot of its own for a dropped or reset branch whose rows it deletes
-	bool dropped_branch_holds_snapshot = false;
+	bool deleted_branch_holds_snapshot = false;
 	//! The reset branches that the commit attempt retires, each keeps its rows and loses its name
 	set<idx_t> retired_branches;
 	//! The branches whose rows the commit attempt deletes, dropped ones, reset ones it does not retire and swept ones
