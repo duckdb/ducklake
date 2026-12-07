@@ -1,0 +1,348 @@
+# name: test/sql/quack/column_id_counter_migration_stop.test
+# description: A Quack server keeps what a stopped column id counter step wrote and the next attach starts the step over
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER, s STRUCT(a INTEGER, b INTEGER))
+
+# four sessions of the server beside the DuckLake
+loop i 0 4
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS srv{i}
+
+endloop
+
+query II
+CALL quack_query_by_name('srv0', 'SELECT table_id, next_column_id FROM ducklake_column_id_counter ORDER BY table_id')
+----
+1	2
+2	5
+
+# the catalog as a 2.0-dev1 build without the column id counter leaves it, and a table that stops the step at its rename
+statement ok
+CALL quack_query_by_name('srv0', 'DROP TABLE ducklake_column_id_counter;
+    CREATE TABLE ducklake_column_id_counter(stopper INTEGER)')
+
+statement ok
+SET ducklake_max_retry_count = 2
+
+statement ok
+SET ducklake_retry_wait_ms = 10
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+# a second attach of the catalog runs the step, a call of several statements is no transaction on the server
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS stopped (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
+----
+Could not rename "ducklake_column_id_counter_pending" to "ducklake_column_id_counter"
+
+statement ok
+CALL disable_logging()
+
+# the attach and its two retries sent one text, which starts over with the drop of the pending table
+query III
+SELECT count(*), count(DISTINCT query), count(*) FILTER (WHERE regexp_matches(query,
+    'DROP TABLE IF EXISTS \S+ducklake_column_id_counter_pending;\s+' ||
+    'CREATE TABLE \S+ducklake_column_id_counter_pending AS\s+SELECT '))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%RENAME TO ducklake_column_id_counter;%'
+----
+3	1	3
+
+# the four statements of the step as the attach sent them, which the sessions below send by hand
+statement ok
+CREATE TABLE step AS SELECT DISTINCT regexp_extract_all(regexp_extract(query,
+    '(DROP TABLE IF EXISTS \S+ducklake_column_id_counter_pending;.*RENAME TO ducklake_column_id_counter;)', 1, 's'),
+    '[^;]+;') AS statements
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%RENAME TO ducklake_column_id_counter;%'
+
+query I
+SELECT len(statements) FROM step
+----
+4
+
+# the stop behind the third statement left the pending table with a row for each table
+query II
+CALL quack_query_by_name('srv0', 'SELECT table_id, next_column_id FROM ducklake_column_id_counter_pending
+    ORDER BY table_id')
+----
+1	2
+2	5
+
+# while the table is missing a commit of main that numbers no column and creates no table lands
+statement ok
+CALL quack_query_by_name('srv0', 'DROP TABLE ducklake_column_id_counter')
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+ALTER TABLE dl.u RENAME TO u2
+
+# a commit that creates a table ends with the error of the catalog and leaves nothing
+statement error
+CREATE TABLE dl.x (i INTEGER)
+----
+ducklake_column_id_counter does not exist
+
+query I
+CALL quack_query_by_name('srv0', 'SELECT count(*) FROM ducklake_table WHERE table_name = ''x''')
+----
+0
+
+# an ALTER that numbers a column ends at its read of the counter
+statement error
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+----
+ducklake_column_id_counter does not exist
+
+query I
+CALL quack_query_by_name('srv0', 'SELECT count(*) FROM ducklake_column WHERE column_name = ''j''')
+----
+0
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+1
+2
+3
+
+# the rows of the stop go stale by hand, a number below the columns, a table twice and a table that does not exist
+statement ok
+CALL quack_query_by_name('srv0', 'DELETE FROM ducklake_column_id_counter_pending;
+    INSERT INTO ducklake_column_id_counter_pending VALUES (1, 1), (2, 5), (2, 5), (99, 7)')
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0)
+----
+DuckLake catalog version is 2.0-dev1, but the catalog lacks the column id counter. To automatically migrate
+
+# the next attach starts over, so the rows are the numbers of the moment and not the rows of the stop
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
+
+query II
+CALL quack_query_by_name('srv0', 'SELECT table_id, next_column_id FROM ducklake_column_id_counter ORDER BY table_id')
+----
+1	2
+2	5
+
+statement error
+CALL quack_query_by_name('srv0', 'SELECT count(*) FROM ducklake_column_id_counter_pending')
+----
+does not exist
+
+# the migrated catalog creates a table, which gets its row
+statement ok
+CREATE TABLE dl.x (i INTEGER, j INTEGER)
+
+query II
+CALL quack_query_by_name('srv0', 'SELECT table_id, next_column_id FROM ducklake_column_id_counter ORDER BY table_id')
+----
+1	2
+2	5
+3	3
+
+statement ok
+DETACH dl
+
+statement ok
+SET VARIABLE statements = (SELECT statements FROM step)
+
+# a stop behind the first statement, sent by hand, drops the pending table of an older stop and leaves neither table
+statement ok
+CALL quack_query_by_name('srv0', 'DROP TABLE ducklake_column_id_counter;
+    CREATE TABLE ducklake_column_id_counter_pending AS SELECT 0::BIGINT AS table_id, 0::BIGINT AS next_column_id')
+
+statement error
+CALL quack_query_by_name('srv0', getvariable('statements')[1] || ' SELECT error(''stop behind the first statement'')')
+----
+stop behind the first statement
+
+query I
+CALL quack_query_by_name('srv0', 'SELECT count(*) FROM duckdb_tables()
+    WHERE table_name LIKE ''ducklake_column_id_counter%''')
+----
+0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
+
+query II
+CALL quack_query_by_name('srv0', 'SELECT table_id, next_column_id FROM ducklake_column_id_counter ORDER BY table_id')
+----
+1	2
+2	5
+3	3
+
+statement ok
+DETACH dl
+
+# a stop behind the second statement leaves the pending table with its rows
+statement ok
+CALL quack_query_by_name('srv0', 'DROP TABLE ducklake_column_id_counter')
+
+statement error
+CALL quack_query_by_name('srv0', array_to_string(getvariable('statements')[1:2], ' ') ||
+    ' SELECT error(''stop behind the second statement'')')
+----
+stop behind the second statement
+
+query II
+CALL quack_query_by_name('srv0', 'SELECT table_id, next_column_id FROM ducklake_column_id_counter_pending
+    ORDER BY table_id')
+----
+1	2
+2	5
+3	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
+
+query II
+CALL quack_query_by_name('srv0', 'SELECT table_id, next_column_id FROM ducklake_column_id_counter ORDER BY table_id')
+----
+1	2
+2	5
+3	3
+
+statement error
+CALL quack_query_by_name('srv0', 'SELECT count(*) FROM ducklake_column_id_counter_pending')
+----
+does not exist
+
+statement ok
+DETACH dl
+
+# what a round starts from, neither table, a pending table without a row or one with stale rows
+statement ok
+CREATE MACRO round_start(state) AS 'DROP TABLE IF EXISTS ducklake_column_id_counter; DROP TABLE IF EXISTS
+    ducklake_column_id_counter_pending; ' || ['SELECT 1',
+    'CREATE TABLE ducklake_column_id_counter_pending(table_id BIGINT, next_column_id BIGINT)',
+    'CREATE TABLE ducklake_column_id_counter_pending AS SELECT * FROM (VALUES (1::BIGINT, 1::BIGINT), (2, 5), (2, 5),
+    (99, 7)) v(table_id, next_column_id)'][state]
+
+# what a table of the step holds, its rows, its tables and the sum of its numbers
+statement ok
+CREATE MACRO step_rows(name) AS 'SELECT count(*), count(DISTINCT table_id), sum(next_column_id) FROM ' || name
+
+# two sessions send the step at the same moment, each state starts two rounds
+loop round 0 6
+
+statement ok
+CALL quack_query_by_name('srv0', round_start({round} % 3 + 1))
+
+concurrentloop i 0 2
+
+statement ok
+SET VARIABLE step = (SELECT array_to_string(statements, ' ') FROM step)
+
+# a session that comes behind another meets a name that is taken or gone, or a write conflict of the catalog
+statement maybe
+CALL quack_query_by_name('srv{i}', getvariable('step'))
+----
+<REGEX>:.*(already exists|does not exist|conflict).*
+
+endloop
+
+# the next attach runs the step once more when every session lost a statement to another one
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+DETACH dl
+
+# the table that was renamed into place holds each table once with the number of the moment
+query III
+CALL quack_query_by_name('srv0', step_rows('ducklake_column_id_counter'))
+----
+3	3	10
+
+endloop
+
+# the same with four sessions
+loop round 0 6
+
+statement ok
+CALL quack_query_by_name('srv0', round_start({round} % 3 + 1))
+
+concurrentloop i 0 4
+
+statement ok
+SET VARIABLE step = (SELECT array_to_string(statements, ' ') FROM step)
+
+statement maybe
+CALL quack_query_by_name('srv{i}', getvariable('step'))
+----
+<REGEX>:.*(already exists|does not exist|conflict).*
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+DETACH dl
+
+query III
+CALL quack_query_by_name('srv0', step_rows('ducklake_column_id_counter'))
+----
+3	3	10
+
+endloop
+
+# the table that was renamed into place is the column id counter, the catalog attaches as it is and commits on main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.y (i INTEGER)
+
+query II
+CALL quack_query_by_name('srv0', 'SELECT table_id, next_column_id FROM ducklake_column_id_counter ORDER BY table_id')
+----
+1	2
+2	5
+3	3
+4	2
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+1
+2
+3
