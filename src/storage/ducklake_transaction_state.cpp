@@ -3649,7 +3649,8 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			    retryable_metadata_error || (can_retry && DuckLakeTransaction::RetryOnError(error_without_query));
 			// a rejection is an answer of the catalog: it rolled back, so nothing was published
 			bool rejected = retryable || context.is_catalog_rejection(error.RawMessage());
-			if (commit_sent && (!rejected || CommitMayHaveBeenPublished(error))) {
+			bool publication_unknown = commit_sent && (!rejected || CommitMayHaveBeenPublished(error));
+			if (publication_unknown) {
 				// sent and not rejected, as after a lost connection: the commit may have been published
 				context.report_commit_outcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
 			}
@@ -3673,7 +3674,10 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			}
 			if (!retry_on_error || finished_retrying) {
 				// we abort after the max retry count
-				CleanupFiles();
+				// a commit that may have been published keeps its files, the metadata can name them
+				if (!publication_unknown) {
+					CleanupFiles();
+				}
 				string error_message = "Failed to commit DuckLake transaction.\n";
 				// only an error that another retry could solve gets the advice to raise the retry count
 				if (retry_on_error) {
@@ -3685,6 +3689,9 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 					    retry_config.max_retry_count, suggested_count);
 				}
 				error_message += context.commit_error_hint(error.Message());
+				if (publication_unknown) {
+					error = ErrorOfUnknownPublication(error);
+				}
 				error.Throw(error_message);
 			}
 

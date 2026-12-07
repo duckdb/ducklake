@@ -231,7 +231,8 @@
       "paths": [
         "test/sql/general/default_path.test",
         "test/sql/general/metadata_parameters.test",
-        "test/sql/remove_orphans/metadata_in_data_path.test"
+        "test/sql/remove_orphans/metadata_in_data_path.test",
+        "test/sql/transaction/commit_unknown_publication_files.test"
       ]
     },
     {
