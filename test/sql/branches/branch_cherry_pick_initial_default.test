@@ -50,8 +50,9 @@ BEGIN
 statement ok
 ALTER TABLE seed.t ADD COLUMN a INTEGER DEFAULT 16777217
 
+# the default of u is a value that FLOAT holds, the other two are not
 statement ok
-ALTER TABLE seed.u ADD COLUMN a INTEGER DEFAULT 16777217
+ALTER TABLE seed.u ADD COLUMN a INTEGER DEFAULT 16777216
 
 statement ok
 ALTER TABLE seed.n ADD COLUMN s.f INTEGER DEFAULT 16777217
@@ -138,12 +139,15 @@ WHERE table_id = {id}
 
 endloop
 
-# main changes the types of t and n through FLOAT in its snapshots 6 and 7 and the type of u at once
+# main changes the three types through FLOAT in its snapshots 6 and 7
 statement ok
 BEGIN
 
 statement ok
 ALTER TABLE lake.t ALTER COLUMN a TYPE FLOAT
+
+statement ok
+ALTER TABLE lake.u ALTER COLUMN a TYPE FLOAT
 
 statement ok
 ALTER TABLE lake.n ALTER COLUMN s TYPE STRUCT(x INTEGER, f FLOAT)
@@ -215,30 +219,26 @@ SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, i, a) ORDE
 ----
 7	[(0, 0, 16777216.0), (1, 1, 16777216.0)]
 
-# for u both lineages changed the type at once, the row of main holds the text of the DOUBLE by hand
-statement ok
-UPDATE meta.ducklake_column SET initial_default = '16777217.0'
-WHERE table_id = 2 AND column_id = 2 AND branch_id = 0 AND begin_snapshot = 7
-
-# the two stored texts differ and are one value
+# the column a of u holds one value on both lineages, the path through FLOAT stored it in another text on main
 query IITT
 SELECT branch_id, begin_snapshot, column_type, initial_default FROM meta.ducklake_column
 WHERE table_id = 2 AND column_id = 2 ORDER BY branch_id, begin_snapshot
 ----
-0	5	int32	16777217
-0	7	float64	16777217.0
-1	6	float64	16777217
+0	5	int32	16777216
+0	6	float32	16777216
+0	7	float64	16777216.0
+1	6	float64	16777216
 
 query IITIR
 SELECT snapshot_id, rowid, change_type, i, a FROM dev_at.table_changes('u', 9, 10) ORDER BY ALL
 ----
-9	0	delete	0	16777217.0
-10	2	insert	2	16777217.0
+9	0	delete	0	16777216.0
+10	2	insert	2	16777216.0
 
 query T
 SELECT list((rowid, i, a) ORDER BY rowid) FROM lake.u
 ----
-[(0, 0, 16777217.0), (1, 1, 16777217.0)]
+[(0, 0, 16777216.0), (1, 1, 16777216.0)]
 
 # the values are compared and not their texts, both commits are picked
 query TTIII
@@ -255,13 +255,13 @@ main	u	1	0	0
 query IITIR
 SELECT snapshot_id, rowid, change_type, i, a FROM lake.table_changes('u', 8, 9) ORDER BY ALL
 ----
-8	0	delete	0	16777217.0
-9	3	insert	2	16777217.0
+8	0	delete	0	16777216.0
+9	3	insert	2	16777216.0
 
 query T
 SELECT list((rowid, i, a) ORDER BY rowid) FROM lake.u
 ----
-[(1, 1, 16777217.0), (3, 2, 16777217.0)]
+[(1, 1, 16777216.0), (3, 2, 16777216.0)]
 
 # the field f of the struct of n has another initial default on main than on dev as well
 query IITT
