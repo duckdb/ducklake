@@ -599,6 +599,262 @@ CALL ducklake_cherry_pick('dev', 'main', 12)
 ----
 main	t	0	0	1
 
+# main inserts eight rows as one file and deletes one of them, late continues from that delete, snapshot 22 of main
+statement ok
+INSERT INTO lake.t SELECT k, k, 'm' FROM range(101, 109) r(k)
+
+statement ok
+DELETE FROM lake.t WHERE id = 108
+
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+# the snapshots 24 to 29 of main, on that file a delete, an update, a delete, an update and a delete, and an insert
+statement ok
+DELETE FROM lake.t WHERE id = 101
+
+statement ok
+UPDATE lake.t SET a = 20 WHERE id = 102
+
+statement ok
+INSERT INTO lake.t VALUES (111, 111, 'n')
+
+statement ok
+DELETE FROM lake.t WHERE id = 103
+
+statement ok
+UPDATE lake.t SET a = 40 WHERE id = 104
+
+statement ok
+DELETE FROM lake.t WHERE id = 105
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 23 of late, a file of its own with three rows
+statement ok
+INSERT INTO late.t VALUES (201, 201, 'p'), (202, 202, 'p'), (203, 203, 'p')
+
+# a picked delete on the file of main, which holds a delete file of main, while late commits to another table
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('late', 'main', 24)
+----
+main	t	0	0	1
+
+statement ok
+INSERT INTO late.u VALUES (5, 50, 1)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# an attempt that read before that commit meets its key, the pick lands behind it as snapshot 25 of late
+query I
+SELECT count(*) - 1 FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%(branch_id = 0 AND snapshot_id = 24) OR (branch_id = 0 AND snapshot_id = 23)%'
+----
+{stale_attempts}
+
+# snapshot 24 of late still reads the row, the feed dates its delete at 25
+query III
+SELECT (SELECT id FROM late.current_snapshot()),
+    (SELECT list(id ORDER BY id) FROM late.t AT (VERSION => 24) WHERE id BETWEEN 101 AND 107),
+    (SELECT list(id ORDER BY id) FROM late.t WHERE id BETWEEN 101 AND 107)
+----
+25	[101, 102, 103, 104, 105, 106, 107]	[102, 103, 104, 105, 106, 107]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, id FROM late.table_changes('t', 23, 25) ORDER BY ALL
+----
+23	37	insert	201
+23	38	insert	202
+23	39	insert	203
+25	26	delete	101
+
+# the delete file the call dated for snapshot 24 is written again for 25, it holds the delete of main and the pick
+query IIII
+SELECT v.snapshot_id, d.data_file_id, d.delete_count, d.partial_max FROM meta.ducklake_delete_file d
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE v.branch_id = 5
+----
+25	35	2	25
+
+# a picked update while late appends ends with the conflict of a DELETE and lands when it is called again
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('late', 'main', 25)
+----
+main	t	0	1	0
+
+statement ok
+INSERT INTO late.t VALUES (204, 204, 'p')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+query TTIII
+CALL ducklake_cherry_pick('late', 'main', 25)
+----
+main	t	0	1	0
+
+# a picked delete while late deletes from another file of the table lands
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('late', 'main', 27)
+----
+main	t	0	0	1
+
+statement ok
+DELETE FROM late.t WHERE id = 201
+
+statement ok con1
+COMMIT
+
+query IITI
+SELECT snapshot_id, rowid, change_type, id FROM late.table_changes('t', 28, 29) ORDER BY ALL
+----
+28	37	delete	201
+29	28	delete	103
+
+# a picked insert while late deletes from the table ends with the conflict of an INSERT and lands when called again
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('late', 'main', 26)
+----
+main	t	1	0	0
+
+statement ok
+DELETE FROM late.t WHERE id = 202
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+query TTIII
+CALL ducklake_cherry_pick('late', 'main', 26)
+----
+main	t	1	0	0
+
+# a picked update ends the same way, it writes the new version of its row
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('late', 'main', 28)
+----
+main	t	0	1	0
+
+statement ok
+DELETE FROM late.t WHERE id = 203
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+query TTIII
+CALL ducklake_cherry_pick('late', 'main', 28)
+----
+main	t	0	1	0
+
+# a picked delete while late deletes from the same data file ends with the conflict of that file
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('late', 'main', 29)
+----
+main	t	0	0	1
+
+statement ok
+DELETE FROM late.t WHERE id = 107
+
+# the file of eight rows has the id 35
+query I
+SELECT data_file_id FROM meta.ducklake_data_file WHERE record_count = 8
+----
+35
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from file with index "35" - but another transaction has deleted from it
+
+query TTIII
+CALL ducklake_cherry_pick('late', 'main', 29)
+----
+main	t	0	0	1
+
+# the rows the picks updated keep their row ids, the picked insert has a new one, 204 is the append of late
+query IIIT
+SELECT rowid, id, a, s FROM late.t WHERE id > 100 ORDER BY rowid
+----
+27	102	20	m
+29	104	40	m
+31	106	106	m
+40	204	204	p
+42	111	111	n
+
+query II
+SELECT count(*) - count(DISTINCT rowid), count(*) FROM late.t
+----
+0	11
+
+# its commits and the picks that landed, one snapshot of late each
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 5 ORDER BY snapshot_id
+----
+23	inserted_into_table:1
+24	inserted_into_table:2
+25	deleted_from_table:1
+26	inserted_into_table:1
+27	inserted_into_table:1,deleted_from_table:1
+28	deleted_from_table:1
+29	deleted_from_table:1
+30	deleted_from_table:1
+31	inserted_into_table:1
+32	deleted_from_table:1
+33	inserted_into_table:1,deleted_from_table:1
+34	deleted_from_table:1
+35	deleted_from_table:1
+
+# main took its own nine commits, no pick onto late wrote a snapshot of main
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 20 ORDER BY snapshot_id
+----
+21	{tables_inserted_into=[1]}
+22	{tables_deleted_from=[1]}
+23	{branches_created=[late]}
+24	{tables_deleted_from=[1]}
+25	{tables_inserted_into=[1], tables_deleted_from=[1]}
+26	{tables_inserted_into=[1]}
+27	{tables_deleted_from=[1]}
+28	{tables_inserted_into=[1], tables_deleted_from=[1]}
+29	{tables_deleted_from=[1]}
+
+statement ok
+DETACH late
+
 # a commit of main behind the call of a pick is no commit of the lineage of dev, the pick lands
 statement ok con1
 BEGIN
@@ -694,11 +950,11 @@ DETACH tgt
 
 # main took the commits of its own statements alone, the insert, the drop and the reset
 query IT
-SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 20 ORDER BY snapshot_id
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 29 ORDER BY snapshot_id
 ----
-21	{tables_inserted_into=[1]}
-22	{branches_dropped=[gone]}
-23	{branches_created=[tgt], branches_dropped=[tgt]}
+30	{tables_inserted_into=[1]}
+31	{branches_dropped=[gone]}
+32	{branches_created=[tgt], branches_dropped=[tgt]}
 
 # no pick that ended left a file, a file is a data file, a delete file or one a drop or a later delete scheduled
 statement ok
