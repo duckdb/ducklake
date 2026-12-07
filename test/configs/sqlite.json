@@ -207,7 +207,6 @@
         "test/sql/branches/branch_reset_drop_files_retry.test",
         "test/sql/branches/branch_reset_open_attach.test",
         "test/sql/branches/branch_reset_writer.test",
-        "test/sql/branches/branch_reset_writer_at_once.test",
         "test/sql/concurrent/column_id_counter_concurrent.test",
         "test/sql/retry/branch_shared_ids_recompute_row_counter.test",
         "test/sql/retry/column_id_counter_conflict.test",
