@@ -660,7 +660,7 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# an attempt that read before that commit meets its key, the pick lands behind it as snapshot 25 of late
+# an attempt that read before that commit ends, the pick lands behind it as snapshot 25 of late
 query I
 SELECT count(*) - 1 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%(branch_id = 0 AND snapshot_id = 24) OR (branch_id = 0 AND snapshot_id = 23)%'
