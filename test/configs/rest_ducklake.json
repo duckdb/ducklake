@@ -1041,6 +1041,7 @@
       "paths": [
         "test/sql/branches/branch_cherry_pick_branch_change.test",
         "test/sql/branches/branch_cherry_pick_concurrent.test",
+        "test/sql/branches/branch_cherry_pick_from_branch.test",
         "test/sql/branches/branch_cherry_pick_onto_branch.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_added_file.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_expiry.test",
