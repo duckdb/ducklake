@@ -95,3 +95,46 @@ query I
 SELECT * FROM dl.t
 ----
 42
+
+# a table under the name of the column id counter stops the second batch behind the step of the id counter
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS srv
+
+statement ok
+CALL quack_query_by_name('srv', 'DROP TABLE ducklake_id_counter; DROP TABLE ducklake_column_id_counter;
+    CREATE TABLE ducklake_column_id_counter(stopper INTEGER)')
+
+statement ok
+DETACH dl
+
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+----
+Could not rename "ducklake_column_id_counter_pending" to "ducklake_column_id_counter"
+
+# the batch rolled back, the id counter it had put in place and both pending tables are gone
+query I
+CALL quack_query_by_name('srv', 'SELECT count(*) FROM duckdb_tables() WHERE table_name LIKE ''ducklake_id_counter%''
+    OR table_name = ''ducklake_column_id_counter_pending''')
+----
+0
+
+statement ok
+CALL quack_query_by_name('srv', 'DROP TABLE ducklake_column_id_counter')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+query II
+CALL quack_query_by_name('srv', 'SELECT (SELECT count(*) FROM ducklake_id_counter),
+    (SELECT count(*) FROM ducklake_column_id_counter)')
+----
+1	1
+
+query I
+SELECT * FROM dl.t
+----
+42
