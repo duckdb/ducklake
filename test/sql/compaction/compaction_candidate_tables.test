@@ -93,6 +93,14 @@ FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 's
 ----
 1	1
 
+# the read sums the events of main alone, a catalog without events counts its live files
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%GROUP BY table_id HAVING%' AND query NOT LIKE '%WHERE branch_id = 0 GROUP BY table_id HAVING%'
+      AND query NOT LIKE '%WHERE end_snapshot IS NULL GROUP BY table_id HAVING%'
+----
+0
+
 # a size bound of the call rules out every file, so no table lists its files
 statement ok
 CALL truncate_duckdb_logs()
