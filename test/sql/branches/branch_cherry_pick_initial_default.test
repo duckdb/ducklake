@@ -263,6 +263,15 @@ SELECT list((rowid, i, a) ORDER BY rowid) FROM lake.u
 ----
 [(1, 1, 16777216.0), (3, 2, 16777216.0)]
 
+# by hand the row of dev holds no initial default where main holds one, the same commit is refused
+statement ok
+UPDATE meta.ducklake_column SET initial_default = NULL WHERE table_id = 2 AND column_id = 2 AND branch_id = 1
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+of branch "dev": the columns of table "u" on the attached branch are not the columns it had at that snapshot
+
 # the field f of the struct of n has another initial default on main than on dev as well
 query IITT
 SELECT branch_id, begin_snapshot, column_type, initial_default FROM meta.ducklake_column
