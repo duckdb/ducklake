@@ -1072,11 +1072,8 @@ void DuckLakeCatalog::LoadNameMaps(DuckLakeTransaction &transaction) {
 	// threads open files and wait for the lock in TryGetMappingById, so a query under the lock could never finish.
 	auto new_name_maps = transaction.GetMetadataManager().GetColumnMappings(start_from);
 	lock_guard<mutex> guard(name_maps_lock);
-	for (auto &column_mapping : new_name_maps) {
-		if (name_maps.name_maps.find(column_mapping.mapping_id) == name_maps.name_maps.end()) {
-			name_maps.Add(DuckLakeNameMap::FromColumnMapping(std::move(column_mapping)));
-		}
-	}
+	// a load also reads maps at or above the next file id of its snapshot, the next load fetches them again
+	AddNameMapsInternal(std::move(new_name_maps));
 	if (!loaded_name_map_index.IsValid() || snapshot.next_file_id > loaded_name_map_index.GetIndex()) {
 		loaded_name_map_index = snapshot.next_file_id;
 	}
