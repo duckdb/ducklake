@@ -9420,7 +9420,7 @@ SELECT changes.snapshot_id, changes.changes_made
 FROM {METADATA_CATALOG}.ducklake_snapshot_changes changes
 JOIN {METADATA_CATALOG}.ducklake_snapshot snap ON snap.snapshot_id = changes.snapshot_id
 WHERE changes.changes_made LIKE '%rewrite_delete:%')" +
-	                    BranchLineageFilter("changes") + ";");
+	                    BranchLineageFilter("changes") + BranchLineageFilter("snap") + ";");
 	result->ThrowIfError("Failed to get rewrite snapshots from DuckLake: ");
 	string filter;
 	for (auto &row : *result) {
