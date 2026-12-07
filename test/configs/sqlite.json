@@ -164,6 +164,12 @@
       "paths": [
         "test/sql/quack/partial_file_count.test"
       ]
+    },
+    {
+      "reason": "The CREATE TABLE of the other connection fails with \"database is locked\" while the metadata transaction of the running INSERT is open, which skip_error_messages turns into a silent skip after the INSERT waited 20 seconds for it",
+      "paths": [
+        "test/sql/transaction/prepared_insert_concurrent_commit.test"
+      ]
     }
   ]
 }
