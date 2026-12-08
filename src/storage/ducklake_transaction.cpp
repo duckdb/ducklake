@@ -2329,6 +2329,10 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 		throw InvalidInputException("The main branch cannot be dropped");
 	}
 	auto child = DuckLakeBranchChain::FindChild(branches, committed->branch_id, state->dropped_branches);
+	if (!child) {
+		// a branch this transaction creates continues from the branch as well
+		child = DuckLakeBranchChain::FindChild(state->new_branches, committed->branch_id, {});
+	}
 	if (child) {
 		throw InvalidInputException("Cannot drop branch \"%s\", branch \"%s\" continues from it", committed->name,
 		                            child->name);
