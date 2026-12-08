@@ -65,12 +65,12 @@ DELETE FROM dev.t WHERE i = 4
 statement ok
 DETACH dev
 
-# main commits twice beside the branch
+# main inserts and adds a column beside the branch, which raises the schema versions of the moved rows by one
 statement ok
 INSERT INTO dl.o VALUES (10)
 
 statement ok
-INSERT INTO dl.o VALUES (11)
+ALTER TABLE dl.o ADD COLUMN w INTEGER
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -86,9 +86,9 @@ CALL disable_logging()
 
 statement ok
 CREATE TEMP TABLE pinned_moved AS SELECT * FROM (VALUES
-    (1, 'dfb6fca4dd7b7854'), (2, 'bed15f1e18176b42'), (3, '73c280458acf6f29'), (4, 'e45b011e4928955a'),
-    (5, 'f679f86c2996b9ab'), (6, '1d20f8f885633701'), (7, '1975a3362249d753'), (8, 'ced7758186eecdcf'),
-    (9, '9f85244d02117ada'), (10, '720bfbc9a8a2f9d2'), (11, 'de52d28f9fda63fd'), (12, '6a70c7d9115c9840'),
+    (1, 'aa07348873496bf9'), (2, 'bed15f1e18176b42'), (3, '55d401333be89556'), (4, '3e6ecbd01803a62f'),
+    (5, 'f679f86c2996b9ab'), (6, '1d20f8f885633701'), (7, '1975a3362249d753'), (8, '06f657465406f663'),
+    (9, '648e13c692d0217a'), (10, '720bfbc9a8a2f9d2'), (11, 'de52d28f9fda63fd'), (12, '6a70c7d9115c9840'),
     (13, '6c569b17b04701ac'), (14, '34469d54ba7efdb4'), (15, '89a4bee603deebff'), (16, '4e864f86fdbefb07'),
     (17, '527ea10f505a0edb'), (18, 'ab74ce14d78f8553'), (19, '9cdea960d18c1931'), (20, '2521d9e052360e4b'),
     (21, '438a92933d32d02c'), (22, 'b9fa2705a0976ca5'), (23, 'ad6c391332454bf5'), (24, '114be522bcde9543'),
@@ -99,7 +99,7 @@ CREATE TEMP TABLE pinned_moved AS SELECT * FROM (VALUES
     (41, 'd7cd02059a9c7219'), (42, '54b85086576c0859'), (43, 'e3d2ab71ac40782e'), (44, '16828b6e034bbddc'),
     (45, '6178f39fa8e0da8c'), (46, 'fb5b94e82fe95e60'), (47, '952476ad4c147a84'), (48, 'e6805a6247c3167c'),
     (49, '20ca04108f5f9d5a'), (50, '1f947792c178cad5'), (51, '85b61a310b2cba03'), (52, 'ed47be1d6916e6a6'),
-    (53, '334bb485be48a190'), (54, '9d0312681804cc6c'), (55, '193f43aa0ecf04ac'), (56, '25f0703f1e4d568a'),
+    (53, '61dbf27346203d3e'), (54, '9d0312681804cc6c'), (55, '193f43aa0ecf04ac'), (56, '25f0703f1e4d568a'),
     (57, '458206858ddb6fba'), (58, 'fa5a00e7eecf16e1'), (59, 'd355381eddf0eb11'), (60, 'afd793055b75aa00'),
     (61, '29d774c1b47de4f1'), (62, 'a52ddc2de868f61e'), (63, 'd22dabfbf3a6c688'), (64, '87f8d05b91f884db'),
     (65, '4feddb05f2741210'), (66, '681171778f6b483d'), (67, '2e9e10649145f113'), (68, '69321b35070cbc77'),
@@ -128,14 +128,14 @@ query ITT
 SELECT position, left(md5(statement), 16), statement FROM merge_batch() FULL JOIN pinned_moved USING (position)
 WHERE hash IS DISTINCT FROM left(md5(statement), 16) ORDER BY position
 ----
-3	73c280458acf6f29	UPDATE ducklake_snapshot SET branch_id = 0, snapshot_id = snapshot_id + 3, schema_version = schema_version + 0, next_catalog_id = 3, next_file_id = 8, snapshot_time = (SELECT snapshot_time FROM ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 11) WHERE branch_id = 1
+3	55d401333be89556	UPDATE ducklake_snapshot SET branch_id = 0, snapshot_id = snapshot_id + 3, schema_version = schema_version + 1, next_catalog_id = 3, next_file_id = 7, snapshot_time = (SELECT snapshot_time FROM ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 11) WHERE branch_id = 1
 
 # a branch without a commit of its own, main commits once beside it
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
-INSERT INTO dl.o VALUES (12)
+INSERT INTO dl.o VALUES (12, 13)
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -151,7 +151,7 @@ CALL disable_logging()
 
 statement ok
 CREATE TEMP TABLE pinned_empty AS SELECT * FROM (VALUES
-    (1, '936029a55387c1b9'), (2, '1b4794e690e52f0a'), (3, '5982ebec98090850'), (4, '5455c55b183e5942'),
+    (1, '072bc973e9c48b84'), (2, '1b4794e690e52f0a'), (3, '981e8a2953dff373'), (4, '04f1f535a66c657d'),
     (5, 'd21c64b86194d832'), (6, '3abd63294fe022ce'), (7, '9490b4795d2713c9'), (8, '3ef35ff2ae96de49'),
     (9, '62dd8e7c951c724a'), (10, 'e9cb9f197fcf344f'), (11, 'c56c1b146706c01a'), (12, 'a6de2b4578cb1555'),
     (13, 'e5c80e5c269f4a42'), (14, '33ba8866c9e161be'), (15, '5dae4c99108beaa4'), (16, '28e89beebd6c776c'),
@@ -214,7 +214,7 @@ CALL disable_logging()
 
 statement ok
 CREATE TEMP TABLE pinned_unmoved AS SELECT * FROM (VALUES
-    (1, 'b259ffb59f540545'), (2, '52a9eb62068baf63'), (3, '19cccfe67f5b029f'), (4, '16d574626381485b'),
+    (1, '0478c7c8a485ef4d'), (2, '52a9eb62068baf63'), (3, '1fb2401e7b2d9207'), (4, '69c825cd456f10a4'),
     (5, '72812c5bb0bed3b1'), (6, 'd5b7bfca63dda60d'), (7, '0bc85fb20bb0c297'), (8, '7e77a2726a7c71f0'),
     (9, 'e1b69e0c77a8fa4e'), (10, '603d60f06af07eba'), (11, '008bfe77d5ce3eb0'), (12, '735625f5a431dc97'),
     (13, '1efbad7d471e9fe4'), (14, '5f88d02067dbd296'), (15, 'f320728be96ea349'), (16, '74fe65b608aee0a0'),
