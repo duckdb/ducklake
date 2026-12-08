@@ -476,8 +476,12 @@ private:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time = true);
 	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
 	optional_idx ResolveChangedSnapshotName(const string &name);
+	//! The branch rows, refuses a new branch name that is main or taken
+	vector<DuckLakeBranchInfo> LoadBranchesForNewBranch(const string &name);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
+	//! Queues a branch that continues from the snapshot of its parent
+	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none

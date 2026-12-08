@@ -2261,8 +2261,7 @@ void DuckLakeTransaction::DropSnapshotTag(const string &name) {
 	ExpireReleasedSnapshots();
 }
 
-void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_snapshot) {
-	lock_guard<mutex> guard(snapshot_tag_lock);
+vector<DuckLakeBranchInfo> DuckLakeTransaction::LoadBranchesForNewBranch(const string &name) {
 	if (StringUtil::CIEquals(name, "main")) {
 		throw InvalidInputException("A branch cannot be named \"main\"");
 	}
@@ -2271,12 +2270,22 @@ void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_s
 	    DuckLakeBranchChain::FindBranch(branches, name, state->dropped_branches)) {
 		throw InvalidInputException("A branch with the name \"%s\" already exists", name);
 	}
+	return branches;
+}
+
+void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_snapshot) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	LoadBranchesForNewBranch(name);
 	CheckNotExpiredInTransaction(parent_branch_snapshot, "branch from");
+	QueueNewBranch(name, ducklake_catalog.AttachedChain().OwnerOf(parent_branch_snapshot), parent_branch_snapshot);
+}
+
+void DuckLakeTransaction::QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot) {
 	// the commit gives the branch its id
 	DuckLakeBranchInfo branch;
 	branch.branch_id = DConstants::INVALID_INDEX;
 	branch.name = name;
-	branch.parent_id = ducklake_catalog.AttachedChain().OwnerOf(parent_branch_snapshot);
+	branch.parent_id = parent_id;
 	branch.parent_branch_snapshot = parent_branch_snapshot;
 	state->new_branches.push_back(std::move(branch));
 }
