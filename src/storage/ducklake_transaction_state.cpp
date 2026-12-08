@@ -3700,8 +3700,9 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 					    retry_config.max_retry_count, suggested_count);
 				}
 				error_message += context.commit_error_hint(error.Message());
-				// an internal error keeps its type and its text
-				if (publication_unknown && error.Type() != ExceptionType::INTERNAL) {
+				// an internal error and an error that invalidates the database keep their type and their text
+				if (publication_unknown && error.Type() != ExceptionType::INTERNAL &&
+				    !Exception::InvalidatesDatabase(error.Type())) {
 					error = ErrorOfUnknownPublication(error);
 				}
 				error.Throw(error_message);

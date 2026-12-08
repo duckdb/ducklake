@@ -36,11 +36,12 @@ SET wal_autocheckpoint_entries = 1
 statement ok
 SET debug_checkpoint_abort = 'before_truncate'
 
-# the message holds the prefix of a failed commit and the error of a failed checkpoint of the initial database
+# the fatal error of the failed checkpoint keeps its type and stands behind the prefix of a failed commit
 statement error
 INSERT INTO dl.main.t VALUES (11)
 ----
-<REGEX>:.*Failed to commit DuckLake transaction\..*Failed to create checkpoint because of error.*before truncate.*
+FATAL Error: Failed to commit DuckLake transaction.
+Failed to create checkpoint because of error: Checkpoint aborted before truncate
 
 # the failed checkpoint invalidated the database, it is opened again
 restart
