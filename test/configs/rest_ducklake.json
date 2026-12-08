@@ -635,7 +635,9 @@
         "test/sql/concurrent/column_id_counter_concurrent.test",
         "test/sql/concurrent/id_counter_concurrent.test",
         "test/sql/retry/id_counter_failed_reads.test",
-        "test/sql/compaction/merge_adjacent_beside_branches.test"
+        "test/sql/compaction/merge_adjacent_beside_branches.test",
+        "test/sql/transaction/commit_unknown_publication_files.test",
+        "test/sql/transaction/commit_unknown_publication_initial_database.test"
       ]
     },
     {
@@ -861,6 +863,7 @@
         "test/sql/quack/branch_scan_late_materialization.test",
         "test/sql/quack/branch_write_delete_map_miss.test",
         "test/sql/quack/branch_write_delete_scans.test",
+        "test/sql/quack/branch_write_ended_commit_files.test",
         "test/sql/quack/quack_branch_commit_client_loop.test",
         "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
         "test/sql/quack/branch_write_delete_fallback_date.test"
@@ -1012,7 +1015,8 @@
         "test/sql/branches/branch_write_concurrent_main.test",
         "test/sql/branches/branch_write_two_branches.test",
         "test/sql/branches/branch_write_concurrent_branches.test",
-        "test/sql/branches/branch_write_main_maintenance_frame.test"
+        "test/sql/branches/branch_write_main_maintenance_frame.test",
+        "test/sql/branches/branch_write_unknown_publication_files.test"
       ]
     },
     {
