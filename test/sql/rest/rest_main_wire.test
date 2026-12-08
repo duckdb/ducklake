@@ -35,7 +35,7 @@ statement ok rest_db:rest_server_con
 SET VARIABLE aggregates = '{"aggregates": [{"function": "count_star"}, {"function": "min", "column_id": 1},
     {"function": "max", "column_id": 1}, {"function": "count", "column_id": 2}]}'
 
-# the answer of each request beside what the server issued for it, the database of the server sends them
+# each request is sent from the database of the server, which keeps its answer beside what the server issued for it
 statement ok rest_db:rest_server_con
 CREATE TABLE wire (version VARCHAR, position INTEGER, step VARCHAR, answer VARCHAR, queries BIGINT, digest VARCHAR)
 
