@@ -443,9 +443,13 @@ struct DuckLakeMergedDataFile {
 	DuckLakeDataFile rewritten {};
 };
 
-//! A branch that a commit merges into the branch it continues from
+//! A branch that a commit merges into the branch it continues from, or rebases onto the head of that branch
 struct DuckLakeBranchMerge {
 	DuckLakeBranchInfo branch;
+	//! Whether the commit rebases the branch
+	bool rebase = false;
+	//! The branch that takes the rows of the branch
+	idx_t moved_to = 0;
 	//! The newest snapshot the branch holds itself, the snapshot it continues from when it holds none
 	idx_t head = 0;
 	//! The highest schema version the snapshots of the branch recorded, zero when it holds none

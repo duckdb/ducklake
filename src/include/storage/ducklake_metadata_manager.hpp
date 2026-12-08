@@ -1041,7 +1041,7 @@ public:
 	static string FileColumnStatsQuery(const set<DataFileIndex> &file_ids, bool include_exactness);
 	//! The statement that records the snapshots of a merged branch with the ids they had and the ids they get
 	static string RecordMergedSnapshotsSql(const DuckLakeBranchMerge &merge);
-	//! The statement that gives the snapshots of a merged branch to the branch it continues from
+	//! The statement that gives the snapshots of a merged branch to the branch that takes its rows
 	static string MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge);
 	//! The statements that give it the other rows of the merged branch, the changes rows as copies
 	static string MoveBranchRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables);
