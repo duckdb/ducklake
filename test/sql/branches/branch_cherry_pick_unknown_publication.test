@@ -349,4 +349,160 @@ SELECT rowid, id, a, s FROM lake.t ORDER BY rowid
 8	6	6	f
 10	7	7	g
 
+# snapshot 9 of main creates a second table, 10 inserts four rows as one file and 11 deletes one of them
+statement ok
+CREATE TABLE lake.u (k INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (8, 8, 'h'), (9, 9, 'i'), (10, 10, 'j'), (11, 11, 'k')
+
+statement ok
+DELETE FROM lake.t WHERE id = 11
+
+# late has the id 2 and continues from snapshot 11 of main
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+# the snapshots 13 and 14 of main delete a row of that file and update another
+statement ok
+DELETE FROM lake.t WHERE id = 8
+
+statement ok
+UPDATE lake.t SET a = 90 WHERE id = 9
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# late picks both commits in a transaction of another connection that stays open
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('late', 'main', 13)
+----
+main	t	0	0	1
+
+query TTIII con1
+CALL ducklake_cherry_pick('late', 'main', 14)
+----
+main	t	0	1	0
+
+# the calls wrote a data file and one delete file, whose new deletes are dated for snapshot 12 of late
+query I
+SELECT count(*) FROM new_files()
+----
+2
+
+# a commit of late to the other table takes snapshot 12
+statement ok
+INSERT INTO late.u VALUES (1)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 0
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_truncate'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+its commit was sent and failed without a rejection: Failed to commit: Checkpoint failed for database "meta"
+
+statement ok
+CALL disable_logging()
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+# the attempt that read before the commit of late sent no batch, the retry behind it sent the batch that landed
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 13) OR %'),
+       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot %')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+# the retry wrote the delete file again for snapshot 13, the new file stays and the one of the calls is gone
+query II
+SELECT (SELECT count(*) FROM new_files()),
+       (SELECT count(*) FROM files_before
+        WHERE file NOT IN (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	1
+
+statement ok
+DETACH late
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+# the picks are snapshot 13 of late, behind its commit to the other table
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes
+    USING (branch_id, snapshot_id) WHERE branch_id = 2 ORDER BY ALL
+----
+12	inserted_into_table:2
+13	inserted_into_table:1,deleted_from_table:1
+
+query TII
+FROM named_files() ORDER BY kind
+----
+data	15	15
+delete	4	4
+
+# the delete file of late holds the delete of main and the two of the picks, dated for snapshot 13
+query IIII
+SELECT v.snapshot_id, d.data_file_id, d.delete_count, d.partial_max FROM meta.ducklake_delete_file d
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE v.branch_id = 2
+----
+13	15	3	13
+
+# late scans and reads the updated row under its row id and without the deleted row
+query IIIT
+SELECT rowid, id, a, s FROM late.t ORDER BY rowid
+----
+0	1	1	a
+1	2	20	b
+2	3	30	c
+6	5	5	e
+7	12	12	z
+8	6	6	f
+10	7	7	g
+15	9	90	i
+16	10	10	j
+
+# the metadata names the delete file of the retry, the lake has no orphan
+query II
+SELECT (SELECT count(*) FROM new_files()),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true))
+----
+1	0
+
 include test/template/branch_write_invariants.test_template
