@@ -706,6 +706,10 @@ bool DuckLakeMultiFileList::UseFileListCache(DuckLakeTransaction &transaction) c
 	    read_info.snapshot.snapshot_id != transaction.GetSnapshot().snapshot_id) {
 		return false;
 	}
+	// a flush of main gives a branch files of the inlined rows it inherits without moving its head
+	if (transaction.GetCatalog().OnBranch()) {
+		return false;
+	}
 	auto context = transaction.context.lock();
 	Value enabled;
 	if (context && context->TryGetCurrentSetting("ducklake_cache_file_lists", enabled) && !enabled.IsNull() &&

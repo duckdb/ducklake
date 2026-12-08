@@ -935,6 +935,7 @@
         "test/sql/branches/branch_drop_inlined_rows.test",
         "test/sql/branches/branch_drop_releases.test",
         "test/sql/branches/branch_dropped_attach.test",
+        "test/sql/branches/branch_file_list_cache.test",
         "test/sql/branches/branch_fork_expiry.test",
         "test/sql/branches/branch_fork_protection.test",
         "test/sql/branches/branch_functions_id_counters.test",
