@@ -59,7 +59,7 @@ CREATE TEMP MACRO named_files() AS TABLE
 SELECT kind, count(*) AS named, count(*) FILTER (WHERE regexp_extract(path, '[^/\\]+$') IN (
     SELECT regexp_extract(file, '[^/\\]+$') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))) AS held
 FROM (SELECT 'data' AS kind, path FROM meta.ducklake_data_file
-      UNION ALL SELECT 'delete', path FROM meta.ducklake_delete_file) GROUP BY kind ORDER BY kind
+      UNION ALL SELECT 'delete', path FROM meta.ducklake_delete_file) GROUP BY kind
 
 # main picks the commit of dev that inserts, and the commit of the pick lands while its checkpoint fails
 statement ok
@@ -130,7 +130,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot JOIN meta.ducklake_
 
 # the data path holds every data file and every delete file that the metadata names
 query TII
-FROM named_files()
+FROM named_files() ORDER BY kind
 ----
 data	5	5
 delete	1	1
@@ -218,7 +218,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot JOIN meta.ducklake_
 7	inserted_into_table:1,deleted_from_table:1
 
 query TII
-FROM named_files()
+FROM named_files() ORDER BY kind
 ----
 data	7	7
 delete	2	2
@@ -315,7 +315,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot JOIN meta.ducklake_
 5	inserted_into_table:1,deleted_from_table:1
 
 query TII
-FROM named_files()
+FROM named_files() ORDER BY kind
 ----
 data	11	11
 delete	2	2
