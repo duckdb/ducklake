@@ -1426,8 +1426,9 @@ bool DuckLakeCatalog::TryGetConfigOption(const string &option, string &result, S
 	return true;
 }
 
-idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, SchemaIndex schema_index, TableIndex table_index,
-                                            optional_ptr<const map<string, string>> table_options) const {
+idx_t DuckLakeCatalog::ConfiguredInliningRowLimit(ClientContext &context, SchemaIndex schema_index,
+                                                  TableIndex table_index,
+                                                  optional_ptr<const map<string, string>> table_options) const {
 	string value_str;
 	if (TryGetConfigOption("data_inlining_row_limit", value_str, schema_index, table_index, table_options)) {
 		return Value(value_str).GetValue<idx_t>();
@@ -1436,6 +1437,15 @@ idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, SchemaIndex 
 	idx_t row_limit = 10;
 	context.TryGetCurrentSetting("ducklake_default_data_inlining_row_limit", row_limit);
 	return row_limit;
+}
+
+idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, SchemaIndex schema_index, TableIndex table_index,
+                                            optional_ptr<const map<string, string>> table_options) const {
+	// an attach at a branch writes rows and deletions to files
+	if (OnBranch()) {
+		return 0;
+	}
+	return ConfiguredInliningRowLimit(context, schema_index, table_index, table_options);
 }
 
 idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, DuckLakeTableEntry &table) const {
@@ -1467,12 +1477,17 @@ idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, DuckLakeTableEnt
 idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, const Identifier &table_name, SchemaIndex schema_id,
                                         TableIndex table_id, const ColumnList &columns,
                                         optional_ptr<const map<string, string>> table_options) {
-	idx_t limit = DataInliningRowLimit(context, schema_id, table_id, table_options);
+	idx_t limit = ConfiguredInliningRowLimit(context, schema_id, table_id, table_options);
 	if (limit == 0) {
 		return 0;
 	}
-	auto &transaction = DuckLakeTransaction::Get(context, *this);
-	auto obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
+	string obstacle;
+	if (OnBranch()) {
+		obstacle = "the DuckLake is attached at a branch";
+	} else {
+		auto &transaction = DuckLakeTransaction::Get(context, *this);
+		obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
+	}
 	if (!obstacle.empty()) {
 		DUCKDB_LOG_WARNING(context,
 		                   "DuckLake writes the rows of table %s to files instead of inlining them, because %s",
@@ -1504,6 +1519,47 @@ bool DuckLakeCatalog::AutoCompactEnabled(DuckLakeTableEntry &table) const {
 void DuckLakeCatalog::VerifyWritable() const {
 	if (GetAttached().IsReadOnly()) {
 		throw InvalidInputException("Cannot write to %s, which is attached in read-only mode", GetName());
+	}
+}
+
+void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string &hint) const {
+	auto message = StringUtil::Format("A DuckLake attached at a branch does not support %s yet", what);
+	if (!hint.empty()) {
+		message += ": " + hint;
+	}
+	throw NotImplementedException(message);
+}
+
+void DuckLakeCatalog::VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches, bool allow_missing) const {
+	if (!OnBranch()) {
+		return;
+	}
+	auto &branch_name = AttachedBranchName();
+	auto branch = DuckLakeBranchChain::FindBranch(branches, AttachedBranchId());
+	if (branch && StringUtil::CIEquals(branch->name, branch_name)) {
+		return;
+	}
+	// a reset leaves the name under another id, a drop leaves no row of the name
+	if (DuckLakeBranchChain::FindBranch(branches, branch_name)) {
+		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was reset: detach "
+		                            "and attach it again",
+		                            branch_name, GetName().GetIdentifierName());
+	}
+	// a branch whose row is gone holds no snapshot, the listing of an expiry passes it
+	if (branch || !allow_missing) {
+		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped", branch_name,
+		                            GetName().GetIdentifierName());
+	}
+}
+
+void DuckLakeCatalog::VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const {
+	VerifyAttachedBranch(branches);
+	// a chain that no longer resolves fails as it does at an attach
+	bool unchanged = DuckLakeBranchChain::Resolve(branches, AttachedBranchId()).Segments() == attached_chain.Segments();
+	if (!unchanged) {
+		throw InvalidInputException(
+		    "Branch \"%s\" was dropped or changed since it was attached: detach and attach it again",
+		    options.branch_name);
 	}
 }
 

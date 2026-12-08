@@ -135,8 +135,14 @@ static void LoadInternal(ExtensionLoader &loader) {
 	DuckLakeDropBranchFunction drop_branch;
 	loader.RegisterFunction(drop_branch);
 
+	DuckLakeResetBranchFunction reset_branch;
+	loader.RegisterFunction(reset_branch);
+
 	DuckLakeBranchesFunction branches;
 	loader.RegisterFunction(branches);
+
+	DuckLakeCherryPickFunction cherry_pick;
+	loader.RegisterFunction(cherry_pick);
 
 	auto table_changes = DuckLakeTableInsertionsFunction::GetDuckLakeTableChanges();
 	loader.RegisterFunction(*table_changes);

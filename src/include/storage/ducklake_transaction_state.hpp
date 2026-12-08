@@ -34,6 +34,8 @@ struct DuckLakeCommitContext {
 	std::function<bool(TableIndex)> inlined_file_deletion_table_exists;
 	//! The inlined data tables and inlined deletion tables of the catalog, a branch drop clears their rows
 	std::function<DuckLakeInlinedTables()> list_inlined_tables;
+	//! The files that only the given branches name by an event, a branch drop removes them
+	std::function<DuckLakeBranchFiles(const vector<idx_t> &)> list_branch_files;
 	//! Returns the latest snapshot for the first commit attempt.
 	std::function<DuckLakeSnapshot()> get_snapshot;
 	//! What the expiries of the transaction delete in the commit attempt, read after the latest snapshot
@@ -204,9 +206,19 @@ struct DuckLakeCommitContext {
 	bool supports_row_visibility = false;
 	//! The lineage the commit continues, main for a server side commit
 	DuckLakeBranchChain commit_chain = DuckLakeBranchChain::Main();
+	//! Fails where the metadata transaction of the attempt does not support the writes of a branch
+	std::function<void()> verify_branch_writes = []() {
+	};
+	//! Fails when the branch of the commit changed since it was attached
+	std::function<void()> verify_commit_chain = []() {
+	};
 	//! Column names of the inlined data tables under this catalog version.
 	DuckLakeInlinedColNames InlinedColNames() const {
 		return DuckLakeInlinedColNames(supports_v1_1_metadata, supports_row_visibility);
+	}
+	//! Whether the commit stores the count, the size and the column stats of a table, a branch stores none of them
+	bool KeepsTableStats() const {
+		return !commit_chain.OnBranch();
 	}
 };
 
@@ -229,7 +241,7 @@ public:
 	SnapshotAndStats CheckForConflicts(DuckLakeSnapshot transaction_snapshot,
 	                                   const TransactionChangeInformation &changes,
 	                                   const DuckLakeCommitContext &context);
-	//! Replaces the error with a conflict with the commits of other transactions
+	//! Replaces the error with a conflict with other commits or with what the chain check of the branch finds
 	bool FindConflictWithOtherCommits(DuckLakeSnapshot transaction_snapshot,
 	                                  const TransactionChangeInformation &changes, const DuckLakeCommitContext &context,
 	                                  ErrorData &error);
@@ -241,20 +253,42 @@ public:
 	                       DuckLakeSnapshot transaction_snapshot, const DuckLakeCommitContext &context) const;
 	//! Fails when a snapshot tagged by this transaction was expired meanwhile
 	void CheckTaggedSnapshotsExist(const DuckLakeCommitContext &context) const;
+	//! The snapshot of a picked commit, then the snapshot before it in its lineage if it has one, each with its branch
+	static vector<pair<idx_t, idx_t>> PickedSnapshots(const DuckLakePickedCommit &commit);
+	//! Fails when a commit picked by this transaction or the snapshot before it lost its snapshot row meanwhile
+	void CheckPickedSnapshotsExist(const DuckLakeCommitContext &context) const;
+	//! Fails with a conflict when the branch row a cherry pick listed is gone or holds another name
+	static void CheckPickedBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakePickedCommit &commit);
 	//! The pairs of branch and snapshot that still exist among the given ones
-	static set<pair<idx_t, idx_t>> ExistingSnapshots(const DuckLakeCommitContext &context,
+	static set<pair<idx_t, idx_t>> ExistingSnapshots(const std::function<unique_ptr<QueryResult>(string)> &executor,
 	                                                 const vector<pair<idx_t, idx_t>> &targets);
-	//! Validates the branch changes against the committed branches, takes the ids of new and the keys of dropped ones
+	//! Validates the branch changes against the committed branches, takes new ids, old keys, retired and deleted rows
 	void PrepareBranchChanges(const DuckLakeCommitContext &context);
-	//! Fails when a committed branch conflicts with a branch this commit creates or drops
-	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const;
-	//! Fails when a new branch continues from a snapshot that was expired meanwhile
+	//! Whether this transaction resets the branch of the id
+	bool ResetsBranch(idx_t branch_id) const;
+	//! Whether this transaction resets the branch of the name
+	bool ResetsBranch(const string &name) const;
+	//! The first named branch that continues from each branch behind this commit, also through rows without a name
+	map<idx_t, optional_ptr<const DuckLakeBranchInfo>>
+	ContinuingBranches(const vector<DuckLakeBranchInfo> &branches) const;
+	//! The first named branch that continues from the branch behind this commit, if any
+	optional_ptr<const DuckLakeBranchInfo> FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches,
+	                                                            idx_t branch_id) const;
+	//! Fails when the row of a branch that a reset names is gone or holds another name
+	static void CheckResetBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
+	//! Fails when a drop, a reset or a creation of this commit conflicts with a committed branch or one it creates
+	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches,
+	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;
+	//! Fails when a new branch continues from a snapshot that was expired, or dropped with its branch, meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
-	//! The next snapshot key of every branch this commit drops, by the id of the branch
+	//! The statements that remove the files only the deleted branches name, when one of them can hold a snapshot
+	string WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const;
+	//! The next key of each dropped branch, whether a deleted one committed, fails behind a commit a reset did not read
 	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,
-	                                    const vector<DuckLakeBranchInfo> &branches) const;
+	                                    const vector<DuckLakeBranchInfo> &branches, const set<idx_t> &deleted_ids,
+	                                    bool &deleted_holds_snapshot) const;
 	//! The ids of the snapshots the tags point at, as a SQL list
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
@@ -400,12 +434,28 @@ public:
 	case_insensitive_map_t<DuckLakeSnapshotTagInfo> expired_snapshot_tags;
 	//! The branches this transaction creates in the order of their creation, each without an id until the commit
 	vector<DuckLakeBranchInfo> new_branches;
-	//! The committed branches this transaction drops
+	//! The committed branches this transaction drops or resets
 	vector<DuckLakeBranchInfo> dropped_branches;
+	//! The head a reset read for the branch it resets, by the id of the branch
+	map<idx_t, idx_t> reset_branch_heads;
+	//! The commits of branches this transaction picked
+	vector<DuckLakePickedCommit> picked_commits;
+	//! The commit of the pick a statement holds in its plan, expires with the plan
+	weak_ptr<DuckLakePickedCommit> bound_pick;
+	//! The query that bound a cherry pick, none while that pick plans its own steps
+	idx_t pick_query = MAXIMUM_QUERY_ID;
+	//! The query that bound each function a cherry pick shares no statement with, by the name of the function
+	map<string, idx_t> queries_without_pick;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;
-	//! The snapshot key that the commit attempt takes for every branch it drops, by the id of the branch
+	//! The snapshot key that the commit attempt takes for every branch it drops or retires, by the id of the branch
 	map<idx_t, idx_t> dropped_branch_keys;
+	//! Whether the commit attempt read a snapshot of its own for a dropped or reset branch whose rows it deletes
+	bool deleted_branch_holds_snapshot = false;
+	//! The reset branches that the commit attempt retires, each keeps its rows and loses its name
+	set<idx_t> retired_branches;
+	//! The branches whose rows the commit attempt deletes, dropped ones, reset ones it does not retire and swept ones
+	set<idx_t> deleted_branches;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
 	map<TableIndex, TableIndex> committed_tables;
 	//! The oids of the entries the commit created, by their committed id

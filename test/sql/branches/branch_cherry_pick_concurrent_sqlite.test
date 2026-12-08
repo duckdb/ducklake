@@ -1,0 +1,34 @@
+# name: test/sql/branches/branch_cherry_pick_concurrent_sqlite.test
+# description: on SQLite in WAL mode a cherry pick beside another commit meets the lock, then ends or lands whole
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which the commits of this test meet and retry
+set ignore_error_messages
+
+# the WAL journal mode lets a commit run while another transaction is open
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal',
+    META_BUSY_TIMEOUT 100)
+
+# the template attaches the catalog again
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# a transaction keeps its snapshot, the first attempt of a pick reads what its call read
+set variable stale_attempts 1
+
+# its first write behind any other commit meets the lock, the attempt behind it reads a row that was removed
+set variable view_lands 0
+
+include test/template/branch_cherry_pick_concurrent.test_template
+
+statement ok
+DETACH lake

@@ -12,6 +12,7 @@
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "common/ducklake_branch_chain.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "common/index.hpp"
 
@@ -29,6 +30,8 @@ public:
 
 	static unique_ptr<FunctionData> BindDuckLakeScan(ClientContext &context, const TableFunction &function);
 	static unique_ptr<FunctionData> BindDuckLakeScan(ClientContext &context, BoundTableFunction &function);
+	//! Take late materialization off a scan of a branch whose metadata catalog commits each statement
+	static void RestrictLateMaterialization(BaseTableFunction &function, DuckLakeTransaction &transaction);
 
 	static CopyFunctionCatalogEntry &GetCopyFunction(ClientContext &context, const Identifier &name);
 };
@@ -60,6 +63,8 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	string flush_sort_order_sql;
 	//! Whether the scan sees the uncommitted changes of its transaction, which an AT clause excludes
 	bool include_local_changes = true;
+	//! The chain a scan of insertions or deletions reads, the attached chain when unset, not written by the serializer
+	unique_ptr<DuckLakeBranchChain> chain;
 
 	shared_ptr<DuckLakeTransaction> GetTransaction();
 	bool CanUseGlobalStats();

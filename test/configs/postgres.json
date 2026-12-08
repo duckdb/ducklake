@@ -54,7 +54,11 @@
         "test/sql/issues/corrupted_catalog_fault_isolation.test",
         "test/sql/metadata/ducklake_settings.test",
         "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test",
-        "test/sql/remove_orphans/metadata_in_data_path.test"
+        "test/sql/remove_orphans/metadata_in_data_path.test",
+        "test/sql/transaction/commit_unknown_publication_files.test",
+        "test/sql/transaction/commit_unknown_publication_initial_database.test",
+        "test/sql/branches/branch_write_unknown_publication_files.test",
+        "test/sql/branches/branch_cherry_pick_unknown_publication.test"
       ]
     },
     {
@@ -99,8 +103,22 @@
         "test/sql/retry/column_id_counter_conflict_sqlite.test",
         "test/sql/retry/id_counter_row_ids_sqlite.test",
         "test/sql/retry/id_counter_sqlite_native_cast.test",
+        "test/sql/branches/branch_reset_commit_concurrent_sqlite.test",
+        "test/sql/branches/branch_reset_drop_concurrent_sqlite.test",
+        "test/sql/branches/branch_reset_drop_concurrent_sqlite_journal.test",
+        "test/sql/branches/branch_reset_drop_files_retry_sqlite.test",
+        "test/sql/branches/branch_reset_open_attach_sqlite.test",
+        "test/sql/branches/branch_reset_writer_at_once_sqlite.test",
+        "test/sql/branches/branch_reset_writer_sqlite.test",
         "test/sql/branches/column_id_counter_hand_commit_read_sqlite.test",
         "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_feed_chain_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_two_attaches_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_concurrent_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_sqlite_journal.test",
+        "test/sql/branches/branch_cherry_pick_onto_branch_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_onto_branch_expiry_sqlite.test",
         "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test"
       ]

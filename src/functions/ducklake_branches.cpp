@@ -1,4 +1,5 @@
 #include "functions/ducklake_table_functions.hpp"
+#include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "common/ducklake_version.hpp"
@@ -13,6 +14,10 @@ struct DuckLakeBranchData : public TableFunctionData {
 	string name;
 	//! The snapshot the new branch of ducklake_create_branch continues from
 	idx_t parent_branch_snapshot = DConstants::INVALID_INDEX;
+	//! The version or the timestamp of the snapshot ducklake_reset_branch goes back to
+	unique_ptr<BoundAtClause> at_clause;
+	//! The head that ducklake_reset_branch expects the branch to be at
+	optional_idx expected_snapshot_id;
 };
 
 //! Branches are managed on the DuckLake that a REST server serves
@@ -22,8 +27,16 @@ static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog
 	}
 }
 
-static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
-                                         DatabaseModificationType modification) {
+//! Refuses a branch function on an attach of a branch, by default with the words of a creation and a drop
+static void RefuseBranchAttach(const DuckLakeCatalog &catalog, const string &action = "creating or dropping branches",
+                               const string &hint = "create and drop branches on an attach of main") {
+	if (catalog.OnBranch()) {
+		catalog.ThrowUnsupportedOnBranch(action, hint);
+	}
+}
+
+DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
+                                                             DatabaseModificationType modification) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	RefuseRemoteCatalog(context, catalog);
 	if (!catalog.SupportsBranching()) {
@@ -35,7 +48,9 @@ static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBi
 
 static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = GetBranchCatalog(context, input, DatabaseModificationType::CREATE_CATALOG_ENTRY);
+	auto &catalog =
+	    DuckLakeTableFunctionUtil::GetBranchCatalog(context, input, DatabaseModificationType::CREATE_CATALOG_ENTRY);
+	RefuseBranchAttach(catalog);
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(input.inputs[1], "branch");
@@ -53,7 +68,9 @@ static void CreateBranchExecute(ClientContext &context, TableFunctionInput &data
 
 static unique_ptr<FunctionData> DropBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = GetBranchCatalog(context, input, DatabaseModificationType::DROP_CATALOG_ENTRY);
+	auto &catalog =
+	    DuckLakeTableFunctionUtil::GetBranchCatalog(context, input, DatabaseModificationType::DROP_CATALOG_ENTRY);
+	RefuseBranchAttach(catalog);
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
@@ -66,6 +83,30 @@ static void DropBranchExecute(ClientContext &context, TableFunctionInput &data_p
 	auto &data = data_p.bind_data->Cast<DuckLakeBranchData>();
 	auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
 	transaction.DropBranch(data.name);
+}
+
+static unique_ptr<FunctionData> ResetBranchBind(ClientContext &context, TableFunctionBindInput &input,
+                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
+	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(
+	    context, input, DatabaseModificationType::DROP_CATALOG_ENTRY | DatabaseModificationType::CREATE_CATALOG_ENTRY);
+	RefuseBranchAttach(catalog, "resetting branches", "reset a branch on an attach of main");
+	auto result =
+	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
+	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
+	result->at_clause = DuckLakeTableFunctionUtil::AtClauseFromOptions(input, "ducklake_reset_branch");
+	if (!result->at_clause) {
+		throw BinderException("ducklake_reset_branch: specify version or timestamp");
+	}
+	result->expected_snapshot_id = DuckLakeTableFunctionUtil::GetSnapshotIdOption(input, "expected_snapshot");
+	// the commit conflicts with branch changes after the snapshot the reset was validated against
+	DuckLakeTransaction::Get(context, catalog).GetSnapshot();
+	return std::move(result);
+}
+
+static void ResetBranchExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &data = data_p.bind_data->Cast<DuckLakeBranchData>();
+	auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
+	transaction.ResetBranch(data.name, *data.at_clause, data.expected_snapshot_id);
 }
 
 static unique_ptr<FunctionData> BranchesBind(ClientContext &context, TableFunctionBindInput &input,
@@ -119,6 +160,19 @@ DuckLakeDropBranchFunction::DuckLakeDropBranchFunction()
                         .AddPositionalOnly("catalog", LogicalType::VARCHAR)
                         .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
                     DropBranchExecute, DropBranchBind) {
+}
+
+DuckLakeResetBranchFunction::DuckLakeResetBranchFunction()
+    : TableFunction("ducklake_reset_branch",
+                    FunctionSignature()
+                        .AddPositionalOnly("catalog", LogicalType::VARCHAR)
+                        .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
+                    ResetBranchExecute, ResetBranchBind) {
+	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
+		options.Add("version", LogicalType::BIGINT)
+		    .Add("timestamp", LogicalType::TIMESTAMP_TZ)
+		    .Add("expected_snapshot", LogicalType::BIGINT);
+	});
 }
 
 DuckLakeBranchesFunction::DuckLakeBranchesFunction() : DuckLakeBaseMetadataFunction("ducklake_branches", BranchesBind) {

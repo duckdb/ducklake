@@ -1,0 +1,41 @@
+# name: test/sql/branches/branch_reset_writer_at_once_sqlite.test
+# description: on SQLite in WAL mode a reset and a real commit of its branch at once, one lands and the other ends
+# group: [branches]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which no statement of this test may end with
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the WAL journal mode lets a commit run while another transaction is open
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal')
+
+# the lock of the catalog file answers every writer, so a commit waits for it by retries and the count bounds that wait
+statement ok
+SET ducklake_max_retry_count = 2000
+
+# each retry waits ten milliseconds, the wait does not grow from one attempt to the next
+statement ok
+SET ducklake_retry_wait_ms = 10
+
+statement ok
+SET ducklake_retry_backoff = 1.0
+
+# the attaches of the branch share the metadata catalog of main
+set variable writer_meta meta
+
+include test/template/branch_reset_writer_at_once.test_template
+
+include test/template/branch_write_invariants.test_template

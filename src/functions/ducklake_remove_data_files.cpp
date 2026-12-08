@@ -22,6 +22,8 @@ static unique_ptr<FunctionData> DuckLakeRemoveDataFilesBind(ClientContext &conte
                                                             vector<Identifier> &names) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	catalog.VerifyWritable();
+	// the call would take a file from a cherry pick of its statement between the check and the delete of the pick
+	DuckLakeTransaction::Get(context, catalog).BindWithoutPick(context, "ducklake_remove_data_files");
 	if (input.inputs[1].IsNull()) {
 		throw InvalidInputException("Table name cannot be NULL");
 	}

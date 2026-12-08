@@ -1,0 +1,78 @@
+# Appends a row to lake_state, checksums of the fixed tables of meta and the number of files under the data path
+
+statement ok
+CREATE TEMP TABLE IF NOT EXISTS lake_state (meta VARCHAR, main VARCHAR, branch_1 VARCHAR, table_stats VARCHAR,
+    id_counter VARCHAR, row_counters VARCHAR, files BIGINT)
+
+# a file row belongs to the branch of its file, a scheduled file, the id counter and a row counter to none, else main
+statement ok
+INSERT INTO lake_state (meta, main, branch_1, table_stats, id_counter, row_counters)
+SELECT md5(string_agg(r, chr(10) ORDER BY r)), md5(string_agg(r, chr(10) ORDER BY r) FILTER (WHERE b = 0)),
+       md5(string_agg(r, chr(10) ORDER BY r) FILTER (WHERE b = 1)),
+       md5(string_agg(r, chr(10) ORDER BY r) FILTER (WHERE starts_with(r, 'table_stats ')
+                                                     OR starts_with(r, 'table_column_stats '))),
+       md5(COALESCE(string_agg(r, chr(10) ORDER BY r) FILTER (WHERE starts_with(r, 'id_counter ')), '')),
+       md5(COALESCE(string_agg(r, chr(10) ORDER BY r) FILTER (WHERE starts_with(r, 'row_counter ')), ''))
+FROM (
+	SELECT branch_id AS b, 'branch ' || t::VARCHAR AS r FROM meta.ducklake_branch t
+	UNION ALL SELECT branch_id, 'column ' || t::VARCHAR FROM meta.ducklake_column t
+	UNION ALL SELECT 0, 'column_id_counter ' || t::VARCHAR FROM meta.ducklake_column_id_counter t
+	UNION ALL SELECT 0, 'column_mapping ' || t::VARCHAR FROM meta.ducklake_column_mapping t
+	UNION ALL SELECT branch_id, 'column_tag ' || t::VARCHAR FROM meta.ducklake_column_tag t
+	UNION ALL SELECT branch_id, 'column_tag_visibility ' || t::VARCHAR FROM meta.ducklake_column_tag_visibility t
+	UNION ALL SELECT branch_id, 'column_visibility ' || t::VARCHAR FROM meta.ducklake_column_visibility t
+	UNION ALL SELECT v.branch_id, 'data_file ' || t::VARCHAR FROM meta.ducklake_data_file t
+		LEFT JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND NOT v.is_delete
+	UNION ALL SELECT v.branch_id, 'delete_file ' || t::VARCHAR FROM meta.ducklake_delete_file t
+		LEFT JOIN meta.ducklake_delete_file_visibility v ON v.delete_file_id = t.delete_file_id AND NOT v.is_delete
+	UNION ALL SELECT branch_id, 'delete_file_visibility ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t
+	UNION ALL SELECT v.branch_id, 'file_column_stats ' || t::VARCHAR FROM meta.ducklake_file_column_stats t
+		LEFT JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND NOT v.is_delete
+	UNION ALL SELECT v.branch_id, 'file_partition_value ' || t::VARCHAR FROM meta.ducklake_file_partition_value t
+		LEFT JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND NOT v.is_delete
+	UNION ALL SELECT v.branch_id, 'file_variant_stats ' || t::VARCHAR FROM meta.ducklake_file_variant_stats t
+		LEFT JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND NOT v.is_delete
+	UNION ALL SELECT branch_id, 'file_visibility ' || t::VARCHAR FROM meta.ducklake_file_visibility t
+	UNION ALL SELECT NULL, 'files_scheduled_for_deletion ' || t::VARCHAR
+		FROM meta.ducklake_files_scheduled_for_deletion t
+	UNION ALL SELECT NULL, 'id_counter ' || t::VARCHAR FROM meta.ducklake_id_counter t
+	UNION ALL SELECT 0, 'inlined_data_tables ' || t::VARCHAR FROM meta.ducklake_inlined_data_tables t
+	UNION ALL SELECT branch_id, 'inlined_data_visibility ' || t::VARCHAR FROM meta.ducklake_inlined_data_visibility t
+	UNION ALL SELECT branch_id, 'macro ' || t::VARCHAR FROM meta.ducklake_macro t
+	UNION ALL SELECT 0, 'macro_impl ' || t::VARCHAR FROM meta.ducklake_macro_impl t
+	UNION ALL SELECT 0, 'macro_parameters ' || t::VARCHAR FROM meta.ducklake_macro_parameters t
+	UNION ALL SELECT branch_id, 'macro_visibility ' || t::VARCHAR FROM meta.ducklake_macro_visibility t
+	UNION ALL SELECT 0, 'metadata ' || t::VARCHAR FROM meta.ducklake_metadata t
+	UNION ALL SELECT 0, 'name_mapping ' || t::VARCHAR FROM meta.ducklake_name_mapping t
+	UNION ALL SELECT 0, 'partition_column ' || t::VARCHAR FROM meta.ducklake_partition_column t
+	UNION ALL SELECT branch_id, 'partition_info ' || t::VARCHAR FROM meta.ducklake_partition_info t
+	UNION ALL SELECT branch_id, 'partition_visibility ' || t::VARCHAR FROM meta.ducklake_partition_visibility t
+	UNION ALL SELECT NULL, 'row_counter ' || {'table_id': table_id, 'next_row_id': next_row_id}::VARCHAR
+		FROM meta.ducklake_table_stats
+	UNION ALL SELECT branch_id, 'schema ' || t::VARCHAR FROM meta.ducklake_schema t
+	UNION ALL SELECT branch_id, 'schema_versions ' || t::VARCHAR FROM meta.ducklake_schema_versions t
+	UNION ALL SELECT branch_id, 'schema_visibility ' || t::VARCHAR FROM meta.ducklake_schema_visibility t
+	UNION ALL SELECT branch_id, 'snapshot ' || t::VARCHAR FROM meta.ducklake_snapshot t
+	UNION ALL SELECT branch_id, 'snapshot_changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t
+	UNION ALL SELECT branch_id, 'snapshot_tag ' || t::VARCHAR FROM meta.ducklake_snapshot_tag t
+	UNION ALL SELECT branch_id, 'snapshot_tag_visibility ' || t::VARCHAR FROM meta.ducklake_snapshot_tag_visibility t
+	UNION ALL SELECT 0, 'sort_expression ' || t::VARCHAR FROM meta.ducklake_sort_expression t
+	UNION ALL SELECT branch_id, 'sort_info ' || t::VARCHAR FROM meta.ducklake_sort_info t
+	UNION ALL SELECT branch_id, 'sort_visibility ' || t::VARCHAR FROM meta.ducklake_sort_visibility t
+	UNION ALL SELECT branch_id, 'table ' || t::VARCHAR FROM meta.ducklake_table t
+	UNION ALL SELECT 0, 'table_column_stats ' || t::VARCHAR FROM meta.ducklake_table_column_stats t
+	UNION ALL SELECT 0, 'table_stats ' || {'table_id': table_id, 'record_count': record_count,
+		'file_size_bytes': file_size_bytes}::VARCHAR FROM meta.ducklake_table_stats
+		WHERE record_count IS DISTINCT FROM 0 OR file_size_bytes IS DISTINCT FROM 0
+	UNION ALL SELECT branch_id, 'table_visibility ' || t::VARCHAR FROM meta.ducklake_table_visibility t
+	UNION ALL SELECT branch_id, 'tag ' || t::VARCHAR FROM meta.ducklake_tag t
+	UNION ALL SELECT branch_id, 'tag_visibility ' || t::VARCHAR FROM meta.ducklake_tag_visibility t
+	UNION ALL SELECT branch_id, 'view ' || t::VARCHAR FROM meta.ducklake_view t
+	UNION ALL SELECT branch_id, 'view_column_tag ' || t::VARCHAR FROM meta.ducklake_view_column_tag t
+	UNION ALL SELECT branch_id, 'view_column_tag_visibility ' || t::VARCHAR
+		FROM meta.ducklake_view_column_tag_visibility t
+	UNION ALL SELECT branch_id, 'view_visibility ' || t::VARCHAR FROM meta.ducklake_view_visibility t)
+
+statement ok
+UPDATE lake_state SET files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+WHERE files IS NULL

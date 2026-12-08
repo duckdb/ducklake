@@ -216,6 +216,7 @@ public:
 	bool IsInitialized() const {
 		return initialized;
 	}
+	//! The inlining limit writers apply, 0 on an attach at a branch
 	idx_t DataInliningRowLimit(ClientContext &context, SchemaIndex schema_index, TableIndex table_index,
 	                           optional_ptr<const map<string, string>> table_options = nullptr) const;
 	idx_t DataInliningRowLimit(ClientContext &context, DuckLakeTableEntry &table) const;
@@ -234,6 +235,8 @@ public:
 	bool AutoCompactEnabled(DuckLakeTableEntry &table) const;
 	//! Throws when the catalog is attached at a snapshot or in read-only mode
 	void VerifyWritable() const;
+	//! Refuses what an attach at a branch cannot do yet, the hint names the way out
+	[[noreturn]] void ThrowUnsupportedOnBranch(const string &what, const string &hint = string()) const;
 	idx_t GetTargetFileSize(ClientContext &context, SchemaIndex schema_id, TableIndex table_id,
 	                        optional_ptr<const map<string, string>> table_options = nullptr) const;
 	idx_t GetTargetFileSize(ClientContext &context, DuckLakeTableEntry &table) const;
@@ -414,6 +417,10 @@ public:
 	void SetAttachedChain(DuckLakeBranchChain chain) {
 		attached_chain = std::move(chain);
 	}
+	//! Fails for an attach whose branch was reset or dropped, allow_missing passes a dropped branch whose row is gone
+	void VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches, bool allow_missing = false) const;
+	//! Fails when the rows no longer give the attached branch its name and its chain
+	void VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const;
 
 	void OnDetach(ClientContext &context) override;
 
@@ -536,6 +543,9 @@ public:
 
 private:
 	void DropSchema(ClientContext &context, DropInfo &info) override;
+	//! The inlining limit of the options and the setting
+	idx_t ConfiguredInliningRowLimit(ClientContext &context, SchemaIndex schema_index, TableIndex table_index,
+	                                 optional_ptr<const map<string, string>> table_options) const;
 	unique_ptr<DuckLakeCatalogSet> LoadSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
 	//! Look up (or load) the ObjectCache entry for a given snapshot.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,

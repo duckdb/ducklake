@@ -1,0 +1,185 @@
+# name: test/sql/branches/branch_cherry_pick_call_reads.test
+# description: a cherry pick call lists the branches once, and again when it is refused for its commit or for no rows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of dev are made as commits of main through an attach of their own and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE seed.t AS SELECT * FROM (VALUES (0), (1)) v(id)
+
+statement ok
+SET VARIABLE fork_bytes = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 1)
+
+# the snapshots 2 and 3 insert a row each
+loop k 2 4
+
+statement ok
+INSERT INTO seed.t VALUES ({k})
+
+endloop
+
+# snapshot 4 deletes the row that snapshot 2 inserted
+statement ok
+DELETE FROM seed.t WHERE id = 2
+
+statement ok
+DETACH seed
+
+foreach rows ducklake_snapshot ducklake_snapshot_changes ducklake_file_visibility ducklake_delete_file_visibility
+
+statement ok
+UPDATE meta.{rows} SET branch_id = 1 WHERE snapshot_id > 1 AND branch_id = 0
+
+endloop
+
+# dev continues from snapshot 1 of main, which counts the rows and bytes of its own file again
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 1)
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 2, file_size_bytes = getvariable('fork_bytes') WHERE table_id = 1
+
+# snapshot 5 of dev names the table in its list by hand and holds no file
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 5, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 4
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (5, 'inserted_into_table:1', NULL, NULL, NULL, 1)
+
+# what a statement of a call reads, the statement itself when it is none of the three reads
+statement ok
+CREATE MACRO call_read(query) AS CASE
+    WHEN query LIKE '%WHERE (branch_id = 0) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %' THEN 'head of main'
+    WHEN query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'
+        THEN 'branch rows'
+    WHEN query LIKE '%SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,%' THEN 'commit'
+    ELSE query END
+
+# a call that passes, the commit of dev that inserts 3
+statement ok
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	1	0	0
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+# it lists the branches once, behind the head of main and ahead of the read of its commit
+query II
+SELECT count(*) FILTER (WHERE call_read(query) = 'branch rows'), (list(call_read(query) ORDER BY timestamp))[1:3]
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	[head of main, branch rows, commit]
+
+# a call that is refused when it is bound, main holds snapshot 1
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 1)
+----
+Cannot cherry pick snapshot 1 of branch "dev": the attached branch holds it already
+
+statement ok
+CALL disable_logging()
+
+# it lists the branches again behind the read its refusal rests on and reads nothing else
+query I
+SELECT list(call_read(query) ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+[head of main, branch rows, commit, branch rows]
+
+# a call that is refused when it has run, snapshot 5 holds no row
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+Cannot cherry pick snapshot 5 of branch "dev": it changed no rows
+
+statement ok
+CALL disable_logging()
+
+# the second listing is its last read
+query II
+SELECT count(*) FILTER (WHERE call_read(query) = 'branch rows'), (list(call_read(query) ORDER BY timestamp))[-1]
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	branch rows
+
+# a call that the check of its rows refuses when it has run, main does not hold the row that snapshot 4 deletes
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+Cannot cherry pick snapshot 4 of branch "dev": it deletes row 2 of table "t", which the attached branch does not hold
+
+statement ok
+CALL disable_logging()
+
+# it lists the branches once as a call that passes does, its last read is no listing
+query III
+SELECT count(*) FILTER (WHERE call_read(query) = 'branch rows'), (list(call_read(query) ORDER BY timestamp))[1:3],
+    (list(call_read(query) ORDER BY timestamp))[-1] = 'branch rows'
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	[head of main, branch rows, commit]	false
+
+# a call for a branch that no row names ends at the one listing
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'nobody', 3)
+----
+A branch with the name "nobody" does not exist
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT list(call_read(query) ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+[head of main, branch rows]
+
+statement ok
+DETACH lake
