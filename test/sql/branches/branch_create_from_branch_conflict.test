@@ -1,0 +1,283 @@
+# name: test/sql/branches/branch_create_from_branch_conflict.test
+# description: a creation from a branch other than main beside commits of other connections and rows written by hand
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# every insert adds the id of its snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+statement ok
+INSERT INTO dl.t VALUES (6)
+
+statement ok
+INSERT INTO dl.t VALUES (7)
+
+# dev continues from snapshot 3 of main and holds by hand its snapshots 4 and 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 3)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 5, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 1), (5, NULL, NULL, NULL, NULL, 1)
+
+# plain and spare hold no snapshot, side holds by hand its snapshot 11
+statement ok
+CALL ducklake_create_branch('dl', 'plain')
+
+statement ok
+CALL ducklake_create_branch('dl', 'spare')
+
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 11, NOW(), schema_version, next_catalog_id, next_file_id, 4
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 10 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (11, NULL, NULL, NULL, NULL, 4)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	dev	0	3
+2	plain	0	8
+3	spare	0	9
+4	side	0	10
+
+# a creation keeps the snapshot its call read when the branch commits behind the call
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+# by hand dev commits its snapshot 6, the commit of main sends the creation into a second attempt
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 5 AND branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, NULL, NULL, NULL, NULL, 1)
+
+statement ok con2
+INSERT INTO dl.t VALUES (12)
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 4
+----
+5	kid	1	5
+
+# a creation ends when the snapshot it continues from is gone
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'kid2', from_branch => 'dev')
+
+# by hand what an expiry of snapshot 6 of dev leaves, the row is gone and the next key of dev holds the expiry
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 6 AND branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 7, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 5 AND branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (7, 'expired_snapshot:6', NULL, NULL, NULL, 1)
+
+statement ok con2
+INSERT INTO dl.t VALUES (14)
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to create branch kid2 at snapshot 6 - but another transaction has expired the snapshot
+
+# a drop ends when another connection created a branch that continues from the branch
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'side')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'side_kid', from_branch => 'side')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*drop branch with name side - but another transaction has created a branch that continues from it.*
+
+# a creation at a snapshot the named branch reads from main lands when the named branch is dropped
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'inherit', from_branch => 'spare', version => 2)
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'spare')
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 5
+----
+6	side_kid	4	11
+7	inherit	0	2
+
+query I
+SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'spare'
+----
+0
+
+# two connections create under dev, the second commit is tried again behind the first and both land
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'one', from_branch => 'dev')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'two', from_branch => 'dev')
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 7
+----
+8	one	1	7
+9	two	1	7
+
+# two connections create one name
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'same', from_branch => 'dev')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'SAME', from_branch => 'dev', version => 4)
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create branch with name SAME - but another transaction has created a branch
+
+# a creation at a snapshot plain reads from main ends when another connection expired that snapshot
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'late', from_branch => 'plain', version => 4)
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4])
+----
+4
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to create branch late at snapshot 4 - but another transaction has expired the snapshot
+
+# an open expiry selects again at its commit and keeps the snapshot another connection created a branch at
+statement ok con1
+BEGIN
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [5, 6]) ORDER BY snapshot_id
+----
+5
+6
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'held', from_branch => 'plain', version => 6)
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 9
+----
+10	same	1	7
+11	held	0	6
+
+query II
+SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 11 ORDER BY snapshot_id
+----
+12	{tables_inserted_into=[1]}
+13	{branches_created=[kid]}
+14	{tables_inserted_into=[1]}
+15	{branches_created=[side_kid]}
+16	{branches_dropped=[spare]}
+17	{branches_created=[inherit]}
+18	{branches_created=[one]}
+19	{branches_created=[two]}
+20	{branches_created=[same]}
+21	{snapshots_expired=[4]}
+22	{branches_created=[held]}
+23	{snapshots_expired=[5]}
+
+# no creation wrote a snapshot of another branch
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id <> 0
+GROUP BY branch_id ORDER BY branch_id
+----
+1	[4, 5, 7]
+4	[11]
