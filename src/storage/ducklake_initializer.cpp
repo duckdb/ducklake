@@ -135,18 +135,23 @@ void DuckLakeInitializer::Initialize() {
 	if (!options.branch_name.empty() && !catalog.SupportsBranching()) {
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
 	}
-	if (!options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main")) {
-		auto branches = current_metadata_manager.LoadBranches();
-		auto branch = DuckLakeBranchChain::FindBranch(branches, options.branch_name);
-		if (!branch) {
-			throw InvalidInputException("No branch with the name \"%s\" exists", options.branch_name);
-		}
-		catalog.SetAttachedChain(DuckLakeBranchChain::Resolve(branches, branch->branch_id));
-	}
+	ResolveAttachedChain(current_metadata_manager);
 	if (options.at_clause) {
 		// if the user specified a snapshot try to load it to trigger an error if it does not exist
 		transaction.GetSnapshot();
 	}
+}
+
+void DuckLakeInitializer::ResolveAttachedChain(DuckLakeMetadataManager &metadata_manager) {
+	if (options.branch_name.empty() || StringUtil::CIEquals(options.branch_name, "main")) {
+		return;
+	}
+	auto branches = metadata_manager.LoadBranches();
+	auto branch = DuckLakeBranchChain::FindBranch(branches, options.branch_name);
+	if (!branch) {
+		throw InvalidInputException("No branch with the name \"%s\" exists", options.branch_name);
+	}
+	catalog.SetAttachedChain(DuckLakeBranchChain::Resolve(branches, branch->branch_id));
 }
 
 static bool PermanentLoadError(const ErrorData &error) {
