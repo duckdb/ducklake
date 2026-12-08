@@ -1018,6 +1018,7 @@
         "test/sql/branches/branch_merge_concurrent.test",
         "test/sql/branches/branch_merge_conflicts.test",
         "test/sql/branches/branch_merge_delete_file.test",
+        "test/sql/branches/branch_merge_dry_run_reads.test",
         "test/sql/branches/branch_merge_expire_record.test",
         "test/sql/branches/branch_merge_fast.test",
         "test/sql/branches/branch_merge_flushed_deletion.test",
