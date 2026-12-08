@@ -836,6 +836,9 @@ struct MergeSideSnapshot {
 	set<TableIndex> tables_deleted_inlined_rows;
 	//! The data files that were deleted from or ended
 	set<DataFileIndex> files;
+	//! Whether the other side deleted from or compacted a table this snapshot deleted from
+	bool deleted_by_others = false;
+	bool compacted_by_others = false;
 };
 
 //! The snapshot of a side that a row with the given snapshot counts for, the list is ordered by id
@@ -1341,11 +1344,19 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			other_inlined_files[row.GetValue<idx_t>(0)] = row.GetValue<idx_t>(1);
 		}
 	}
-	bool deleted_by_others = false;
 	bool compacted_by_others = false;
-	GetOtherFileChanges(own_deleted_tables, all_others, deleted_by_others, compacted_by_others);
 	set<DataFileIndex> own_files;
 	for (auto &snapshot : own) {
+		// a file of the snapshot that main holds as well belongs to a table the snapshot deleted from
+		auto tables = snapshot.changes.tables_deleted_from;
+		tables.insert(snapshot.changes.tables_deleted_inlined.begin(), snapshot.changes.tables_deleted_inlined.end());
+		GetOtherFileChanges(tables, all_others, snapshot.deleted_by_others, snapshot.compacted_by_others);
+		for (auto &table_id : tables) {
+			// a flush writes the deletions of inlined rows to a delete file without listing a delete
+			snapshot.deleted_by_others |=
+			    all_others.tables_deleted_inlined.find(table_id) != all_others.tables_deleted_inlined.end();
+		}
+		compacted_by_others |= snapshot.compacted_by_others;
 		own_files.insert(snapshot.files.begin(), snapshot.files.end());
 	}
 	set<DataFileIndex> compacted_files;
@@ -1415,8 +1426,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			auto other_inlined_file = other_inlined_files.find(file.index);
 			string conflict_action;
 			idx_t other_snapshot = target_head.snapshot_id;
-			if (other_file != other_files.end() && (deleted_by_others || compacted_by_others)) {
-				conflict_action = deleted_by_others ? "deleted from it" : "compacted it";
+			if (other_file != other_files.end() && (snapshot.deleted_by_others || snapshot.compacted_by_others)) {
+				conflict_action = snapshot.deleted_by_others ? "deleted from it" : "compacted it";
 				other_snapshot = other_file->second;
 			} else if (compacted_files.find(file) != compacted_files.end()) {
 				conflict_action = "compacted it";
