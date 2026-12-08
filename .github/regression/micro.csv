@@ -38,6 +38,7 @@ benchmark/micro/write/big_lake_insert_commits.benchmark
 benchmark/micro/write/big_lake_ddl_commits.benchmark
 benchmark/micro/write/big_lake_create_tables.benchmark
 benchmark/micro/write/ddl_commits_inlined.benchmark
+benchmark/micro/ingest/add_files_many_small_files.benchmark
 benchmark/ingest/add_files_small_files.benchmark
 benchmark/micro/ingest/add_files_not_null.benchmark
 benchmark/tpch/q09.benchmark
