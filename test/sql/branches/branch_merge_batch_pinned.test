@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_batch_pinned.test
-# description: the commit batch of three merges is pinned, a count and a hash per position name a statement that changes
+# description: the commit batch of four merges is pinned, a count and a hash per position name a statement that changes
 # group: [branches]
 
 require ducklake
@@ -13,6 +13,7 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}
 
+# an expired snapshot, a data file dated per row and a schema change of a branch need rows by hand and are not pinned
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
@@ -22,7 +23,7 @@ statement ok
 CREATE MACRO merge_batch() AS TABLE
 SELECT ordinality AS position, regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(
     trim(regexp_replace(statement, '\s+', ' ', 'g')),
-    '\S+\.ducklake', 'ducklake', 'g'),
+    '\S+\.("?ducklake)', '\1', 'g'),
     '''[^'']*''::TIMESTAMP WITH TIME ZONE', '<time>', 'g'),
     'ducklake-[0-9a-f-]{36}', 'ducklake-<uuid>', 'g'),
     '(''parquet'', \d+), \d+, \d+,', '\1, <size>, <footer>,', 'g'),
@@ -244,3 +245,82 @@ query I
 SELECT count(*) FROM merge_batch()
 ----
 79
+
+# main attaches again, a delete of one row is inlined from here on and a larger one writes a file
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1)
+
+# main deletes a row of a new data file inlined and two more rows with a delete file
+statement ok
+INSERT INTO dl.t VALUES (7), (8), (9), (10), (11)
+
+statement ok
+DELETE FROM dl.t WHERE i = 7
+
+statement ok
+DELETE FROM dl.t WHERE i IN (8, 9)
+
+# a branch at the head of main deletes from that data file, its delete file holds the deletions of main too
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (10, 'fold', 0, 20)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fold (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'fold', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM fold.t WHERE i = 10
+
+statement ok
+DETACH fold
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the merge dates the delete file back and deletes the inlined deletion and the delete file of main it holds
+statement ok
+CALL ducklake_merge_branch('dl', 'fold')
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE TEMP TABLE pinned_folded AS SELECT * FROM (VALUES
+    (1, '9567269cd6cb0e0d'), (2, '0baa8fe0812dd070'), (3, 'da84221760e007e4'), (4, 'c08cf636c7770862'),
+    (5, '75270172731a59ea'), (6, 'fe4cbf3e62cdb17f'), (7, '4fd1af2d597f3eed'), (8, '50fd435e71b754a2'),
+    (9, '6aa3d5b6faba5467'), (10, '3f97d0e686698a35'), (11, '38efb67adc789aac'), (12, 'f24acea290a61da7'),
+    (13, '61c8b0ba0d935f14'), (14, '713f7a909dbc8e86'), (15, 'a052e818e6f9e86a'), (16, '025b1c0a7b34e7a5'),
+    (17, '9bc901c9d922cdba'), (18, '1028fdd6f1348eca'), (19, '189a562f830ba870'), (20, '40c4e947df436364'),
+    (21, 'a4cf08d0e88a6f18'), (22, '73e584246222d7c9'), (23, '1bf07fd0f10aed9b'), (24, '7255744ff0a86bca'),
+    (25, '38ce114dae003ead'), (26, '4fd0cc89c2570ee1'), (27, '2fb31175ae6c59c3'), (28, '18694c6490e386ab'),
+    (29, '31e601d79b4d7ea0'), (30, 'dee97c95e687b15a'), (31, 'cebe773e7257da4b'), (32, '0c1e8b627f3e0aaa'),
+    (33, '929d28c05cca7a2e'), (34, 'eb2e9157e0d1d011'), (35, '40e6d9532364f058'), (36, 'a5efffaf69ff3d11'),
+    (37, 'bfdadb718e954e32'), (38, 'cc69af06cadab7a2'), (39, '3a0f4d40146d1dce'), (40, '938867c59d747cd9'),
+    (41, '204f96c2aad95e32'), (42, 'ad6f8bbbee727672'), (43, 'dedbff182f589348'), (44, '87e2adf54169dffb'),
+    (45, 'f585788b06d28459'), (46, 'd6e875c3f2cd0b1d'), (47, 'caace299fc0357ef'), (48, '16e377fcddb059b9'),
+    (49, '095aa20b62105d74'), (50, '510fe9e9dbb2ac1e'), (51, '37db7931cc102e28'), (52, '4ee60f860a55992a'),
+    (53, '02764d94a0cf2cfd'), (54, '4f477d0cd49bf79b'), (55, '867253c7a94f7420'), (56, '088d1de9b5d328f8'),
+    (57, '9d9c375d924d0e8a'), (58, '35744133020fb43a'), (59, '243abd5893e8598c'), (60, '579e41460abdce5d'),
+    (61, 'dc4226cd7dd12588'), (62, 'c5faa93bd352e318'), (63, '943df64226d8bdb3'), (64, '6fdd428be87496a9'),
+    (65, 'b77ccb2756802a6a'), (66, '5e2a5e89905a35db'), (67, 'b5f04598cbbe897b'), (68, 'a94791108a0da96f'),
+    (69, 'af0a61010cb77d76'), (70, '15823e853ed409cc'), (71, 'd31139ac9ff66067'), (72, '1811a24b8633864e'),
+    (73, '43ac2df59325a029'), (74, 'f566675555de3eb6'), (75, '9d91f23b4901c5ef'), (76, '099a128508cbbdb8'),
+    (77, '22d0dcfc5247960c'), (78, '508154180d56db44'), (79, 'ce73b0139ac484e3'), (80, '328b8aec38016aff'),
+    (81, 'ce60fef72d24a3ce'), (82, 'd19ed2dc716ad915'), (83, '31d98b70d121c73d')) pinned(position, hash)
+
+query ITT
+SELECT position, left(md5(statement), 16), statement FROM merge_batch() FULL JOIN pinned_folded USING (position)
+WHERE hash IS DISTINCT FROM left(md5(statement), 16) ORDER BY position
+----
+
+query I
+SELECT count(*) FROM merge_batch()
+----
+83
