@@ -23,7 +23,7 @@ CALL ducklake_create_branch('dl', 'p')
 statement ok
 SET VARIABLE p = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'p')
 
-# c continues from p, only a row written by hand names a parent other than main
+# c continues from p at a snapshot p reads from main, only a row written by hand names such a parent
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (50, 'c', getvariable('p'), 1)
 
