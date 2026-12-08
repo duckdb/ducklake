@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_batch_pinned.test
-# description: the commit batch of four merges is pinned, a count and a hash per position name a statement that changes
+# description: the commit batch of five merges is pinned, a count and a hash per position name a statement that changes
 # group: [branches]
 
 require ducklake
@@ -324,3 +324,80 @@ query I
 SELECT count(*) FROM merge_batch()
 ----
 83
+
+# main makes the same changes on a new data file
+statement ok
+INSERT INTO dl.t VALUES (12), (13), (14), (15), (16)
+
+statement ok
+DELETE FROM dl.t WHERE i = 12
+
+statement ok
+DELETE FROM dl.t WHERE i IN (13, 14)
+
+# main inlines a row, so the end of a branch deletes from an inlined data table too
+statement ok
+INSERT INTO dl.o VALUES (20, 21)
+
+# a branch made by the function forks below its creation, so its merge moves it by one snapshot
+statement ok
+CALL ducklake_create_branch('dl', 'dated')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dated (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dated', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dated.t WHERE i = 15
+
+statement ok
+DETACH dated
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the merge writes the delete file again dated at the inlined deletion and raises the dates of the deletion table
+statement ok
+CALL ducklake_merge_branch('dl', 'dated')
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE TEMP TABLE pinned_dated AS SELECT * FROM (VALUES
+    (1, '4b0c9b64990d7d6e'), (2, 'a907c55d98a6c78c'), (3, '8a13f7e1e4a1c33c'), (4, '801e990ea47a6080'),
+    (5, '82de944093ba0e9e'), (6, '106b6fe89231283f'), (7, 'bf10b2e6a6bfd457'), (8, 'fd0ceb37111efc93'),
+    (9, '7b4cb791a150296a'), (10, 'a922de2367891432'), (11, '06ca40aa6825cc63'), (12, '05763d47c9444530'),
+    (13, '8d39eb0176d9228c'), (14, '61c021f2fe24121c'), (15, 'eae5b94f2696d17e'), (16, '19453f77450540b3'),
+    (17, 'c6d3bab5986df719'), (18, '7a0606327f818d10'), (19, 'bae345f05b97e922'), (20, '3c99d11090a1e8f1'),
+    (21, '83f4dfd6e0a4a71d'), (22, '39f9e9251a078c34'), (23, '9c98ba46d16f5327'), (24, '3440d7bd0039ba14'),
+    (25, '76b5df5fc432c6fd'), (26, 'c53a5e61f053843e'), (27, 'da6b62085825e1c1'), (28, '12aaaf67fba1cda2'),
+    (29, '12049c4dd055c4b6'), (30, '17d8e60e3209c24b'), (31, '71144847b6b361bb'), (32, 'fcb2ad3ff49f4a98'),
+    (33, 'a793a821230a9ba7'), (34, 'b327ab16c41a2c8f'), (35, '1fa380857ac94843'), (36, 'b601e6597efe821e'),
+    (37, '884848f98fa5bfbd'), (38, '817a2e91a95bc13f'), (39, '302c80fd7b87debb'), (40, '50a766ea8f9623f2'),
+    (41, 'd362881c97605fb8'), (42, 'adc3b9d8846c2482'), (43, '768f8ddbc74708ab'), (44, '20f51300ab1425d9'),
+    (45, '21342563e4af7258'), (46, 'c4885083a0e7eda6'), (47, '39da0c950ef0be9c'), (48, '3971979d1962899f'),
+    (49, 'b47da07ccf5d15d5'), (50, '399854cb19b938a4'), (51, 'dd8554b34f61b83d'), (52, '8a0d6ae56a332947'),
+    (53, 'f55a4e29ffe89b6b'), (54, 'd4c76779fd5ffe0c'), (55, '310e5523a4f26e34'), (56, '1f2c56e14838476c'),
+    (57, 'b15e1d964e2faa5c'), (58, '10ff3c591fee8bf0'), (59, '963f2c283a8c13ab'), (60, '0f96d46b492fcc34'),
+    (61, '1bdaa4986d8ab76a'), (62, '69f160461004c45f'), (63, 'a90b122e99a35a4a'), (64, '8fecd5b6a0944850'),
+    (65, '4954263bf122a097'), (66, '010db128fb1d1836'), (67, 'b0cc55232a8b5556'), (68, '4f7628e8ed2385cc'),
+    (69, '912728170dceaded'), (70, '5893982d5633a9eb'), (71, 'efee787817dfde52'), (72, 'a1e9eb235763a881'),
+    (73, '6fec996234fd332d'), (74, '2a273f37825d6551'), (75, 'fe2a8e10b07376a8'), (76, '1324f14120dc2920'),
+    (77, 'b084c83385bb9143'), (78, '90d204e950d48853'), (79, '328407b0f98cd915'), (80, 'b94fd73e9a4afc7e'),
+    (81, '1453689d8fe59573'), (82, '13b4b58ebc42d9a9'), (83, '60ed25c42527162b'), (84, '6592dc3aec98d966'),
+    (85, 'a7f53d97c590c37e'), (86, 'ce60fef72d24a3ce'), (87, '281788cd7bd32669'),
+    (88, '651841d52c60d5b9')) pinned(position, hash)
+
+query ITT
+SELECT position, left(md5(statement), 16), statement FROM merge_batch() FULL JOIN pinned_dated USING (position)
+WHERE hash IS DISTINCT FROM left(md5(statement), 16) ORDER BY position
+----
+
+query I
+SELECT count(*) FROM merge_batch()
+----
+88

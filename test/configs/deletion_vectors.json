@@ -27,7 +27,7 @@
       ]
     },
     {
-      "reason": "The pinned batches of a merge name parquet delete files, with deletion vectors four of their statements name a puffin file",
+      "reason": "The pinned batches of a merge name parquet delete files, with deletion vectors seven of their statements name a puffin file",
       "paths": [
         "test/sql/branches/branch_merge_batch_pinned.test"
       ]
