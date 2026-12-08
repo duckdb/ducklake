@@ -1334,7 +1334,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	bool compacted_by_others = false;
 	set<DataFileIndex> own_files;
 	for (auto &snapshot : own) {
-		// the files of a snapshot belong to the tables it deleted from
+		// a file of the snapshot that main holds as well belongs to a table the snapshot deleted from
 		auto tables = snapshot.changes.tables_deleted_from;
 		tables.insert(snapshot.changes.tables_deleted_inlined.begin(), snapshot.changes.tables_deleted_inlined.end());
 		GetOtherFileChanges(tables, all_others, snapshot.deleted_by_others, snapshot.compacted_by_others);
