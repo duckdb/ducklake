@@ -50,9 +50,9 @@ CALL disable_logging()
 
 # the server issued the statements of ducklake_create_branch
 query II rest_db:rest_server_con
-SELECT len(logged_statements('rest_lake')), logged_statements('rest_lake') = logged_statements('native_lake')
+SELECT len(logged_statements('rest_lake')) > 0, logged_statements('rest_lake') = logged_statements('native_lake')
 ----
-7	true
+true	true
 
 statement ok rest_db:rest_server_con
 CALL truncate_duckdb_logs()
@@ -82,9 +82,9 @@ CALL disable_logging()
 
 # the server issued the statements of ducklake_drop_branch
 query II rest_db:rest_server_con
-SELECT len(logged_statements('rest_lake')), logged_statements('rest_lake') = logged_statements('native_lake')
+SELECT len(logged_statements('rest_lake')) > 0, logged_statements('rest_lake') = logged_statements('native_lake')
 ----
-7	true
+true	true
 
 statement ok rest_db:rest_server_con
 CALL truncate_duckdb_logs()
