@@ -930,7 +930,7 @@ A delete file written by a client, which replaces the previous delete file of it
 | Field | Type | Description |
 |-------|------|-------------|
 | `data_file_id` | `uint64` (optional) | The data file whose rows are deleted. If it has a delete file at the snapshot of the transaction, the new delete file replaces that file: it has the deletes of the old delete file as well. |
-| `data_file_path` | `path` (default `""`) | The path of the data file. |
+| `data_file_path` | `path` (default `""`) | The path of the data file. A delete file of a `delete_data` request needs it. |
 | `path` | `path` | The path of the delete file. |
 | `format` | [`FileFormat`](#fileformat) (default `"parquet"`) | The format of the delete file. |
 | `delete_count` | `uint64` | The number of deleted rows. |
