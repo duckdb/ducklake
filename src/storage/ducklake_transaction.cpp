@@ -2406,9 +2406,14 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshots(const DuckL
 vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshotsInternal(const DuckLakeSnapshotFilter &filter) {
 	auto protected_snapshots = TaggedSnapshotsInternal();
 	// a branch this transaction creates keeps the snapshot it continues from and the tags it reads there
+	auto &attached_chain = ducklake_catalog.AttachedChain();
 	set<idx_t> pending_forks;
 	for (auto &branch : state->new_branches) {
-		pending_forks.insert(branch.parent_branch_snapshot.GetIndex());
+		auto fork = branch.parent_branch_snapshot.GetIndex();
+		// a new branch row can continue from a snapshot the attached chain does not read
+		if (attached_chain.Contains(branch.parent_id.GetIndex(), fork)) {
+			pending_forks.insert(fork);
+		}
 	}
 	auto branch_protected = GetMetadataManager().GetBranchProtectedSnapshots(ducklake_catalog.AttachedBranchId(),
 	                                                                         start_time, pending_forks);
@@ -2735,6 +2740,11 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 		resolved = tag->second;
 	}
 	if (!resolved.IsValid() && pending) {
+		// a new branch row can continue from a snapshot the attached chain does not read
+		auto &attached_chain = ducklake_catalog.AttachedChain();
+		if (!attached_chain.Contains(pending->parent_id.GetIndex(), pending->parent_branch_snapshot.GetIndex())) {
+			DuckLakeMetadataManager::ThrowBranchNotAttached(name);
+		}
 		resolved = pending->parent_branch_snapshot;
 	}
 	if (!resolved.IsValid() && !branch_gone) {
