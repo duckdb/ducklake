@@ -64,6 +64,8 @@ benchmark/micro/read/float_bounded_pruning_added_files.benchmark
 benchmark/micro/compaction/rewrite_data_files_timestamptz.benchmark
 benchmark/micro/write/delete_commits_v10_history.benchmark
 benchmark/micro/maintenance/expire_one_snapshot.benchmark
+benchmark/micro/maintenance/remove_data_files_16000.benchmark
+benchmark/micro/maintenance/remove_data_files_8000.benchmark
 benchmark/micro/read/topn_float_many_files.benchmark
 benchmark/micro/time_travel/table_insertions_many_files.benchmark
 benchmark/micro/read/null_first_column_pruning.benchmark
