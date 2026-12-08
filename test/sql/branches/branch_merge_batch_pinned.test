@@ -14,12 +14,13 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-# the logged batch of a merge by position, masked where runs and machines differ, as in the form of a scheduled path
+# the logged batch of a merge by position, masked where runs differ, a scheduled path stored absolute made relative
 statement ok
 CREATE MACRO merge_batch() AS TABLE
 SELECT ordinality AS position, regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(
     regexp_replace(trim(regexp_replace(statement, '\s+', ' ', 'g')),
-    '(scheduled_for_deletion VALUES \(\d+, '')[^'']*(ducklake-[^'']*''), \w+', '\1<dir>\2, <relative>'),
+    '(scheduled_for_deletion VALUES \(\d+, '')[^'']*[/\\]main[/\\]t[/\\](ducklake-[^'']*''), false',
+    '\1main/t/\2, true'),
     '\S+\.ducklake', 'ducklake', 'g'),
     '''[^'']*''::TIMESTAMP WITH TIME ZONE', '<time>'),
     'ducklake-[0-9a-f-]{36}', 'ducklake-<uuid>', 'g'),
@@ -85,8 +86,8 @@ CALL disable_logging()
 statement ok
 CREATE TEMP TABLE pinned_moved AS SELECT * FROM (VALUES
     (1, 'dfb6fca4dd7b7854'), (2, 'bed15f1e18176b42'), (3, '73c280458acf6f29'), (4, 'e45b011e4928955a'),
-    (5, 'f679f86c2996b9ab'), (6, '1d20f8f885633701'), (7, '99aee0a950c50d27'), (8, 'ced7758186eecdcf'),
-    (9, '9f85244d02117ada'), (10, '720bfbc9a8a2f9d2'), (11, 'de52d28f9fda63fd'), (12, 'fb6cd6a7ba7e7790'),
+    (5, 'f679f86c2996b9ab'), (6, '1d20f8f885633701'), (7, '1975a3362249d753'), (8, 'ced7758186eecdcf'),
+    (9, '9f85244d02117ada'), (10, '720bfbc9a8a2f9d2'), (11, 'de52d28f9fda63fd'), (12, '6a70c7d9115c9840'),
     (13, '6c569b17b04701ac'), (14, '34469d54ba7efdb4'), (15, '89a4bee603deebff'), (16, '4e864f86fdbefb07'),
     (17, '527ea10f505a0edb'), (18, 'ab74ce14d78f8553'), (19, '9cdea960d18c1931'), (20, '2521d9e052360e4b'),
     (21, '438a92933d32d02c'), (22, 'b9fa2705a0976ca5'), (23, 'ad6c391332454bf5'), (24, '114be522bcde9543'),
