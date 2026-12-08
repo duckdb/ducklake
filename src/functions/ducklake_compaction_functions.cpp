@@ -872,6 +872,7 @@ static void RESTCompactionExecute(ClientContext &context, TableFunctionInput &da
 	auto &data = data_p.bind_data->Cast<RESTCompactionBindData>();
 	auto &state = data_p.global_state->Cast<DuckLakeRunOnceState>();
 	if (state.executed) {
+		DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);
 		return;
 	}
 	state.executed = true;
@@ -880,22 +881,17 @@ static void RESTCompactionExecute(ClientContext &context, TableFunctionInput &da
 		                            "open transaction: commit the changes first");
 	}
 	auto response = data.catalog.get().GetRESTClient().Compact(data.request);
-	idx_t count = 0;
 	for (auto &result : response.results) {
-		if (count >= STANDARD_VECTOR_SIZE) {
-			break;
-		}
-		output.data[0].Append(Value(result.schema_name));
-		output.data[1].Append(Value(result.table_name));
+		vector<Value> row {Value(result.schema_name), Value(result.table_name)};
 		if (data.flush) {
-			output.data[2].Append(Value::BIGINT(NumericCast<int64_t>(result.rows_flushed.GetIndex())));
+			row.push_back(Value::BIGINT(NumericCast<int64_t>(result.rows_flushed.GetIndex())));
 		} else {
-			output.data[2].Append(Value::BIGINT(NumericCast<int64_t>(result.files_processed.GetIndex())));
-			output.data[3].Append(Value::BIGINT(NumericCast<int64_t>(result.files_created.GetIndex())));
+			row.push_back(Value::BIGINT(NumericCast<int64_t>(result.files_processed.GetIndex())));
+			row.push_back(Value::BIGINT(NumericCast<int64_t>(result.files_created.GetIndex())));
 		}
-		count++;
+		state.rows.push_back(std::move(row));
 	}
-	output.SetChildCardinality(count);
+	DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);
 }
 
 unique_ptr<LogicalOperator> BindRESTCompaction(ClientContext &context, TableFunctionBindInput &input,

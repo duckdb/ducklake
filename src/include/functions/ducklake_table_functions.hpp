@@ -64,6 +64,8 @@ struct MetadataBindData : public TableFunctionData {
 struct DuckLakeRunOnceState : public GlobalTableFunctionState {
 	bool executed = false;
 	idx_t offset = 0;
+	//! The rows of a function whose result can be larger than one chunk
+	vector<vector<Value>> rows;
 
 	static unique_ptr<GlobalTableFunctionState> Init(ClientContext &context, TableFunctionInitInput &input);
 };

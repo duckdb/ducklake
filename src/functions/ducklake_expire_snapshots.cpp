@@ -15,17 +15,6 @@ struct ExpireSnapshotsBindData : public MetadataBindData {
 	bool dry_run = false;
 };
 
-struct ExpireSnapshotsGlobalState : public GlobalTableFunctionState {
-	bool executed = false;
-	idx_t offset = 0;
-	//! The expired snapshots, or the candidates of a dry run
-	vector<vector<Value>> rows;
-
-	static unique_ptr<GlobalTableFunctionState> Init(ClientContext &context, TableFunctionInitInput &input) {
-		return make_uniq<ExpireSnapshotsGlobalState>();
-	}
-};
-
 static unique_ptr<FunctionData> DuckLakeExpireSnapshotsBind(ClientContext &context, TableFunctionBindInput &input,
                                                             vector<LogicalType> &return_types,
                                                             vector<Identifier> &names) {
@@ -98,7 +87,7 @@ static unique_ptr<FunctionData> DuckLakeExpireSnapshotsBind(ClientContext &conte
 
 void DuckLakeExpireSnapshotsExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &data = data_p.bind_data->Cast<ExpireSnapshotsBindData>();
-	auto &state = data_p.global_state->Cast<ExpireSnapshotsGlobalState>();
+	auto &state = data_p.global_state->Cast<DuckLakeRunOnceState>();
 	if (!state.executed) {
 		state.executed = true;
 		if (data.dry_run) {
@@ -118,7 +107,7 @@ void DuckLakeExpireSnapshotsExecute(ClientContext &context, TableFunctionInput &
 
 DuckLakeExpireSnapshotsFunction::DuckLakeExpireSnapshotsFunction()
     : TableFunction("ducklake_expire_snapshots", FunctionSignature().AddPositionalOnly("catalog", LogicalType::VARCHAR),
-                    DuckLakeExpireSnapshotsExecute, DuckLakeExpireSnapshotsBind, ExpireSnapshotsGlobalState::Init) {
+                    DuckLakeExpireSnapshotsExecute, DuckLakeExpireSnapshotsBind, DuckLakeRunOnceState::Init) {
 	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
 		options
 		    .Add("older_than", LogicalType::TIMESTAMP_TZ)
