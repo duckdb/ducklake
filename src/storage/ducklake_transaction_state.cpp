@@ -3475,7 +3475,11 @@ bool DuckLakeTransactionState::IsDurableCommitError(const ErrorData &error) {
 }
 
 bool DuckLakeTransactionState::CommitMayHaveBeenPublished(const ErrorData &error) {
-	return error.Type() == ExceptionType::IO || IsDurableCommitError(error);
+	auto &message = error.RawMessage();
+	// a checkpoint that fails may have written the header that publishes the commit
+	bool checkpoint_failed = StringUtil::Contains(message, "Checkpoint failed for database") ||
+	                         StringUtil::Contains(message, "Failed to create checkpoint because of error");
+	return error.Type() == ExceptionType::IO || IsDurableCommitError(error) || checkpoint_failed;
 }
 
 ErrorData ErrorAfterPublication(const ErrorData &error) {
