@@ -108,9 +108,9 @@ CREATE TEMP TABLE pinned_moved AS SELECT * FROM (VALUES
     (81, '9ca17cd045cf941c'), (82, '24f8c1bd82b14383'), (83, '0c4b069ded3b27f6'), (84, 'ce60fef72d24a3ce'),
     (85, 'c16f281be886c488'), (86, '4c2aa772d1877d4c'), (87, 'c7a0a2eb012edd17')) pinned(position, hash)
 
-# every position whose statement differs from the pinned one, with the text it holds
-query IT
-SELECT position, statement FROM merge_batch() FULL JOIN pinned_moved USING (position)
+# every position whose statement differs from the pinned one, with the hash and the text it holds
+query ITT
+SELECT position, left(md5(statement), 16), statement FROM merge_batch() FULL JOIN pinned_moved USING (position)
 WHERE hash IS DISTINCT FROM left(md5(statement), 16) ORDER BY position
 ----
 
@@ -119,15 +119,15 @@ SELECT count(*) FROM merge_batch()
 ----
 87
 
-# a hash that no longer fits answers with the statement, here the move of the snapshot rows
+# a hash that no longer fits answers with the hash to pin and the statement, here the move of the snapshot rows
 statement ok
 UPDATE pinned_moved SET hash = 'changed' WHERE position = 3
 
-query IT
-SELECT position, statement FROM merge_batch() FULL JOIN pinned_moved USING (position)
+query ITT
+SELECT position, left(md5(statement), 16), statement FROM merge_batch() FULL JOIN pinned_moved USING (position)
 WHERE hash IS DISTINCT FROM left(md5(statement), 16) ORDER BY position
 ----
-3	UPDATE ducklake_snapshot SET branch_id = 0, snapshot_id = snapshot_id + 3, schema_version = schema_version + 0, next_catalog_id = 3, next_file_id = 8, snapshot_time = (SELECT snapshot_time FROM ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 11) WHERE branch_id = 1
+3	73c280458acf6f29	UPDATE ducklake_snapshot SET branch_id = 0, snapshot_id = snapshot_id + 3, schema_version = schema_version + 0, next_catalog_id = 3, next_file_id = 8, snapshot_time = (SELECT snapshot_time FROM ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 11) WHERE branch_id = 1
 
 # a branch without a commit of its own, main commits once beside it
 statement ok
@@ -171,8 +171,8 @@ CREATE TEMP TABLE pinned_empty AS SELECT * FROM (VALUES
     (73, '7658390131fd234b'), (74, 'ce60fef72d24a3ce'), (75, 'e319dfebe13f1c1a'),
     (76, '7ef0b4678c2c317b')) pinned(position, hash)
 
-query IT
-SELECT position, statement FROM merge_batch() FULL JOIN pinned_empty USING (position)
+query ITT
+SELECT position, left(md5(statement), 16), statement FROM merge_batch() FULL JOIN pinned_empty USING (position)
 WHERE hash IS DISTINCT FROM left(md5(statement), 16) ORDER BY position
 ----
 
@@ -234,8 +234,8 @@ CREATE TEMP TABLE pinned_unmoved AS SELECT * FROM (VALUES
     (73, '79a19954ec89f50a'), (74, 'f960fea9da8602a8'), (75, '33714971345c9cc9'), (76, 'ce60fef72d24a3ce'),
     (77, 'c16f281be886c488'), (78, 'bf71ee9953839ce3'), (79, 'c2b59f9983be63b2')) pinned(position, hash)
 
-query IT
-SELECT position, statement FROM merge_batch() FULL JOIN pinned_unmoved USING (position)
+query ITT
+SELECT position, left(md5(statement), 16), statement FROM merge_batch() FULL JOIN pinned_unmoved USING (position)
 WHERE hash IS DISTINCT FROM left(md5(statement), 16) ORDER BY position
 ----
 
