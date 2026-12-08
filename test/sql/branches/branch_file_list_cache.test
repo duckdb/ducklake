@@ -1,0 +1,54 @@
+# name: test/sql/branches/branch_file_list_cache.test
+# description: A flush of main gives a branch the files of the inlined rows it inherits without moving its head, so a branch attach reads its file list each time
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+SET VARIABLE dev_head = (SELECT max(snapshot_id) FROM ducklake_snapshots('dev'))
+
+query II
+SELECT count(*), sum(i) FROM dev.t
+----
+2	3
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+# the rows moved to a file of main that starts before the fork, at the same head of the branch
+query I
+SELECT count(*) FROM meta.ducklake_data_file
+----
+1
+
+query I
+SELECT max(snapshot_id) = getvariable('dev_head') FROM ducklake_snapshots('dev')
+----
+true
+
+query II
+SELECT count(*), sum(i) FROM dev.t
+----
+2	3

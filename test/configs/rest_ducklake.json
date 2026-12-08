@@ -54,7 +54,10 @@
         "test/sql/stats/stats_reads_filter_table.test",
         "test/sql/stats/null_first_bounds_unrelated_commits.test",
         "test/sql/deletion_inlining/inlined_file_deletes_concurrent_branch_column.test",
-        "test/sql/alter/column_id_statements.test"
+        "test/sql/alter/column_id_statements.test",
+        "test/sql/general/file_list_cache.test",
+        "test/sql/general/file_list_cache_bypass.test",
+        "test/sql/general/file_list_cache_released_metadata.test"
       ]
     },
     {
@@ -217,7 +220,8 @@
         "test/sql/table_changes/table_changes_rewrite_data_files.test",
         "test/sql/table_changes/table_changes_rewrite_merged_twice.test",
         "test/sql/table_changes/table_deletions_unchanged_range.test",
-        "test/sql/transaction/drop_altered_table_local_changes.test"
+        "test/sql/transaction/drop_altered_table_local_changes.test",
+        "test/sql/general/file_list_cache_history.test"
       ]
     },
     {
@@ -931,6 +935,7 @@
         "test/sql/branches/branch_drop_inlined_rows.test",
         "test/sql/branches/branch_drop_releases.test",
         "test/sql/branches/branch_dropped_attach.test",
+        "test/sql/branches/branch_file_list_cache.test",
         "test/sql/branches/branch_fork_expiry.test",
         "test/sql/branches/branch_fork_protection.test",
         "test/sql/branches/branch_functions_id_counters.test",
