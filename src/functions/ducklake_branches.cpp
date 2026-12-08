@@ -1,4 +1,5 @@
 #include "functions/ducklake_table_functions.hpp"
+#include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "common/ducklake_version.hpp"
@@ -13,6 +14,10 @@ struct DuckLakeBranchData : public TableFunctionData {
 	string name;
 	//! The snapshot the new branch of ducklake_create_branch continues from
 	idx_t parent_branch_snapshot = DConstants::INVALID_INDEX;
+	//! The branch other than main whose chain holds the snapshot the new branch continues from, empty for main
+	string from_branch;
+	//! The version or the timestamp of that snapshot, unset for the head of the chain
+	unique_ptr<BoundAtClause> at_clause;
 };
 
 //! Branches are managed on the DuckLake that a REST server serves
@@ -49,15 +54,37 @@ static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFu
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(input.inputs[1], "branch");
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
-	result->parent_branch_snapshot =
-	    DuckLakeTableFunctionUtil::SnapshotFromOptions(context, input, catalog, "ducklake_create_branch");
+	Value from_branch;
+	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "from_branch", "string", from_branch)) {
+		result->from_branch = StringValue::Get(from_branch);
+		if (result->from_branch.empty()) {
+			throw BinderException("The from_branch option cannot be empty");
+		}
+	}
+	if (StringUtil::CIEquals(result->from_branch, "main")) {
+		// main is the attached branch
+		result->from_branch.clear();
+	}
+	if (result->from_branch.empty()) {
+		result->parent_branch_snapshot =
+		    DuckLakeTableFunctionUtil::SnapshotFromOptions(context, input, catalog, "ducklake_create_branch");
+	} else {
+		// the snapshot is resolved in the chain of the branch when the call runs
+		result->at_clause = DuckLakeTableFunctionUtil::AtClauseFromOptions(input, "ducklake_create_branch");
+		// the commit conflicts with branch changes after the snapshot the creation was validated against
+		DuckLakeTransaction::Get(context, catalog).GetSnapshot();
+	}
 	return std::move(result);
 }
 
 static void CreateBranchExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &data = data_p.bind_data->Cast<DuckLakeBranchData>();
 	auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
-	transaction.CreateBranch(data.name, data.parent_branch_snapshot);
+	if (data.from_branch.empty()) {
+		transaction.CreateBranch(data.name, data.parent_branch_snapshot);
+	} else {
+		transaction.CreateBranch(data.name, data.from_branch, data.at_clause.get());
+	}
 }
 
 static unique_ptr<FunctionData> DropBranchBind(ClientContext &context, TableFunctionBindInput &input,
@@ -119,7 +146,9 @@ DuckLakeCreateBranchFunction::DuckLakeCreateBranchFunction()
                         .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
                     CreateBranchExecute, CreateBranchBind) {
 	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
-		options.Add("version", LogicalType::BIGINT).Add("timestamp", LogicalType::TIMESTAMP_TZ);
+		options.Add("version", LogicalType::BIGINT)
+		    .Add("timestamp", LogicalType::TIMESTAMP_TZ)
+		    .Add("from_branch", LogicalType::VARCHAR);
 	});
 }
 
