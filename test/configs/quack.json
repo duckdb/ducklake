@@ -377,6 +377,12 @@
         "test/sql/branches/branch_write_concurrent_main.test",
         "test/sql/branches/branch_write_concurrent_branches.test"
       ]
+    },
+    {
+      "reason": "The commit batch of a quack catalog is sent through quack_query_by_name, so the client log holds one literal between BEGIN TRANSACTION and COMMIT, each statement one position later with its strings quoted twice",
+      "paths": [
+        "test/sql/branches/branch_merge_batch_pinned.test"
+      ]
     }
   ]
 }

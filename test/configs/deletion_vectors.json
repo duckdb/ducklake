@@ -25,6 +25,12 @@
       "paths": [
         "test/sql/delete/parquet_deletion_describe.test"
       ]
+    },
+    {
+      "reason": "The pinned batch of a merge names parquet delete files, with deletion vectors three of its statements name a puffin file",
+      "paths": [
+        "test/sql/branches/branch_merge_batch_pinned.test"
+      ]
     }
   ]
 }
