@@ -3481,7 +3481,11 @@ bool DuckLakeTransactionState::IsDurableCommitError(const ErrorData &error) {
 }
 
 bool DuckLakeTransactionState::CommitMayHaveBeenPublished(const ErrorData &error) {
-	return error.Type() == ExceptionType::IO || IsDurableCommitError(error);
+	auto &message = error.RawMessage();
+	// a checkpoint that fails may have written the header that publishes the commit
+	bool checkpoint_failed = StringUtil::Contains(message, "Checkpoint failed for database") ||
+	                         StringUtil::Contains(message, "Failed to create checkpoint because of error");
+	return error.Type() == ExceptionType::IO || IsDurableCommitError(error) || checkpoint_failed;
 }
 
 ErrorData ErrorAfterPublication(const ErrorData &error) {
@@ -3490,9 +3494,14 @@ ErrorData ErrorAfterPublication(const ErrorData &error) {
 }
 
 ErrorData ErrorOfUnknownPublication(const ErrorData &error) {
-	return ErrorData(ExceptionType::IO, "It is unknown whether the transaction was committed, its commit was sent "
-	                                    "and failed without a rejection: " +
-	                                        error.RawMessage());
+	const string sentence = "It is unknown whether the transaction was committed, its commit was sent and failed "
+	                        "without a rejection: ";
+	auto &message = error.RawMessage();
+	// a message that holds the sentence keeps its text
+	if (StringUtil::Contains(message, sentence)) {
+		return ErrorData(ExceptionType::IO, message);
+	}
+	return ErrorData(ExceptionType::IO, sentence + message);
 }
 
 //! Commits the metadata connection. A commit that is durable although it reports an error is published: the error
@@ -3655,13 +3664,16 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			    retryable_metadata_error || (can_retry && DuckLakeTransaction::RetryOnError(error_without_query));
 			// a rejection is an answer of the catalog: it rolled back, so nothing was published
 			bool rejected = retryable || context.is_catalog_rejection(error.RawMessage());
-			if (commit_sent && (!rejected || CommitMayHaveBeenPublished(error))) {
+			bool publication_unknown = commit_sent && (!rejected || CommitMayHaveBeenPublished(error));
+			if (publication_unknown) {
 				// sent and not rejected, as after a lost connection: the commit may have been published
 				context.report_commit_outcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
 			}
 			// an internal error is a bug that a retry cannot fix
 			// a retryable metadata error in the conflict check is retried, a conflict that it finds is not
-			bool retry_on_error = error.Type() != ExceptionType::INTERNAL && !context.skip_retry() && retryable;
+			// a commit that may have been published is not sent again
+			bool retry_on_error =
+			    error.Type() != ExceptionType::INTERNAL && !context.skip_retry() && retryable && !publication_unknown;
 			if (retry_on_error) {
 				try {
 					context.verify_retry();
@@ -3679,7 +3691,10 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			}
 			if (!retry_on_error || finished_retrying) {
 				// we abort after the max retry count
-				CleanupFiles();
+				// a commit that may have been published keeps its files, the metadata can name them
+				if (!publication_unknown) {
+					CleanupFiles();
+				}
 				string error_message = "Failed to commit DuckLake transaction.\n";
 				// only an error that another retry could solve gets the advice to raise the retry count
 				if (retry_on_error) {
@@ -3691,6 +3706,11 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 					    retry_config.max_retry_count, suggested_count);
 				}
 				error_message += context.commit_error_hint(error.Message());
+				// an internal error and an error that invalidates the database keep their type and their text
+				if (publication_unknown && error.Type() != ExceptionType::INTERNAL &&
+				    !Exception::InvalidatesDatabase(error.Type())) {
+					error = ErrorOfUnknownPublication(error);
+				}
 				error.Throw(error_message);
 			}
 

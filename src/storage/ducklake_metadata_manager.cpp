@@ -7816,6 +7816,12 @@ WHERE delete_file_id IN (%s);
 	return batch_query + InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions);
 }
 
+//! The tables that hold the row of a data file, its statistics and its partition values
+static vector<string> DataFileTables() {
+	return {"ducklake_data_file", "ducklake_file_column_stats", "ducklake_file_variant_stats",
+	        "ducklake_file_partition_value"};
+}
+
 string DuckLakeMetadataManager::DropBranchFiles(const DuckLakeBranchFiles &files,
                                                 const vector<DuckLakePath> &data_file_paths,
                                                 const vector<DuckLakePath> &delete_file_paths) {
@@ -7841,9 +7847,7 @@ string DuckLakeMetadataManager::DropBranchFiles(const DuckLakeBranchFiles &files
 		}
 	};
 	// the events of these files are of dropped branches, the deletes of the drop by branch took them
-	delete_rows(files.data_files, data_file_paths, "data_file_id",
-	            {"ducklake_data_file", "ducklake_file_column_stats", "ducklake_file_variant_stats",
-	             "ducklake_file_partition_value"});
+	delete_rows(files.data_files, data_file_paths, "data_file_id", DataFileTables());
 	delete_rows(files.delete_files, delete_file_paths, "delete_file_id", {"ducklake_delete_file"});
 	return batch_query + InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions);
 }
@@ -9681,8 +9685,7 @@ AND NOT EXISTS (
 	vector<string> tables_to_delete_from;
 	if (!cleanup_files.empty()) {
 		// delete the data files
-		tables_to_delete_from = {"ducklake_data_file", "ducklake_file_column_stats", "ducklake_file_variant_stats",
-		                         "ducklake_file_partition_value"};
+		tables_to_delete_from = DataFileTables();
 		if (file_events) {
 			tables_to_delete_from.push_back("ducklake_file_visibility");
 		}
