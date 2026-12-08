@@ -62,7 +62,7 @@ concurrentloop threadid 0 3
 
 loop round 0 36
 
-# the first delete of main on a file commits on the server, each later one in the client like a commit of a branch
+# a delete of main in the rounds rewrites the delete file and commits in the client like a commit of a branch
 onlyif threadid=0
 statement maybe
 DELETE FROM dl.t WHERE i = {round}; INSERT INTO done VALUES ('dl', true, {round})
