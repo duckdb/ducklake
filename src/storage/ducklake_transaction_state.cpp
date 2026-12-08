@@ -719,9 +719,9 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 				continue;
 			}
 			if (file.replaced_begin_snapshot.IsValid() || file.folded_begin_snapshot.IsValid()) {
-				throw InvalidInputException("Cannot merge branch \"%s\", its delete file %s holds no snapshot ids "
+				throw InvalidInputException("Cannot %s branch \"%s\", its delete file %s holds no snapshot ids "
 				                            "for the deletions main made on its data file before the fork",
-				                            merge.branch.name, file.path);
+				                            merge.Verb(), merge.branch.name, file.path);
 			}
 		}
 	}
@@ -1136,16 +1136,16 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	merge.snapshots = DuckLakeMetadataManager::ReadMergedSnapshots(*own_rows, merge.snapshot_offset);
 	if (merge.head != fork && (merge.snapshots.empty() || merge.snapshots[0].source_snapshot != fork + 1)) {
 		// the first changes row takes the key a commit of main would take next, which orders the two
-		throw InvalidInputException("Cannot merge branch \"%s\", its changes do not begin at snapshot %d, the one "
+		throw InvalidInputException("Cannot %s branch \"%s\", its changes do not begin at snapshot %d, the one "
 		                            "behind the snapshot it continues from",
-		                            name, fork + 1);
+		                            merge.Verb(), name, fork + 1);
 	}
 	if (merge.snapshot_offset == 0) {
 		return;
 	}
-	string refusal = StringUtil::Format("Cannot merge branch \"%s\" yet, main has committed since snapshot %d, which "
+	string refusal = StringUtil::Format("Cannot %s branch \"%s\" yet, main has committed since snapshot %d, which "
 	                                    "the branch continues from, and ",
-	                                    name, fork);
+	                                    merge.Verb(), name, fork);
 	idx_t fork_next_file_id = 0;
 	bool fork_found = false;
 	auto fork_record = read(DuckLakeMetadataManager::SnapshotRecordQuery(target, fork), "the snapshot of the fork");
@@ -1180,8 +1180,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			if (ReadsMovedVersion(row.GetValue<string>(2), fork)) {
 				throw NotImplementedException(
 				    refusal + StringUtil::Format("the %s \"%s\" of the branch reads a table at a version above that "
-				                                 "snapshot or at one the merge cannot judge",
-				                                 row.GetValue<string>(0), row.GetValue<string>(1)));
+				                                 "snapshot or at one the %s cannot judge",
+				                                 row.GetValue<string>(0), row.GetValue<string>(1), merge.Verb()));
 			}
 		}
 	}
@@ -1442,9 +1442,9 @@ void DuckLakeTransactionState::ThrowMergeConflict(const DuckLakeBranchMerge &mer
 		if (snapshot.conflict.empty()) {
 			continue;
 		}
-		throw TransactionException("Transaction conflict - attempting to merge branch \"%s\" - but its snapshot %d "
+		throw TransactionException("Transaction conflict - attempting to %s branch \"%s\" - but its snapshot %d "
 		                           "meets %s",
-		                           merge.branch.name, snapshot.source_snapshot, snapshot.conflict);
+		                           merge.Verb(), merge.branch.name, snapshot.source_snapshot, snapshot.conflict);
 	}
 }
 
@@ -2883,7 +2883,7 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 		inlined_rows->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
 		for (auto &row : *inlined_rows) {
 			if (row.GetValue<bool>(0)) {
-				throw NotImplementedException("Cannot merge branch \"%s\" yet, it holds inlined rows",
+				throw NotImplementedException("Cannot %s branch \"%s\" yet, it holds inlined rows", merge.Verb(),
 				                              merge.branch.name);
 			}
 		}

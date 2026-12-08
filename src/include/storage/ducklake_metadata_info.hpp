@@ -463,6 +463,11 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergedDeleteFile> delete_files;
 	//! The data files of the branch that hold snapshot ids
 	vector<DuckLakeMergedDataFile> data_files;
+
+	//! The verb that names the operation in the texts of its refusals
+	const char *Verb() const {
+		return rebase ? "rebase" : "merge";
+	}
 };
 
 struct DuckLakeSnapshotTagInfo {
