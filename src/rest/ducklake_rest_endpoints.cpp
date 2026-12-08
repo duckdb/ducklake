@@ -1353,6 +1353,10 @@ string DuckLakeRESTCommit::VerifyBranchChange(const string &branch_name) {
 	if (!transaction.GetMetadataManager().IsRemote() && !catalog.SupportsBranching()) {
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
 	}
+	if (transaction.GetMetadataManager().IsRemote()) {
+		// a relay refuses, the commit it sends carries no branch change
+		throw NotImplementedException("DuckLake REST catalogs do not support branches");
+	}
 	catalog.VerifyWritable();
 	return DuckLakeTableFunctionUtil::NameFromInput(Value(branch_name), "Branch");
 }

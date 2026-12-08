@@ -336,13 +336,38 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_1.0.db' AS rest_lake (AUTOMATIC_MIG
 statement ok rest_db:rest_server_con
 CALL ducklake_create_branch('rest_lake', 'dev')
 
-# the relay asks no version of its lake, its replay lists the branches of the server
+# the relay asks no version of its lake and refuses a branch change, the commit it sends carries none
 query II
 SELECT status, response->>'$.error.message'
 FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"create_branch": {"branch_name": "dev", "snapshot_id": 0}}]}')
+'{"requests": [{"create_branch": {"branch_name": "by_relay", "snapshot_id": 0}}]}')
 ----
-400	A branch with the name "dev" already exists
+501	DuckLake REST catalogs do not support branches
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"drop_branch": {"branch_name": "dev", "branch_id": 1}}]}')
+----
+501	DuckLake REST catalogs do not support branches
+
+# a table beside a refused branch change does not reach the server
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [
+  {"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "by_relay",
+    "columns": [{"column_name": "i", "column_type": {"id": "int32"}}]}},
+  {"create_branch": {"branch_name": "by_relay", "snapshot_id": 0}}
+]}')
+----
+501	DuckLake REST catalogs do not support branches
+
+query II rest_db:rest_server_con
+SELECT snapshot_id, changes FROM ducklake_snapshots('rest_lake') ORDER BY snapshot_id
+----
+0	{schemas_created=[main]}
+1	{branches_created=[dev]}
 
 statement ok relay_db:relay_con
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
