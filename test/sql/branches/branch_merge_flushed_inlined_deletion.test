@@ -126,5 +126,53 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl
 ----
 [2, 3, 4, 5]	[3, 4, 5, 6, 8]	15
 
+# four more rows of t are inlined at snapshot 16, main deletes one of them at 17, before the third branch
+statement ok
+INSERT INTO dl.t VALUES (10), (11), (12), (13)
+
+statement ok
+DELETE FROM dl.t WHERE i = 10
+
+# the creation is snapshot 18, behind it main deletes a second row at 19 and flushes t at 20
+statement ok
+CALL ducklake_create_branch('dl', 'mixed')
+
+statement ok
+DELETE FROM dl.t WHERE i = 11
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+# main commits its snapshot 21 on the other table
+statement ok
+INSERT INTO dl.u VALUES (9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mixed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'mixed')
+
+statement ok
+DELETE FROM mixed.t WHERE i = 12
+
+statement ok
+DETACH mixed
+
+# one delete file holds both deletions of main and is dated to the one before the fork, the plan names the head
+query IIT
+SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
+FROM ducklake_merge_branch('dl', 'mixed', dry_run => true)
+----
+18	22	snapshot 21 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('dl', 'mixed')
+----
+<REGEX>:.*attempting to merge branch "mixed" - but its snapshot 18 meets snapshot 21 of main - attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT id FROM dl.current_snapshot())
+----
+[2, 3, 4, 5, 12, 13]	21
+
 statement ok
 DETACH dl
