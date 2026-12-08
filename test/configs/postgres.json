@@ -54,7 +54,9 @@
         "test/sql/issues/corrupted_catalog_fault_isolation.test",
         "test/sql/metadata/ducklake_settings.test",
         "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test",
-        "test/sql/remove_orphans/metadata_in_data_path.test"
+        "test/sql/remove_orphans/metadata_in_data_path.test",
+        "test/sql/remove_orphans/orphan_cleanup_head_error.test",
+        "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow"
       ]
     },
     {

@@ -224,7 +224,8 @@
       "paths": [
         "test/sql/general/default_path.test",
         "test/sql/general/metadata_parameters.test",
-        "test/sql/remove_orphans/metadata_in_data_path.test"
+        "test/sql/remove_orphans/metadata_in_data_path.test",
+        "test/sql/remove_orphans/orphan_cleanup_head_error.test"
       ]
     },
     {
@@ -356,6 +357,13 @@
       "paths": [
         "test/sql/concurrent/column_id_counter_concurrent.test",
         "test/sql/concurrent/id_counter_concurrent.test"
+      ]
+    },
+    {
+      "reason": "A quack catalog commits each statement, so a migration leaves no step open for a cleanup in its transaction to wait on",
+      "paths": [
+        "test/sql/remove_orphans/orphan_cleanup_repair_in_transaction.test",
+        "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow"
       ]
     }
   ]

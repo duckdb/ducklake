@@ -81,6 +81,12 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 			                            "the expiry first",
 			                            result->GetFunctionName());
 		}
+		if (type == CleanupType::ORPHANED_FILES && transaction.MigratedCatalog()) {
+			throw InvalidInputException("%s cannot run in the transaction that migrated the DuckLake, since it "
+			                            "reads the committed catalog for the files of other transactions. Commit "
+			                            "the migration first",
+			                            result->GetFunctionName());
+		}
 		auto &metadata_manager = transaction.GetMetadataManager();
 		result->files = metadata_manager.GetFilesForCleanup(result->timestamp_filter, type);
 		for (auto &file : result->files) {

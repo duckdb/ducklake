@@ -317,6 +317,12 @@ public:
 	//! Whether statements of this transaction wrote to its metadata transaction
 	bool WroteMetadata();
 	void MarkMetadataWritten();
+	//! Whether this transaction created the DuckLake, which no other transaction writes before it commits
+	bool CreatedCatalog() const;
+	void MarkCatalogCreated();
+	//! Whether this transaction migrated the DuckLake and has not committed every step
+	bool MigratedCatalog() const;
+	void MarkCatalogMigrated();
 	//! Marks the inlined data flushed up to the snapshot, the commit deletes its rows and the rehomed ends
 	void MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id, bool wrote_files,
 	                                vector<DuckLakeRehomedEnd> rehomed_ends);
@@ -532,6 +538,8 @@ private:
 	optional_idx expiry_snapshot_id;
 	//! Whether statements wrote to the metadata transaction, which a retried commit rolls back
 	bool metadata_written = false;
+	bool catalog_created = false;
+	bool catalog_migrated = false;
 	bool snapshots_expired = false;
 	//! Whether statements removed files after expiring snapshots, which a rollback restores without their files
 	bool removed_files_after_expiry = false;

@@ -8780,18 +8780,26 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::QueryAtHead(string query) {
 
 vector<string> DuckLakeMetadataManager::GetKnownFilePaths() {
 	auto query = GetKnownFilesForCleanupQuery();
-	unique_ptr<QueryResult> known_files_res;
-	if (!transaction.WroteMetadata()) {
-		known_files_res = QueryAtHead(query);
-	}
-	if (!known_files_res || known_files_res->HasError()) {
-		// a catalog this transaction wrote to, or one that takes one connection, answers in its view alone
-		known_files_res = Query(query);
-	}
-	known_files_res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
 	vector<string> result;
-	for (auto &row : *known_files_res) {
-		result.push_back(row.GetValue<string>(0));
+	auto read_paths = [&](unique_ptr<QueryResult> known_files_res) {
+		known_files_res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
+		for (auto &row : *known_files_res) {
+			result.push_back(row.GetValue<string>(0));
+		}
+	};
+	// the view of the transaction names what it wrote itself
+	bool read_view = transaction.WroteMetadata();
+	if (!transaction.CreatedCatalog()) {
+		// the head names what other transactions committed
+		auto head_files_res = QueryAtHead(query);
+		// a SQLite writer can lock its own second connection out, no other transaction commits beside such a lock
+		bool locked_out = read_view && head_files_res->HasError() && IsRetryableCommitError(head_files_res->GetError());
+		if (!locked_out) {
+			read_paths(std::move(head_files_res));
+		}
+	}
+	if (read_view) {
+		read_paths(Query(query));
 	}
 	return result;
 }

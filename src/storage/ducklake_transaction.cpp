@@ -988,6 +988,8 @@ void DuckLakeTransaction::Rollback() {
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
+	catalog_created = false;
+	catalog_migrated = false;
 }
 
 unique_ptr<Connection> DuckLakeTransaction::NewMetadataConnection() {
@@ -2540,6 +2542,22 @@ void DuckLakeTransaction::MarkMetadataWritten() {
 	if (!GetMetadataManager().CommitsEachStatement()) {
 		metadata_written = true;
 	}
+}
+
+bool DuckLakeTransaction::CreatedCatalog() const {
+	return catalog_created;
+}
+
+void DuckLakeTransaction::MarkCatalogCreated() {
+	catalog_created = !GetMetadataManager().CommitsEachStatement();
+}
+
+bool DuckLakeTransaction::MigratedCatalog() const {
+	return catalog_migrated;
+}
+
+void DuckLakeTransaction::MarkCatalogMigrated() {
+	catalog_migrated = !GetMetadataManager().CommitsEachStatement();
 }
 
 void DuckLakeTransaction::MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id,

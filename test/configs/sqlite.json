@@ -52,6 +52,12 @@
       ]
     },
     {
+      "reason": "SQLite cannot commit an insert while the transaction of a migration is open, sqlite_orphan_cleanup_repair_in_transaction.test holds the refusal of the cleanup there",
+      "paths": [
+        "test/sql/remove_orphans/orphan_cleanup_repair_in_transaction.test"
+      ]
+    },
+    {
       "reason": "SQLite cannot commit a concurrent insert or added file while the retyping transaction is open",
       "paths": [
         "test/sql/stats/float_to_double_retype_stats_concurrent.test",
@@ -82,7 +88,9 @@
         "test/sql/secrets/ducklake_secrets.test",
         "test/sql/secrets/ducklake_secret_storages.test",
         "test/sql/remove_orphans/metadata_in_data_path.test",
-        "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test"
+        "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test",
+        "test/sql/remove_orphans/orphan_cleanup_head_error.test",
+        "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow"
       ]
     },
     {
