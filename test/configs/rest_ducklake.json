@@ -1052,6 +1052,7 @@
         "test/sql/branches/branch_cherry_pick_onto_branch_expiry.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_local_changes.test",
         "test/sql/branches/branch_cherry_pick_reset_chains.test",
+        "test/sql/branches/branch_cherry_pick_unknown_publication.test",
         "test/sql/branches/branch_concurrent_commits.test",
         "test/sql/branches/branch_conflict.test",
         "test/sql/branches/branch_create_beside_cleanup.test",
