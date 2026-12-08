@@ -635,7 +635,8 @@
         "test/sql/concurrent/id_counter_concurrent.test",
         "test/sql/retry/id_counter_failed_reads.test",
         "test/sql/compaction/merge_adjacent_beside_branches.test",
-        "test/sql/transaction/commit_unknown_publication_files.test"
+        "test/sql/transaction/commit_unknown_publication_files.test",
+        "test/sql/transaction/commit_unknown_publication_initial_database.test"
       ]
     },
     {
