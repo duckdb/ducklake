@@ -444,6 +444,7 @@
         "test/sql/branches/branch_merge_stats.test",
         "test/sql/branches/branch_merge_stats_unknown.test",
         "test/sql/branches/branch_merge_table_and_file_conflict.test",
+        "test/sql/branches/branch_merge_unknown_publication_files.test",
         "test/sql/branches/branch_merge_written.test",
         "test/sql/branches/branch_merge_written_concurrent.test",
         "test/sql/branches/branch_merge_written_encrypted.test",
