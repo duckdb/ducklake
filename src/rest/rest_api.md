@@ -485,8 +485,9 @@ through negative placeholder ids: `-1` is the first entry (schema, table, view, 
 `-2` the second one, etc. A request that creates an entry sets its `placeholder_id`.
 
 Clients send the deletes of committed data first, then the catalog changes in the order in which they were made,
-and then the inserted data in the format of the tables at the end of the transaction. This order matters: e.g. a
-`SET NOT NULL` that follows a delete of the `NULL` rows only succeeds after the delete.
+then the branches that the transaction drops and the branches that it creates, and then the inserted data in the
+format of the tables at the end of the transaction. This order matters: e.g. a `SET NOT NULL` that follows a delete
+of the `NULL` rows only succeeds after the delete.
 
 Requests refer to existing entries by their ids, so they act on the entry that the client saw, whatever other
 transactions did to its name since.
@@ -680,6 +681,33 @@ Request:
 | `file_row_deletes` | list of [`FileRowDeletes`](#filerowdeletes) (default `[]`) | Deletes of rows of data files that are inlined in the catalog. |
 | `dropped_files` | list of [`DroppedFile`](#droppedfile) (default `[]`) | Data files that are deleted entirely. |
 | `delete_attempted` | `bool` (default `false`) | Whether a delete was evaluated against the table, even if it did not delete any rows. This makes the commit conflict with concurrent inserts. |
+
+Response: as for [`commit_transaction`](#commit_transaction).
+
+### `create_branch`
+
+Creates a branch that continues from a snapshot of `main`, as `ducklake_create_branch` does. The branch gets its
+id when the transaction commits.
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch_name` | `string` | The name of the branch. |
+| `snapshot_id` | `uint64` | The snapshot that the branch continues from. |
+
+Response: as for [`commit_transaction`](#commit_transaction).
+
+### `drop_branch`
+
+Drops a branch, as `ducklake_drop_branch` does.
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch_name` | `string` | The name of the branch. |
+| `branch_id` | `uint64` | The id of the branch, as `branches` returns it. The commit fails with a `409` if the name no longer names this branch. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
 

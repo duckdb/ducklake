@@ -2226,7 +2226,7 @@ void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_s
 	state->new_branches.push_back(std::move(branch));
 }
 
-void DuckLakeTransaction::DropBranch(const string &name) {
+void DuckLakeTransaction::DropBranch(const string &name, optional_idx expected_branch_id) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	if (StringUtil::CIEquals(name, "main")) {
 		throw InvalidInputException("The main branch cannot be dropped");
@@ -2257,6 +2257,10 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 	}
 	auto branches = GetMetadataManager().LoadBranches();
 	auto committed = DuckLakeBranchChain::FindBranch(branches, name, state->dropped_branches);
+	if (expected_branch_id.IsValid() && (!committed || committed->branch_id != expected_branch_id.GetIndex())) {
+		// the name no longer names the branch with the expected id
+		DuckLakeTransactionState::ThrowNameConflict(name, "drop branch", "dropped it already");
+	}
 	if (!committed) {
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 	}

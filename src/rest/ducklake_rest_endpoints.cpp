@@ -22,8 +22,10 @@
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "common/ducklake_util.hpp"
+#include "common/ducklake_version.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include <algorithm>
+#include "functions/ducklake_table_functions.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
 #include "storage/ducklake_schema_entry.hpp"
@@ -801,8 +803,12 @@ protected:
 	void InsertRows(RESTInsertRowsRequest &parameters) override;
 	void InsertFiles(RESTInsertFilesRequest &parameters) override;
 	void DeleteData(RESTDeleteDataRequest &parameters) override;
+	void CreateBranch(RESTCreateBranchRequest &parameters) override;
+	void DropBranch(RESTDropBranchRequest &parameters) override;
 
 private:
+	//! Runs the checks of the binds of the branch functions, returns the name of the branch
+	string VerifyBranchChange(const string &branch_name);
 	void RemapNameMap(DuckLakeDataFile &file);
 	//! Deletes inlined rows, which are in the inlined data of any schema version of the table
 	void AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids);
@@ -1340,6 +1346,26 @@ void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 		RemapPartition(table, file);
 	}
 	transaction.AppendFiles(table.GetTableId(), std::move(parameters.files));
+}
+
+string DuckLakeRESTCommit::VerifyBranchChange(const string &branch_name) {
+	// a relay holds the version of its attach, which a migration of the lake leaves stale
+	if (!transaction.GetMetadataManager().IsRemote() && !catalog.SupportsBranching()) {
+		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
+	}
+	catalog.VerifyWritable();
+	return DuckLakeTableFunctionUtil::NameFromInput(Value(branch_name), "Branch");
+}
+
+void DuckLakeRESTCommit::CreateBranch(RESTCreateBranchRequest &parameters) {
+	auto name = VerifyBranchChange(parameters.branch_name);
+	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(Value(name), "branch");
+	transaction.CreateBranch(name, parameters.snapshot_id);
+}
+
+void DuckLakeRESTCommit::DropBranch(RESTDropBranchRequest &parameters) {
+	auto name = VerifyBranchChange(parameters.branch_name);
+	transaction.DropBranch(name, parameters.branch_id);
 }
 
 void DuckLakeRESTCommit::Configure(const RESTCommitTransactionRequest &parameters) {

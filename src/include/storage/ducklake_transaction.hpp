@@ -370,8 +370,8 @@ public:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags();
 	//! Creates a branch that continues from the snapshot of the attached branch
 	void CreateBranch(const string &name, idx_t parent_branch_snapshot);
-	//! Drops the branch of the name unless it is main or another branch continues from it
-	void DropBranch(const string &name);
+	//! Drops the branch of the name unless it is main, another branch continues from it or it lacks the expected id
+	void DropBranch(const string &name, optional_idx expected_branch_id = optional_idx());
 	//! The committed branches this transaction has not dropped, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 
