@@ -1331,6 +1331,11 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	bool deleted_by_others = false;
 	bool compacted_by_others = false;
 	GetOtherFileChanges(own_deleted_tables, all_others, deleted_by_others, compacted_by_others);
+	for (auto &table_id : own_deleted_tables) {
+		// a flush writes the deletions of inlined rows to a delete file without listing a delete
+		deleted_by_others |=
+		    all_others.tables_deleted_inlined.find(table_id) != all_others.tables_deleted_inlined.end();
+	}
 	set<DataFileIndex> own_files;
 	for (auto &snapshot : own) {
 		own_files.insert(snapshot.files.begin(), snapshot.files.end());
