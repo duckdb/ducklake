@@ -179,6 +179,11 @@ statement ok
 DETACH at_dev
 
 query I
+SELECT count(*) > 0 FROM duckdb_tables()
+----
+true
+
+query I
 SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
 ----
 t
