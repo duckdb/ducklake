@@ -14,6 +14,7 @@ enum class ChangeType {
 	DROPPED_VIEW,
 	INSERTED_INTO_TABLE,
 	DELETED_FROM_TABLE,
+	DELETE_ATTEMPTED_ON_TABLE,
 	INSERTED_INTO_TABLE_INLINED,
 	DELETED_FROM_TABLE_INLINED,
 	FLUSHED_INLINE_DATA_FOR_TABLE,
@@ -49,6 +50,7 @@ constexpr StringUtil::EnumStringLiteral CHANGE_TYPE_NAMES[] = {
     {static_cast<uint32_t>(ChangeType::ALTERED_TABLE), "altered_table"},
     {static_cast<uint32_t>(ChangeType::ALTERED_VIEW), "altered_view"},
     {static_cast<uint32_t>(ChangeType::DELETED_FROM_TABLE), "deleted_from_table"},
+    {static_cast<uint32_t>(ChangeType::DELETE_ATTEMPTED_ON_TABLE), "delete_attempted_on_table"},
     {static_cast<uint32_t>(ChangeType::COMPACTED_TABLE), "compacted_table"},
     {static_cast<uint32_t>(ChangeType::MERGE_ADJACENT), "merge_adjacent"},
     {static_cast<uint32_t>(ChangeType::REWRITE_DELETE), "rewrite_delete"},
@@ -183,6 +185,9 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 			break;
 		case ChangeType::DELETED_FROM_TABLE:
 			result.tables_deleted_from.insert(TableIndex(StringUtil::ToUnsigned(entry.change_value)));
+			break;
+		case ChangeType::DELETE_ATTEMPTED_ON_TABLE:
+			result.tables_delete_attempted.insert(TableIndex(StringUtil::ToUnsigned(entry.change_value)));
 			break;
 		case ChangeType::ALTERED_TABLE:
 			result.altered_tables.insert(TableIndex(StringUtil::ToUnsigned(entry.change_value)));

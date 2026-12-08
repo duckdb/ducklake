@@ -872,6 +872,7 @@ TransactionChangeInformation MergedSnapshotChanges(const MergeSideSnapshot &snap
 	result.dropped_table_macros = changes.dropped_table_macros;
 	result.tables_inserted_into = changes.inserted_tables;
 	result.tables_deleted_from = changes.tables_deleted_from;
+	result.tables_delete_attempted = changes.tables_delete_attempted;
 	result.tables_inserted_inlined = changes.tables_inserted_inlined;
 	result.tables_deleted_inlined = changes.tables_deleted_inlined;
 	result.tables_flushed_inlined = changes.tables_flushed_inlined;
@@ -1616,6 +1617,16 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	}
 	AddChangeInfo(commit_state, changes_made, changes.tables_inserted_into, "inserted_into_table");
 	AddChangeInfo(commit_state, changes_made, changes.tables_deleted_from, "deleted_from_table");
+	if (context.commit_chain.OnBranch()) {
+		// a merge checks the deletes a branch tried against the inserts of the branch it merges into
+		set<TableIndex> delete_attempted;
+		for (auto &table_id : changes.tables_delete_attempted) {
+			if (changes.tables_deleted_from.find(table_id) == changes.tables_deleted_from.end()) {
+				delete_attempted.insert(table_id);
+			}
+		}
+		AddChangeInfo(commit_state, changes_made, delete_attempted, "delete_attempted_on_table");
+	}
 	AddChangeInfo(commit_state, changes_made, changes.altered_tables, "altered_table");
 	AddChangeInfo(commit_state, changes_made, changes.altered_views, "altered_view");
 	AddChangeInfo(commit_state, changes_made, changes.tables_inserted_inlined, "inlined_insert");
