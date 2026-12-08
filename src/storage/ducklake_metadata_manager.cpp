@@ -3444,7 +3444,7 @@ static set<idx_t> TableIdSet(const vector<TableIndex> &table_ids) {
 	return ids;
 }
 
-//! The ids in the range the tables span that are not theirs: other catalog entries, dropped tables
+//! The ids in the range the tables span that are not theirs, those of other catalog entries and dropped tables
 static idx_t TableIdHoleCount(const set<idx_t> &ids) {
 	return *ids.rbegin() - *ids.begin() + 1 - ids.size();
 }

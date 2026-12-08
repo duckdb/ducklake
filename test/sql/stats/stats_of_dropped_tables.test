@@ -22,8 +22,8 @@ CREATE TABLE ducklake.gone AS SELECT range AS id FROM range(10)
 statement ok
 CREATE TABLE ducklake.kept AS SELECT range AS id FROM range(10)
 
-# a stats row without a table size, as lakes from before file_size_bytes have: reading the row sums the table's files,
-# a metadata query of its own that shows whether the row was read
+# a stats row without a table size, as lakes from before file_size_bytes have, makes its read sum the table's files
+# in a metadata query of its own that shows whether the row was read
 statement ok
 UPDATE __ducklake_metadata_ducklake.ducklake_table_stats SET file_size_bytes = NULL
 WHERE table_id = (SELECT table_id FROM __ducklake_metadata_ducklake.ducklake_table WHERE table_name = 'gone')
@@ -41,7 +41,7 @@ BEGIN
 statement ok con1
 FROM ducklake.current_snapshot()
 
-# a commit before the drop gives con1's snapshot a stats cache key of its own: the drop caches the stats it reads
+# a commit before the drop gives con1's snapshot a stats cache key of its own, so the drop caches the stats it reads
 # under the key of the next snapshot
 statement ok con2
 INSERT INTO ducklake.kept VALUES (10)

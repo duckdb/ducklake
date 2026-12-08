@@ -24,8 +24,7 @@ statement ok
 UPDATE __ducklake_metadata_ducklake.ducklake_table_stats SET file_size_bytes = NULL
 WHERE table_id = (SELECT table_id FROM __ducklake_metadata_ducklake.ducklake_table WHERE table_name = 'gone')
 
-# a transaction gives its tables ids in no set order, so the ids of 150 kept tables and 150 dropped ones interleave:
-# naming the kept tables takes over 100 literals, their ids or the dropped ids in their range
+# the ids of 150 kept and 150 dropped tables created in one transaction interleave, so either form takes over 100 literals
 statement ok
 BEGIN
 
