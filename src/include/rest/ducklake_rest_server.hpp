@@ -89,7 +89,8 @@ struct DuckLakeRESTCommitGroup {
 //! The state of a single REST request, which runs in its own transaction on the served catalog
 class DuckLakeRESTRequest {
 public:
-	DuckLakeRESTRequest(DatabaseInstance &db, const string &catalog_name);
+	//! Throws if the catalog is attached at another branch than the one it is served at
+	DuckLakeRESTRequest(DatabaseInstance &db, const string &catalog_name, idx_t branch_id);
 
 	DuckLakeMetadataManager &GetMetadataManager();
 	//! The snapshot of a request: the snapshot, the snapshot with the id, or the latest snapshot if both are absent
@@ -151,8 +152,8 @@ public:
 	DuckLakeRESTServer();
 	~DuckLakeRESTServer();
 
-	//! Serves a catalog under the prefix, replacing the catalog that was served under it
-	void AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name);
+	//! Serves a catalog at its branch under the prefix, replacing the catalog that was served under it
+	void AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name, idx_t branch_id);
 	//! Stops serving the catalog under the prefix, returns whether there was one
 	bool RemoveCatalog(const string &prefix);
 	//! The number of files of the first response of a scan, and of every other page of the scan
@@ -209,6 +210,8 @@ private:
 		shared_ptr<DatabaseInstance> db;
 		string catalog_name;
 		shared_ptr<DuckLakeRESTCommitQueue> commit_queue;
+		//! The branch the catalog was attached at when it was served, 0 for main
+		idx_t branch_id = 0;
 	};
 	//! The catalog of a request, throws if there is none
 	ServedCatalog GetCatalog(optional_ptr<const string> prefix);

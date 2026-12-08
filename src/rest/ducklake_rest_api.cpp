@@ -1725,6 +1725,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCon
 	auto result = writer.CreateObject();
 	RESTWriteOptional<RESTStringCodec>(writer, result, "catalog_name", value.catalog_name,
 	                                   !RESTIsNull(value.catalog_name));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "branch_name", value.branch_name,
+	                                   !RESTIsNull(value.branch_name));
 	return result;
 }
 
@@ -1733,6 +1735,7 @@ RESTConfigRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTExpectObject(in, "ConfigRequest");
 	RESTConfigRequest result;
 	RESTReadOptional<RESTStringCodec>(in, "catalog_name", result.catalog_name);
+	RESTReadOptional<RESTStringCodec>(in, "branch_name", result.branch_name);
 	return result;
 }
 
@@ -1741,6 +1744,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCon
 	result.Add("defaults", RESTWriteValue<RESTDictCodec<RESTStringCodec>>(writer, value.defaults));
 	result.Add("overrides", RESTWriteValue<RESTDictCodec<RESTStringCodec>>(writer, value.overrides));
 	result.Add("endpoints", RESTWriteValue<RESTListCodec<RESTStringCodec>>(writer, value.endpoints));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "branch_name", value.branch_name,
+	                                   !RESTIsNull(value.branch_name));
 	return result;
 }
 
@@ -1751,6 +1756,7 @@ RESTConfigResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTDictCodec<RESTStringCodec>>(in, "defaults", result.defaults);
 	RESTReadOptional<RESTDictCodec<RESTStringCodec>>(in, "overrides", result.overrides);
 	RESTReadOptional<RESTListCodec<RESTStringCodec>>(in, "endpoints", result.endpoints);
+	RESTReadOptional<RESTStringCodec>(in, "branch_name", result.branch_name);
 	return result;
 }
 
@@ -2691,7 +2697,11 @@ const unordered_map<string, rest_endpoint_t> &DuckLakeRESTAPI::GetEndpoints() {
 
 const vector<RESTRoute> &DuckLakeRESTAPI::GetRoutes() {
 	static const vector<RESTRoute> routes = {
-	    {"config", "GET", "/v1/config", {{"catalog_name", RESTParameterType::STRING, "catalog"}}, true},
+	    {"config",
+	     "GET",
+	     "/v1/config",
+	     {{"catalog_name", RESTParameterType::STRING, "catalog"}, {"branch_name", RESTParameterType::STRING, "branch"}},
+	     true},
 	    {"get_latest_snapshot",
 	     "GET",
 	     "/v1/snapshots/latest",

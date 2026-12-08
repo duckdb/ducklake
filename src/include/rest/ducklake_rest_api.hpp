@@ -1084,6 +1084,8 @@ struct RESTSnapshotIncludes {
 struct RESTConfigRequest {
 	//! The name that the catalog is served under. The catalog of the server if it serves exactly one.
 	string catalog_name;
+	//! The branch that the client attaches the catalog at, absent for `main`.
+	string branch_name;
 };
 
 struct RESTConfigResponse {
@@ -1093,6 +1095,8 @@ struct RESTConfigResponse {
 	map<string, string> overrides;
 	//! The requests that the server supports.
 	vector<string> endpoints;
+	//! The name of the branch that the catalog is attached at, absent for `main`.
+	string branch_name;
 };
 
 struct RESTGetLatestSnapshotRequest : public RESTSnapshotIncludes {};

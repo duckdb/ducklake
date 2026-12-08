@@ -1,0 +1,12 @@
+# Serves the branch dev of the DuckLake of rest_setup.test_template beside its main, under a prefix of its own, and
+# exposes its address as {rest_server_dev}
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_dev (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'dev')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_dev_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake_dev',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable rest_server_dev <variable:rest_server_con:rest_dev_listen_uri>
