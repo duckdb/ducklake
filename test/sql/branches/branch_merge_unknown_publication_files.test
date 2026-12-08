@@ -151,7 +151,7 @@ SELECT count(*) FROM new_files()
 ----
 0
 
-# main commits its snapshot 5, an entry of the WAL of the metadata behind the attach
+# main commits its snapshot 5 on the other table
 statement ok
 INSERT INTO dl.o VALUES (2)
 
