@@ -105,6 +105,10 @@ BoundAtClause DuckLakeTableFunctionUtil::VersionAtClauseFromValue(const Value &i
 		return BoundAtClause("version", input);
 	default: {
 		auto snapshot_id = input.DefaultTryCastAs(LogicalType::BIGINT);
+		if (!snapshot_id && input.type().IsIntegral()) {
+			// an integer beyond the range of snapshot ids
+			throw InvalidInputException("No snapshot found at version %s", input.ToString());
+		}
 		if (!snapshot_id) {
 			throw BinderException("A snapshot is identified by a snapshot id, a tag name or a timestamp, not by a %s",
 			                      input.type().ToString());
