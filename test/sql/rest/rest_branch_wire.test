@@ -212,6 +212,14 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake
 ----
 200	true
 
+# a branch that is no valid UTF-8 answers what such a version answers, the route reads both ahead of the handler
+query II
+SELECT named.status, named.response::VARCHAR = version.response::VARCHAR
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake&branch=%FF', '') named,
+    ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake/snapshots/at?unit=version&value=%FF', '') version
+----
+500	true
+
 # the head of the branch is its own snapshot and comes with its catalog, the statistics are those of main and stay out
 query IIII
 SELECT status, response->'$.snapshot', json_array_length(response->'$.catalog.tables'), response->'$.stats'
