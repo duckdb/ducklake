@@ -710,11 +710,17 @@ true
 endloop
 
 # every version up to the new fork reads what main reads there
+statement ok
+CREATE TEMP TABLE main_versions (v BIGINT, r BIGINT, i INTEGER, s VARCHAR)
+
 loop v 22 30
 
+statement ok
+INSERT INTO main_versions SELECT {v}, rowid, i, s FROM dl.w AT (VERSION => {v})
+
 query I
-SELECT (SELECT list((rowid, i, s) ORDER BY rowid) FROM dev.w AT (VERSION => {v})) =
-    (SELECT list((rowid, i, s) ORDER BY rowid) FROM dl.w AT (VERSION => {v}))
+SELECT (SELECT list((r, i, s) ORDER BY r) FROM main_versions WHERE v = {v}) =
+    (SELECT list((rowid, i, s) ORDER BY rowid) FROM dev.w AT (VERSION => {v}))
 ----
 true
 
