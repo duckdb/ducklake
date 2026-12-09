@@ -1,0 +1,291 @@
+# name: test/sql/rest/rest_column_id_counter_migrated.test
+# description: a REST client attached across the migration of its served catalog numbers from the number it was sent
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+include test/template/rest_column_id_counter_statements.test_template
+
+foreach version 1.0 1.1
+
+# the server serves a catalog below 2.0 under the name of the template, a client attaches and loads the catalog
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS rest_lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files', DUCKLAKE_VERSION '{version}')
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.c AS SELECT 1 AS k, 'x' AS v
+
+query II
+SELECT k, v FROM dl.c
+----
+1	x
+
+# a second client reads the version at its ATTACH as well, it stays attached to the end
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS stay
+
+# the server migrates the catalog to 2.0-dev1 and serves it under the same name, the client stays attached
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS rest_lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files', AUTOMATIC_MIGRATION true)
+
+# the migration wrote the row of c, the head of main is the snapshot the commits of dev by hand continue
+query II rest_db:rest_server_con
+SELECT (SELECT value FROM __ducklake_metadata_rest_lake.ducklake_metadata WHERE key = 'version'),
+    (SELECT next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter WHERE table_id = 1)
+----
+2.0-dev1	3
+
+query IIII rest_db:rest_server_con
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+ORDER BY snapshot_id DESC LIMIT 1
+----
+1	1	2	1
+
+query II
+SELECT k, v FROM dl.c
+----
+1	x
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (1, 'dev', 0, 1)
+
+# dev adds a column to c by hand on the catalog of the server, it moves the row of c to 4
+statement ok rest_db:rest_server_con
+BEGIN;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) VALUES (2, NOW(), 2, 2, 1, 1);
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 3 THEN '4' ELSE 'Transaction conflict - another commit moved the column id counter of table 1' END AS BIGINT) WHERE table_id = 1;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column (column_id, begin_snapshot, table_id, column_order,
+    column_name, column_type, initial_default, default_value, nulls_allowed, parent_column, default_value_type,
+    default_value_dialect, branch_id) VALUES (3, 2, 1, 3, 'y', 'int32', NULL, NULL, true, NULL, 'literal', 'duckdb', 1);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions (begin_snapshot, schema_version, table_id,
+    branch_id) VALUES (2, 2, 1, 1);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (2, 'altered_table:1', NULL, NULL, NULL, 1);
+COMMIT;
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.c ADD COLUMN w INTEGER
+
+statement ok
+INSERT INTO dl.c VALUES (2, 'y', 42)
+
+statement ok
+COMMIT
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the client holds the version it read at its ATTACH, it asked for no catalog and numbered from the number it was sent
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+1	0	2	1
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# FIXME: the commit lands and the value of the new column reads as NULL, the file holds it under the number of dev
+query III
+SELECT k, v, w FROM dl.c ORDER BY k
+----
+1	x	NULL
+2	y	NULL
+
+query III rest_db:rest_server_con
+SELECT k, v, w FROM rest_lake.c ORDER BY k
+----
+1	x	NULL
+2	y	NULL
+
+query II
+SELECT name, field_id FROM parquet_schema('{TEST_DIR}/{BASE_TEST_NAME}_{version}_files/**/*.parquet')
+WHERE name = 'w'
+----
+w	3
+
+# the server gave the column of the client the number 4 and stored the statistics of its file under 3
+query III rest_db:rest_server_con
+SELECT column_id, column_name, branch_id FROM __ducklake_metadata_rest_lake.ducklake_column WHERE table_id = 1
+ORDER BY column_id
+----
+1	k	0
+2	v	0
+3	y	1
+4	w	0
+
+query III rest_db:rest_server_con
+SELECT column_id, min_value, max_value FROM __ducklake_metadata_rest_lake.ducklake_file_column_stats
+WHERE data_file_id = 1 ORDER BY column_id
+----
+1	2	2
+2	y	y
+3	42	42
+
+# attached again the client knows the version and loads the catalog of the head
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query I
+SELECT count(*) FROM dl.c
+----
+2
+
+# dev adds a second column to c by hand, it moves the row of c to 6
+statement ok rest_db:rest_server_con
+BEGIN;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) VALUES (3, NOW(), 3, 2, 1, 1);
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 5 THEN '6' ELSE 'Transaction conflict - another commit moved the column id counter of table 1' END AS BIGINT) WHERE table_id = 1;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column (column_id, begin_snapshot, table_id, column_order,
+    column_name, column_type, initial_default, default_value, nulls_allowed, parent_column, default_value_type,
+    default_value_dialect, branch_id) VALUES (5, 3, 1, 4, 'z', 'int32', NULL, NULL, true, NULL, 'literal', 'duckdb', 1);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions (begin_snapshot, schema_version, table_id,
+    branch_id) VALUES (3, 3, 1, 1);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (3, 'altered_table:1', NULL, NULL, NULL, 1);
+COMMIT;
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.c ADD COLUMN u INTEGER
+
+statement ok
+INSERT INTO dl.c VALUES (3, 'z', 43, 44)
+
+statement ok
+COMMIT
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# its ALTER asked for the catalog of the head and numbered its column behind the column of dev, as the server
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+2	1	2	1
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query IIII
+SELECT k, v, w, u FROM dl.c ORDER BY k
+----
+1	x	NULL	NULL
+2	y	NULL	NULL
+3	z	43	44
+
+query III rest_db:rest_server_con
+SELECT column_id, column_name, branch_id FROM __ducklake_metadata_rest_lake.ducklake_column WHERE table_id = 1
+ORDER BY column_id
+----
+1	k	0
+2	v	0
+3	y	1
+4	w	0
+5	z	1
+6	u	0
+
+# the client that stayed attached loads the catalog of the head, the server sends it with the number of the row
+query I
+SELECT count(*) FROM stay.c
+----
+3
+
+# dev adds a third column to c by hand, it moves the row of c to 8
+statement ok rest_db:rest_server_con
+BEGIN;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) VALUES (4, NOW(), 4, 2, 1, 1);
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 7 THEN '8' ELSE 'Transaction conflict - another commit moved the column id counter of table 1' END AS BIGINT) WHERE table_id = 1;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column (column_id, begin_snapshot, table_id, column_order,
+    column_name, column_type, initial_default, default_value, nulls_allowed, parent_column, default_value_type,
+    default_value_dialect, branch_id) VALUES (7, 4, 1, 5, 'p', 'int32', NULL, NULL, true, NULL, 'literal', 'duckdb', 1);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions (begin_snapshot, schema_version, table_id,
+    branch_id) VALUES (4, 4, 1, 1);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (4, 'altered_table:1', NULL, NULL, NULL, 1);
+COMMIT;
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE stay.c ADD COLUMN t INTEGER
+
+statement ok
+INSERT INTO stay.c VALUES (4, 'q', 45, 46, 47)
+
+statement ok
+COMMIT
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# it holds the version of its ATTACH behind two schema versions of main, it asked for no catalog again
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+1	0	2	1
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# FIXME: its column reads as NULL as well, the file holds 47 under the number of the third column of dev
+query IIIII
+SELECT k, v, w, u, t FROM stay.c WHERE k = 4
+----
+4	q	45	46	NULL
+
+query IIIII rest_db:rest_server_con
+SELECT k, v, w, u, t FROM rest_lake.c WHERE k = 4
+----
+4	q	45	46	NULL
+
+query II rest_db:rest_server_con
+SELECT column_id, column_name FROM __ducklake_metadata_rest_lake.ducklake_column
+WHERE table_id = 1 AND column_id > 6 ORDER BY column_id
+----
+7	p
+8	t
+
+statement ok
+DETACH stay
+
+statement ok
+DETACH dl
+
+endloop
+
+include test/template/rest_teardown.test_template
