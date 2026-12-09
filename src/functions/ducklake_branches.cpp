@@ -71,8 +71,6 @@ static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFu
 	} else {
 		// the snapshot is resolved in the chain of the branch when the call runs
 		result->at_clause = DuckLakeTableFunctionUtil::AtClauseFromOptions(input, "ducklake_create_branch");
-		// the commit conflicts with branch changes after the snapshot the creation was validated against
-		DuckLakeTransaction::Get(context, catalog).GetSnapshot();
 	}
 	return std::move(result);
 }
