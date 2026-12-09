@@ -509,7 +509,8 @@
         "test/sql/rest/rest_main_beside_branch_files.test",
         "test/sql/retry/retry_main_beside_branch_delete_files.test",
         "test/sql/branches/branch_invariants_flushed_versions.test",
-        "test/sql/branches/branch_write_unknown_publication_files.test"
+        "test/sql/branches/branch_write_unknown_publication_files.test",
+        "test/sql/branches/branch_write_chain_check_conflict_words.test"
       ]
     }
   ]

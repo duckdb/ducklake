@@ -3487,6 +3487,8 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		bool retryable_metadata_error = false;
 		// only a commit that was sent can be published, a failure before that published nothing
 		bool commit_sent = false;
+		// the cast of a guarded counter fails in the commit batch and nowhere else
+		bool batch_failed = false;
 		auto attempt_changes = transaction_changes;
 		auto attempt_dropped_file_stats = dropped_file_stats;
 		try {
@@ -3578,6 +3580,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			if (res->HasError()) {
 				auto &commit_error = res->GetErrorObject();
 				retryable_metadata_error = context.is_retryable_metadata_error(commit_error.RawMessage());
+				batch_failed = true;
 				commit_error.Throw("Failed to flush changes into DuckLake: ");
 			}
 			if (!expired_snapshots.empty()) {
@@ -3604,7 +3607,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			if (publication_unknown) {
 				// sent and not rejected, as after a lost connection: the commit may have been published
 				ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
-			} else {
+			} else if (batch_failed) {
 				// the failed cast of a guarded counter carries its conflict text, which replaces the error of the cast
 				auto counter_conflict = DuckLakeMetadataManager::EmbeddedCounterConflict(error_without_query);
 				if (!counter_conflict.empty()) {

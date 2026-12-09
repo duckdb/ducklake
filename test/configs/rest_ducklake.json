@@ -932,6 +932,7 @@
         "test/sql/branches/branch_write_beside_merge.test",
         "test/sql/branches/branch_write_beside_rewrite.test",
         "test/sql/branches/branch_write_chain_check.test",
+        "test/sql/branches/branch_write_chain_check_conflict_words.test",
         "test/sql/branches/branch_write_defining.test",
         "test/sql/branches/branch_write_delete_conflict.test",
         "test/sql/branches/branch_write_delete_copy_and_fold.test",
