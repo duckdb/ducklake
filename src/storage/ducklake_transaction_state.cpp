@@ -1238,7 +1238,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		auto table = DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id);
 		return deletion_tables.find(table.GetIdentifierName()) != deletion_tables.end();
 	};
-	// a file that holds snapshot ids is written again with the ids its snapshots get on main
+	// a file that holds snapshot ids is written again with the ids its snapshots get behind the move
 	auto count_rewritten_file = [&](idx_t begin_snapshot) {
 		for (auto &snapshot : merge.snapshots) {
 			if (snapshot.source_snapshot >= begin_snapshot) {
