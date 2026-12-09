@@ -245,6 +245,12 @@ CALL ducklake_create_branch('dl', 'dev', from_branch => 'dev', version => 99)
 ----
 A branch with the name "dev" already exists
 
+# main in upper case as the argument is the call without it, the version is checked first
+statement error
+CALL ducklake_create_branch('dl', 'dev', from_branch => 'MAIN', version => 99)
+----
+No snapshot found at version 99
+
 # by hand kid holds its snapshot 6, which ends the file of snapshot 2 of main, grand continues from it
 statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
@@ -357,6 +363,17 @@ statement error
 CALL ducklake_create_branch('dl', 'x', from_branch => 'island', timestamp => getvariable('dev4'))
 ----
 No snapshot found at timestamp
+
+# a text that names the branch spells it as its row does, not as the argument does
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'ISLAND')
+----
+Branch "island" holds no snapshot
+
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'ISLAND', version => 2)
+----
+No snapshot found at version 2 of branch "island"
 
 # lost continues from snapshot 4 of main, which is expired, the read by its name is refused and the creation is not
 statement ok

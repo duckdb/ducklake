@@ -201,6 +201,26 @@ Cannot branch from snapshot 2, it is expired by this transaction
 statement ok
 ROLLBACK
 
+# the time of a snapshot of main that this transaction expired is refused through dev as well
+statement ok
+SET VARIABLE main2 = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 2)
+
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement error
+CALL ducklake_create_branch('dl', 'a', from_branch => 'dev', timestamp => getvariable('main2'))
+----
+snapshot 2 was expired and its commit time is not kept
+
+statement ok
+ROLLBACK
+
 # heir continues from the snapshot of main that plain continues from, so plain is dropped beside it
 statement ok
 BEGIN
