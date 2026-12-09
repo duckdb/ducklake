@@ -355,6 +355,17 @@ CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added.par
 ----
 A DuckLake attached at a branch does not support adding data files yet
 
+# the refusal stands in front of the checks of the table
+statement error
+CALL ducklake_add_data_files('dev', NULL, '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
+----
+A DuckLake attached at a branch does not support adding data files yet
+
+statement error
+CALL ducklake_add_data_files('dev', 'no_such_table', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
+----
+A DuckLake attached at a branch does not support adding data files yet
+
 include test/template/branch_lake_state.test_template
 
 statement error

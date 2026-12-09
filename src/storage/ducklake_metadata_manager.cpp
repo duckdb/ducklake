@@ -1308,21 +1308,57 @@ const char *DuckLakeMetadataManager::TransactionConflictPrefix() {
 	return "Transaction conflict";
 }
 
+//! The guarded counters as their conflict texts name them
+static constexpr const char *ID_COUNTER_NAME = "the id counter";
+static constexpr const char *ROW_ID_COUNTER_NAME = "the row id counter of table ";
+static constexpr const char *COLUMN_ID_COUNTER_NAME = "the column id counter of table ";
+
 //! The text the cast of a guarded counter fails with, the retry of a commit takes it for a conflict
 static string CounterConflictText(const string &counter) {
 	return StringUtil::Format("'%s - another commit moved %s'", DuckLakeMetadataManager::TransactionConflictPrefix(),
 	                          counter);
 }
 
+//! Whether the text names a guarded counter as its conflict text does
+static bool NamesGuardedCounter(const string &counter) {
+	if (counter == ID_COUNTER_NAME) {
+		return true;
+	}
+	for (auto &name : {string(ROW_ID_COUNTER_NAME), string(COLUMN_ID_COUNTER_NAME)}) {
+		if (!StringUtil::StartsWith(counter, name)) {
+			continue;
+		}
+		// the id of the table as the guards print it
+		auto table_id = counter.substr(name.size());
+		auto largest_id = to_string(NumericLimits<idx_t>::Maximum());
+		if (table_id.empty() || table_id.size() > largest_id.size() || (table_id.size() > 1 && table_id[0] == '0')) {
+			return false;
+		}
+		for (auto digit : table_id) {
+			if (!StringUtil::CharacterIsDigit(digit)) {
+				return false;
+			}
+		}
+		return table_id.size() < largest_id.size() || table_id <= largest_id;
+	}
+	return false;
+}
+
 string DuckLakeMetadataManager::EmbeddedCounterConflict(const string &message) {
 	auto embedded = string(TransactionConflictPrefix()) + " - another commit moved ";
-	auto start = message.find(embedded);
-	if (start == string::npos) {
-		return string();
+	for (auto start = message.find(embedded); start != string::npos; start = message.find(embedded, start + 1)) {
+		auto end = message.find_first_of("'\"\n", start);
+		auto text_end = end == string::npos ? message.size() : end;
+		bool ends_line = end == string::npos || message[end] == '\n';
+		// the failed cast quotes the text, a commit that reported it gave it a line of its own
+		bool quoted = start > 0 && !ends_line && message[start - 1] == message[end];
+		bool own_line = ends_line && (start == 0 || message[start - 1] == '\n');
+		auto counter_start = start + embedded.size();
+		if ((quoted || own_line) && NamesGuardedCounter(message.substr(counter_start, text_end - counter_start))) {
+			return message.substr(start, text_end - start);
+		}
 	}
-	// the failed cast quotes the text, the quote of the catalog ends it
-	auto end = message.find_first_of("'\"\n", start);
-	return message.substr(start, end == string::npos ? string::npos : end - start);
+	return string();
 }
 
 //! A value whose cast fails with the conflict text unless the row holds what the commit read
@@ -1333,7 +1369,7 @@ static string GuardedCounterSql(const string &holds_read, idx_t value, const str
 string DuckLakeMetadataManager::MoveIdCounterSql(const DuckLakeIdCounter &read, const DuckLakeIdCounter &ended) {
 	auto holds_read =
 	    StringUtil::Format("next_catalog_id = %llu AND next_file_id = %llu", read.next_catalog_id, read.next_file_id);
-	auto next_catalog_id = GuardedCounterSql(holds_read, ended.next_catalog_id, CounterConflictText("the id counter"));
+	auto next_catalog_id = GuardedCounterSql(holds_read, ended.next_catalog_id, CounterConflictText(ID_COUNTER_NAME));
 	return StringUtil::Format(
 	    "UPDATE {METADATA_CATALOG}.ducklake_id_counter SET next_catalog_id = %s, next_file_id = %llu;", next_catalog_id,
 	    ended.next_file_id);
@@ -1374,7 +1410,7 @@ map<TableIndex, idx_t> DuckLakeMetadataManager::ParseColumnCounters(QueryResult 
 }
 
 string DuckLakeMetadataManager::MoveColumnCounterSql(TableIndex table_id, const DuckLakeColumnCounterMove &move) {
-	auto conflict_text = CounterConflictText(StringUtil::Format("the column id counter of table %d", table_id.index));
+	auto conflict_text = CounterConflictText(COLUMN_ID_COUNTER_NAME + to_string(table_id.index));
 	auto next_column_id =
 	    GuardedCounterSql(StringUtil::Format("next_column_id = %d", move.read), move.ended, conflict_text);
 	return StringUtil::Format(
@@ -9161,7 +9197,7 @@ string DuckLakeMetadataManager::InsertTableColumnStatsSql(const DuckLakeGlobalSt
 }
 
 static string RowCounterConflictText(TableIndex table_id) {
-	return CounterConflictText(StringUtil::Format("the row id counter of table %d", table_id.index));
+	return CounterConflictText(ROW_ID_COUNTER_NAME + to_string(table_id.index));
 }
 
 string DuckLakeMetadataManager::GuardedRowCounterSql(TableIndex table_id, idx_t base, idx_t next_row_id) {
@@ -9175,7 +9211,7 @@ string DuckLakeMetadataManager::GuardedFirstRowCounterSql(TableIndex table_id, i
 	return GuardedCounterSql(no_stats_row, next_row_id, RowCounterConflictText(table_id));
 }
 
-//! The one shape of a new stats row: the count and the size of main, and the row counter every lineage shares
+//! The one shape of a new stats row, with the count and the size of main and the row counter every lineage shares
 static string InsertTableStatsRowSql(TableIndex table_id, const string &record_count, const string &next_row_id,
                                      idx_t table_size_bytes) {
 	return StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_table_stats VALUES (%d, %s, %s, %d);",
@@ -9190,7 +9226,7 @@ string DuckLakeMetadataManager::MoveRowCounterSql(const DuckLakeGlobalStatsInfo 
 		// LCOV_EXCL_STOP
 	}
 	if (!stats.stats_row_exists) {
-		// a table without a stats row holds no data on main: the guard keeps that true, so the zero count is exact
+		// a table without a stats row holds no data on main and the guard keeps that true, so the zero count is exact
 		return InsertTableStatsRowSql(stats.table_id, "0", GuardedFirstRowCounterSql(stats.table_id, stats.next_row_id),
 		                              0);
 	}
@@ -10542,13 +10578,18 @@ vector<DuckLakeTableSizeInfo> DuckLakeMetadataManager::GetTableSizes(DuckLakeSna
 	vector<DuckLakeTableSizeInfo> table_sizes;
 	auto row_visibility = transaction.GetCatalog().SupportsRowVisibility();
 	auto &chain = transaction.GetCatalog().AttachedChain();
-	// a branch counts the delete file its scan reads per data file, the chosen one
+	// a branch counts the delete file its scan reads per data file, the chosen one of a data file of its view
 	auto delete_files = DeleteFiles();
 	if (chain.OnBranch()) {
+		auto live_data_file = StringUtil::Format(
+		    "EXISTS (SELECT 1 FROM %s data WHERE data.data_file_id = del_src.data_file_id AND {SNAPSHOT_ID} >= "
+		    "data.begin_snapshot AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL))",
+		    DataFiles());
 		delete_files = "(" +
 		               ChosenDeleteFiles(chain, DeleteFiles(),
 		                                 "{SNAPSHOT_ID} >= del_src.begin_snapshot AND ({SNAPSHOT_ID} < "
-		                                 "del_src.end_snapshot OR del_src.end_snapshot IS NULL)") +
+		                                 "del_src.end_snapshot OR del_src.end_snapshot IS NULL) AND " +
+		                                     live_data_file) +
 		               ")";
 	}
 	auto result = Query(snapshot, StringUtil::Format(R"(
