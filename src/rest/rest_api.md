@@ -81,10 +81,11 @@ client directly, so the data path has to be accessible from both the client and 
 
 A server serves the `main` branch of its DuckLake. A catalog that is attached at a branch is not served, and when
 the served catalog is attached again at a branch while the server runs, every request fails with a `501` until it
-is attached at `main` again. A client cannot attach with a `BRANCH` other than `main`. Branches are created and
-dropped on the DuckLake that the server serves. A client lists them with `ducklake_branches` (`GET /v1/branches`)
-and reads `main`, a snapshot tag or a branch by its name wherever it names a version; a branch that holds a
-snapshot of its own is not read through the server.
+is attached at `main` again. A client cannot attach with a `BRANCH` other than `main`. A client of a catalog at
+`main` creates and drops branches with `ducklake_create_branch` and `ducklake_drop_branch`. They are changes of
+its transaction and travel in its commit (`create_branch`, `drop_branch`). A client lists them with
+`ducklake_branches` (`GET /v1/branches`) and reads `main`, a snapshot tag or a branch by its name wherever it
+names a version; a branch that holds a snapshot of its own is not read through the server.
 
 ### Commit scheduling
 
