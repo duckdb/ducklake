@@ -463,17 +463,7 @@ ArrowColumn<DuckLakeDeleteScanEntry> EarlierDeleteFilesColumn() {
 	        [](Vector &vector, const DuckLakeDeleteScanEntry *entries, idx_t count) {
 		        auto earlier_files = FlatVector::Writer<ROWS>(vector, count);
 		        for (idx_t i = 0; i < count; i++) {
-			        auto &entry = entries[i];
-			        if (entry.earlier_delete_files.empty()) {
-				        earlier_files.WriteNull();
-				        continue;
-			        }
-			        auto range = earlier_files.WriteList(entry.earlier_delete_files.size());
-			        auto it = entry.earlier_delete_files.begin();
-			        for (auto &writer : range) {
-				        WriteEarlierDeleteFile(writer, *it);
-				        ++it;
-			        }
+			        WriteList(earlier_files, entries[i].earlier_delete_files, true, WriteEarlierDeleteFile);
 		        }
 	        },
 	        [](Vector &vector, DuckLakeDeleteScanEntry *entries, idx_t count) {
