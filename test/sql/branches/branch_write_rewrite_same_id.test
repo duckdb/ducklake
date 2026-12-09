@@ -86,10 +86,10 @@ statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'rewrite_delete:1'
 WHERE branch_id = getvariable('dev') AND snapshot_id = 7
 
-# both lineages hold 3 to 7, the changes row of main holds a rewrite marker at 5 and the one of dev at 7
+# both lineages hold 3 to 7, the rewrite of main left the same marker at 5 that the changes row of dev holds at 7
 query ITT
 SELECT branch_id, list(snapshot_id ORDER BY snapshot_id),
-       list(snapshot_id ORDER BY snapshot_id) FILTER (WHERE changes_made LIKE '%rewrite_delete:%')
+       list(snapshot_id ORDER BY snapshot_id) FILTER (WHERE changes_made = 'rewrite_delete:1')
 FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes USING (branch_id, snapshot_id)
 GROUP BY ALL ORDER BY ALL
 ----
@@ -132,7 +132,7 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4, 5, 6]) O
 # the expiry took snapshots of main alone, its rewrite snapshot among them
 query ITT
 SELECT branch_id, list(snapshot_id ORDER BY snapshot_id),
-       list(snapshot_id ORDER BY snapshot_id) FILTER (WHERE changes_made LIKE '%rewrite_delete:%')
+       list(snapshot_id ORDER BY snapshot_id) FILTER (WHERE changes_made = 'rewrite_delete:1')
 FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes USING (branch_id, snapshot_id)
 GROUP BY ALL ORDER BY ALL
 ----
