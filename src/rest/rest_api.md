@@ -593,7 +593,7 @@ Request:
 |-------|------|-------------|
 | `placeholder_id` | `int64` | See `create_schema`. |
 | `schema_id` | `int64` | The schema of the macro, see `create_table`. |
-| `macro` | [`MacroInfo`](#macroinfo) | The macro (its ids are ignored). |
+| `macro` | [`MacroInfo`](#macroinfo) | The macro (its ids are ignored). The dialect of its implementations is only `duckdb` for now. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
 
