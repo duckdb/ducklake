@@ -1,27 +1,294 @@
 # name: test/sql/rest/rest_branch_attach.test
-# description: A BRANCH attach through a REST catalog is refused, the server serves the lineage of its own catalog
+# description: A REST client attaches at the branch that the catalog under its prefix is attached at, read only
 # group: [rest]
 
 include test/template/rest_setup.test_template
 
+# t holds two files of main, dev continues from the second and ends the first at a snapshot of its own
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
 statement ok rest_db:rest_server_con
 CREATE TABLE rest_lake.t AS SELECT 42 AS i
 
-# the main branch is the lineage the server serves
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (43)
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) SELECT 3, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE snapshot_id = 2 AND branch_id = 0
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes VALUES (3, NULL, NULL, NULL, NULL, 1)
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_file_visibility VALUES (1, 1, 0, 3, true)
+
+# main adds a file behind the fork
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (44)
+
+include test/template/rest_branch_setup.test_template
+
+# the address of the server, without the prefix of a catalog
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_address_value = regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1)
+
+set variable rest_address <variable:rest_server_con:rest_address_value>
+
+# what the attachments of the server read, main and dev
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake.t), (SELECT list(i ORDER BY i) FROM rest_lake_dev.t)
+----
+[42, 43, 44]	[43]
+
+# the main branch is the lineage that the prefix of main serves
 statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS dl (BRANCH 'main')
 
 query I
-SELECT i FROM dl.t
+SELECT list(i ORDER BY i) FROM dl.t
 ----
-42
+[42, 43, 44]
 
 statement ok
 DETACH dl
 
+# the prefix of main returns no branch, a client that named one does not connect
 statement error
 ATTACH 'ducklake:rest:{rest_server}' AS dev (BRANCH 'dev')
 ----
-BRANCH attaches through a REST catalog are not supported yet
+The DuckLake REST server does not serve branch "dev" under "rest_lake": a branch is served under a prefix of its own
+
+# the prefix of the branch refuses a client that names no branch, and a client that names another branch
+statement error
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev
+----
+The DuckLake REST server serves branch "dev" under "rest_lake_dev", not main: attach it with BRANCH 'dev'
+
+statement error
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'other')
+----
+The DuckLake REST server serves branch "dev" under "rest_lake_dev", not branch "other": a branch is served under a prefix of its own
+
+# for an attach at main the server reads the metadata, for an attach at a branch it also lists the branches
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+query I rest_db:rest_server_con
+SELECT regexp_extract(query, '\.(ducklake_[a-z_]+)', 1) FROM duckdb_logs_parsed('DuckLakeMetadata') ORDER BY timestamp
+----
+ducklake_metadata
+ducklake_metadata
+ducklake_branch
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# the client reads what the attachment of the server at the branch reads, and it is read only
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev')
+----
+[43]	true
+
+statement error
+INSERT INTO dev.t VALUES (45)
+----
+which is attached in read-only mode
+
+statement error
+ATTACH 'ducklake:rest:{rest_server_dev}' AS writer (BRANCH 'dev', READ_WRITE)
+----
+BRANCH can only be used in read-only mode
+
+# the catalog is named by the option as well, and the branch in another case
+statement ok
+ATTACH 'ducklake:rest:{rest_address}' AS by_name (META_CATALOG 'rest_lake_dev', BRANCH 'DEV')
+
+query I
+SELECT list(i ORDER BY i) FROM by_name.t
+----
+[43]
+
+statement ok
+DETACH by_name
+
+# a second server serves the catalog at the branch alone, a URL without a path names its one catalog
+statement ok rest_db:rest_server_con
+SET VARIABLE alone_address = (SELECT regexp_extract(listen_uri, '^(.*://[^/]+)', 1)
+    FROM ducklake_rest_serve('rest_lake_dev'))
+
+set variable alone_server <variable:rest_server_con:alone_address>
+
+statement ok
+ATTACH 'ducklake:rest:{alone_server}' AS alone (BRANCH 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM alone.t
+----
+[43]
+
+statement ok
+DETACH alone
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_stop(getvariable('alone_address'))
+
+# ATTACH OR REPLACE with the URL of the other prefix moves the alias, to main and back to the branch
+statement ok
+ATTACH OR REPLACE 'ducklake:rest:{rest_server}' AS dev
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev')
+----
+[42, 43, 44]	false
+
+statement ok
+ATTACH OR REPLACE 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev')
+----
+[43]	true
+
+# with the URL of the attachment and another branch the attachment is kept
+statement ok
+ATTACH OR REPLACE 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'other')
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[43]
+
+# the prefix of main is served again at the branch, the next table of files fails the client of main
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_dev', prefix := 'rest_lake',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+statement error
+SELECT list(i ORDER BY i) FROM dl.t
+----
+The Arrow stream has 15 columns instead of 14
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[42, 43, 44]
+
+# the prefix of the branch is served again at main, the next table of files fails the client at the branch
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', prefix := 'rest_lake_dev',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.t
+----
+The Arrow stream has 14 columns instead of 15
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_dev',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[43]
+
+statement ok
+DETACH dl
+
+# a DuckLake before 2.0 is served at main, a client attaches it at main and at no branch
+foreach version 1.0 1.1
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS old_lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files', DUCKLAKE_VERSION '{version}')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('old_lake',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_address}/old_lake' AS old (BRANCH 'main')
+
+statement ok
+DETACH old
+
+statement error
+ATTACH 'ducklake:rest:{rest_address}/old_lake' AS old (BRANCH 'dev')
+----
+The DuckLake REST server does not serve branch "dev" under "old_lake": a branch is served under a prefix of its own
+
+statement ok rest_db:rest_server_con
+DETACH old_lake
+
+endloop
+
+# an attach at a branch lists every branch, a row with a parent below zero ends it
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (2, 'broken', -1, 2)
+
+statement error
+ATTACH 'ducklake:rest:{rest_server_dev}' AS broken (BRANCH 'dev')
+----
+DuckLake REST: 18446744073709551615 is not a valid id
+
+statement ok rest_db:rest_server_con
+DELETE FROM __ducklake_metadata_rest_lake.ducklake_branch WHERE branch_id = 2
+
+# the branch is dropped behind the serve, the next read of the client fails and a new attach finds no such branch
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'dev')
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.t
+----
+The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
+
+statement error
+ATTACH 'ducklake:rest:{rest_server_dev}' AS gone (BRANCH 'dev')
+----
+No branch with the name "dev" exists
+
+# created again the name is another branch than the served one, a new attach passes and its first read fails
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev', version => 1)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS again (BRANCH 'dev')
+
+statement error
+SELECT list(i ORDER BY i) FROM again.t
+----
+The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
+
+# a pinned attach reads its snapshot at the ATTACH
+statement error
+ATTACH 'ducklake:rest:{rest_server_dev}' AS pinned (BRANCH 'dev', SNAPSHOT_VERSION 1)
+----
+The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
+
+statement ok
+DETACH again
+
+statement ok
+DETACH dev
 
 include test/template/rest_teardown.test_template

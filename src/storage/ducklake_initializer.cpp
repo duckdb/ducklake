@@ -73,12 +73,10 @@ string DuckLakeInitializer::GetAttachOptions() {
 void DuckLakeInitializer::Initialize() {
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	if (transaction.GetMetadataManager().IsRemote()) {
-		if (!options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main")) {
-			throw NotImplementedException("BRANCH attaches through a REST catalog are not supported yet");
-		}
 		catalog.ConnectREST();
 		// a remote metadata server has no metadata database to attach or migrate
 		LoadExistingDuckLake(transaction);
+		ResolveAttachedChain(transaction.GetMetadataManager());
 		if (options.at_clause) {
 			transaction.GetSnapshot();
 		}
