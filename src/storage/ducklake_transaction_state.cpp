@@ -3394,12 +3394,17 @@ bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionCha
 }
 
 bool DuckLakeTransactionState::IsDurableCommitError(const ErrorData &error) {
+	// the one signal that the commit itself landed, the text of duckdb duck_transaction_manager.cpp
 	return StringUtil::Contains(error.RawMessage(), "Transaction COMMIT succeeded and is durable");
 }
 
 bool DuckLakeTransactionState::CommitMayHaveBeenPublished(const ErrorData &error) {
+	// an error that invalidates the database struck mid-commit: its checkpoint may have written the header
+	if (Exception::InvalidatesDatabase(error.Type())) {
+		return true;
+	}
 	auto &message = error.RawMessage();
-	// a checkpoint that fails may have written the header that publishes the commit
+	// the checkpoint texts of duckdb storage_manager.cpp, for a relayed error whose type did not survive
 	bool checkpoint_failed = StringUtil::Contains(message, "Checkpoint failed for database") ||
 	                         StringUtil::Contains(message, "Failed to create checkpoint because of error");
 	return error.Type() == ExceptionType::IO || IsDurableCommitError(error) || checkpoint_failed;
