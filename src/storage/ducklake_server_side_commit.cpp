@@ -166,6 +166,7 @@ void DuckLakeServerSideCommit::ReadCommitHeader() {
 	} else {
 		transaction_snapshot.schema_version = static_cast<idx_t>(schema_version);
 	}
+	attempt_snapshot = transaction_snapshot;
 }
 
 void DuckLakeServerSideCommit::ReadStagedDroppedFileEntries() {
@@ -590,7 +591,7 @@ vector<Identifier> DuckLakeServerSideCommit::LookupInlinedTableNames(TableIndex 
 	vector<Identifier> names;
 	auto result = RunQuery(DuckLakeMetadataManager::GetInlinedTableNamesSql(
 	                           table_id, SupportsRowVisibility(catalog_version), DuckLakeBranchChain::Main()),
-	                       "lookup inlined table names", transaction_snapshot);
+	                       "lookup inlined table names", attempt_snapshot);
 	for (auto &row : *result) {
 		auto inlined_table_name = row.GetValue<Identifier>(0);
 		if (SupportsRowVisibility(catalog_version)) {
@@ -660,7 +661,15 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 		return Query(std::move(q), transaction_snapshot);
 	};
 	ctx.get_snapshot = [this]() {
-		return transaction_snapshot;
+		return attempt_snapshot;
+	};
+	ctx.set_attempt_snapshot = [this](DuckLakeSnapshot snapshot) {
+		attempt_snapshot = snapshot;
+		auto latest_snapshot = ReadLatestSnapshot();
+		if (latest_snapshot.snapshot_id != attempt_snapshot.snapshot_id) {
+			throw TransactionException("Transaction conflict - concurrent DuckLake commit changed table statistics");
+		}
+		existing_table_stats.clear();
 	};
 	ctx.execute_commit_batch = [this](DuckLakeSnapshot snapshot, string &query) -> unique_ptr<QueryResult> {
 		query = SubstitutePlaceholders(query, snapshot);
@@ -703,7 +712,7 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 		vector<DuckLakeColumnSchemaEntry> schema;
 		auto result = RunQuery(DuckLakeMetadataManager::GetTableColumnSchemaSql(
 		                           table_id, SupportsRowVisibility(catalog_version), DuckLakeBranchChain::Main()),
-		                       "read table column schema", transaction_snapshot);
+		                       "read table column schema", attempt_snapshot);
 		for (auto &row : *result) {
 			// parent_column IS NULL => top-level root; otherwise a nested leaf carrying its own leaf type.
 			bool is_root = row.IsNull(3);
@@ -726,7 +735,7 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 		auto result = RunQuery(DuckLakeMetadataManager::GetNetDataFileRowCountSql(
 		                           table_id, inlined_deletion_table, SupportsFileVisibilityEvents(catalog_version),
 		                           DuckLakeBranchChain::Main(), false, true),
-		                       "read net data file row count", transaction_snapshot);
+		                       "read net data file row count", attempt_snapshot);
 		for (auto &row : *result) {
 			return row.GetValue<idx_t>(0);
 		}
