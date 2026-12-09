@@ -1343,6 +1343,14 @@ string DuckLakeMetadataManager::NewestOwnSnapshotQuery(idx_t branch_id) {
 	    "SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu;", branch_id);
 }
 
+string DuckLakeMetadataManager::NewestOwnSnapshotRowQuery(idx_t branch_id) {
+	// the version column of the head query is not read here, the branch follows it
+	return StringUtil::Format("SELECT snapshot_id, schema_version, next_catalog_id, next_file_id, NULL, branch_id "
+	                          "FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu "
+	                          "ORDER BY snapshot_id DESC LIMIT 1;",
+	                          branch_id);
+}
+
 vector<DuckLakeMetadataManager::BranchKeyedTable> DuckLakeMetadataManager::BranchKeyedTables() {
 	vector<BranchKeyedTable> tables;
 	tables.push_back({"ducklake_file_visibility", {"branch_id"}});
@@ -5512,6 +5520,10 @@ void DuckLakeMetadataManager::SubstituteSnapshotPlaceholders(const DuckLakeSnaps
 		replacements.emplace_back("{SNAPSHOT_TIME}", CurrentTimeLiteral());
 	}
 	query = DuckLakeUtil::ReplacePlaceholders(query, replacements);
+}
+
+string DuckLakeMetadataManager::FillSnapshotIds(const DuckLakeSnapshot &snapshot, const string &statement) {
+	return DuckLakeUtil::ReplacePlaceholders(statement, SnapshotReplacements(snapshot));
 }
 
 string DuckLakeMetadataManager::SnapshotTimeSql() const {

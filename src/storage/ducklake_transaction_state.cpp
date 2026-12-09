@@ -500,11 +500,14 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	if (new_branches.empty() && dropped_branches.empty()) {
 		return;
 	}
+	// the parents are read first, a commit of a parent behind this read takes the key that the attempt then fails on
+	auto parent_heads = ParentHeads(context);
 	// every branch change commits a snapshot, so a change these rows miss fails the snapshot insert of the attempt
 	auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchesQuery());
 	auto branches = DuckLakeMetadataManager::ReadBranches(*result);
 	CheckBranchConflicts(branches);
 	CheckBranchForksExist(context);
+	parent_records = ParentRecords(branches, parent_heads);
 	dropped_branch_keys = DroppedBranchKeys(context, branches, dropped_branch_holds_snapshot);
 	if (!new_branches.empty()) {
 		next_branch_id = AllocateBranchIds(context, branches);
@@ -553,6 +556,47 @@ void DuckLakeTransactionState::CheckBranchForksExist(const DuckLakeCommitContext
 			                           branch.name, fork.second);
 		}
 	}
+}
+
+map<idx_t, unique_ptr<DuckLakeSnapshot>>
+DuckLakeTransactionState::ParentHeads(const DuckLakeCommitContext &context) const {
+	map<idx_t, unique_ptr<DuckLakeSnapshot>> heads;
+	for (auto &branch : new_branches) {
+		if (branch.parent_id.GetIndex() != 0) {
+			heads.emplace(branch.parent_id.GetIndex(), nullptr);
+		}
+	}
+	for (auto &head : heads) {
+		auto result = context.conflict_query_executor(DuckLakeMetadataManager::NewestOwnSnapshotRowQuery(head.first));
+		head.second = DuckLakeMetadataManager::ParseSnapshot(*result);
+	}
+	return heads;
+}
+
+map<idx_t, DuckLakeSnapshot>
+DuckLakeTransactionState::ParentRecords(const vector<DuckLakeBranchInfo> &branches,
+                                        const map<idx_t, unique_ptr<DuckLakeSnapshot>> &heads) const {
+	map<idx_t, DuckLakeSnapshot> records;
+	for (auto &head : heads) {
+		auto branch_id = head.first;
+		if (DuckLakeBranchChain::FindBranch(branches, branch_id)->name.empty()) {
+			// no attach names a row without a name, so nothing commits on it and it takes no snapshot
+			continue;
+		}
+		if (!head.second) {
+			// LCOV_EXCL_START
+			auto child = DuckLakeBranchChain::FindChild(new_branches, branch_id, {});
+			throw InvalidInputException("Corrupt DuckLake - branch %llu holds no snapshot, but a new branch continues "
+			                            "from its snapshot %llu",
+			                            branch_id, child->parent_branch_snapshot.GetIndex());
+			// LCOV_EXCL_STOP
+		}
+		// a commit that takes no id of its branch stores the counters of the snapshot it continues
+		auto record = *head.second;
+		record.snapshot_id++;
+		records.emplace(branch_id, record);
+	}
+	return records;
 }
 
 idx_t DuckLakeTransactionState::AllocateBranchIds(const DuckLakeCommitContext &context,
@@ -713,6 +757,32 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	change_info.changes_made = StringUtil::Join(changes_made, ",");
 	return DuckLakeMetadataManager::WriteSnapshotChangesSql(change_info, context.commit_info,
 	                                                        context.supports_v2_0_metadata);
+}
+
+string DuckLakeTransactionState::WriteParentRecordSnapshots() const {
+	string result;
+	for (auto &record : parent_records) {
+		result +=
+		    DuckLakeMetadataManager::FillSnapshotIds(record.second, DuckLakeMetadataManager::InsertSnapshotSql(true));
+	}
+	return result;
+}
+
+string DuckLakeTransactionState::WriteParentRecordChanges(const DuckLakeCommitContext &context) const {
+	string result;
+	for (auto &record : parent_records) {
+		vector<string> changes_made;
+		for (auto &branch : new_branches) {
+			if (branch.parent_id.GetIndex() == record.first) {
+				changes_made.push_back("created_branch:" + SQLQuotedIdentifier::ToString(branch.name));
+			}
+		}
+		SnapshotChangeInfo change_info;
+		change_info.changes_made = StringUtil::Join(changes_made, ",");
+		result += DuckLakeMetadataManager::FillSnapshotIds(
+		    record.second, DuckLakeMetadataManager::WriteSnapshotChangesSql(change_info, context.commit_info, true));
+	}
+	return result;
 }
 
 //! Replaces a field queued by this transaction, which keeps the children queued for it
@@ -3621,6 +3691,8 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 				auto changes = CommitChanges(commit_state, attempt_changes, stats, context, attempt_dropped_file_stats);
 				// write the new snapshot
 				batch_queries = DuckLakeMetadataManager::InsertSnapshotSql(context.supports_v2_0_metadata);
+				// the parents take their key ahead of the id counter, the order a commit of a branch takes the two in
+				batch_queries += WriteParentRecordSnapshots();
 				if (commit_state.read_id_counter) {
 					// the move leads the batch behind the snapshot, so commits take the rows they share in one order
 					batch_queries += AttemptIdCounterMoveSql(commit_state);
@@ -3638,6 +3710,7 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 				}
 				batch_queries += changes;
 				batch_queries += WriteSnapshotChanges(commit_state, attempt_changes, context);
+				batch_queries += WriteParentRecordChanges(context);
 			}
 			// on a catalog that commits each statement, running the batch already sends the commit
 			commit_sent = context.publishes_with_batch;

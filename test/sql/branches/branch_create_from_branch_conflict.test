@@ -87,7 +87,7 @@ BEGIN
 statement ok con1
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
-# by hand dev commits its snapshot 6, the commit of main sends the creation into a second attempt
+# by hand dev commits its snapshot 6, the creation finds that key of dev taken and is tried again
 statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
     branch_id) SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 1
@@ -95,9 +95,6 @@ INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, 
 
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (6, NULL, NULL, NULL, NULL, 1)
-
-statement ok con2
-INSERT INTO dl.t VALUES (12)
 
 statement ok con1
 COMMIT
@@ -107,32 +104,37 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 ----
 5	kid	1	5
 
-# a creation ends when the snapshot it continues from is gone
+# the snapshot the creation left on dev stands above the snapshot dev committed
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 5
+ORDER BY snapshot_id
+----
+6	NULL
+7	created_branch:"kid"
+
+# a creation ends when the snapshot it continues from is gone, kid2 continues from snapshot 7 of dev
 statement ok con1
 BEGIN
 
 statement ok con1
 CALL ducklake_create_branch('dl', 'kid2', from_branch => 'dev')
 
-# by hand what an expiry of snapshot 6 of dev leaves, the row is gone and the next key of dev holds the expiry
+# by hand what an expiry of snapshot 7 of dev leaves, the row is gone and the next key of dev holds the expiry
 statement ok
-DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 6 AND branch_id = 1
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 7 AND branch_id = 1
 
 statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) SELECT 7, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    branch_id) SELECT 8, NOW(), schema_version, next_catalog_id, next_file_id, 1
     FROM meta.ducklake_snapshot WHERE snapshot_id = 5 AND branch_id = 1
 
 statement ok
-INSERT INTO meta.ducklake_snapshot_changes VALUES (7, 'expired_snapshot:6', NULL, NULL, NULL, 1)
-
-statement ok con2
-INSERT INTO dl.t VALUES (14)
+INSERT INTO meta.ducklake_snapshot_changes VALUES (8, 'expired_snapshot:7', NULL, NULL, NULL, 1)
 
 statement error con1
 COMMIT
 ----
-Transaction conflict - attempting to create branch kid2 at snapshot 6 - but another transaction has expired the snapshot
+Transaction conflict - attempting to create branch kid2 at snapshot 7 - but another transaction has expired the snapshot
 
 # a drop ends when another connection created a branch that continues from the branch
 statement ok con1
@@ -195,8 +197,16 @@ COMMIT
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 7
 ----
-8	one	1	7
-9	two	1	7
+8	one	1	8
+9	two	1	8
+
+# each of the two creations left a snapshot of its own on dev
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 8
+ORDER BY snapshot_id
+----
+9	created_branch:"one"
+10	created_branch:"two"
 
 # two connections create one name
 statement ok con1
@@ -255,7 +265,7 @@ COMMIT
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 9
 ----
-10	same	1	7
+10	same	1	10
 11	held	0	6
 
 # gone, erased, retired and reborn continue from snapshot 3 of main, each holds by hand its snapshot 4
@@ -312,7 +322,7 @@ statement ok
 DELETE FROM meta.ducklake_branch WHERE branch_id = 13
 
 statement ok con2
-INSERT INTO dl.t VALUES (30)
+INSERT INTO dl.t VALUES (28)
 
 statement error con1
 COMMIT
@@ -330,7 +340,7 @@ statement ok
 UPDATE meta.ducklake_branch SET branch_name = NULL WHERE branch_id = 14
 
 statement ok con2
-INSERT INTO dl.t VALUES (31)
+INSERT INTO dl.t VALUES (29)
 
 statement error con1
 COMMIT
@@ -348,7 +358,7 @@ statement ok
 DELETE FROM meta.ducklake_branch WHERE branch_id IN (14, 16)
 
 statement ok con2
-INSERT INTO dl.t VALUES (32)
+INSERT INTO dl.t VALUES (30)
 
 statement error con1
 COMMIT
@@ -384,7 +394,7 @@ statement ok
 DELETE FROM meta.ducklake_branch WHERE branch_id = 0
 
 statement ok con2
-INSERT INTO dl.t VALUES (35)
+INSERT INTO dl.t VALUES (33)
 
 statement ok con1
 COMMIT
@@ -396,43 +406,179 @@ INSERT INTO meta.ducklake_branch VALUES (0, 'main', NULL, NULL)
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 11
 ----
-16	reborn	0	33
+16	reborn	0	31
 17	of_main	0	8
+
+# a creation lands above the keys an expiry of dev left behind its call, by hand dev holds its snapshots 12 and 13
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'kept', from_branch => 'dev')
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT r.range, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot, range(12, 14) r WHERE snapshot_id = 5 AND branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (12, NULL, NULL, NULL, NULL, 1),
+    (13, 'expired_snapshot:12', NULL, NULL, NULL, 1)
+
+# the row of snapshot 12 is gone and its changes stand, the creation finds the key of the changes taken
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 12 AND branch_id = 1
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 17
+----
+18	kept	1	11
+
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 11
+ORDER BY snapshot_id
+----
+12	NULL
+13	expired_snapshot:12
+14	created_branch:"kept"
+
+# by hand the next key of dev holds changes and no snapshot, every attempt of a creation fails on that key
+statement ok con1
+SET ducklake_max_retry_count = 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'stuck', from_branch => 'dev')
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (15, NULL, NULL, NULL, NULL, 1)
+
+statement error con1
+COMMIT
+----
+Exceeded the maximum retry count of 1
+
+# by hand dev holds the snapshot of those changes
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 15, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 5 AND branch_id = 1
+
+statement ok con1
+SET ducklake_max_retry_count = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'once', from_branch => 'dev')
+
+# by hand dev commits its snapshot 16, without a retry the creation ends on that key
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 16, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 5 AND branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (16, NULL, NULL, NULL, NULL, 1)
+
+statement error con1
+COMMIT
+----
+Exceeded the maximum retry count of 0
+
+statement ok con1
+RESET ducklake_max_retry_count
+
+# by hand a row without a name holds snapshot 4, which door continues from
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (50, NULL, 0, 3), (51, 'door', 50, 4)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 50
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 50)
+
+# the commit asks the rows it reads for the name of a branch, by hand the row holds a name behind the call
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'of_named', from_branch => 'door')
+
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = 'named' WHERE branch_id = 50
+
+statement ok con2
+INSERT INTO dl.t VALUES (36)
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 18
+----
+50	named	0	3
+51	door	50	4
+52	of_named	50	4
 
 query II
 SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 11 ORDER BY snapshot_id
 ----
-12	{tables_inserted_into=[1]}
-13	{branches_created=[kid]}
-14	{tables_inserted_into=[1]}
-15	{branches_created=[side_kid]}
-16	{branches_dropped=[spare]}
-17	{branches_created=[inherit]}
-18	{branches_created=[one]}
-19	{branches_created=[two]}
-20	{branches_created=[same]}
-21	{snapshots_expired=[4]}
-22	{branches_created=[held]}
-23	{snapshots_expired=[5]}
-24	{branches_created=[gone]}
-25	{branches_created=[erased]}
-26	{branches_created=[retired]}
-27	{branches_created=[reborn]}
-28	{branches_created=[heir]}
-29	{branches_dropped=[gone]}
+12	{branches_created=[kid]}
+13	{branches_created=[side_kid]}
+14	{branches_dropped=[spare]}
+15	{branches_created=[inherit]}
+16	{branches_created=[one]}
+17	{branches_created=[two]}
+18	{branches_created=[same]}
+19	{snapshots_expired=[4]}
+20	{branches_created=[held]}
+21	{snapshots_expired=[5]}
+22	{branches_created=[gone]}
+23	{branches_created=[erased]}
+24	{branches_created=[retired]}
+25	{branches_created=[reborn]}
+26	{branches_created=[heir]}
+27	{branches_dropped=[gone]}
+28	{tables_inserted_into=[1]}
+29	{tables_inserted_into=[1]}
 30	{tables_inserted_into=[1]}
-31	{tables_inserted_into=[1]}
-32	{tables_inserted_into=[1]}
-33	{branches_dropped=[reborn]}
-34	{branches_created=[reborn]}
-35	{tables_inserted_into=[1]}
-36	{branches_created=[of_main]}
+31	{branches_dropped=[reborn]}
+32	{branches_created=[reborn]}
+33	{tables_inserted_into=[1]}
+34	{branches_created=[of_main]}
+35	{branches_created=[kept]}
+36	{tables_inserted_into=[1]}
+37	{branches_created=[of_named]}
 
-# no creation wrote a snapshot of another branch
+# each creation that landed under a branch that holds a name by then left one snapshot there, no other creation did
+query III
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id <> 0 AND changes_made LIKE 'created_branch:%' ORDER BY branch_id, snapshot_id
+----
+1	7	created_branch:"kid"
+1	9	created_branch:"one"
+1	10	created_branch:"two"
+1	11	created_branch:"same"
+1	14	created_branch:"kept"
+4	12	created_branch:"side_kid"
+14	5	created_branch:"heir"
+50	5	created_branch:"of_named"
+
 query II
 SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id <> 0
 GROUP BY branch_id ORDER BY branch_id
 ----
-1	[4, 5, 7]
-4	[11]
-14	[4]
+1	[4, 5, 6, 8, 9, 10, 11, 13, 14, 15, 16]
+4	[11, 12]
+14	[4, 5]
+50	[4, 5]

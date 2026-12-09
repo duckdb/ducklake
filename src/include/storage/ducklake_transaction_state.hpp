@@ -262,6 +262,15 @@ public:
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const;
 	//! Fails when a new branch continues from a snapshot that was expired meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
+	//! The newest snapshot row of each branch other than main that a new branch continues from, by the id of the branch
+	map<idx_t, unique_ptr<DuckLakeSnapshot>> ParentHeads(const DuckLakeCommitContext &context) const;
+	//! The next snapshot of each such branch that holds a name, with the counters of its newest snapshot row
+	map<idx_t, DuckLakeSnapshot> ParentRecords(const vector<DuckLakeBranchInfo> &branches,
+	                                           const map<idx_t, unique_ptr<DuckLakeSnapshot>> &heads) const;
+	//! The snapshot rows of the batch for those snapshots
+	string WriteParentRecordSnapshots() const;
+	//! Their changes rows, each names the new branches that continue from its branch in the order of their creation
+	string WriteParentRecordChanges(const DuckLakeCommitContext &context) const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
 	//! The statements that remove the files only the dropped branches name, for a drop of a branch that committed
@@ -424,6 +433,8 @@ public:
 	map<idx_t, idx_t> dropped_branch_keys;
 	//! Whether the commit attempt read a snapshot of its own for a branch it drops
 	bool dropped_branch_holds_snapshot = false;
+	//! The snapshot the commit attempt writes on each named branch it creates a branch under, by the id of the branch
+	map<idx_t, DuckLakeSnapshot> parent_records;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
 	map<TableIndex, TableIndex> committed_tables;
 	//! The oids of the entries the commit created, by their committed id

@@ -146,10 +146,11 @@ CALL ducklake_drop_branch('dl', 'a')
 statement ok
 COMMIT
 
-query II
-SELECT (SELECT max(snapshot_id) FROM dl.snapshots()), (SELECT count(*) FROM ducklake_branches('dl'))
+query III
+SELECT (SELECT max(snapshot_id) FROM dl.snapshots()), (SELECT count(*) FROM ducklake_branches('dl')),
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
 ----
-7	3
+7	3	5
 
 # a rollback leaves nothing either
 statement ok
@@ -167,10 +168,11 @@ NULL	a	1	4
 statement ok
 ROLLBACK
 
-query II
-SELECT (SELECT max(snapshot_id) FROM dl.snapshots()), (SELECT count(*) FROM ducklake_branches('dl'))
+query III
+SELECT (SELECT max(snapshot_id) FROM dl.snapshots()), (SELECT count(*) FROM ducklake_branches('dl')),
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
 ----
-7	3
+7	3	5
 
 # a read only transaction creates no branch
 statement ok
@@ -226,7 +228,13 @@ statement ok
 BEGIN
 
 statement ok
+CALL ducklake_create_branch('dl', 'a', from_branch => 'dev')
+
+statement ok
 CALL ducklake_create_branch('dl', 'heir', from_branch => 'plain')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'a')
 
 statement ok
 CALL ducklake_drop_branch('dl', 'plain')
@@ -234,10 +242,21 @@ CALL ducklake_drop_branch('dl', 'plain')
 statement ok
 COMMIT
 
-query II
-SELECT snapshot_id, changes FROM dl.snapshots() ORDER BY snapshot_id DESC LIMIT 1
+# the commit wrote a snapshot of main and none of dev, the new branch under dev was dropped again
+query III
+SELECT snapshot_id, changes, (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+FROM dl.snapshots() ORDER BY snapshot_id DESC LIMIT 1
 ----
-8	{branches_created=[heir], branches_dropped=[plain]}
+8	{branches_created=[heir], branches_dropped=[plain]}	5
+
+# by hand heir holds its snapshot 7
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 7, NOW(), schema_version, next_catalog_id, next_file_id, 3
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 6 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (7, NULL, NULL, NULL, NULL, 3)
 
 # several creations in one transaction
 statement ok
@@ -281,6 +300,9 @@ statement ok
 CALL ducklake_create_branch('dl', 'd', from_branch => 'dev', version => 4)
 
 statement ok
+CALL ducklake_create_branch('dl', 'e', from_branch => 'heir')
+
+statement ok
 COMMIT
 
 # the ids follow the order of the calls
@@ -294,15 +316,26 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 5	b	1	4
 6	c	0	2
 7	d	1	4
+8	e	3	7
 
-# one snapshot of main holds the creations and the expiry, no branch got a snapshot
+# one snapshot of main holds the creations and the expiry
 query II
 SELECT snapshot_id, changes FROM dl.snapshots() ORDER BY snapshot_id DESC LIMIT 1
 ----
-9	{branches_created=[a, b, c, d], snapshots_expired=[4, 5]}
+9	{branches_created=[a, b, c, d, e], snapshots_expired=[4, 5]}
+
+# dev and heir got one snapshot each, the changes of dev name the three branches that were created under it
+query III
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id <> 0 AND changes_made IS NOT NULL ORDER BY branch_id
+----
+1	6	created_branch:"a",created_branch:"b",created_branch:"d"
+3	8	created_branch:"e"
 
 query II
-SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots()),
-    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id <> 0)
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id
+ORDER BY branch_id
 ----
-[0, 1, 2, 3, 6, 7, 8, 9]	[4, 5]
+0	[0, 1, 2, 3, 6, 7, 8, 9]
+1	[4, 5, 6]
+3	[7, 8]
