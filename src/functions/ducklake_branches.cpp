@@ -102,9 +102,10 @@ struct DuckLakeMergeBranchState : public GlobalTableFunctionState {
 	vector<vector<Value>> rows;
 };
 
-static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFunctionBindInput &input,
-                                                vector<LogicalType> &return_types, vector<Identifier> &names,
-                                                bool rebase) {
+//! The bind a merge and a rebase share, the flag says which of the two the function does
+static unique_ptr<FunctionData> ReplayBranchBind(ClientContext &context, TableFunctionBindInput &input,
+                                                 vector<LogicalType> &return_types, vector<Identifier> &names,
+                                                 bool rebase) {
 	auto &catalog = GetBranchCatalog(context, input);
 	if (catalog.OnBranch()) {
 		catalog.ThrowUnsupportedOnBranch(rebase ? "rebasing branches" : "merging branches",
@@ -141,14 +142,14 @@ static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFun
 	return std::move(result);
 }
 
-static unique_ptr<FunctionData> DuckLakeMergeBranchBind(ClientContext &context, TableFunctionBindInput &input,
-                                                        vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return MergeBranchBind(context, input, return_types, names, false);
+static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFunctionBindInput &input,
+                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
+	return ReplayBranchBind(context, input, return_types, names, false);
 }
 
-static unique_ptr<FunctionData> DuckLakeRebaseBranchBind(ClientContext &context, TableFunctionBindInput &input,
-                                                         vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return MergeBranchBind(context, input, return_types, names, true);
+static unique_ptr<FunctionData> RebaseBranchBind(ClientContext &context, TableFunctionBindInput &input,
+                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
+	return ReplayBranchBind(context, input, return_types, names, true);
 }
 
 static unique_ptr<GlobalTableFunctionState> MergeBranchInit(ClientContext &context, TableFunctionInitInput &input) {
@@ -234,7 +235,7 @@ DuckLakeMergeBranchFunction::DuckLakeMergeBranchFunction()
                     FunctionSignature()
                         .AddPositionalOnly("catalog", LogicalType::VARCHAR)
                         .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
-                    MergeBranchExecute, DuckLakeMergeBranchBind, MergeBranchInit) {
+                    MergeBranchExecute, MergeBranchBind, MergeBranchInit) {
 	GetSignature().WithTypedKwargs("options",
 	                               [&](TypedKwargs &options) { options.Add("dry_run", LogicalType::BOOLEAN); });
 }
@@ -244,7 +245,7 @@ DuckLakeRebaseBranchFunction::DuckLakeRebaseBranchFunction()
                     FunctionSignature()
                         .AddPositionalOnly("catalog", LogicalType::VARCHAR)
                         .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
-                    MergeBranchExecute, DuckLakeRebaseBranchBind, MergeBranchInit) {
+                    MergeBranchExecute, RebaseBranchBind, MergeBranchInit) {
 	GetSignature().WithTypedKwargs("options",
 	                               [&](TypedKwargs &options) { options.Add("dry_run", LogicalType::BOOLEAN); });
 }
