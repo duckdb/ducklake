@@ -13,7 +13,7 @@ env:
 jobs:
   rest:
     name: Tests using MinIo (AWS)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       VCPKG_TARGET_TRIPLET: 'x64-linux-release'
       GEN: ninja
