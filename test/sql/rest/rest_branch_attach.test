@@ -64,6 +64,12 @@ ATTACH 'ducklake:rest:{rest_server}' AS dev (BRANCH 'dev')
 ----
 The DuckLake REST server does not serve branch "dev" under "rest_lake": a branch is served under a prefix of its own
 
+# a client that names the catalog by the option is refused with the prefix that the server returned
+statement error
+ATTACH 'ducklake:rest:{rest_address}' AS dev (META_CATALOG 'rest_lake', BRANCH 'dev')
+----
+The DuckLake REST server does not serve branch "dev" under "rest_lake": a branch is served under a prefix of its own
+
 # the prefix of the branch refuses a client that names no branch, and a client that names another branch
 statement error
 ATTACH 'ducklake:rest:{rest_server_dev}' AS dev
@@ -82,6 +88,13 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS dl
 
+# main in another case is main as well, the server lists no branches for it
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS main_case (BRANCH 'MAIN')
+
+statement ok
+DETACH main_case
+
 statement ok
 ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
 
@@ -91,6 +104,7 @@ CALL disable_logging()
 query I rest_db:rest_server_con
 SELECT regexp_extract(query, '\.(ducklake_[a-z_]+)', 1) FROM duckdb_logs_parsed('DuckLakeMetadata') ORDER BY timestamp
 ----
+ducklake_metadata
 ducklake_metadata
 ducklake_metadata
 ducklake_branch
@@ -214,7 +228,7 @@ SELECT list(i ORDER BY i) FROM dev.t
 statement ok
 DETACH dl
 
-# a DuckLake before 2.0 is served at main, a client attaches it at main and at no branch
+# a DuckLake before 2.0 is served at main, a client attaches it at main in either case and at no branch
 foreach version 1.0 1.1
 
 statement ok rest_db:rest_server_con
@@ -225,11 +239,15 @@ statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('old_lake',
     port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
 
+foreach main_name main MAIN
+
 statement ok
-ATTACH 'ducklake:rest:{rest_address}/old_lake' AS old (BRANCH 'main')
+ATTACH 'ducklake:rest:{rest_address}/old_lake' AS old (BRANCH '{main_name}')
 
 statement ok
 DETACH old
+
+endloop
 
 statement error
 ATTACH 'ducklake:rest:{rest_address}/old_lake' AS old (BRANCH 'dev')
