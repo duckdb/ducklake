@@ -178,24 +178,26 @@ SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('d
 ----
 [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]	[main, dev]
 
-# a version is a snapshot of the chain, main names the fork and the name of the branch its head
-query IIIII rest_db:rest_server_con
+# a version is a snapshot of the chain, the 2 with the catalog of its time, main names the fork and dev its head
+query IIIIII rest_db:rest_server_con
 SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t AT (VERSION => 9)),
     (SELECT list(i ORDER BY i) FROM rest_lake_dev.n AT (VERSION => 9)),
     (SELECT list(v ORDER BY v) FROM rest_lake_dev.p AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM rest_lake_dev.t AT (VERSION => 2)),
     (SELECT list(i ORDER BY i) FROM rest_lake_dev.t AT (VERSION => 'main')),
     (SELECT list(i ORDER BY i) FROM rest_lake_dev.t AT (VERSION => 'dev'))
 ----
-[2, 3, 100]	[1, 2, 3]	[a, b, c, d]	[2, 3]	[2, 3, 100]
+[2, 3, 100]	[1, 2, 3]	[a, b, c, d]	[1, 2, 3]	[2, 3]	[2, 3, 100]
 
-query IIIII
+query IIIIII
 SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 9)),
     (SELECT list(i ORDER BY i) FROM dev.n AT (VERSION => 9)),
     (SELECT list(v ORDER BY v) FROM dev.p AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 2)),
     (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'main')),
     (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'dev'))
 ----
-[2, 3, 100]	[1, 2, 3]	[a, b, c, d]	[2, 3]	[2, 3, 100]
+[2, 3, 100]	[1, 2, 3]	[a, b, c, d]	[1, 2, 3]	[2, 3]	[2, 3, 100]
 
 # a snapshot that main committed behind the fork is no snapshot of the branch
 statement error rest_db:rest_server_con
