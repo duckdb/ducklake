@@ -462,6 +462,7 @@
         "test/sql/branches/branch_pending_fork_tags.test",
         "test/sql/branches/branch_read_only.test",
         "test/sql/branches/branch_rebase.test",
+        "test/sql/branches/branch_rebase_refusals.test",
         "test/sql/branches/branch_ref_names.test",
         "test/sql/branches/branch_ref_names_attach.test",
         "test/sql/branches/branch_ref_names_expired_tag.test",
