@@ -2422,8 +2422,22 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 	if (GetMetadataManager().BranchHoldsInlinedRows(committed->branch_id)) {
 		throw NotImplementedException("Cannot %s branch \"%s\" yet, it holds inlined rows", verb, committed->name);
 	}
+	auto target_head = GetSnapshot();
+	auto fork = committed->parent_branch_snapshot.GetIndex();
+	if (rebase && target_head.snapshot_id < fork && GetMetadataManager().GetSnapshot()->snapshot_id >= fork) {
+		// main holds the fork, so the attach or the transaction reads main at a snapshot below it
+		if (ducklake_catalog.CatalogSnapshot()) {
+			throw InvalidInputException("Cannot rebase branch \"%s\" on a DuckLake attached at snapshot %d, the "
+			                            "branch continues from snapshot %d",
+			                            committed->name, target_head.snapshot_id, fork);
+		}
+		throw TransactionException("Transaction conflict - attempting to rebase branch with name %s - but another "
+		                           "transaction has created or rebased it, it continues from snapshot %d of main and "
+		                           "this transaction reads main at snapshot %d",
+		                           committed->name, fork, target_head.snapshot_id);
+	}
 	DuckLakeTransactionState::PlanBranchMerge(
-	    merge, GetSnapshot(), [&]() { return GetMetadataManager().ListInlinedTables(); },
+	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables(); },
 	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
 	auto &snapshots = merge.snapshots;
 	if (dry_run) {
