@@ -355,6 +355,79 @@ SELECT max(snapshot_id) FROM ducklake_snapshots('rest_lake')
 ----
 11
 
+# the client sends the text of a version of any type and the server reads it as a name, each type is refused
+statement ok
+CALL ducklake_create_branch('lake', '2026-12-09', version => 2)
+
+foreach type BLOB ENUM('2026-12-09','2026-12-10') DATE
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('lake', '2026-12-09')
+
+statement error
+SELECT * FROM lake.t AT (VERSION => '2026-12-09'::{type})
+----
+A DuckLake REST catalog does not read branch "2026-12-09" by its name in the transaction that creates or drops it: commit first
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('lake', '2026-12-10')
+
+statement error
+SELECT * FROM lake.t AT (VERSION => '2026-12-10'::{type})
+----
+A DuckLake REST catalog does not read branch "2026-12-10" by its name in the transaction that creates or drops it: commit first
+
+statement ok
+ROLLBACK
+
+endloop
+
+# an insert that reads the branch its transaction drops is refused, the commit behind it lands nothing
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('lake', '2026-12-09')
+
+statement error
+INSERT INTO lake.t SELECT i + 1000 FROM lake.t AT (VERSION => '2026-12-09'::BLOB)
+----
+A DuckLake REST catalog does not read branch "2026-12-09" by its name in the transaction that creates or drops it: commit first
+
+statement ok
+COMMIT
+
+query III rest_db:rest_server_con
+SELECT max(snapshot_id), (SELECT list(i ORDER BY i) FROM rest_lake.t),
+    (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('rest_lake'))
+FROM ducklake_snapshots('rest_lake')
+----
+12	[1, 2, 9]	[main, timed, beside, OLD, 2026-12-09]
+
+# a direct attach reads no name from a BLOB, it casts the value to a snapshot id
+statement ok rest_db:rest_server_con
+BEGIN
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('native_lake', 'fresh')
+
+statement error rest_db:rest_server_con
+SELECT * FROM native_lake.t AT (VERSION => 'fresh'::BLOB)
+----
+Unimplemented type for cast (BLOB -> UBIGINT)
+
+statement ok rest_db:rest_server_con
+ROLLBACK
+
 # the branch attached on the server reads its fork
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS fork (

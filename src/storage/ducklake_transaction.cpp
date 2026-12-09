@@ -2710,10 +2710,12 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at
 	}
 	auto &version = at_clause->GetValue();
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(version);
-	if (at_clause->Unit() == "version" && version.type().id() == LogicalTypeId::VARCHAR &&
-	    !DuckLakeUtil::TryParseSnapshotId(version)) {
+	// a REST catalog sends the text of a version of any type, which its server reads as a name
+	auto lookup_version = metadata_manager->IsRemote() ? Value(version.ToString()) : version;
+	if (at_clause->Unit() == "version" && lookup_version.type().id() == LogicalTypeId::VARCHAR &&
+	    !DuckLakeUtil::TryParseSnapshotId(lookup_version)) {
 		// the tags and branches this transaction changed are not in the metadata yet
-		auto &name = StringValue::Get(version);
+		auto &name = StringValue::Get(lookup_version);
 		lock_guard<mutex> tag_guard(snapshot_tag_lock);
 		auto changed_snapshot = ResolveChangedSnapshotName(name);
 		if (changed_snapshot.IsValid()) {
