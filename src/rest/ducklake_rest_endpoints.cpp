@@ -354,8 +354,7 @@ static void RemoveUnreadFields(Vector &column, idx_t count, const DuckLakeFieldI
 
 //! Reads the inlined rows of a table, in the schema that the table has at the snapshot: the inlined rows of each schema
 //! version of the table are turned into rows of that schema. The rows have the row id, the begin and end snapshot and
-//! the columns of the table, the end snapshot is NULL if the source of the rows has none. Returns nothing if the table
-//! has no inlined rows.
+//! the columns of the table. Returns nothing if the table has no inlined rows.
 static unique_ptr<RESTInlinedRows>
 ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                 const std::function<unique_ptr<QueryResult>(const Identifier &, const vector<string> &)> &read_rows,
