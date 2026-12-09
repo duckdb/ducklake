@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_pinned_attach.test
-# description: the dry run of a rebase on a lake attached at a snapshot, at the head of main and below the fork
+# description: the dry run of a rebase on a lake attached at a snapshot name or number, at the head and below the fork
 # group: [branches]
 
 require ducklake
@@ -53,6 +53,21 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('at_four'
 ----
 3	5	NULL
 
+# an attach at the name main reads the head of main, the dry run of a rebase and of a merge plan there as well
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_main (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 'main')
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('at_main', 'dev', dry_run => true)
+----
+3	5	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('at_main', 'dev', dry_run => true)
+----
+3	5	NULL
+
 # an attach below the fork reads no snapshot the branch continues from
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -98,13 +113,21 @@ SELECT list(i ORDER BY i) FROM at_four.t
 ----
 [1, 2]
 
-# the attach of main plans the branch above its head
+# the attach of main plans the branch above its head, and so does the attach at the name, which reads the head
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ----
 6	7	NULL
 
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('at_main', 'dev', dry_run => true)
+----
+6	7	NULL
+
 include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_main
 
 statement ok
 DETACH at_one

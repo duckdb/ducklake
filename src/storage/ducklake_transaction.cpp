@@ -2380,6 +2380,8 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::RebaseBranch(const string &n
 
 vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &name, bool dry_run, bool changes_made,
                                                                  bool rebase) {
+	// an attach at a snapshot name takes the tag lock to resolve the name
+	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	auto verb = DuckLakeBranchMerge::Verb(rebase);
 	if (StringUtil::CIEquals(name, "main")) {
@@ -2422,7 +2424,6 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 	if (GetMetadataManager().BranchHoldsInlinedRows(committed->branch_id)) {
 		throw NotImplementedException("Cannot %s branch \"%s\" yet, it holds inlined rows", verb, committed->name);
 	}
-	auto target_head = GetSnapshot();
 	auto fork = committed->parent_branch_snapshot.GetIndex();
 	if (rebase && target_head.snapshot_id < fork && GetMetadataManager().GetSnapshot()->snapshot_id >= fork) {
 		// main holds the fork, so the attach or the transaction reads main at a snapshot below it
