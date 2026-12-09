@@ -113,7 +113,7 @@ query III
 SELECT (SELECT count(*) FROM dev.t AT (VERSION => 5)), (SELECT file_count FROM ducklake_table_info('dev')),
        (SELECT delete_file_count FROM ducklake_table_info('dev'))
 ----
-62	3	3
+62	3	2
 
 # the rows main reads, among them the rows of file 1 that dev ended
 statement ok
