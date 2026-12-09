@@ -1,0 +1,109 @@
+# name: test/sql/branches/sqlite_branch_without_id.test
+# description: a SQLite catalog accepts a branch row without an id, every read of the branch rows names it as corrupt
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+INSERT INTO dl.t VALUES (43)
+
+# the primary key of a SQLite table accepts a NULL, which the other catalogs refuse
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (NULL, 'noid', 0, 1)
+
+statement error
+SELECT * FROM ducklake_branches('dl')
+----
+Corrupt DuckLake - a branch has no id
+
+# a creation reads the branch rows for the name it takes
+statement error
+CALL ducklake_create_branch('dl', 'second')
+----
+Corrupt DuckLake - a branch has no id
+
+# an expiry of main reads the branch rows once another branch exists
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement error
+CALL ducklake_expire_snapshots('dl', versions => [1])
+----
+Corrupt DuckLake - a branch has no id
+
+# the catalog stays usable and the snapshot is still there
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
+----
+[0, 1, 2]
+
+statement ok
+DETACH dl
+
+# an attach at a branch reads the branch rows as well
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
+----
+Corrupt DuckLake - a branch has no id
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+# once the row is deleted by hand the branches list again
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id IS NULL
+
+query IIII
+SELECT * FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	dev	0	2
+
+# the read only attach at the branch has a metadata catalog name of its own beside the writable attach
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS at_dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', READ_ONLY)
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[42, 43]
+
+# every transaction on an attach at a branch reads the branch rows behind its head
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (NULL, 'noid', 0, 1)
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+Corrupt DuckLake - a branch has no id
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id IS NULL
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[42, 43]
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH dl

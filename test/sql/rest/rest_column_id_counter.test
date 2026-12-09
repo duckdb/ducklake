@@ -1,0 +1,813 @@
+# name: test/sql/rest/rest_column_id_counter.test
+# description: a REST server sends the column id counter rows, a client asks for them where a statement reads the number
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+include test/template/rest_column_id_counter_statements.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+# the tables a client creates through the server, plain, nested, from a query and altered in the transaction
+statement ok
+CREATE TABLE dl.a (i INTEGER, j VARCHAR)
+
+statement ok
+CREATE TABLE dl.b (x INTEGER, s STRUCT(p INTEGER, q INTEGER), l INTEGER[], m MAP(VARCHAR, INTEGER))
+
+statement ok
+CREATE TABLE dl.c AS SELECT 1 AS k, 'x' AS v
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.g (i INTEGER)
+
+statement ok
+ALTER TABLE dl.g ADD COLUMN j INTEGER
+
+statement ok
+ALTER TABLE dl.g ADD COLUMN s STRUCT(p INTEGER)
+
+statement ok
+COMMIT
+
+# the server wrote the row of each with the number behind its last field
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter ORDER BY table_id
+----
+1	3
+2	10
+3	3
+4	5
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the server sends the rows as the next column id of its tables
+query II
+SELECT t->>'$.table_name', t->>'$.next_column_id'
+FROM (SELECT unnest(from_json(response->'$.catalog.tables', '["JSON"]')) AS t
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest?include_catalog=true', ''))
+ORDER BY 1
+----
+a	3
+b	10
+c	3
+g	5
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# it read them with one statement over the counter and none over the column ids of its tables
+query II rest_db:rest_server_con
+SELECT count(*) FILTER (WHERE query LIKE 'SELECT table^_id, next^_column^_id FROM %ducklake^_column^_id^_counter;' ESCAPE '^'),
+    count(*) FILTER (WHERE contains(query, 'MAX(column_id)'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# the client loads the catalog of the head, so the snapshot of its next transaction comes without one
+query I
+SELECT count(*) FROM dl.a
+----
+0
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# an ALTER of a client asks the server for the number of its table, the server reads the row for it and moves it
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.a ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO dl.a VALUES (1, 'one', 42)
+
+statement ok
+COMMIT
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# two lookups of the head, one with its catalog and every row for the number, the commit read the row of a and moved it
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+2	1	2	1
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query III
+SELECT i, j, c FROM dl.a
+----
+1	one	42
+
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter WHERE table_id = 1
+----
+1	4
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a transaction that reads no number asks for the head once and the server reads no row of the counter
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.g VALUES (1, 2, {'p': 3})
+
+statement ok
+ALTER TABLE dl.g RENAME COLUMN j TO j2
+
+statement ok
+COMMIT
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+1	0	0	0
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# the client loads the catalog of the head again
+query I
+SELECT count(*) FROM dl.g
+----
+1
+
+statement ok
+COPY (SELECT 5 AS i, 6 AS j2, {'p': 7} AS s) TO '{TEST_DIR}/{BASE_TEST_NAME}_g.parquet' (FORMAT PARQUET)
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a field that exists added again reads the number and numbers nothing, the client asks for one catalog all the same
+statement ok
+ALTER TABLE dl.g ADD COLUMN IF NOT EXISTS s.p INTEGER
+
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+2	1	0	0
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# so does a field under a column that is no struct, the statement fails behind the read
+statement error
+ALTER TABLE dl.g ADD COLUMN i.x INTEGER
+----
+Fields can only be added to structs
+
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+2	1	0	0
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# and a file added to a table, which takes the number as the bound of the field ids the table gave out
+statement ok
+CALL ducklake_add_data_files('dl', 'g', '{TEST_DIR}/{BASE_TEST_NAME}_g.parquet')
+
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+2	1	0	0
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# and a nested type change that adds no field, which the server reads the row of b for when it replays it
+statement ok
+ALTER TABLE dl.b ALTER s TYPE STRUCT(p BIGINT, q INTEGER)
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+2	1	1	0
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# two ALTERs of main on one table, the commit of the client ends as the later of the two
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.a ADD COLUMN d INTEGER
+
+statement ok rest_db:rest_server_con
+ALTER TABLE rest_lake.a ADD COLUMN e INTEGER
+
+statement error
+COMMIT
+----
+<REGEX>:.*attempting to alter table with index "1" - but another transaction has altered it.*
+
+# the ALTER of the client run again is numbered behind the column of the other commit by both
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.a ADD COLUMN d INTEGER
+
+statement ok
+INSERT INTO dl.a VALUES (2, 'two', 43, 44, 42)
+
+statement ok
+COMMIT
+
+query IIIII
+SELECT i, j, c, e, d FROM dl.a ORDER BY i
+----
+1	one	42	NULL	NULL
+2	two	43	44	42
+
+query II rest_db:rest_server_con
+SELECT column_name, column_id FROM __ducklake_metadata_rest_lake.ducklake_column WHERE table_id = 1 ORDER BY column_id
+----
+i	1
+j	2
+c	3
+e	4
+d	5
+
+# a client that rolled back an ALTER that numbered a field numbers its next column as the server does
+statement ok
+CREATE TABLE dl.ta (s STRUCT(a INTEGER, z BIGINT))
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.ta ADD COLUMN s.b INTEGER
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.ta ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO dl.ta VALUES ({'a': 2, 'z': 20}, 42)
+
+statement ok
+COMMIT
+
+query II
+SELECT s.a, c FROM dl.ta
+----
+2	42
+
+# and so does a client whose nested type change failed behind the field it numbered
+statement ok
+CREATE TABLE dl.tb (s STRUCT(a INTEGER, z BIGINT))
+
+statement error
+ALTER TABLE dl.tb ALTER s TYPE STRUCT(a INTEGER, n INTEGER, z INTEGER)
+----
+only widening type promotions are allowed
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.tb ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO dl.tb VALUES ({'a': 2, 'z': 20}, 42)
+
+statement ok
+COMMIT
+
+query II
+SELECT s.a, c FROM dl.tb
+----
+2	42
+
+# a commit through the server that numbered a field and failed leaves no number on the server
+statement ok
+CREATE TABLE dl.ts (s STRUCT(a INTEGER))
+
+statement ok
+INSERT INTO dl.ts VALUES ({'a': 1})
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE dl.ts ADD COLUMN s.b INTEGER
+
+statement ok con1
+INSERT INTO dl.ts VALUES ({'a': 2, 'b': 3})
+
+statement ok con2
+DELETE FROM dl.ts WHERE s.a = 1
+
+statement error con1
+COMMIT
+----
+but another transaction has deleted from it
+
+# a client that attaches afresh asks for the row and the server numbers its column from the row as well
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl2
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl2.ts ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO dl2.ts VALUES ({'a': 5}, 42)
+
+statement ok
+COMMIT
+
+query II
+SELECT s.a, c FROM dl2.ts ORDER BY s.a
+----
+5	42
+
+# the server reads the three values under the ids it gave the columns
+query II rest_db:rest_server_con
+SELECT (SELECT c FROM rest_lake.ta), (SELECT c FROM rest_lake.tb)
+----
+42	42
+
+query II rest_db:rest_server_con
+SELECT s.a, c FROM rest_lake.ts ORDER BY s.a
+----
+5	42
+
+# the column ids of the three tables are dense and the files of the clients name the ids of the server
+query III rest_db:rest_server_con
+SELECT t.table_name, c.column_name, c.column_id FROM __ducklake_metadata_rest_lake.ducklake_column c
+JOIN (SELECT DISTINCT table_id, table_name FROM __ducklake_metadata_rest_lake.ducklake_table) t
+    ON t.table_id = c.table_id
+WHERE t.table_name IN ('ta', 'tb', 'ts') ORDER BY t.table_name, c.column_id
+----
+ta	s	1
+ta	a	2
+ta	z	3
+ta	c	4
+tb	s	1
+tb	a	2
+tb	z	3
+tb	c	4
+ts	s	1
+ts	a	2
+ts	c	3
+
+query II rest_db:rest_server_con
+SELECT t.table_name, max(s.column_id) FROM __ducklake_metadata_rest_lake.ducklake_file_column_stats s
+JOIN (SELECT DISTINCT table_id, table_name FROM __ducklake_metadata_rest_lake.ducklake_table) t
+    ON t.table_id = s.table_id
+WHERE t.table_name IN ('ta', 'tb', 'ts') GROUP BY t.table_name ORDER BY t.table_name
+----
+ta	4
+tb	4
+ts	3
+
+statement ok
+DETACH dl2
+
+# the client reads c, it holds the catalog of the head of main when dev commits
+query II
+SELECT k, v FROM dl.c
+----
+1	x
+
+# dev forks main at its head and adds a column to c by hand on the catalog of the server, it moves the row of c
+statement ok rest_db:rest_server_con
+SET VARIABLE head = (SELECT max(snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot)
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (1, 'dev', 0, getvariable('head'))
+
+statement ok rest_db:rest_server_con
+BEGIN
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) SELECT snapshot_id + 1, NOW(), schema_version + 1, next_catalog_id,
+    next_file_id, 1 FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = getvariable('head')
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 3 THEN '4' ELSE 'Transaction conflict - another commit moved the column id counter of table 3' END AS BIGINT) WHERE table_id = 3
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column (column_id, begin_snapshot, table_id, column_order,
+    column_name, column_type, initial_default, default_value, nulls_allowed, parent_column, default_value_type,
+    default_value_dialect, branch_id) VALUES (3, getvariable('head') + 1, 3, 3, 'y', 'int32', NULL, NULL, true, NULL,
+    'literal', 'duckdb', 1)
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions (begin_snapshot, schema_version, table_id,
+    branch_id) SELECT snapshot_id, schema_version, 3, 1 FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+    WHERE branch_id = 1
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author,
+    commit_message, commit_extra_info, branch_id) VALUES (getvariable('head') + 1, 'altered_table:3', NULL, NULL, NULL,
+    1)
+
+statement ok rest_db:rest_server_con
+COMMIT
+
+# the catalog the server sends for the head of main, which stayed where it was, carries the moved row
+query III rest_db:rest_server_con
+SELECT (response->>'$.snapshot.snapshot_id')::BIGINT = getvariable('head'), t->>'$.table_name', t->>'$.next_column_id'
+FROM (SELECT response, unnest(from_json(response->'$.catalog.tables', '["JSON"]')) AS t
+    FROM ducklake_rest_request(getvariable('rest_listen_uri'), 'GET', '/v1/snapshots/latest?include_catalog=true', ''))
+WHERE t->>'$.table_name' = 'c'
+----
+true	c	4
+
+# the client asks for the number in its transaction and numbers its column behind the column of dev, as the server
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.c ADD COLUMN w INTEGER
+
+statement ok
+INSERT INTO dl.c VALUES (2, 'y', 42)
+
+statement ok
+COMMIT
+
+query III
+SELECT k, v, w FROM dl.c ORDER BY k
+----
+1	x	NULL
+2	y	42
+
+query III rest_db:rest_server_con
+SELECT k, v, w FROM rest_lake.c ORDER BY k
+----
+1	x	NULL
+2	y	42
+
+query III rest_db:rest_server_con
+SELECT column_id, column_name, branch_id FROM __ducklake_metadata_rest_lake.ducklake_column WHERE table_id = 3
+ORDER BY column_id
+----
+1	k	0
+2	v	0
+3	y	1
+4	w	0
+
+# the same with the branch dropped in front of the transaction of the client
+statement ok
+CREATE TABLE dl.cc AS SELECT 1 AS k, 'x' AS v
+
+query II
+SELECT k, v FROM dl.cc
+----
+1	x
+
+# dev2 forks main at its head, adds a column to cc by hand and is dropped
+statement ok rest_db:rest_server_con
+SET VARIABLE head = (SELECT max(snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id = 0)
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (2, 'dev2', 0, getvariable('head'))
+
+statement ok rest_db:rest_server_con
+BEGIN
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) SELECT snapshot_id + 1, NOW(), schema_version + 1, next_catalog_id,
+    next_file_id, 2 FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = getvariable('head')
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 3 THEN '4' ELSE 'Transaction conflict - another commit moved the column id counter of table 8' END AS BIGINT) WHERE table_id = 8
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column (column_id, begin_snapshot, table_id, column_order,
+    column_name, column_type, initial_default, default_value, nulls_allowed, parent_column, default_value_type,
+    default_value_dialect, branch_id) VALUES (3, getvariable('head') + 1, 8, 3, 'y', 'int32', NULL, NULL, true, NULL,
+    'literal', 'duckdb', 2)
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions (begin_snapshot, schema_version, table_id,
+    branch_id) SELECT snapshot_id, schema_version, 8, 2 FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+    WHERE branch_id = 2
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author,
+    commit_message, commit_extra_info, branch_id) VALUES (getvariable('head') + 1, 'altered_table:8', NULL, NULL, NULL,
+    2)
+
+statement ok rest_db:rest_server_con
+COMMIT
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'dev2')
+
+# the drop took the column of the branch, the row of cc stays where the branch moved it
+query II rest_db:rest_server_con
+SELECT (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_column WHERE table_id = 8 AND branch_id = 2),
+    (SELECT next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter WHERE table_id = 8)
+----
+0	4
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.cc ADD COLUMN w INTEGER
+
+statement ok
+INSERT INTO dl.cc VALUES (2, 'y', 42)
+
+statement ok
+COMMIT
+
+query III
+SELECT k, v, w FROM dl.cc ORDER BY k
+----
+1	x	NULL
+2	y	42
+
+query II rest_db:rest_server_con
+SELECT column_id, column_name FROM __ducklake_metadata_rest_lake.ducklake_column WHERE table_id = 8 ORDER BY column_id
+----
+1	k
+2	v
+4	w
+
+# with the row of a table deleted by hand the server sends no number for it
+statement ok rest_db:rest_server_con
+DELETE FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter WHERE table_id = 2
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl2
+
+# an ALTER of a client that numbers ends with the text for a table without a row, other statements go on
+statement error
+ALTER TABLE dl2.b ADD COLUMN y INTEGER
+----
+The column id counter holds no row for the table with index "2" - another transaction has dropped the table, or a DuckLake build without the column id counter created it
+
+statement error
+ALTER TABLE dl2.b ADD COLUMN s.r INTEGER
+----
+The column id counter holds no row for the table with index "2" - another transaction has dropped the table, or a DuckLake build without the column id counter created it
+
+statement ok
+INSERT INTO dl2.b VALUES (1, {'p': 2, 'q': 3}, [4], MAP {'k': 5})
+
+statement ok
+ALTER TABLE dl2.b RENAME COLUMN x TO x2
+
+query II
+SELECT x2, s.q FROM dl2.b
+----
+1	3
+
+statement ok
+ALTER TABLE dl2.g ADD COLUMN probe INTEGER
+
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter ORDER BY table_id
+----
+1	6
+3	5
+4	6
+5	5
+6	5
+7	4
+8	5
+
+statement ok
+DETACH dl2
+
+# the client that stayed attached loads the catalog of the head
+query I
+SELECT count(*) FROM dl.a
+----
+2
+
+# a row that holds no number by hand ends the catalog a server sends with the corrupt text of its table
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = NULL WHERE table_id = 3
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl2
+
+statement error
+SELECT count(*) FROM dl2.a
+----
+Invalid Input Error: Corrupt DuckLake - the column id counter does not hold one row for table 3
+
+statement ok
+DETACH dl2
+
+# the client that holds the catalog reads on, its ALTER ends with the error of its request for the number
+query I
+SELECT count(*) FROM dl.a
+----
+2
+
+statement error
+ALTER TABLE dl.a ADD COLUMN f INTEGER
+----
+Invalid Input Error: Corrupt DuckLake - the column id counter does not hold one row for table 3
+
+# and so do two rows of one table
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = 5 WHERE table_id = 3
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column_id_counter VALUES (3, 5)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl2
+
+statement error
+SELECT count(*) FROM dl2.a
+----
+Invalid Input Error: Corrupt DuckLake - the column id counter does not hold one row for table 3
+
+statement ok
+DETACH dl2
+
+# the server reads its tables meanwhile
+query I rest_db:rest_server_con
+SELECT count(*) FROM rest_lake.a
+----
+2
+
+# with one row that holds a number it sends the catalog again, a row without a table id is the row of no table
+statement ok rest_db:rest_server_con
+DELETE FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter WHERE table_id = 3
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column_id_counter VALUES (3, 5), (NULL, 9)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl2
+
+query I
+SELECT count(*) FROM dl2.a
+----
+2
+
+statement ok
+ALTER TABLE dl2.c ADD COLUMN z INTEGER
+
+# the ALTER that ended with the error of its request numbered nothing, run again it takes the number of the row
+statement ok
+ALTER TABLE dl.a ADD COLUMN f INTEGER
+
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter
+WHERE table_id IN (1, 3) OR table_id IS NULL ORDER BY table_id
+----
+1	7
+3	6
+NULL	9
+
+statement ok
+DETACH dl2
+
+# a table another commit dropped has no number at the head, the ALTER of a transaction that still reads it ends
+statement ok
+CREATE TABLE dl.gone (i INTEGER)
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dl.gone
+----
+0
+
+statement ok rest_db:rest_server_con
+DROP TABLE rest_lake.gone
+
+statement error
+ALTER TABLE dl.gone ADD COLUMN j INTEGER
+----
+The column id counter holds no row for the table with index "9" - another transaction has dropped the table
+
+statement ok
+ROLLBACK
+
+# so does a statement that numbers nothing, a field that exists added again, and the transaction ends with it
+statement ok
+CREATE TABLE dl.gone2 (s STRUCT(p INTEGER))
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dl.gone2
+----
+0
+
+statement ok rest_db:rest_server_con
+DROP TABLE rest_lake.gone2
+
+statement error
+ALTER TABLE dl.gone2 ADD COLUMN IF NOT EXISTS s.p INTEGER
+----
+The column id counter holds no row for the table with index "10" - another transaction has dropped the table
+
+statement error
+SELECT count(*) FROM dl.a
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK
+
+# and so does a file added to such a table, which reads the number as the bound of its field ids
+statement ok
+CREATE TABLE dl.gone3 (i INTEGER)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_gone3.parquet' (FORMAT PARQUET)
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dl.gone3
+----
+0
+
+statement ok rest_db:rest_server_con
+DROP TABLE rest_lake.gone3
+
+statement error
+CALL ducklake_add_data_files('dl', 'gone3', '{TEST_DIR}/{BASE_TEST_NAME}_gone3.parquet')
+----
+The column id counter holds no row for the table with index "11" - another transaction has dropped the table
+
+statement error
+SELECT count(*) FROM dl.a
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK
+
+# the transaction of the client holds the catalog when the server stops, a statement that reads no number sends nothing
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dl.a
+----
+2
+
+include test/template/rest_teardown.test_template
+
+statement ok
+ALTER TABLE dl.a RENAME COLUMN j TO j2
+
+# the ALTER that numbers ends with the error of its one request, the catalog of the head
+statement error
+ALTER TABLE dl.a ADD COLUMN h INTEGER
+----
+Failed to send DuckLake REST request "GET /v1/rest_lake/snapshots/latest?include_catalog=true&include_stats=false"
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH dl
