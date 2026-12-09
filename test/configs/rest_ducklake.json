@@ -228,6 +228,7 @@
         "test/sql/alter/multi_alter_same_column_transaction.test",
         "test/sql/data_inlining/data_inlining_flush_transaction_delete.test",
         "test/sql/data_inlining/flush_renamed_in_transaction.test",
+        "test/sql/transaction/scan_estimate_flushed_rows.test",
         "test/sql/functions/ducklake_snapshots.test",
         "test/sql/sorted_table/data_inlining_flush_sorted_alter_table.test",
         "test/sql/sorted_table/data_inlining_flush_sorted_expression_deletes_999_transaction.test",

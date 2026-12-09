@@ -1,0 +1,28 @@
+# name: benchmark/micro/read/join_fact_dim_local_insert.benchmark
+# description: The join of join_fact_dim in a transaction that inserted one row into the fact table
+# group: [read]
+
+name Join Fact Dim Local Insert
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument work join_fact_dim_local_insert_work
+
+include benchmark/micro/fixtures/fact_dim.benchmark.in
+
+# The scan of the fact table has to keep its estimate, or the hash join builds on its 50,000,000 rows
+run
+BEGIN;
+INSERT INTO lake.fact VALUES (-1, 0, 0);
+SELECT d.name, count(*), sum(f.v) FROM lake.fact f JOIN lake.dim d ON f.k = d.k GROUP BY 1 ORDER BY 1 LIMIT 2;
+
+cleanup
+@rollback ${lake}_pristine TO ${work}
+
+result III
+name0	500001	225000000
+name1	500000	225500000
