@@ -1,0 +1,59 @@
+# name: test/sql/remove_orphans/sqlite_memory_orphan_cleanup.test
+# description: on a SQLite catalog in memory, which takes one transaction at a time, orphan cleanup reads the view of its transaction
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+statement ok
+ATTACH 'ducklake:sqlite::memory:' AS dl (DATA_PATH '{TEST_DIR}/sqlite_memory_orphan_cleanup', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/sqlite_memory_orphan_cleanup/orphan.parquet'
+
+query I
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+1
+
+query I
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (2)
+
+# no other transaction runs beside this one, so none commits a file its view does not name
+statement error con2
+INSERT INTO dl.t VALUES (3)
+----
+Only a single transaction can be active on an in-memory SQLite database at a time
+
+query I con1
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]

@@ -8789,7 +8789,11 @@ vector<string> DuckLakeMetadataManager::GetKnownFilePaths() {
 	};
 	// the view of the transaction names what it wrote itself
 	bool read_view = transaction.WroteMetadata();
-	if (!transaction.CreatedCatalog()) {
+	auto &metadata_catalog = transaction.GetMetadataCatalog();
+	if (metadata_catalog.InMemory() && !metadata_catalog.IsDuckCatalog()) {
+		// the only transaction a SQLite catalog in memory takes sees its head
+		read_view = true;
+	} else if (!transaction.CreatedCatalog()) {
 		// the head names what other transactions committed
 		auto head_files_res = QueryAtHead(query);
 		// a SQLite writer can lock its own second connection out, no other transaction commits beside such a lock
