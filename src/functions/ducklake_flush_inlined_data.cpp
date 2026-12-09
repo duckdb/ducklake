@@ -234,8 +234,8 @@ public:
 ////===--------------------------------------------------------------------===//
 //// Compaction Command Generator
 ////===--------------------------------------------------------------------===//
-static string GetFlushSortOrderSQL(ClientContext &context, DuckLakeCatalog &catalog, DuckLakeTransaction &transaction,
-                                   Binder &binder, const DuckLakeTableEntry &table) {
+static string GetFlushSortOrderSQL(ClientContext &context, DuckLakeTransaction &transaction, Binder &binder,
+                                   const DuckLakeTableEntry &table) {
 	// use the latest sort setting, including one set earlier in this transaction
 	auto &latest_table = DuckLakeCompactor::GetLatestTableEntry(transaction, table);
 	auto sort_data = latest_table.GetSortData();
@@ -265,7 +265,7 @@ static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, 
 	}
 	auto &table = *table_entry;
 
-	auto sort_order_sql = GetFlushSortOrderSQL(context, catalog, transaction, binder, table);
+	auto sort_order_sql = GetFlushSortOrderSQL(context, transaction, binder, table);
 	optional_idx partition_id;
 	auto partition_data = table.GetPartitionData();
 	if (partition_data) {
