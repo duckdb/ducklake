@@ -1,0 +1,28 @@
+# Sets {batch_begin}, {batch_tables}, {batch_end} and {batch_rollback}, the frame of a batch by hand on meta
+
+# a batch by hand reaches the catalog as a commit batch does, a Postgres and a Quack server take it as one text
+statement ok
+SET VARIABLE batch_begin = (SELECT CASE type WHEN 'postgres' THEN 'CALL postgres_execute(''meta'', $batch$'
+    WHEN 'quack' THEN 'CALL quack_query_by_name(''meta'', $batch$BEGIN TRANSACTION;' ELSE 'BEGIN;' END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+statement ok
+SET VARIABLE batch_tables = (SELECT CASE type WHEN 'postgres' THEN '' WHEN 'quack' THEN 'main.' ELSE 'meta.' END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+statement ok
+SET VARIABLE batch_end = (SELECT CASE type WHEN 'postgres' THEN '$batch$, prepare=FALSE)'
+    WHEN 'quack' THEN 'COMMIT;$batch$)' ELSE 'COMMIT;' END FROM duckdb_databases() WHERE database_name = 'meta')
+
+# a failed batch is rolled back in this connection, on Quack in the session of the attach
+statement ok
+SET VARIABLE batch_rollback = (SELECT CASE type WHEN 'quack' THEN 'CALL quack_query_by_name(''meta'', ''ROLLBACK'')'
+    ELSE 'ROLLBACK' END FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable batch_begin <variable:batch_begin>
+
+set variable batch_tables <variable:batch_tables>
+
+set variable batch_end <variable:batch_end>
+
+set variable batch_rollback <variable:batch_rollback>

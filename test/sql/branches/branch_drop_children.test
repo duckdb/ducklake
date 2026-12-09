@@ -1,0 +1,323 @@
+# name: test/sql/branches/branch_drop_children.test
+# description: a drop refuses main and a branch that another branch continues from, a child goes ahead of its parent
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('dl', 'p')
+
+statement ok
+SET VARIABLE p = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'p')
+
+# c continues from p, only a row written by hand names a parent other than main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (50, 'c', getvariable('p'), 1)
+
+statement error
+CALL ducklake_drop_branch('dl', 'p')
+----
+Cannot drop branch "p", branch "c" continues from it
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	p
+50	c
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the child goes ahead of its parent in one transaction
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'c')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'p')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+
+# the deletes by the inlined table and 41 of the 42 branch columns stand once for each id, the lower id first
+query III
+SELECT len(regexp_extract_all(query, 'branch_id"? = 1\b')),
+    len(regexp_extract_all(query, 'branch_id"? = 50\b')),
+    strpos(query, 'ducklake_branch WHERE branch_id = 1;') < strpos(query, ' = 50')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+42	42	true
+
+# the one column without a delete is that of the snapshot changes, whose rows a drop keeps
+query I
+SELECT regexp_matches(query, 'DELETE FROM \S+ducklake_snapshot_changes\b')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+false
+
+# one delete of the branch row for each id, then once the sweep
+query III
+SELECT len(regexp_extract_all(query, 'DELETE FROM \S+ducklake_branch WHERE branch_id = ')),
+    len(regexp_extract_all(query, 'ducklake_snapshot_tag_visibility AS e')),
+    strpos(query, 'ducklake_branch WHERE branch_id = 50;') < strpos(query, 'ducklake_snapshot_tag_visibility AS e')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+2	1	true
+
+# the attempt read the newest snapshot of each branch once
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE branch_id = 1;%'),
+    count(*) FILTER (WHERE query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE branch_id = 50;%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
+
+# the changes rows under the next snapshot key of each branch end the drops behind the sweep, the lower id first
+query III
+SELECT regexp_extract_all(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \((\d+), (\d+)\);', 1),
+    regexp_extract_all(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \((\d+), (\d+)\);', 2),
+    strpos(query, 'ducklake_snapshot_tag_visibility AS e') < strpos(query, 'branch_id) VALUES (2, 1);')
+        AND strpos(query, 'branch_id) VALUES (2, 1);') < strpos(query, 'branch_id) VALUES (2, 50);')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+[2, 2]	[1, 50]	true
+
+# both drops left their changes row, each under the key above the snapshot its branch continued from
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0 ORDER BY branch_id
+----
+1	2
+50	2
+
+# each row holds its key and nothing else, neither branch left a snapshot
+query III
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0),
+    (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0 AND changes_made IS NULL
+        AND author IS NULL AND commit_message IS NULL AND commit_extra_info IS NULL),
+    (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0)
+----
+2	2	0
+
+# one snapshot of main holds both drops
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 3
+----
+3	{branches_dropped=[c, p]}
+
+# the parent ahead of its child is refused
+statement ok
+CALL ducklake_create_branch('dl', 'p2')
+
+statement ok
+SET VARIABLE p2 = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'p2')
+
+# the id of neither dropped branch is given out again
+query I
+SELECT getvariable('p2')
+----
+51
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (60, 'c2', getvariable('p2'), 1)
+
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_drop_branch('dl', 'p2')
+----
+Cannot drop branch "p2", branch "c2" continues from it
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# main is never dropped, in any case
+statement error
+CALL ducklake_drop_branch('dl', 'main')
+----
+The main branch cannot be dropped
+
+statement ok
+CALL disable_logging()
+
+# its name is refused ahead of every statement on the branch table
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0
+
+statement error
+CALL ducklake_drop_branch('dl', 'MAIN')
+----
+The main branch cannot be dropped
+
+statement error
+CALL ducklake_drop_branch('dl', 'Main')
+----
+The main branch cannot be dropped
+
+# nor is its row under another name
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (0, 'trunk', NULL, NULL)
+
+statement error
+CALL ducklake_drop_branch('dl', 'trunk')
+----
+The main branch cannot be dropped
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (0, 'main', NULL, NULL)
+
+# two rows of one name, a drop takes the last one and the other one still continues from p2
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (61, 'c2', getvariable('p2'), 1)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'c2')
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl') WHERE branch_name = 'c2'
+----
+60	c2
+
+statement error
+CALL ducklake_drop_branch('dl', 'p2')
+----
+Cannot drop branch "p2", branch "c2" continues from it
+
+statement ok
+ROLLBACK
+
+# two drops of the name take both rows, and their parent goes behind them
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'c2')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'c2')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'p2')
+
+statement ok
+COMMIT
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 4 ORDER BY snapshot_id
+----
+4	{branches_created=[p2]}
+5	{branches_dropped=[c2, p2]}
+
+# a name that is gone is unknown
+statement error
+CALL ducklake_drop_branch('dl', 'c2')
+----
+A branch with the name "c2" does not exist
+
+# a row that names itself as its parent is no branch another branch continues from
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (70, 'own_parent', 70, 1)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'own_parent')
+
+# a row whose parent is missing and a row without the snapshot it continues from are dropped like any other
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (71, 'orphan', 77, 1), (72, 'unforked', 0, NULL)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'orphan')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'unforked')
+
+# each left its changes row under the key above the snapshot it continued from, the row without one under the first key
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id >= 70 ORDER BY branch_id
+----
+70	2
+71	2
+72	0
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+
+# two rows that are each other's parent fail every expiry of main and cannot be dropped, each has a child
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (80, 'loop_a', 81, 1), (81, 'loop_b', 80, 1)
+
+statement error
+CALL ducklake_expire_snapshots('dl', versions => [1], dry_run => true)
+----
+Corrupt DuckLake - the parents of branch
+
+statement error
+CALL ducklake_drop_branch('dl', 'loop_a')
+----
+Cannot drop branch "loop_a", branch "loop_b" continues from it
+
+statement error
+CALL ducklake_drop_branch('dl', 'loop_b')
+----
+Cannot drop branch "loop_b", branch "loop_a" continues from it
+
+# they are deleted by hand
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id IN (80, 81)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [1], dry_run => true)
+----
+1
