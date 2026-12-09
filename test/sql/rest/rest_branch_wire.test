@@ -11,7 +11,7 @@ statement ok
 CREATE MACRO written(file) AS (SELECT json_object('path', file_name, 'file_size_bytes', file_size_bytes,
     'footer_size', footer_size, 'row_group_count', num_row_groups) FROM parquet_file_metadata(file))
 
-# the table t holds three inlined rows, the partitioned table p two files
+# the table t holds three inlined rows, the partitioned table p a file of one row and a file of two rows
 statement ok rest_db:rest_server_con
 CALL rest_lake.set_option('data_inlining_row_limit', 10)
 
@@ -31,7 +31,7 @@ statement ok rest_db:rest_server_con
 ALTER TABLE rest_lake.p SET PARTITIONED BY (k)
 
 statement ok rest_db:rest_server_con
-INSERT INTO rest_lake.p VALUES (1, 'a'), (2, 'b')
+INSERT INTO rest_lake.p VALUES (1, 'a'), (2, 'b'), (2, 'c')
 
 # two data files of t and two delete files of the first, the second delete file dates its rows at the two deletes
 statement ok
@@ -90,7 +90,11 @@ statement ok rest_db:rest_server_con
 DELETE FROM rest_lake.t WHERE i = 2
 
 statement ok rest_db:rest_server_con
-INSERT INTO rest_lake.p VALUES (3, 'c')
+INSERT INTO rest_lake.p VALUES (2, 'd')
+
+# at its 12 main merges that file into the file of two rows, the merged file dates its rows and begins ahead of the fork
+statement ok rest_db:rest_server_con
+CALL ducklake_merge_adjacent_files('rest_lake', 'p')
 
 # dev holds two snapshots of its own, its 9 ends the inlined row of 3 and its 10 ends the first file
 statement ok rest_db:rest_server_con
@@ -108,6 +112,28 @@ INSERT INTO __ducklake_metadata_rest_lake.ducklake_inlined_data_visibility VALUE
 
 statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_file_visibility VALUES (1, 1, 3, 10, true)
+
+# dev also deletes the first row of the merged file at its 9 and the second at its 10, its delete files carry no dates
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, 0::BIGINT AS pos)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_delete_1.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, pos::BIGINT AS pos FROM (VALUES (0), (1)) v(pos))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_delete_2.parquet' (FORMAT PARQUET)
+
+# the delete file of n rows has the id 1000 + n, the second holds the row of the first and replaces it
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_delete_file (delete_file_id, table_id, data_file_id, path,
+    path_is_relative, format, delete_count, file_size_bytes, footer_size, row_group_count)
+SELECT 1000 + written.num_rows, 2, merged.data_file_id, written.file_name, false, 'parquet', written.num_rows,
+    written.file_size_bytes, written.footer_size, written.num_row_groups
+FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_delete_*.parquet') written,
+    __ducklake_metadata_rest_lake.ducklake_data_file merged WHERE merged.partial_max = 11
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_delete_file_visibility VALUES (1, 2, 1001, 9, false),
+    (1, 2, 1001, 10, true), (1, 2, 1002, 10, false)
 
 # a branch with a slash in its name continues from dev at its 9
 statement ok rest_db:rest_server_con
@@ -130,6 +156,13 @@ SELECT (SELECT list(i ORDER BY i) FROM rest_lake.t), (SELECT list(i ORDER BY i) 
     (SELECT list(i ORDER BY i) FROM rest_lake_feature.t)
 ----
 [1, 3, 12, 13, 20, 21]	[1, 2, 20, 21]	[1, 2, 11, 12, 13, 20, 21]	[1, 2, 11, 12, 13, 20, 21]
+
+query IIII rest_db:rest_server_con
+SELECT (SELECT list(v ORDER BY v) FROM rest_lake.p), (SELECT list(v ORDER BY v) FROM rest_lake_dev.p),
+    (SELECT list(v ORDER BY v) FROM rest_lake_dev.p AT (VERSION => 9)),
+    (SELECT list(v ORDER BY v) FROM rest_lake_feature.p)
+----
+[a, b, c, d]	[a]	[a, c]	[a, c]
 
 # a config that names the branch of the catalog returns the name, behind the members a catalog at main returns
 query IIII
@@ -198,7 +231,7 @@ query II
 SELECT response->>'$.snapshot.snapshot_id', json_array_length(response->'$.stats')
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake/snapshots/latest?include_stats=true', '')
 ----
-11	2
+12	2
 
 # a version is a snapshot of the chain, the 9 of dev is not the 9 of main and the 11 of main is no snapshot of dev
 query II
@@ -374,6 +407,194 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_feature/table
 ----
 200	2
 
+# the files of a scan are a table of the columns of main and the bound of the delete file behind them
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM ducklake_rest_rows('{rest_server}', 'POST',
+    '/v1/rest_lake_dev/tables/1/scan', '{"snapshot_id": 9}', part := 'files'))
+----
+data_file_id	UBIGINT
+file_id	UBIGINT
+file	STRUCT(path VARCHAR, encryption_key BLOB, file_size_bytes UBIGINT, footer_size UBIGINT, format VARCHAR, row_count UBIGINT, row_group_count UBIGINT)
+delete_file	STRUCT(path VARCHAR, encryption_key BLOB, file_size_bytes UBIGINT, footer_size UBIGINT, format VARCHAR, row_count UBIGINT, row_group_count UBIGINT)
+row_id_start	UBIGINT
+snapshot_id	UBIGINT
+snapshot_filter_max	UBIGINT
+snapshot_filter_min	UBIGINT
+mapping_id	UBIGINT
+inlined_file_deletions	UBIGINT[]
+column_min_max	STRUCT(column_id UBIGINT, min VARCHAR, max VARCHAR, contains_nan BOOLEAN)[]
+partition_id	UBIGINT
+partition_values	STRUCT(partition_key_index UBIGINT, partition_value VARCHAR)[]
+snapshot_filter_excluded	UBIGINT[]
+delete_snapshot_filter_max	UBIGINT
+
+# main wrote the delete file of the first file and dated a delete behind the fork, its deletes count up to the fork
+query II
+SELECT file.path LIKE '%data_1.parquet', delete_snapshot_filter_max
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/scan', '{"snapshot_id": 9}',
+    part := 'files') ORDER BY 1
+----
+false	NULL
+true	8
+
+# in JSON the bound is a member of the entry, an entry without the bound has no such member
+query II
+SELECT entry->>'$.file.path' LIKE '%data_1.parquet', entry->'$.delete_snapshot_filter_max'
+FROM (SELECT unnest(from_json(response->'$.files', '["JSON"]')) AS entry FROM ducklake_rest_request('{rest_server}',
+    'POST', '/v1/rest_lake_dev/tables/1/scan', '{"snapshot_id": 9}')) ORDER BY 1
+----
+false	NULL
+true	8
+
+# at the branch of dev the delete file that dev wrote counts up to the snapshot of dev that the branch continues from
+query II
+SELECT file.row_count, delete_snapshot_filter_max
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_feature/tables/2/scan', '{}', part := 'files')
+ORDER BY 1
+----
+1	NULL
+3	9
+
+# the insertions are a table of the same columns, an insertion has no bound
+query II
+SELECT typeof(inserted) = (SELECT DISTINCT typeof(scanned) FROM ducklake_rest_rows('{rest_server}', 'POST',
+    '/v1/rest_lake_dev/tables/1/scan', '{"snapshot_id": 9}', part := 'files') scanned), delete_snapshot_filter_max
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/changes',
+    '{"start_snapshot_id": 0, "changes": "insertions"}', part := 'insertions') inserted
+----
+true	NULL
+true	NULL
+
+# the deletions are a table of the columns of main and three bounds behind them
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM ducklake_rest_rows('{rest_server}', 'POST',
+    '/v1/rest_lake_dev/tables/1/changes', '{"start_snapshot_id": 0, "changes": "deletions"}', part := 'deletions'))
+----
+file	STRUCT(path VARCHAR, encryption_key BLOB, file_size_bytes UBIGINT, footer_size UBIGINT, format VARCHAR, row_count UBIGINT, row_group_count UBIGINT)
+delete_file	STRUCT(path VARCHAR, encryption_key BLOB, file_size_bytes UBIGINT, footer_size UBIGINT, format VARCHAR, row_count UBIGINT, row_group_count UBIGINT)
+previous_delete_file	STRUCT(path VARCHAR, encryption_key BLOB, file_size_bytes UBIGINT, footer_size UBIGINT, format VARCHAR, row_count UBIGINT, row_group_count UBIGINT)
+row_count	UBIGINT
+row_id_start	UBIGINT
+mapping_id	UBIGINT
+snapshot_id	UBIGINT
+insert_snapshot	UBIGINT
+file_deleted	BOOLEAN
+start_snapshot	UBIGINT
+end_snapshot	UBIGINT
+file_id	UBIGINT
+inlined_file_deletions	STRUCT(row_id UBIGINT, snapshot_id UBIGINT)[]
+previous_delete_snapshot_max	UBIGINT
+row_snapshot_max	UBIGINT
+earlier_delete_files	STRUCT(path VARCHAR, encryption_key BLOB, file_size_bytes UBIGINT, footer_size UBIGINT, format VARCHAR, row_count UBIGINT, row_group_count UBIGINT, begin_snapshot UBIGINT, snapshot_max UBIGINT)[]
+
+# the file that dev ended names the delete file of main ahead of the range, its deletes count up to the fork
+query IIII
+SELECT snapshot_id, previous_delete_snapshot_max, row_snapshot_max, earlier_delete_files
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/changes',
+    '{"start_snapshot_id": 0, "changes": "deletions"}', part := 'deletions') ORDER BY snapshot_id
+----
+7	NULL	NULL	NULL
+10	8	NULL	NULL
+
+query III
+SELECT (entry->>'$.snapshot_id')::BIGINT, entry->'$.previous_delete_snapshot_max',
+    json_exists(entry, '$.row_snapshot_max') OR json_exists(entry, '$.earlier_delete_files')
+FROM (SELECT unnest(from_json(response->'$.deletions', '["JSON"]')) AS entry
+    FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/changes',
+        '{"start_snapshot_id": 0, "changes": "deletions"}')) ORDER BY 1
+----
+7	NULL	false
+10	8	false
+
+# the merged file dates its rows and main dated one behind the fork, its rows count up to the fork
+query IIIII
+SELECT snapshot_id, insert_snapshot, delete_file.path LIKE '%dev_delete_2.parquet', row_snapshot_max,
+    previous_delete_snapshot_max
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/2/changes',
+    '{"start_snapshot_id": 0, "changes": "deletions"}', part := 'deletions')
+----
+10	NULL	true	8	NULL
+
+# its delete file has no dates, the delete file of the 9 of dev dates the row both hold and comes with its row counts
+query IIIII
+SELECT earlier.path LIKE '%dev_delete_1.parquet', earlier.row_count, earlier.row_group_count, earlier.begin_snapshot,
+    earlier.snapshot_max
+FROM (SELECT unnest(earlier_delete_files) AS earlier FROM ducklake_rest_rows('{rest_server}', 'POST',
+    '/v1/rest_lake_dev/tables/2/changes', '{"start_snapshot_id": 0, "changes": "deletions"}', part := 'deletions'))
+----
+true	1	1	9	9
+
+# in JSON an earlier delete file is an object of the file, its begin and the bound of its dates
+query IIIIII
+SELECT response->'$.deletions[0].row_snapshot_max', json_keys(earlier),
+    earlier->>'$.file.path' LIKE '%dev_delete_1.parquet', earlier->'$.file.row_count', earlier->'$.begin_snapshot',
+    earlier->'$.snapshot_max'
+FROM (SELECT response, unnest(from_json(response->'$.deletions[0].earlier_delete_files', '["JSON"]')) AS earlier
+    FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/2/changes',
+        '{"start_snapshot_id": 0, "changes": "deletions"}'))
+----
+8	[file, begin_snapshot, snapshot_max]	true	1	9	9
+
+# a range from the 10 of dev has that delete file ahead of it, the earlier files are NULL and no member in JSON
+query IIII
+SELECT previous_delete_file.path LIKE '%dev_delete_1.parquet', previous_delete_snapshot_max, row_snapshot_max,
+    earlier_delete_files
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/2/changes',
+    '{"start_snapshot_id": 10, "changes": "deletions"}', part := 'deletions')
+----
+true	NULL	8	NULL
+
+query II
+SELECT response->>'$.deletions[0].previous_delete_file.path' LIKE '%dev_delete_1.parquet',
+    json_exists(response, '$.deletions[0].earlier_delete_files')
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/2/changes',
+    '{"start_snapshot_id": 10, "changes": "deletions"}')
+----
+true	false
+
+# the direct feed of dev has the two deletes at the snapshots of the two delete files
+query IIII rest_db:rest_server_con
+SELECT snapshot_id, rowid, change_type, v FROM rest_lake_dev.table_changes('p', 9, 10) ORDER BY ALL
+----
+9	1	delete	b
+10	2	delete	c
+
+# the files of an extended scan are the table that main has
+query I
+SELECT DISTINCT typeof(dev) = (SELECT DISTINCT typeof(main) FROM ducklake_rest_rows('{rest_server}', 'POST',
+    '/v1/rest_lake/tables/1/scan', '{"extended": true}', part := 'extended_files') main)
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/scan',
+    '{"snapshot_id": 9, "extended": true}', part := 'extended_files') dev
+----
+true
+
+# the tables of main keep their columns beside those of the branch
+query III
+SELECT (SELECT count(*) FROM (DESCRIBE FROM ducklake_rest_rows('{rest_server}', 'POST',
+        '/v1/rest_lake/tables/1/scan', '{}', part := 'files'))),
+    (SELECT count(*) FROM (DESCRIBE FROM ducklake_rest_rows('{rest_server}', 'POST',
+        '/v1/rest_lake/tables/1/changes', '{"start_snapshot_id": 0, "changes": "insertions"}', part := 'insertions'))),
+    (SELECT count(*) FROM (DESCRIBE FROM ducklake_rest_rows('{rest_server}', 'POST',
+        '/v1/rest_lake/tables/1/changes', '{"start_snapshot_id": 0, "changes": "deletions"}', part := 'deletions')))
+----
+14	14	13
+
+# no entry of main has one of the four members, also not the merged file at the fork
+query II
+SELECT status, regexp_matches(response::VARCHAR,
+    'delete_snapshot_filter_max|previous_delete_snapshot_max|row_snapshot_max|earlier_delete_files')
+FROM (FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/tables/1/scan', '{}')
+    UNION ALL FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/tables/2/scan', '{"snapshot_id": 8}')
+    UNION ALL FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/tables/1/changes',
+        '{"start_snapshot_id": 0, "changes": "insertions"}')
+    UNION ALL FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/tables/1/changes',
+        '{"start_snapshot_id": 0, "changes": "deletions"}'))
+----
+200	false
+200	false
+200	false
+200	false
+
 # the server lists one file a page from here on
 statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake_dev',
@@ -390,14 +611,14 @@ statement ok
 SET VARIABLE page = (SELECT response->>'$.page_tokens[0]'
     FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/2/scan', '{}'))
 
-query II
-SELECT partition_id IS NOT NULL, partition_values
+query III
+SELECT partition_id IS NOT NULL, partition_values, snapshot_filter_max
 FROM (FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/2/scan', '{}', part := 'files')
     UNION ALL FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/2/scan',
         '{"page_token": "' || getvariable('page') || '"}', part := 'files')) ORDER BY 2
 ----
-true	[{'partition_key_index': 0, 'partition_value': 1}]
-true	[{'partition_key_index': 0, 'partition_value': 2}]
+true	[{'partition_key_index': 0, 'partition_value': 1}]	NULL
+true	[{'partition_key_index': 0, 'partition_value': 2}]	8
 
 # the page is one of the prefix of the branch
 query II

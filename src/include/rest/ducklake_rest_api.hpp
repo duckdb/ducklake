@@ -202,6 +202,8 @@ struct RESTHttpResponse {
 	string content_type;
 	//! The context for the conversions of the body
 	optional_ptr<ClientContext> context;
+	//! Whether the tables of files have the columns of a catalog at a branch
+	bool branch_columns = false;
 };
 
 //! Conversion of the structures of the REST API to and from JSON
@@ -264,6 +266,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeDeleteScanEntry &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDropNotNull &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDroppedFile &value);
+	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeEarlierDeleteFile &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTErrorInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTErrorResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeFileColumnStats &value);
@@ -381,6 +384,8 @@ template <>
 RESTDropNotNull DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTDroppedFile DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+DuckLakeEarlierDeleteFile DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTErrorInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>

@@ -18,6 +18,8 @@ using FileWriter = VectorWriter<FileRow>;
 using MinMaxRow = VectorStructType<uint64_t, string_t, string_t, bool>;
 using InlinedDeletionRow = VectorStructType<uint64_t, uint64_t>;
 using PartitionValueRow = VectorStructType<uint64_t, string_t>;
+using EarlierDeleteFileRow =
+    VectorStructType<string_t, string_t, uint64_t, uint64_t, string_t, uint64_t, uint64_t, uint64_t, uint64_t>;
 
 LogicalType FileType() {
 	child_list_t<LogicalType> children;
@@ -54,6 +56,14 @@ LogicalType InlinedDeletionType() {
 	return LogicalType::STRUCT(std::move(children));
 }
 
+//! The members of a file, then the begin of an earlier delete file and the bound of its dates
+LogicalType EarlierDeleteFileType() {
+	auto children = StructType::GetChildTypes(FileType());
+	children.emplace_back("begin_snapshot", LogicalType::UBIGINT);
+	children.emplace_back("snapshot_max", LogicalType::UBIGINT);
+	return LogicalType::STRUCT(std::move(children));
+}
+
 //===--------------------------------------------------------------------===//
 // Writing
 //===--------------------------------------------------------------------===//
@@ -78,24 +88,31 @@ void WriteIndex(VectorWriter<uint64_t> &writer, const INDEX &value) {
 	}
 }
 
+//! Writes the members of a file to their columns
+void WriteFileMembers(const DuckLakeFileData &file, VectorWriter<string_t> &path, VectorWriter<string_t> &key,
+                      VectorWriter<uint64_t> &size, VectorWriter<uint64_t> &footer, VectorWriter<string_t> &format,
+                      VectorWriter<uint64_t> &row_count, VectorWriter<uint64_t> &row_group_count) {
+	path.WriteValue(Str(file.path));
+	if (file.encryption_key.empty()) {
+		key.WriteNull();
+	} else {
+		key.WriteValue(Str(file.encryption_key));
+	}
+	size.WriteValue(file.file_size_bytes);
+	WriteOptional(footer, file.footer_size);
+	if (file.format == DeleteFileFormat::PARQUET) {
+		format.WriteNull();
+	} else {
+		format.WriteValue(Str(RESTFileFormatCodec::ToString(file.format)));
+	}
+	WriteOptional(row_count, file.row_count);
+	WriteOptional(row_group_count, file.row_group_count);
+}
+
 void WriteFile(FileWriter &writer, const DuckLakeFileData &file) {
 	writer.WriteValue(
 	    [&](auto &path, auto &key, auto &size, auto &footer, auto &format, auto &row_count, auto &row_group_count) {
-		    path.WriteValue(Str(file.path));
-		    if (file.encryption_key.empty()) {
-			    key.WriteNull();
-		    } else {
-			    key.WriteValue(Str(file.encryption_key));
-		    }
-		    size.WriteValue(file.file_size_bytes);
-		    WriteOptional(footer, file.footer_size);
-		    if (file.format == DeleteFileFormat::PARQUET) {
-			    format.WriteNull();
-		    } else {
-			    format.WriteValue(Str(RESTFileFormatCodec::ToString(file.format)));
-		    }
-		    WriteOptional(row_count, file.row_count);
-		    WriteOptional(row_group_count, file.row_group_count);
+		    WriteFileMembers(file, path, key, size, footer, format, row_count, row_group_count);
 	    });
 }
 
@@ -106,6 +123,15 @@ void WriteOptionalFile(FileWriter &writer, const DuckLakeFileData &file) {
 	} else {
 		WriteFile(writer, file);
 	}
+}
+
+void WriteEarlierDeleteFile(VectorWriter<EarlierDeleteFileRow> &writer, const DuckLakeEarlierDeleteFile &earlier) {
+	writer.WriteValue([&](auto &path, auto &key, auto &size, auto &footer, auto &format, auto &row_count,
+	                      auto &row_group_count, auto &begin_snapshot, auto &snapshot_max) {
+		WriteFileMembers(earlier.file, path, key, size, footer, format, row_count, row_group_count);
+		begin_snapshot.WriteValue(earlier.begin_snapshot);
+		snapshot_max.WriteValue(earlier.snapshot_max);
+	});
 }
 
 template <class ENTRY, class FILL>
@@ -181,44 +207,52 @@ void ReadChunks(ClientContext &context, shared_ptr<const string> data, idx_t off
 //===--------------------------------------------------------------------===//
 // FileListEntry
 //===--------------------------------------------------------------------===//
-static vector<string> FileListNames() {
-	return {"data_file_id",
-	        "file_id",
-	        "file",
-	        "delete_file",
-	        "row_id_start",
-	        "snapshot_id",
-	        "snapshot_filter_max",
-	        "snapshot_filter_min",
-	        "mapping_id",
-	        "inlined_file_deletions",
-	        "column_min_max",
-	        "partition_id",
-	        "partition_values",
-	        "snapshot_filter_excluded"};
+static vector<string> FileListNames(bool branch_columns) {
+	vector<string> names {"data_file_id",
+	                      "file_id",
+	                      "file",
+	                      "delete_file",
+	                      "row_id_start",
+	                      "snapshot_id",
+	                      "snapshot_filter_max",
+	                      "snapshot_filter_min",
+	                      "mapping_id",
+	                      "inlined_file_deletions",
+	                      "column_min_max",
+	                      "partition_id",
+	                      "partition_values",
+	                      "snapshot_filter_excluded"};
+	if (branch_columns) {
+		names.emplace_back("delete_snapshot_filter_max");
+	}
+	return names;
 }
 
-static vector<LogicalType> FileListTypes() {
-	return {LogicalType::UBIGINT,
-	        LogicalType::UBIGINT,
-	        FileType(),
-	        FileType(),
-	        LogicalType::UBIGINT,
-	        LogicalType::UBIGINT,
-	        LogicalType::UBIGINT,
-	        LogicalType::UBIGINT,
-	        LogicalType::UBIGINT,
-	        LogicalType::LIST(LogicalType::UBIGINT),
-	        LogicalType::LIST(MinMaxType()),
-	        LogicalType::UBIGINT,
-	        LogicalType::LIST(PartitionValueType()),
-	        LogicalType::LIST(LogicalType::UBIGINT)};
+static vector<LogicalType> FileListTypes(bool branch_columns) {
+	vector<LogicalType> types {LogicalType::UBIGINT,
+	                           LogicalType::UBIGINT,
+	                           FileType(),
+	                           FileType(),
+	                           LogicalType::UBIGINT,
+	                           LogicalType::UBIGINT,
+	                           LogicalType::UBIGINT,
+	                           LogicalType::UBIGINT,
+	                           LogicalType::UBIGINT,
+	                           LogicalType::LIST(LogicalType::UBIGINT),
+	                           LogicalType::LIST(MinMaxType()),
+	                           LogicalType::UBIGINT,
+	                           LogicalType::LIST(PartitionValueType()),
+	                           LogicalType::LIST(LogicalType::UBIGINT)};
+	if (branch_columns) {
+		types.emplace_back(LogicalType::UBIGINT);
+	}
+	return types;
 }
 
-string RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeFileListEntry> &files) {
+string RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeFileListEntry> &files, bool branch_columns) {
 	return WriteEntries(
-	    context, FileListNames(), FileListTypes(), files,
-	    [](DataChunk &chunk, const vector<DuckLakeFileListEntry> &entries, idx_t start, idx_t count) {
+	    context, FileListNames(branch_columns), FileListTypes(branch_columns), files,
+	    [&](DataChunk &chunk, const vector<DuckLakeFileListEntry> &entries, idx_t start, idx_t count) {
 		    auto data_file_id = FlatVector::Writer<uint64_t>(chunk.data[0], count);
 		    auto file_id = FlatVector::Writer<uint64_t>(chunk.data[1], count);
 		    auto file = FlatVector::Writer<FileRow>(chunk.data[2], count);
@@ -307,12 +341,20 @@ string RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeFileLi
 				    }
 			    }
 		    }
+		    if (!branch_columns) {
+			    return;
+		    }
+		    // the bound of a catalog at a branch stands behind the columns of main
+		    auto delete_filter_max = FlatVector::Writer<uint64_t>(chunk.data[14], count);
+		    for (idx_t i = 0; i < count; i++) {
+			    WriteOptional(delete_filter_max, entries[start + i].delete_snapshot_filter_max);
+		    }
 	    });
 }
 
 void RESTArrowFiles::Read(ClientContext &context, shared_ptr<const string> data, idx_t offset, idx_t size,
-                          vector<DuckLakeFileListEntry> &result) {
-	ReadChunks(context, std::move(data), offset, size, FileListTypes(), [&](DataChunk &chunk) {
+                          vector<DuckLakeFileListEntry> &result, bool branch_columns) {
+	ReadChunks(context, std::move(data), offset, size, FileListTypes(branch_columns), [&](DataChunk &chunk) {
 		auto data_file_id = chunk.data[0].Values<uint64_t>();
 		auto file_id = chunk.data[1].Values<uint64_t>();
 		auto file = chunk.data[2].Values<FileRow>();
@@ -385,6 +427,15 @@ void RESTArrowFiles::Read(ClientContext &context, shared_ptr<const string> data,
 				}
 			}
 			result.push_back(std::move(entry));
+		}
+		if (!branch_columns) {
+			return;
+		}
+		// the entries of the chunk are the last ones of the result
+		auto first_entry = result.size() - chunk.size();
+		auto delete_filter_max = chunk.data[14].Values<uint64_t>();
+		for (idx_t i = 0; i < chunk.size(); i++) {
+			result[first_entry + i].delete_snapshot_filter_max = ReadOptional(delete_filter_max[i]);
 		}
 	});
 }
@@ -468,79 +519,114 @@ void RESTArrowFiles::Read(ClientContext &context, shared_ptr<const string> data,
 //===--------------------------------------------------------------------===//
 // DeleteScanEntry
 //===--------------------------------------------------------------------===//
-static vector<string> DeleteScanNames() {
-	return {"file",         "delete_file", "previous_delete_file",  "row_count",    "row_id_start",
-	        "mapping_id",   "snapshot_id", "insert_snapshot",       "file_deleted", "start_snapshot",
-	        "end_snapshot", "file_id",     "inlined_file_deletions"};
+static vector<string> DeleteScanNames(bool branch_columns) {
+	vector<string> names {"file",         "delete_file", "previous_delete_file",  "row_count",    "row_id_start",
+	                      "mapping_id",   "snapshot_id", "insert_snapshot",       "file_deleted", "start_snapshot",
+	                      "end_snapshot", "file_id",     "inlined_file_deletions"};
+	if (branch_columns) {
+		names.emplace_back("previous_delete_snapshot_max");
+		names.emplace_back("row_snapshot_max");
+		names.emplace_back("earlier_delete_files");
+	}
+	return names;
 }
 
-static vector<LogicalType> DeleteScanTypes() {
-	return {FileType(),
-	        FileType(),
-	        FileType(),
-	        LogicalType::UBIGINT,
-	        LogicalType::UBIGINT,
-	        LogicalType::UBIGINT,
-	        LogicalType::UBIGINT,
-	        LogicalType::UBIGINT,
-	        LogicalType::BOOLEAN,
-	        LogicalType::UBIGINT,
-	        LogicalType::UBIGINT,
-	        LogicalType::UBIGINT,
-	        LogicalType::LIST(InlinedDeletionType())};
+static vector<LogicalType> DeleteScanTypes(bool branch_columns) {
+	vector<LogicalType> types {FileType(),
+	                           FileType(),
+	                           FileType(),
+	                           LogicalType::UBIGINT,
+	                           LogicalType::UBIGINT,
+	                           LogicalType::UBIGINT,
+	                           LogicalType::UBIGINT,
+	                           LogicalType::UBIGINT,
+	                           LogicalType::BOOLEAN,
+	                           LogicalType::UBIGINT,
+	                           LogicalType::UBIGINT,
+	                           LogicalType::UBIGINT,
+	                           LogicalType::LIST(InlinedDeletionType())};
+	if (branch_columns) {
+		types.emplace_back(LogicalType::UBIGINT);
+		types.emplace_back(LogicalType::UBIGINT);
+		types.emplace_back(LogicalType::LIST(EarlierDeleteFileType()));
+	}
+	return types;
 }
 
-string RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeDeleteScanEntry> &files) {
-	return WriteEntries(context, DeleteScanNames(), DeleteScanTypes(), files,
-	                    [](DataChunk &chunk, const vector<DuckLakeDeleteScanEntry> &entries, idx_t start, idx_t count) {
-		                    auto file = FlatVector::Writer<FileRow>(chunk.data[0], count);
-		                    auto delete_file = FlatVector::Writer<FileRow>(chunk.data[1], count);
-		                    auto previous_delete_file = FlatVector::Writer<FileRow>(chunk.data[2], count);
-		                    auto row_count = FlatVector::Writer<uint64_t>(chunk.data[3], count);
-		                    auto row_id_start = FlatVector::Writer<uint64_t>(chunk.data[4], count);
-		                    auto mapping_id = FlatVector::Writer<uint64_t>(chunk.data[5], count);
-		                    auto snapshot_id = FlatVector::Writer<uint64_t>(chunk.data[6], count);
-		                    auto insert_snapshot = FlatVector::Writer<uint64_t>(chunk.data[7], count);
-		                    auto file_deleted = FlatVector::Writer<bool>(chunk.data[8], count);
-		                    auto start_snapshot = FlatVector::Writer<uint64_t>(chunk.data[9], count);
-		                    auto end_snapshot = FlatVector::Writer<uint64_t>(chunk.data[10], count);
-		                    auto file_id = FlatVector::Writer<uint64_t>(chunk.data[11], count);
-		                    auto inlined_deletions =
-		                        FlatVector::Writer<VectorListType<InlinedDeletionRow>>(chunk.data[12], count);
-		                    for (idx_t i = 0; i < count; i++) {
-			                    auto &entry = entries[start + i];
-			                    WriteFile(file, entry.file);
-			                    WriteOptionalFile(delete_file, entry.delete_file);
-			                    WriteOptionalFile(previous_delete_file, entry.previous_delete_file);
-			                    row_count.WriteValue(entry.row_count);
-			                    WriteOptional(row_id_start, entry.row_id_start);
-			                    WriteIndex(mapping_id, entry.mapping_id);
-			                    WriteOptional(snapshot_id, entry.snapshot_id);
-			                    WriteOptional(insert_snapshot, entry.insert_snapshot);
-			                    file_deleted.WriteValue(entry.file_deleted);
-			                    WriteOptional(start_snapshot, entry.start_snapshot);
-			                    WriteOptional(end_snapshot, entry.end_snapshot);
-			                    WriteIndex(file_id, entry.file_id);
-			                    if (entry.inlined_file_deletions.empty()) {
-				                    inlined_deletions.WriteNull();
-			                    } else {
-				                    auto range = inlined_deletions.WriteList(entry.inlined_file_deletions.size());
-				                    auto it = entry.inlined_file_deletions.begin();
-				                    for (auto &writer : range) {
-					                    writer.WriteValue([&](auto &row_id, auto &deleted_in) {
-						                    row_id.WriteValue(it->first);
-						                    deleted_in.WriteValue(it->second);
-					                    });
-					                    ++it;
-				                    }
-			                    }
-		                    }
-	                    });
+string RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeDeleteScanEntry> &files,
+                             bool branch_columns) {
+	return WriteEntries(
+	    context, DeleteScanNames(branch_columns), DeleteScanTypes(branch_columns), files,
+	    [&](DataChunk &chunk, const vector<DuckLakeDeleteScanEntry> &entries, idx_t start, idx_t count) {
+		    auto file = FlatVector::Writer<FileRow>(chunk.data[0], count);
+		    auto delete_file = FlatVector::Writer<FileRow>(chunk.data[1], count);
+		    auto previous_delete_file = FlatVector::Writer<FileRow>(chunk.data[2], count);
+		    auto row_count = FlatVector::Writer<uint64_t>(chunk.data[3], count);
+		    auto row_id_start = FlatVector::Writer<uint64_t>(chunk.data[4], count);
+		    auto mapping_id = FlatVector::Writer<uint64_t>(chunk.data[5], count);
+		    auto snapshot_id = FlatVector::Writer<uint64_t>(chunk.data[6], count);
+		    auto insert_snapshot = FlatVector::Writer<uint64_t>(chunk.data[7], count);
+		    auto file_deleted = FlatVector::Writer<bool>(chunk.data[8], count);
+		    auto start_snapshot = FlatVector::Writer<uint64_t>(chunk.data[9], count);
+		    auto end_snapshot = FlatVector::Writer<uint64_t>(chunk.data[10], count);
+		    auto file_id = FlatVector::Writer<uint64_t>(chunk.data[11], count);
+		    auto inlined_deletions = FlatVector::Writer<VectorListType<InlinedDeletionRow>>(chunk.data[12], count);
+		    for (idx_t i = 0; i < count; i++) {
+			    auto &entry = entries[start + i];
+			    WriteFile(file, entry.file);
+			    WriteOptionalFile(delete_file, entry.delete_file);
+			    WriteOptionalFile(previous_delete_file, entry.previous_delete_file);
+			    row_count.WriteValue(entry.row_count);
+			    WriteOptional(row_id_start, entry.row_id_start);
+			    WriteIndex(mapping_id, entry.mapping_id);
+			    WriteOptional(snapshot_id, entry.snapshot_id);
+			    WriteOptional(insert_snapshot, entry.insert_snapshot);
+			    file_deleted.WriteValue(entry.file_deleted);
+			    WriteOptional(start_snapshot, entry.start_snapshot);
+			    WriteOptional(end_snapshot, entry.end_snapshot);
+			    WriteIndex(file_id, entry.file_id);
+			    if (entry.inlined_file_deletions.empty()) {
+				    inlined_deletions.WriteNull();
+			    } else {
+				    auto range = inlined_deletions.WriteList(entry.inlined_file_deletions.size());
+				    auto it = entry.inlined_file_deletions.begin();
+				    for (auto &writer : range) {
+					    writer.WriteValue([&](auto &row_id, auto &deleted_in) {
+						    row_id.WriteValue(it->first);
+						    deleted_in.WriteValue(it->second);
+					    });
+					    ++it;
+				    }
+			    }
+		    }
+		    if (!branch_columns) {
+			    return;
+		    }
+		    // the bounds of a catalog at a branch stand behind the columns of main
+		    auto previous_delete_max = FlatVector::Writer<uint64_t>(chunk.data[13], count);
+		    auto row_max = FlatVector::Writer<uint64_t>(chunk.data[14], count);
+		    auto earlier_files = FlatVector::Writer<VectorListType<EarlierDeleteFileRow>>(chunk.data[15], count);
+		    for (idx_t i = 0; i < count; i++) {
+			    auto &entry = entries[start + i];
+			    WriteOptional(previous_delete_max, entry.previous_delete_snapshot_max);
+			    WriteOptional(row_max, entry.row_snapshot_max);
+			    if (entry.earlier_delete_files.empty()) {
+				    earlier_files.WriteNull();
+				    continue;
+			    }
+			    auto range = earlier_files.WriteList(entry.earlier_delete_files.size());
+			    auto it = entry.earlier_delete_files.begin();
+			    for (auto &writer : range) {
+				    WriteEarlierDeleteFile(writer, *it);
+				    ++it;
+			    }
+		    }
+	    });
 }
 
 void RESTArrowFiles::Read(ClientContext &context, shared_ptr<const string> data, idx_t offset, idx_t size,
-                          vector<DuckLakeDeleteScanEntry> &result) {
-	ReadChunks(context, std::move(data), offset, size, DeleteScanTypes(), [&](DataChunk &chunk) {
+                          vector<DuckLakeDeleteScanEntry> &result, bool branch_columns) {
+	ReadChunks(context, std::move(data), offset, size, DeleteScanTypes(branch_columns), [&](DataChunk &chunk) {
 		auto file = chunk.data[0].Values<FileRow>();
 		auto delete_file = chunk.data[1].Values<FileRow>();
 		auto previous_delete_file = chunk.data[2].Values<FileRow>();
@@ -576,6 +662,30 @@ void RESTArrowFiles::Read(ClientContext &context, shared_ptr<const string> data,
 				}
 			}
 			result.push_back(std::move(entry));
+		}
+		if (!branch_columns) {
+			return;
+		}
+		// the entries of the chunk are the last ones of the result
+		auto first_entry = result.size() - chunk.size();
+		auto previous_delete_max = chunk.data[13].Values<uint64_t>();
+		auto row_max = chunk.data[14].Values<uint64_t>();
+		auto earlier_files = chunk.data[15].Values<VectorListType<EarlierDeleteFileRow>>();
+		for (idx_t i = 0; i < chunk.size(); i++) {
+			auto &entry = result[first_entry + i];
+			entry.previous_delete_snapshot_max = ReadOptional(previous_delete_max[i]);
+			entry.row_snapshot_max = ReadOptional(row_max[i]);
+			auto earlier = earlier_files[i];
+			if (!earlier.IsValid()) {
+				continue;
+			}
+			for (auto child : earlier.GetChildValues()) {
+				DuckLakeEarlierDeleteFile earlier_file;
+				earlier_file.file = ReadFile(child);
+				earlier_file.begin_snapshot = child.GetChildValue<7>().GetValue();
+				earlier_file.snapshot_max = child.GetChildValue<8>().GetValue();
+				entry.earlier_delete_files.push_back(std::move(earlier_file));
+			}
 		}
 	});
 }

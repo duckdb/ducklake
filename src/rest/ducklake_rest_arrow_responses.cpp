@@ -7,6 +7,7 @@
 
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "storage/ducklake_catalog.hpp"
 
 namespace duckdb {
 
@@ -62,7 +63,8 @@ string DuckLakeRESTSerializer::ToResponse<RESTSelectResponse>(DuckLakeRESTReques
 	extended_files.swap(value.extended_files);
 	multipart.AddPart("response", "application/json", ToJSON(value));
 	if (!files.empty()) {
-		multipart.AddPart("files", REST_ARROW_STREAM, RESTArrowFiles::Write(context, files));
+		multipart.AddPart("files", REST_ARROW_STREAM,
+		                  RESTArrowFiles::Write(context, files, request.catalog->OnBranch()));
 	}
 	if (!extended_files.empty()) {
 		multipart.AddPart("extended_files", REST_ARROW_STREAM, RESTArrowFiles::Write(context, extended_files));
@@ -85,7 +87,7 @@ RESTSelectResponse DuckLakeRESTSerializer::ReadResponse<RESTSelectResponse>(REST
 	auto &context = *response.context;
 	auto files = RESTMultipart::TryFind(parts, "files");
 	if (files) {
-		RESTArrowFiles::Read(context, body, files->offset, files->size, result.files);
+		RESTArrowFiles::Read(context, body, files->offset, files->size, result.files, response.branch_columns);
 	}
 	auto extended_files = RESTMultipart::TryFind(parts, "extended_files");
 	if (extended_files) {
@@ -116,10 +118,12 @@ string DuckLakeRESTSerializer::ToResponse<RESTTableChangesResponse>(DuckLakeREST
 	deletions.swap(value.deletions);
 	multipart.AddPart("response", "application/json", ToJSON(value));
 	if (!insertions.empty()) {
-		multipart.AddPart("insertions", REST_ARROW_STREAM, RESTArrowFiles::Write(context, insertions));
+		multipart.AddPart("insertions", REST_ARROW_STREAM,
+		                  RESTArrowFiles::Write(context, insertions, request.catalog->OnBranch()));
 	}
 	if (!deletions.empty()) {
-		multipart.AddPart("deletions", REST_ARROW_STREAM, RESTArrowFiles::Write(context, deletions));
+		multipart.AddPart("deletions", REST_ARROW_STREAM,
+		                  RESTArrowFiles::Write(context, deletions, request.catalog->OnBranch()));
 	}
 	if (value.inlined_data) {
 		multipart.AddPart("inlined_data", REST_ARROW_STREAM, WriteInlinedRows(context, *value.inlined_data));
@@ -139,11 +143,13 @@ RESTTableChangesResponse DuckLakeRESTSerializer::ReadResponse<RESTTableChangesRe
 	auto &context = *response.context;
 	auto insertions = RESTMultipart::TryFind(parts, "insertions");
 	if (insertions) {
-		RESTArrowFiles::Read(context, body, insertions->offset, insertions->size, result.insertions);
+		RESTArrowFiles::Read(context, body, insertions->offset, insertions->size, result.insertions,
+		                     response.branch_columns);
 	}
 	auto deletions = RESTMultipart::TryFind(parts, "deletions");
 	if (deletions) {
-		RESTArrowFiles::Read(context, body, deletions->offset, deletions->size, result.deletions);
+		RESTArrowFiles::Read(context, body, deletions->offset, deletions->size, result.deletions,
+		                     response.branch_columns);
 	}
 	auto inlined_data = RESTMultipart::TryFind(parts, "inlined_data");
 	if (inlined_data) {

@@ -1002,6 +1002,9 @@ A data file whose rows were deleted between two snapshots.
 | `file_deleted` | `bool` (default `false`) | Whether the data file was deleted entirely. |
 | `start_snapshot` | `uint64` (optional) | The first snapshot of the range. |
 | `end_snapshot` | `uint64` (optional) | The last snapshot of the range. |
+| `previous_delete_snapshot_max` | `uint64` (optional) | Only the deletes of the previous delete file that are dated up to this snapshot were made before the range. Set for a catalog at a branch when a branch that it continues from wrote the previous delete file. |
+| `row_snapshot_max` | `uint64` (optional) | Only the rows of the data file that were inserted up to this snapshot are rows of the served branch. Set for a catalog at a branch, for a data file of a branch that it continues from whose rows carry their own snapshots. |
+| `earlier_delete_files` | list of [`EarlierDeleteFile`](#earlierdeletefile) (optional) | The earlier delete files of the data file. They date the deleted rows that the delete file copied from them. Set for a catalog at a branch when the delete file carries no snapshots and was added in the range. |
 | `file_id` | `uint64` (optional) | The id of the data file. |
 | `inlined_file_deletions` | list of `uint64` (default `[]`) | Entries of `row_id` and `snapshot_id`. The deleted rows of the file that are inlined in the catalog, with the snapshot that deleted them. |
 
@@ -1033,6 +1036,17 @@ A data file that is deleted entirely.
 | `path` | `path` | The path of the file. |
 | `record_count` | `uint64` | The number of rows of the file. |
 | `file_size_bytes` | `uint64` | The size of the file. |
+
+### `EarlierDeleteFile`
+
+An earlier delete file of a data file. A later delete file that carries no snapshots copied its deleted rows,
+the earlier file tells when they were deleted.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `file` | [`FileData`](#filedata) | The delete file. |
+| `begin_snapshot` | `uint64` | The snapshot that added the delete file, the snapshot of its deleted rows that carry none. |
+| `snapshot_max` | `uint64` | Only the deleted rows of the file that are dated up to this snapshot count. |
 
 ### `ErrorInfo`
 
@@ -1106,6 +1120,7 @@ A data file of a table that is visible in a snapshot, together with its deletes.
 | `snapshot_filter_max` | `uint64` (optional) | Only read rows that were inserted up to this snapshot. |
 | `snapshot_filter_min` | `uint64` (optional) | Only read rows that were inserted from this snapshot. |
 | `snapshot_filter_excluded` | list of `uint64` (default `[]`) | Skip the rows that these snapshots wrote, which rewrote rows that other files hold as well. |
+| `delete_snapshot_filter_max` | `uint64` (optional) | Only apply the deletes of the delete file that are dated up to this snapshot. Set for a catalog at a branch when a branch that it continues from wrote the delete file: the later deletes of that branch are not deletes of the served branch. |
 | `mapping_id` | `uint64` (optional) | The name map of the file. |
 | `partition_id` | `uint64` (optional) | The partitioning that the file was written with, absent if the table was not partitioned then. The partition keys of the values are those of this partitioning, which is not necessarily the current one. |
 | `partition_values` | list of [`FilePartitionValue`](#filepartitionvalue) (default `[]`) | The values of the partition keys of the file, as text. |
