@@ -7976,18 +7976,14 @@ WHERE (%s) AND %s;)",
 }
 
 string DuckLakeMetadataManager::BranchLineageFilter(const string &prefix) const {
-	auto &catalog = transaction.GetCatalog();
-	if (!catalog.SupportsBranching()) {
-		return string();
-	}
-	return " AND (" + catalog.AttachedChain().Predicate(prefix) + ")";
+	return BranchLineageFilter(transaction.GetCatalog().AttachedChain(), prefix);
 }
 
-string DuckLakeMetadataManager::BranchLineageFilter(const DuckLakeBranchChain &chain) const {
+string DuckLakeMetadataManager::BranchLineageFilter(const DuckLakeBranchChain &chain, const string &prefix) const {
 	if (!transaction.GetCatalog().SupportsBranching()) {
 		return string();
 	}
-	return " AND (" + chain.Predicate("") + ")";
+	return " AND (" + chain.Predicate(prefix) + ")";
 }
 
 string DuckLakeMetadataManager::SchemaVersionsLineageFilter(const string &prefix) const {
