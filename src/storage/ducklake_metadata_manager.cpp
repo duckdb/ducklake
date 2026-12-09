@@ -2267,13 +2267,17 @@ DuckLakeMetadataManager::V2_0Layout DuckLakeMetadataManager::ProbeV2_0Layout() {
 
 string DuckLakeMetadataManager::MissingV2_0Step() {
 	// one statement binds the tables and columns of a complete layout, the schema scan serves the other layouts
-	vector<std::pair<string, string>> complete_layout {
-	    {"ducklake_snapshot", "branch_id"},        {"ducklake_snapshot_changes", "branch_id"},
-	    {"ducklake_branch", "branch_id"},          {"ducklake_snapshot_tag", "tag_name"},
-	    {"ducklake_file_visibility", "branch_id"}, {"ducklake_delete_file_visibility", "branch_id"},
-	    {"ducklake_data_file", "data_file_id"},    {"ducklake_delete_file", "delete_file_id"},
-	    {"ducklake_schema_versions", "branch_id"}, {"ducklake_snapshot_tag", "snapshot_branch_id"},
-	    {"ducklake_files_scheduled_for_deletion", "file_size_bytes"}};
+	vector<std::pair<string, string>> complete_layout {{"ducklake_snapshot", "branch_id"},
+	                                                   {"ducklake_snapshot_changes", "branch_id"},
+	                                                   {"ducklake_branch", "branch_id"},
+	                                                   {"ducklake_snapshot_tag", "tag_name"},
+	                                                   {"ducklake_file_visibility", "branch_id"},
+	                                                   {"ducklake_delete_file_visibility", "branch_id"},
+	                                                   {"ducklake_data_file", "data_file_id"},
+	                                                   {"ducklake_delete_file", "delete_file_id"},
+	                                                   {"ducklake_schema_versions", "branch_id"},
+	                                                   {"ducklake_snapshot_tag", "snapshot_branch_id"},
+	                                                   {"ducklake_files_scheduled_for_deletion", "file_size_bytes"}};
 	for (auto &kind : RowVisibilityKinds()) {
 		// a companion binds under its final name only once the step renamed it into place
 		complete_layout.emplace_back(RowTableName(kind.kind), "branch_id");
@@ -3536,8 +3540,7 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(Duc
                                                                              const vector<TableIndex> &table_ids) {
 	auto result = Query(snapshot, GlobalTableStatsQuery(transaction.GetCatalog().SupportsV1_1Metadata(), table_ids));
 	auto global_stats = ParseGlobalTableStats(*result);
-	FillMissingTableSizes(
-	    global_stats, [&](string query) { return Query(snapshot, query); }, DataFiles());
+	FillMissingTableSizes(global_stats, [&](string query) { return Query(snapshot, query); }, DataFiles());
 	return global_stats;
 }
 
@@ -6492,9 +6495,7 @@ WHERE del.table_id=%d AND del.data_file_id IN (%s) AND {SNAPSHOT_ID} >= del.begi
 		idx_t col_idx = 2;
 		DuckLakeOverwrittenDeleteFile delete_file;
 		delete_file.delete_file_id = DataFileIndex(row.GetValue<idx_t>(1));
-		auto data = ReadDeleteFile(table, row, col_idx, IsEncrypted());
-		delete_file.path = std::move(data.path);
-		delete_file.file_size_bytes = data.file_size_bytes;
+		delete_file.path = ReadDeleteFile(table, row, col_idx, IsEncrypted()).path;
 		result[row.GetValue<idx_t>(0)] = std::move(delete_file);
 	}
 	return result;
@@ -6919,7 +6920,7 @@ DuckLakeMetadataManager::GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &tab
 SELECT del.file_id, data.path, data.path_is_relative, del.row_id, del.begin_snapshot,
        existing_del.delete_file_id, existing_del.path as del_path, existing_del.path_is_relative as del_path_is_relative,
        existing_del.begin_snapshot as del_begin_snapshot, existing_del.encryption_key as del_encryption_key,
-       existing_del.format as del_format, existing_del.file_size_bytes as del_file_size_bytes
+       existing_del.format as del_format
 FROM {METADATA_CATALOG}.%s del
 JOIN %s data ON del.file_id = data.data_file_id
 LEFT JOIN %s existing_del
@@ -6949,7 +6950,6 @@ WHERE %s
 			if (!row.IsNull(10)) {
 				entry.delete_file.format = DeleteFileFormatFromString(row.GetValue<string>(10));
 			}
-			entry.delete_file.file_size_bytes = row.GetValue<idx_t>(11);
 		}
 		deletions.push_back(std::move(entry));
 	}
@@ -7627,12 +7627,38 @@ SELECT
 	                          id_list, inlined_deletions);
 }
 
-//! The size is left out before 2.0, whose schedule has no size column
-static string ScheduledDeletionTuple(idx_t file_id, const DuckLakePath &path, bool file_size_column,
-                                     optional_idx file_size_bytes) {
-	auto size_value = file_size_column ? ", " + DuckLakeUtil::OptionalIdxOrNull(file_size_bytes) : string();
-	return StringUtil::Format("(%d, %s, %s, NOW()%s)", file_id, SQLString(path.path),
-	                          DuckLakeUtil::BoolLiteral(path.path_is_relative), size_value);
+static string ScheduledDeletionTuple(idx_t file_id, const DuckLakePath &path) {
+	return StringUtil::Format("(%d, %s, %s, NOW())", file_id, SQLString(path.path),
+	                          DuckLakeUtil::BoolLiteral(path.path_is_relative));
+}
+
+static string ScheduledDeletionTuple(idx_t file_id, const DuckLakePath &path, optional_idx file_size_bytes) {
+	return StringUtil::Format("(%d, %s, %s, NOW(), %s)", file_id, SQLString(path.path),
+	                          DuckLakeUtil::BoolLiteral(path.path_is_relative),
+	                          DuckLakeUtil::OptionalIdxOrNull(file_size_bytes));
+}
+
+//! Schedules files with the size from their rows, so it has to run before the batch deletes those rows. Reading the
+//! size here instead of carrying it through the commit keeps the staged tables of older clients working.
+static string ScheduleFilesSql(const vector<string> &scheduled_deletions, bool file_size_column, const char *file_table,
+                               const char *id_column, const string &id_list) {
+	if (!file_size_column) {
+		return DuckLakeMetadataManager::InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions);
+	}
+	return ChunkValuesStatements(scheduled_deletions, [&](const string &tuples) {
+		return StringUtil::Format(R"(
+INSERT INTO {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
+    (data_file_id, path, path_is_relative, schedule_start, file_size_bytes)
+SELECT s.data_file_id, s.path, s.path_is_relative, s.schedule_start, f.file_size_bytes
+FROM (VALUES %s) s(data_file_id, path, path_is_relative, schedule_start)
+LEFT JOIN (
+    SELECT %s AS file_id, file_size_bytes
+    FROM {METADATA_CATALOG}.%s
+    WHERE %s IN (%s)
+) f ON f.file_id = s.data_file_id;
+)",
+		                          tuples, id_column, file_table, id_column, id_list);
+	});
 }
 
 //! Deletes the rows of the delete files, and their events where the catalog keeps them
@@ -7666,11 +7692,11 @@ DuckLakeMetadataManager::DeleteOverwrittenDeleteFiles(const vector<DuckLakeOverw
 	for (idx_t i = 0; i < overwritten_files.size(); ++i) {
 		auto &file = overwritten_files[i];
 		deleted_file_ids.push_back(file.delete_file_id);
-		scheduled_deletions.push_back(
-		    ScheduledDeletionTuple(file.delete_file_id.index, resolved_paths[i], file_events, file.file_size_bytes));
+		scheduled_deletions.push_back(ScheduledDeletionTuple(file.delete_file_id.index, resolved_paths[i]));
 	}
-	return DeleteDeleteFilesSql(GenerateIDList(deleted_file_ids), file_events) +
-	       InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions);
+	auto id_list = GenerateIDList(deleted_file_ids);
+	return ScheduleFilesSql(scheduled_deletions, file_events, "ducklake_delete_file", "delete_file_id", id_list) +
+	       DeleteDeleteFilesSql(id_list, file_events);
 }
 
 string DuckLakeMetadataManager::WriteNewDeleteFiles(const vector<DuckLakeDeleteFileInfo> &new_files,
@@ -8909,15 +8935,16 @@ string DuckLakeMetadataManager::WriteMergeAdjacent(const vector<DuckLakeCompacte
 		auto &compaction = compactions[i];
 		D_ASSERT(!compaction.path.empty());
 		source_ids.push_back(compaction.source_id);
-		scheduled_deletions.push_back(ScheduledDeletionTuple(compaction.source_id.index, resolved_paths[i], file_events,
-		                                                     compaction.file_size_bytes));
+		scheduled_deletions.push_back(ScheduledDeletionTuple(compaction.source_id.index, resolved_paths[i]));
 	}
 	auto deleted_file_ids = GenerateIDList(source_ids);
 	// for each file that has been compacted - delete it from the list of data files entirely
 	// including all other info (stats, delete files, partition values, etc)
 	vector<string> tables_to_delete_from {"ducklake_data_file", "ducklake_file_column_stats", "ducklake_delete_file",
 	                                      "ducklake_file_partition_value", "ducklake_file_variant_stats"};
-	string batch_query;
+	// add the files we clear to the deletion schedule while their rows still have the size
+	auto batch_query =
+	    ScheduleFilesSql(scheduled_deletions, file_events, "ducklake_data_file", "data_file_id", deleted_file_ids);
 	if (file_events) {
 		tables_to_delete_from.push_back("ducklake_file_visibility");
 		// the delete file rows go away below, their events first
@@ -8934,8 +8961,7 @@ WHERE data_file_id IN (%s);
 )",
 		                                  delete_from_tbl, deleted_file_ids);
 	}
-	// add the files we cleared to the deletion schedule
-	return batch_query + InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions);
+	return batch_query;
 }
 //! Moves the add or delete event of the files to the snapshot, a file without a delete event gets one
 static string CompactionEventUpdates(const string &visibility_table, const string &id_column, bool is_delete,
@@ -9455,8 +9481,10 @@ AND NOT EXISTS (
 	auto schedule_for_cleanup = [&](const vector<DuckLakeFileForCleanup> &files) {
 		vector<string> scheduled_deletions;
 		for (auto &file : files) {
-			scheduled_deletions.push_back(ScheduledDeletionTuple(file.id.index, GetRelativePath(file.path),
-			                                                     schedule_file_size, file.file_size_bytes));
+			auto path = GetRelativePath(file.path);
+			scheduled_deletions.push_back(schedule_file_size
+			                                  ? ScheduledDeletionTuple(file.id.index, path, file.file_size_bytes)
+			                                  : ScheduledDeletionTuple(file.id.index, path));
 		}
 		auto result = Execute(InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions));
 		result->ThrowIfError("Failed to schedule files for clean-up in DuckLake: ");

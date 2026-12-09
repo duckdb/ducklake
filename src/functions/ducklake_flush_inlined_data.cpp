@@ -385,7 +385,6 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 			delete_file.overwrites_existing_delete = true;
 			delete_file.overwritten_delete_file.delete_file_id = file_info.existing_delete_file_id;
 			delete_file.overwritten_delete_file.path = file_info.existing_delete_file.path;
-			delete_file.overwritten_delete_file.file_size_bytes = file_info.existing_delete_file.file_size_bytes;
 		}
 
 		delete_files.push_back(std::move(delete_file));

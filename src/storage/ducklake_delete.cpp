@@ -456,7 +456,6 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(DuckLakeTransaction &transaction, 
 	// track the old delete file for deletion from metadata
 	written_file.overwritten_delete_file.delete_file_id = data_file_info.delete_file_id;
 	written_file.overwritten_delete_file.path = data_file_info.delete_file.path;
-	written_file.overwritten_delete_file.file_size_bytes = data_file_info.delete_file.file_size_bytes;
 
 	written_file.max_snapshot = MaxSnapshotId(sorted_deletes_with_snapshots);
 

@@ -49,7 +49,7 @@ static const StagedTableDef STAGED_TABLES[] = {
      "begin_snapshot BIGINT, max_snapshot BIGINT, source VARCHAR, "
      "overwrites_existing_delete BOOLEAN, "
      "overwrite_delete_file_id BIGINT, overwrite_delete_file_path VARCHAR, "
-     "attached_local_file_id BIGINT, row_group_count BIGINT, overwrite_delete_file_size_bytes BIGINT"},
+     "attached_local_file_id BIGINT, row_group_count BIGINT"},
     {DuckLakeStagedTableType::INLINED_DATA, "ducklake_staged_inlined_data",
      "table_id BIGINT, has_preserved_row_ids BOOLEAN"},
     {DuckLakeStagedTableType::INLINED_ROW, "ducklake_staged_inlined_row",
@@ -73,7 +73,7 @@ static const StagedTableDef STAGED_TABLES[] = {
      "source_row_count BIGINT, source_begin_snapshot BIGINT, "
      "source_max_partial_file_snapshot BIGINT, source_inlined_delete_count BIGINT, "
      "last_delete_file_id BIGINT, last_delete_path VARCHAR, "
-     "last_delete_row_count BIGINT, last_delete_end_snapshot BIGINT, source_file_size_bytes BIGINT"},
+     "last_delete_row_count BIGINT, last_delete_end_snapshot BIGINT"},
     {DuckLakeStagedTableType::NAME_MAP, "ducklake_staged_name_map", "map_id UBIGINT, table_id BIGINT"},
     {DuckLakeStagedTableType::NAME_MAP_ENTRY, "ducklake_staged_name_map_entry",
      "map_id UBIGINT, entry_id BIGINT, parent_entry_id BIGINT, "
@@ -170,7 +170,6 @@ static void StageDeleteFile(StagedRows &staged, const DuckLakeDeleteFile &file, 
 	bool overwrites_existing_delete = false;
 	string overwrite_id = "NULL";
 	string overwrite_path = "NULL";
-	string overwrite_size = "NULL";
 	if (data_file_path) {
 		data_file_path_literal = SQLString::ToString(*data_file_path);
 		data_file_id = std::to_string(file.data_file_id.index);
@@ -186,10 +185,9 @@ static void StageDeleteFile(StagedRows &staged, const DuckLakeDeleteFile &file, 
 			overwrite_path = SQLString::ToString(overwritten.path);
 			// LCOV_EXCL_STOP
 		}
-		overwrite_size = DuckLakeUtil::OptionalIdxOrNull(overwritten.file_size_bytes);
 	}
 	staged[DuckLakeStagedTableType::DELETE_FILE].push_back(StringUtil::Format(
-	    "(%llu, %s, %s, %s, %s, %llu, %llu, %llu, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)", table_id.index,
+	    "(%llu, %s, %s, %s, %s, %llu, %llu, %llu, %s, %s, %s, %s, %s, %s, %s, %s, %s)", table_id.index,
 	    data_file_path_literal, data_file_id, SQLString(file.file_name),
 	    SQLString(DeleteFileFormatToString(file.format)), file.delete_count, file.file_size_bytes, file.footer_size,
 	    DuckLakeUtil::EncryptionKeyLiteral(file.encryption_key), DuckLakeUtil::OptionalIdxOrNull(file.begin_snapshot),
@@ -197,7 +195,7 @@ static void StageDeleteFile(StagedRows &staged, const DuckLakeDeleteFile &file, 
 	    SQLString(DuckLakeStagedTable::DeleteFileSourceToString(file.source)),
 	    DuckLakeUtil::BoolLiteral(overwrites_existing_delete), overwrite_id, overwrite_path,
 	    DuckLakeUtil::OptionalIdxOrNull(attached_local_file_id),
-	    DuckLakeUtil::OptionalIdxOrNull(file.row_group_count), overwrite_size));
+	    DuckLakeUtil::OptionalIdxOrNull(file.row_group_count)));
 }
 
 static void StageCommitHeader(StagedRows &staged, const DuckLakeSnapshotCommit &h, const DuckLakeSnapshot &snap,
@@ -329,11 +327,11 @@ static void StageCompactions(StagedRows &staged, const LocalTableChanges &local_
 					last_end_snap = DuckLakeUtil::OptionalIdxOrNull(last.end_snapshot);
 				}
 				staged[DuckLakeStagedTableType::COMPACTION_SOURCE].push_back(StringUtil::Format(
-				    "(%llu, %llu, %llu, %s, %llu, %llu, %s, %llu, %s, %s, %s, %s, %llu)", compaction_id, source_order,
+				    "(%llu, %llu, %llu, %s, %llu, %llu, %s, %llu, %s, %s, %s, %s)", compaction_id, source_order,
 				    source.file.id.index, SQLString::ToString(source.file.data.path), source.file.row_count,
 				    source.file.begin_snapshot, DuckLakeUtil::OptionalIdxOrNull(source.max_partial_file_snapshot),
 				    static_cast<idx_t>(source.inlined_file_deletions.size()), last_id, last_path, last_row_count,
-				    last_end_snap, source.file.data.file_size_bytes));
+				    last_end_snap));
 				source_order++;
 			}
 			compaction_id++;

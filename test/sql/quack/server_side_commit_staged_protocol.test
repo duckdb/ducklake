@@ -167,8 +167,7 @@ INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, N
 FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
 INSERT INTO ducklake_staged_delete_file
 SELECT del.table_id, data.path, del.data_file_id, del.path, del.format, del.delete_count, del.file_size_bytes,
-       del.footer_size, del.encryption_key, NULL, NULL, ''REGULAR'', true, del.delete_file_id, del.path, NULL, NULL,
-       del.file_size_bytes
+       del.footer_size, del.encryption_key, NULL, NULL, ''REGULAR'', true, del.delete_file_id, del.path, NULL, NULL
 FROM main.ducklake_delete_file del JOIN main.ducklake_data_file data USING (data_file_id)
 JOIN main.ducklake_delete_file_visibility v ON v.delete_file_id = del.delete_file_id AND v.branch_id = 0 AND v.is_delete = FALSE
 JOIN main.ducklake_table tbl ON tbl.table_id = del.table_id
@@ -191,7 +190,7 @@ WHERE v.branch_id = 0 AND v.is_delete = FALSE AND NOT EXISTS (SELECT 1 FROM __du
 ----
 0	1
 
-# the replaced file is scheduled with the size it was staged with
+# the staged row has no size, the server reads it from the replaced file's row before deleting it
 query I
 SELECT file_size_bytes = getvariable('replaced_size') FROM __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion
 WHERE data_file_id = getvariable('replaced_delete_file')

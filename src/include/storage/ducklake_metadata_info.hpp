@@ -636,8 +636,6 @@ struct DuckLakeCompactionEntry {
 struct DuckLakeCompactedFileInfo {
 	string path;
 	DataFileIndex source_id;
-	//! The size of the source file
-	optional_idx file_size_bytes;
 	DataFileIndex new_id;
 	optional_idx rewrite_snapshot;
 	//! Info on delete files, in case the compaction is a delete-rewrite
