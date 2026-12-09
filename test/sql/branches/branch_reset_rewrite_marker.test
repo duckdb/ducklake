@@ -1,0 +1,124 @@
+# name: test/sql/branches/branch_reset_rewrite_marker.test
+# description: behind a reset the feed of the name skips a rewrite the branch kept and none the reset removed
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1 and continues from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# nothing commits on a branch yet, dev holds the snapshots 3 to 5 by hand, its 4 and its 5 record a rewrite of t
+loop k 3 6
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, NULL, NULL, NULL, NULL, 1),
+    (4, 'rewrite_delete:1', NULL, NULL, NULL, 1), (5, 'rewrite_delete:1', NULL, NULL, NULL, 1)
+
+# the rewrite at 4 wrote a file with 44
+statement ok
+COPY (SELECT 44::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_old_4.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1000, 1, '{TEST_DIR}/{BASE_TEST_NAME}_old_4.parquet', false,
+    'parquet', 1, file_size_bytes, 1000 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_old_4.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1000, 4, false)
+
+# the reset of dev to its snapshot 4, the id 1 keeps both markers
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	dev	1	4
+
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id IN (4, 5)
+ORDER BY snapshot_id
+----
+4	rewrite_delete:1
+5	rewrite_delete:1
+
+# the id 2 holds a snapshot 5 by hand that adds a file with 55 to t
+statement ok
+COPY (SELECT 55::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_new_5.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 5, NOW(), schema_version, next_catalog_id, next_file_id, 2
+    FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 4
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (5, 'inserted_into_table:1', NULL, NULL, NULL, 2)
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1001, 1, '{TEST_DIR}/{BASE_TEST_NAME}_new_5.parquet', false,
+    'parquet', 1, file_size_bytes, 1001 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_new_5.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (2, 1, 1001, 5, false)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 44, 55]
+
+# the file of the rewrite at 4 is no insert, the commit 5 of the id 2 is none of the rewrites the id 1 recorded
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM at_dev.table_changes('t', 3, 5) ORDER BY snapshot_id, rowid
+----
+5	1001	insert	55
+
+statement ok
+DETACH at_dev
+
+# a rewrite marker on the commit of the id 2 itself hides its file from the feed
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'rewrite_delete:1' WHERE branch_id = 2 AND snapshot_id = 5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT count(*) FROM at_dev.table_changes('t', 3, 5)
+----
+0
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH dl
