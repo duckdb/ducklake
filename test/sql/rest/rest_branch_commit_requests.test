@@ -6,30 +6,7 @@ require json
 
 include test/template/rest_setup.test_template
 
-# a second lake with the history of the served one, the branch functions change it
-statement ok rest_db:rest_server_con
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_native.db' AS native_lake (
-    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_native_files')
-
-foreach lake rest_lake native_lake
-
-statement ok rest_db:rest_server_con
-CREATE TABLE {lake}.t (i INTEGER)
-
-statement ok rest_db:rest_server_con
-INSERT INTO {lake}.t VALUES (1)
-
-statement ok rest_db:rest_server_con
-INSERT INTO {lake}.t VALUES (2)
-
-endloop
-
-# the statements a lake logged, without the name of its metadata catalog and the time of its snapshot
-statement ok rest_db:rest_server_con
-CREATE MACRO logged_statements(lake) AS (
-    SELECT list_sort(list(regexp_replace(replace(query, 'native_lake', 'rest_lake'),
-        '''[^'']+''::TIMESTAMP WITH TIME ZONE', 'now')))
-    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = lake)
+include test/template/rest_branch_function_statements.test_template
 
 statement ok rest_db:rest_server_con
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
@@ -326,6 +303,22 @@ SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
 
 set variable relay_server <variable:relay_con:relay_uri>
 
+# the relay asks no version of its lake, its commit carries a creation to the server, which answers the version text
+query II
+SELECT status, regexp_extract(response->>'$.error.message', 'DuckLake.*')
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_branch": {"branch_name": "by_relay", "snapshot_id": 0}}]}')
+----
+409	DuckLake 1.0 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE to migrate the catalog to a newer version
+
+# a drop finds no branch in the listing of such a lake, the relay answers the conflict of a drop that lost
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"drop_branch": {"branch_name": "dev", "branch_id": 1}}]}')
+----
+409	Transaction conflict - attempting to drop branch with name dev - but another transaction has dropped it already
+
 # the server migrates the lake and creates a branch
 statement ok rest_db:rest_server_con
 DETACH rest_lake
@@ -336,38 +329,45 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_1.0.db' AS rest_lake (AUTOMATIC_MIG
 statement ok rest_db:rest_server_con
 CALL ducklake_create_branch('rest_lake', 'dev')
 
-# the relay asks no version of its lake and refuses a branch change, the commit it sends carries none
-query II
-SELECT status, response->>'$.error.message'
-FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+# the commit of the relay carries the branch changes of a request, they land on the server
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
 '{"requests": [{"create_branch": {"branch_name": "by_relay", "snapshot_id": 0}}]}')
 ----
-501	DuckLake REST catalogs do not support branches
+200
 
-query II
-SELECT status, response->>'$.error.message'
-FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
 '{"requests": [{"drop_branch": {"branch_name": "dev", "branch_id": 1}}]}')
 ----
-501	DuckLake REST catalogs do not support branches
+200
 
-# a table beside a refused branch change does not reach the server
-query II
-SELECT status, response->>'$.error.message'
-FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+# a table and a branch of one request land in one snapshot
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
 '{"requests": [
   {"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "by_relay",
     "columns": [{"column_name": "i", "column_type": {"id": "int32"}}]}},
-  {"create_branch": {"branch_name": "by_relay", "snapshot_id": 0}}
+  {"create_branch": {"branch_name": "beside_table", "snapshot_id": 0}}
 ]}')
 ----
-501	DuckLake REST catalogs do not support branches
+200
 
 query II rest_db:rest_server_con
 SELECT snapshot_id, changes FROM ducklake_snapshots('rest_lake') ORDER BY snapshot_id
 ----
 0	{schemas_created=[main]}
 1	{branches_created=[dev]}
+2	{branches_created=[by_relay]}
+3	{branches_dropped=[dev]}
+4	{tables_created=[main.by_relay], branches_created=[beside_table]}
+
+query IIII rest_db:rest_server_con
+FROM ducklake_branches('rest_lake')
+----
+0	main	NULL	NULL
+2	by_relay	0	0
+3	beside_table	0	0
 
 statement ok relay_db:relay_con
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))

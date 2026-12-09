@@ -15,7 +15,7 @@ struct DuckLakeBranchData : public TableFunctionData {
 	idx_t parent_branch_snapshot = DConstants::INVALID_INDEX;
 };
 
-//! Branches are managed on the DuckLake that a REST server serves
+//! A REST catalog refuses a branch function whose change its commit does not carry
 static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog) {
 	if (DuckLakeTransaction::Get(context, catalog).GetMetadataManager().IsRemote()) {
 		throw NotImplementedException("DuckLake REST catalogs do not support branches");
@@ -23,10 +23,15 @@ static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog
 }
 
 static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
-                                         DatabaseModificationType modification) {
+                                         DatabaseModificationType modification,
+                                         bool rest_commit_carries_change = false) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	RefuseRemoteCatalog(context, catalog);
-	if (!catalog.SupportsBranching()) {
+	if (!rest_commit_carries_change) {
+		RefuseRemoteCatalog(context, catalog);
+	}
+	// a REST catalog holds the version of its attach, its server checks the version of the DuckLake
+	bool remote = DuckLakeTransaction::Get(context, catalog).GetMetadataManager().IsRemote();
+	if (!remote && !catalog.SupportsBranching()) {
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
 	}
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog, modification);
@@ -35,7 +40,7 @@ static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBi
 
 static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = GetBranchCatalog(context, input, DatabaseModificationType::CREATE_CATALOG_ENTRY);
+	auto &catalog = GetBranchCatalog(context, input, DatabaseModificationType::CREATE_CATALOG_ENTRY, true);
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(input.inputs[1], "branch");
@@ -53,7 +58,7 @@ static void CreateBranchExecute(ClientContext &context, TableFunctionInput &data
 
 static unique_ptr<FunctionData> DropBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = GetBranchCatalog(context, input, DatabaseModificationType::DROP_CATALOG_ENTRY);
+	auto &catalog = GetBranchCatalog(context, input, DatabaseModificationType::DROP_CATALOG_ENTRY, true);
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);

@@ -374,6 +374,10 @@ public:
 	void DropBranch(const string &name, optional_idx expected_branch_id = optional_idx());
 	//! The committed branches this transaction has not dropped, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
+	//! The branches this transaction creates in the order of their creation
+	const vector<DuckLakeBranchInfo> &GetNewBranches() const;
+	//! The committed branches this transaction drops
+	const vector<DuckLakeBranchInfo> &GetDroppedBranches() const;
 
 	//! The catalog of the attached metadata database
 	Catalog &GetMetadataCatalog();

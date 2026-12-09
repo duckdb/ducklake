@@ -410,6 +410,8 @@
         "test/sql/branches/sqlite_branch_without_id.test",
         "test/sql/rest/rest_branch_commit_requests.test",
         "test/sql/rest/rest_branch_create_beside_expiry.test",
+        "test/sql/rest/rest_branch_create_drop.test",
+        "test/sql/rest/rest_branch_functions.test",
         "test/sql/rest/rest_branch_listing.test",
         "test/sql/rest/rest_branch_names.test",
         "test/sql/retry/id_counter_conflict_branch_functions.test"

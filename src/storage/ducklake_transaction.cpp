@@ -2296,6 +2296,14 @@ vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
 	return result;
 }
 
+const vector<DuckLakeBranchInfo> &DuckLakeTransaction::GetNewBranches() const {
+	return state->new_branches;
+}
+
+const vector<DuckLakeBranchInfo> &DuckLakeTransaction::GetDroppedBranches() const {
+	return state->dropped_branches;
+}
+
 vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTags() {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	return GetSnapshotTagsInternal();
@@ -2660,6 +2668,12 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 	bool branch_gone = DuckLakeBranchChain::FindBranch(state->dropped_branches, name);
 	if (!pending && !tag_gone && !branch_gone) {
 		return optional_idx();
+	}
+	if (metadata_manager->IsRemote()) {
+		// a REST catalog changes no tags and cannot list them, the name is a branch of this transaction
+		throw NotImplementedException("A DuckLake REST catalog does not read branch \"%s\" by its name in the "
+		                              "transaction that creates or drops it: commit first",
+		                              name);
 	}
 	// a live tag answers first, what this transaction dropped under the name gives way to the other kind
 	optional_idx resolved;
