@@ -5064,11 +5064,6 @@ string DuckLakeMetadataManager::GetRewriteSnapshotsQuery(TableIndex table_id, id
                                                          const DuckLakeBranchChain &chain) const {
 	// a rewrite stays out of the change feed while its snapshot exists, since the files it ended stay until then
 	// quoted names are stripped so a table name cannot spoof the rewrite marker
-	string lineage_filter;
-	if (transaction.GetCatalog().SupportsBranching()) {
-		// both aliases read the rows of the chain
-		lineage_filter = " AND (" + chain.Predicate("changes") + ") AND (" + chain.Predicate("snap") + ")";
-	}
 	return StringUtil::Format(R"(
 SELECT changes.snapshot_id
 FROM {METADATA_CATALOG}.ducklake_snapshot_changes changes
@@ -5076,7 +5071,9 @@ JOIN {METADATA_CATALOG}.ducklake_snapshot snap ON snap.snapshot_id = changes.sna
 WHERE changes.snapshot_id >= %d AND changes.snapshot_id <= %d%s
 AND ',' || regexp_replace(changes.changes_made, '"[^"]*"', '', 'g') || ',' LIKE '%%,rewrite_delete:%d,%%'
 )",
-	                          first_snapshot, last_snapshot, lineage_filter, table_id.index);
+	                          first_snapshot, last_snapshot,
+	                          BranchLineageFilter(chain, "changes") + BranchLineageFilter(chain, "snap"),
+	                          table_id.index);
 }
 
 vector<DuckLakeFileListExtendedEntry>
