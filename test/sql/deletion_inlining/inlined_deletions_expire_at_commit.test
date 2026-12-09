@@ -43,6 +43,10 @@ CALL ducklake_rewrite_data_files('ducklake', 'u2', delete_threshold => 0)
 statement ok
 CALL ducklake_rewrite_data_files('ducklake', 'u10', delete_threshold => 0)
 
+# a rewritten file stays until its rewrite snapshot is expired, so a later snapshot comes first
+statement ok
+CREATE SCHEMA ducklake.later
+
 # the deletes from the inlined deletion tables and the snapshot inserts in the order of the statements
 statement ok
 CREATE MACRO file_deletion_deletes() AS TABLE
