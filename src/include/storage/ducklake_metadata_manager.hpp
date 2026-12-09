@@ -940,7 +940,7 @@ public:
 	                                         const string &file_id_column);
 	static string GetSnapshotTagTableStatement();
 	static string GetBranchTableStatement();
-	//! The record of the snapshots that merges renumbered
+	//! The record of the snapshots that merges and rebases renumbered
 	static string GetSnapshotRemapTableStatement(bool if_not_exists = false);
 	//! Inserts the row of the main branch unless the table has it
 	static string GetMainBranchRowStatement();
@@ -1169,7 +1169,7 @@ public:
 	V2_0ColumnIdCounter ProbeV2_0ColumnIdCounter();
 	//! Builds the column id counter table a catalog lacks from the column ids it holds, an interrupted step starts over
 	static string V2_0ColumnIdCounterSql(const V2_0ColumnIdCounter &column_id_counter);
-	//! The record of the snapshots that merges renumbered, probed so an interrupted step resumes
+	//! The record of the snapshots that merges and rebases renumbered, probed so an interrupted step resumes
 	struct V2_0SnapshotRemap {
 		bool has_table = false;
 	};

@@ -1771,7 +1771,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		};
 		context.only_expires_snapshots = !ChangesMadeBesidesExpiry();
 	}
-	// a file a merge writes is listed among the written files of the transaction ahead of its creation
+	// a file a merge or a rebase writes is listed among the written files of the transaction ahead of its creation
 	auto add_merged_file = [&](const string &path) {
 		state->AddMergedFile(path);
 	};

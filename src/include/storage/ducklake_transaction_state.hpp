@@ -50,9 +50,9 @@ struct DuckLakeCommitContext {
 	bool only_expires_snapshots = false;
 	//! The commit snapshot can be older than the metadata it reads, so even the first attempt checks conflicts
 	bool check_conflicts_first = false;
-	//! Writes a delete file of a merged branch again with its snapshots above the fork moved by the offset
+	//! Writes a delete file of a merged or rebased branch again with its snapshots above the fork moved by the offset
 	std::function<DuckLakeDeleteFile(const DuckLakeMergedDeleteFile &, idx_t, idx_t)> rewrite_merged_delete_file;
-	//! Writes a data file of a merged branch again with the snapshots of its rows above the fork moved by the offset
+	//! Writes a data file of a merged or rebased branch again with its row snapshots above the fork moved by the offset
 	std::function<DuckLakeDataFile(const DuckLakeMergedDataFile &, idx_t, idx_t)> rewrite_merged_data_file;
 	//! Rewrites the delete files whose new deletes are not dated to the commit snapshot.
 	std::function<void(idx_t)> set_delete_commit_snapshot = [](idx_t) {
@@ -299,7 +299,7 @@ public:
 	vector<DuckLakeBranchMerge> ReadBranchMerges(const DuckLakeCommitContext &context,
 	                                             const vector<DuckLakeBranchInfo> &branches,
 	                                             const DuckLakeSnapshot &target_head) const;
-	//! Reads the snapshots a merge replays, how far they move on main and the conflict each meets there
+	//! Reads the snapshots a merge or a rebase replays, how far they move and the conflict each meets on main
 	static void PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
 	                            const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
 	                            const std::function<unique_ptr<QueryResult>(string)> &executor);
@@ -318,15 +318,15 @@ public:
 	                        DuckLakeCommitState &commit_state);
 	//! Writes the files of the merged and rebased branches that hold snapshot ids again with the ids behind the move
 	void RewriteMergedFiles(const DuckLakeCommitContext &context, const DuckLakeSnapshot &commit_snapshot);
-	//! Lists a file the attempt is about to write for a merged branch
+	//! Lists a file the attempt is about to write for a merged or rebased branch
 	void AddMergedFile(const string &path);
-	//! Removes the files the last attempt wrote for the merged branches
+	//! Removes the files the last attempt wrote for the merged and rebased branches
 	void RemoveMergedFiles();
-	//! Forgets the files the attempt wrote for the merged branches
+	//! Forgets the files the attempt wrote for the merged and rebased branches
 	void KeepMergedFiles();
 	//! The files this transaction wrote that no committed snapshot names yet
 	void GetWrittenFiles(vector<string> &result) const;
-	//! The rows of the data files a merge wrote again name the new files, the old files are scheduled for deletion
+	//! The rows of the data files that were written again name the new files, the old files are scheduled for deletion
 	string MergedDataFilesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
 	                          DuckLakeCommitState &commit_state) const;
 	//! A rewritten delete file replaces its predecessor, a merged one also the delete file of main it stands in for
@@ -492,7 +492,7 @@ public:
 	map<idx_t, DuckLakeBranchChain> merged_chains;
 	//! The tables whose stats the merges of the commit attempt changed
 	set<TableIndex> merged_stats_tables;
-	//! The files the commit attempt wrote for the merged branches, which a retry or CleanupFiles removes
+	//! The files the commit attempt wrote for the merged and rebased branches, which a retry or CleanupFiles removes
 	vector<string> merged_files;
 	//! Guards the list against the listing of written files by another transaction
 	mutable mutex merged_files_lock;
