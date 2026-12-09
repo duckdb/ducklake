@@ -1,0 +1,17 @@
+# name: test/sql/retry/id_counter_conflict_branch_functions.test
+# description: a commit of main with a creation and a drop of a branch that finds the id counter row moved is sent again
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/id_counter_conflict_branch_functions.test_template
