@@ -87,6 +87,12 @@ SELECT source_snapshot FROM ducklake_rebase_branch('at_one', 'dev', dry_run => t
 ----
 Invalid Input Error: Cannot rebase branch "dev" on a DuckLake attached at snapshot 1, a rebase is planned at the head of main, snapshot 4
 
+# a merge on the attach below the fork takes the fork above its snapshot for a corrupt lake
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('at_one', 'dev', dry_run => true)
+----
+Invalid Input Error: Corrupt DuckLake - branch "dev" continues from snapshot 2, which main does not hold
+
 # a rebase writes, which an attach at a snapshot refuses
 statement error
 CALL ducklake_rebase_branch('at_four', 'dev')

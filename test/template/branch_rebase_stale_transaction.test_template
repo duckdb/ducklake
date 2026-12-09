@@ -1,4 +1,4 @@
-# A rebase called in a transaction that read main before the branch row was written, on dl and meta with limit 0
+# A rebase and a merge in a transaction that read main before the branch row was written, on dl and meta with limit 0
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -136,3 +136,28 @@ query I
 SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
 ----
 10
+
+# a merge in a transaction that read main before a rebase takes the fork above its snapshot for a corrupt lake
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+4
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+10	12
+
+statement error con1
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Invalid Input Error: Corrupt DuckLake - branch "dev" continues from snapshot 11, which main does not hold
+
+statement ok con1
+ROLLBACK
