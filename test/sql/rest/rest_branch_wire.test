@@ -96,16 +96,16 @@ INSERT INTO rest_lake.p VALUES (2, 'd')
 statement ok rest_db:rest_server_con
 CALL ducklake_merge_adjacent_files('rest_lake', 'p')
 
-# dev holds two snapshots of its own, its 9 ends the inlined row of 3 and its 10 ends the first file
+# dev holds three snapshots of its own, its 9 ends the inlined row of 3 and its 10 ends the first file
 statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
     next_catalog_id, next_file_id, branch_id) SELECT own.snapshot_id, NOW(), s.schema_version, s.next_catalog_id,
-    s.next_file_id, 1 FROM __ducklake_metadata_rest_lake.ducklake_snapshot s, (VALUES (9), (10)) own(snapshot_id)
+    s.next_file_id, 1 FROM __ducklake_metadata_rest_lake.ducklake_snapshot s, (VALUES (9), (10), (11)) own(snapshot_id)
     WHERE s.snapshot_id = 8 AND s.branch_id = 0
 
 statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes VALUES (9, NULL, NULL, NULL, NULL, 1),
-    (10, NULL, NULL, NULL, NULL, 1)
+    (10, NULL, NULL, NULL, NULL, 1), (11, NULL, NULL, NULL, NULL, 1)
 
 statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_inlined_data_visibility VALUES (1, 2, 0, 2, 1, 9)
@@ -113,7 +113,7 @@ INSERT INTO __ducklake_metadata_rest_lake.ducklake_inlined_data_visibility VALUE
 statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_file_visibility VALUES (1, 1, 3, 10, true)
 
-# dev also deletes the first row of the merged file at its 9 and the second at its 10, its delete files carry no dates
+# dev also deletes the first row of the merged file at its 9 and the second at its 11, its delete files carry no dates
 statement ok
 COPY (SELECT ''::VARCHAR AS file_path, 0::BIGINT AS pos)
     TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_delete_1.parquet' (FORMAT PARQUET)
@@ -133,7 +133,7 @@ FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_delete_*.parquet') w
 
 statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_delete_file_visibility VALUES (1, 2, 1001, 9, false),
-    (1, 2, 1001, 10, true), (1, 2, 1002, 10, false)
+    (1, 2, 1001, 11, true), (1, 2, 1002, 11, false)
 
 # a branch with a slash in its name continues from dev at its 9
 statement ok rest_db:rest_server_con
@@ -218,14 +218,14 @@ SELECT status, response->'$.snapshot', json_array_length(response->'$.catalog.ta
 FROM ducklake_rest_request('{rest_server}', 'GET',
     '/v1/rest_lake_dev/snapshots/latest?include_catalog=true&include_stats=true', '')
 ----
-200	{"snapshot_id":10,"schema_version":3,"next_catalog_id":4,"next_file_id":6}	2	NULL
+200	{"snapshot_id":11,"schema_version":3,"next_catalog_id":4,"next_file_id":6}	2	NULL
 
 query II
 SELECT status, response
 FROM ducklake_rest_request('{rest_server}', 'GET',
     '/v1/rest_lake_dev/snapshots/latest?cached_metadata_version=3&cached_data_version=0', '')
 ----
-200	{"snapshot":{"snapshot_id":10,"schema_version":3,"next_catalog_id":4,"next_file_id":6}}
+200	{"snapshot":{"snapshot_id":11,"schema_version":3,"next_catalog_id":4,"next_file_id":6}}
 
 query II
 SELECT response->>'$.snapshot.snapshot_id', json_array_length(response->'$.stats')
@@ -233,7 +233,7 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake/snapshots/late
 ----
 12	2
 
-# a version is a snapshot of the chain, the 9 of dev is not the 9 of main and the 11 of main is no snapshot of dev
+# a version is a snapshot of the chain, the 9 of dev is not the 9 of main and the 12 of main is no snapshot of dev
 query II
 SELECT status, response
 FROM ducklake_rest_request('{rest_server}', 'GET',
@@ -249,9 +249,9 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake/snapshots/at?u
 
 query II
 SELECT status, response->>'$.error.message'
-FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake_dev/snapshots/at?unit=version&value=11', '')
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake_dev/snapshots/at?unit=version&value=12', '')
 ----
-400	No snapshot found at version 11
+400	No snapshot found at version 12
 
 # the names resolve as on the attachment, main is the snapshot the branch continues from and its own name its head
 query II
@@ -264,14 +264,14 @@ query II
 SELECT status, response->>'$.snapshot.snapshot_id'
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake_dev/snapshots/at?unit=version&value=dev', '')
 ----
-200	10
+200	11
 
 # the snapshots are those of the chain, the head of the branch of dev is the snapshot of dev that it continues from
 query II
 SELECT status, list_transform(from_json(response->'$.snapshots', '["JSON"]'), lambda s: (s->>'$.snapshot_id')::BIGINT)
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake_dev/snapshots', '')
 ----
-200	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+200	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
 
 query II
 SELECT status, response->>'$.snapshot.snapshot_id'
@@ -363,7 +363,7 @@ FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/cha
     '{"start_snapshot_id": 0, "changes": "deletions"}', part := 'deletions') ORDER BY snapshot_id
 ----
 7	false	true	NULL	0	8
-10	true	NULL	true	0	10
+10	true	NULL	true	0	11
 
 # the files have their row counts, a data file, its delete file and the delete file ahead of the range
 query IIIIIII
@@ -387,9 +387,9 @@ true	4	1	2	1
 
 query II
 SELECT status, response->>'$.error.message'
-FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/scan', '{"snapshot_id": 11}')
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/scan', '{"snapshot_id": 12}')
 ----
-400	No snapshot found at version 11
+400	No snapshot found at version 12
 
 # the extended scan lists the delete file with its id and the snapshot that added it
 query IIIII
@@ -513,7 +513,7 @@ SELECT snapshot_id, insert_snapshot, delete_file.path LIKE '%dev_delete_2.parque
 FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/2/changes',
     '{"start_snapshot_id": 0, "changes": "deletions"}', part := 'deletions')
 ----
-10	NULL	true	8	NULL
+11	NULL	true	8	NULL
 
 # its delete file has no dates, the delete file of the 9 of dev dates the row both hold and comes with its row counts
 query IIIII
@@ -522,7 +522,7 @@ SELECT earlier.path LIKE '%dev_delete_1.parquet', earlier.row_count, earlier.row
 FROM (SELECT unnest(earlier_delete_files) AS earlier FROM ducklake_rest_rows('{rest_server}', 'POST',
     '/v1/rest_lake_dev/tables/2/changes', '{"start_snapshot_id": 0, "changes": "deletions"}', part := 'deletions'))
 ----
-true	1	1	9	9
+true	1	1	9	10
 
 # in JSON an earlier delete file is an object of the file, its begin and the bound of its dates
 query IIIIII
@@ -533,14 +533,14 @@ FROM (SELECT response, unnest(from_json(response->'$.deletions[0].earlier_delete
     FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/2/changes',
         '{"start_snapshot_id": 0, "changes": "deletions"}'))
 ----
-8	[file, begin_snapshot, snapshot_max]	true	1	9	9
+8	[file, begin_snapshot, snapshot_max]	true	1	9	10
 
-# a range from the 10 of dev has that delete file ahead of it, the earlier files are NULL and no member in JSON
+# a range from the 11 of dev has that delete file ahead of it, the earlier files are NULL and no member in JSON
 query IIII
 SELECT previous_delete_file.path LIKE '%dev_delete_1.parquet', previous_delete_snapshot_max, row_snapshot_max,
     earlier_delete_files
 FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/2/changes',
-    '{"start_snapshot_id": 10, "changes": "deletions"}', part := 'deletions')
+    '{"start_snapshot_id": 11, "changes": "deletions"}', part := 'deletions')
 ----
 true	NULL	8	NULL
 
@@ -548,16 +548,16 @@ query II
 SELECT response->>'$.deletions[0].previous_delete_file.path' LIKE '%dev_delete_1.parquet',
     json_exists(response, '$.deletions[0].earlier_delete_files')
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/2/changes',
-    '{"start_snapshot_id": 10, "changes": "deletions"}')
+    '{"start_snapshot_id": 11, "changes": "deletions"}')
 ----
 true	false
 
 # the direct feed of dev has the two deletes at the snapshots of the two delete files
 query IIII rest_db:rest_server_con
-SELECT snapshot_id, rowid, change_type, v FROM rest_lake_dev.table_changes('p', 9, 10) ORDER BY ALL
+SELECT snapshot_id, rowid, change_type, v FROM rest_lake_dev.table_changes('p', 9, 11) ORDER BY ALL
 ----
 9	1	delete	b
-10	2	delete	c
+11	2	delete	c
 
 # the files of an extended scan are the table that main has
 query I
@@ -699,6 +699,6 @@ query II rest_db:rest_server_con
 SELECT lake_state() = getvariable('state_before'), list(snapshot_id ORDER BY snapshot_id)
 FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id = 1
 ----
-true	[9, 10]
+true	[9, 10, 11]
 
 include test/template/rest_teardown.test_template
