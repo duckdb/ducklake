@@ -265,26 +265,27 @@ void WriteEarlierDeleteFile(VectorWriter<EarlierDeleteFileRow> &writer, const Du
 }
 
 //! A file, which is empty if the value is NULL
-DuckLakeFileData ReadFile(const RowValue<FileRow> &entry) {
+template <class ROW>
+DuckLakeFileData ReadFile(const ROW &entry) {
 	DuckLakeFileData result;
 	if (!entry.IsValid()) {
 		return result;
 	}
 	auto mapper = RESTPathScope::Current();
-	auto path = entry.GetChildValue<0>().GetValue().GetString();
+	auto path = entry.template GetChildValue<0>().GetValue().GetString();
 	result.path = mapper ? mapper->ToClient(path) : path;
-	auto key = entry.GetChildValue<1>();
+	auto key = entry.template GetChildValue<1>();
 	if (key.IsValid()) {
 		result.encryption_key = key.GetValue().GetString();
 	}
-	result.file_size_bytes = entry.GetChildValue<2>().GetValue();
-	ReadNumber(entry.GetChildValue<3>(), result.footer_size);
-	auto format = entry.GetChildValue<4>();
+	result.file_size_bytes = entry.template GetChildValue<2>().GetValue();
+	ReadNumber(entry.template GetChildValue<3>(), result.footer_size);
+	auto format = entry.template GetChildValue<4>();
 	if (format.IsValid()) {
 		result.format = RESTFileFormatCodec::FromString(format.GetValue().GetString());
 	}
-	ReadNumber(entry.GetChildValue<5>(), result.row_count);
-	ReadNumber(entry.GetChildValue<6>(), result.row_group_count);
+	ReadNumber(entry.template GetChildValue<5>(), result.row_count);
+	ReadNumber(entry.template GetChildValue<6>(), result.row_group_count);
 	return result;
 }
 
@@ -458,33 +459,23 @@ ArrowColumn<DuckLakeDeleteScanEntry> InlinedDeletionsColumn() {
 
 //! The earlier delete files of a deletion, NULL if it has none
 ArrowColumn<DuckLakeDeleteScanEntry> EarlierDeleteFilesColumn() {
-	using ROWS = VectorListType<EarlierDeleteFileRow>;
-	return {"earlier_delete_files", LogicalType::LIST(EarlierDeleteFileType()),
-	        [](Vector &vector, const DuckLakeDeleteScanEntry *entries, idx_t count) {
-		        auto earlier_files = FlatVector::Writer<ROWS>(vector, count);
-		        for (idx_t i = 0; i < count; i++) {
-			        WriteList(earlier_files, entries[i].earlier_delete_files, true, WriteEarlierDeleteFile);
-		        }
-	        },
-	        [](Vector &vector, DuckLakeDeleteScanEntry *entries, idx_t count) {
-		        // a row starts with the members of a file, so the rows are read as files as well
-		        auto files = vector.Values<VectorListType<FileRow>>();
-		        auto rows = vector.Values<ROWS>();
-		        for (idx_t i = 0; i < count; i++) {
-			        auto earlier = rows[i];
-			        if (!earlier.IsValid()) {
-				        continue;
-			        }
-			        for (idx_t child = 0; child < earlier.GetListLength(); child++) {
-				        auto row = earlier.GetChildValue(child);
-				        DuckLakeEarlierDeleteFile earlier_file;
-				        earlier_file.file = ReadFile(files[i].GetChildValue(child));
-				        earlier_file.begin_snapshot = row.GetChildValue<7>().GetValue();
-				        earlier_file.snapshot_max = row.GetChildValue<8>().GetValue();
-				        entries[i].earlier_delete_files.push_back(std::move(earlier_file));
-			        }
-		        }
-	        }};
+	return Column<VectorListType<EarlierDeleteFileRow>, DuckLakeDeleteScanEntry>(
+	    "earlier_delete_files", LogicalType::LIST(EarlierDeleteFileType()),
+	    [](VectorWriter<VectorListType<EarlierDeleteFileRow>> &writer, const DuckLakeDeleteScanEntry &entry) {
+		    WriteList(writer, entry.earlier_delete_files, true, WriteEarlierDeleteFile);
+	    },
+	    [](const RowValue<VectorListType<EarlierDeleteFileRow>> &value, DuckLakeDeleteScanEntry &entry) {
+		    if (!value.IsValid()) {
+			    return;
+		    }
+		    for (auto row : value.GetChildValues()) {
+			    DuckLakeEarlierDeleteFile earlier_file;
+			    earlier_file.file = ReadFile(row);
+			    earlier_file.begin_snapshot = row.GetChildValue<7>().GetValue();
+			    earlier_file.snapshot_max = row.GetChildValue<8>().GetValue();
+			    entry.earlier_delete_files.push_back(std::move(earlier_file));
+		    }
+	    });
 }
 
 vector<ArrowColumn<DuckLakeDeleteScanEntry>> DeleteScanColumns(bool branch_columns) {
