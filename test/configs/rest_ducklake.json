@@ -858,6 +858,7 @@
         "test/sql/branches/branch_inlined_shared_version_number.test",
         "test/sql/branches/branch_inlined_table_changes.test",
         "test/sql/branches/branch_insertions_delete_choice.test",
+        "test/sql/branches/branch_listing.test",
         "test/sql/branches/branch_listing_after_main_flush.test",
         "test/sql/branches/branch_macro_rows.test",
         "test/sql/branches/branch_merge_first_branch_deletion.test",
@@ -921,7 +922,7 @@
       ]
     },
     {
-      "reason": "Creates, drops or lists branches, which a REST client cannot",
+      "reason": "Creates or drops branches, which a REST client cannot",
       "paths": [
         "test/sql/branches/branch_attach_replace.test",
         "test/sql/branches/branch_attach_replace_mode.test",
@@ -949,7 +950,6 @@
         "test/sql/branches/branch_ids.test",
         "test/sql/branches/branch_ids_hand_rows.test",
         "test/sql/branches/branch_keyed_tables.test",
-        "test/sql/branches/branch_listing.test",
         "test/sql/branches/branch_parallel.test",
         "test/sql/branches/branch_pending_fork_tags.test",
         "test/sql/branches/branch_read_only.test",
