@@ -1012,12 +1012,20 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fold (DATA_PATH '{DATA_PATH}/{BASE_TE
     METADATA_CATALOG 'meta', BRANCH 'fold', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch reads both deletions at its commit and the one of main below it, main reads its own
-query IIII
-SELECT (SELECT count(*) FROM fold.e), (SELECT list(i ORDER BY i) FROM fold.e WHERE i < 5),
-    (SELECT list(i ORDER BY i) FROM fold.e AT (VERSION => 24) WHERE i < 5),
-    (SELECT list(i ORDER BY i) FROM dl.e WHERE i < 5)
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 5) FROM fold.e
 ----
-28	[3, 4]	[2, 3, 4]	[2, 3, 4]
+28	[3, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM fold.e AT (VERSION => 24) WHERE i < 5
+----
+[2, 3, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.e WHERE i < 5
+----
+[2, 3, 4]
 
 statement ok
 DETACH fold
