@@ -1,0 +1,145 @@
+# name: test/sql/retry/column_id_counter_conflict_postgres.test
+# description: under READ COMMITTED a commit of main ends at its read of a moved counter row or waits at an open batch
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, META_ISOLATION_LEVEL 'READ COMMITTED')
+
+# every statement reads what is committed, so the first attempt of main reads the moved row and sends no batch
+set variable attempt_reads 1
+
+set variable attempt_moves 0
+
+set variable unshared_retry_count 0
+
+include test/template/open_batch_hold.test_template
+
+include test/template/gate_wait.test_template
+
+include test/template/column_id_counter_conflict.test_template
+
+# an ALTER behind an earlier read of its transaction reads the row dev moved since, so its commit lands
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+3
+
+statement ok
+BEGIN
+
+query I
+SELECT COALESCE((SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1), 3)
+----
+9
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter WHERE table_id IN (1)
+----
+1	10
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 10, NOW(), 9, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = 1 AND snapshot_id = 9
+
+statement ok
+UPDATE meta.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 10 THEN '11' ELSE 'Transaction conflict - another commit moved the column id counter of table 1' END AS BIGINT) WHERE table_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_column (column_id, begin_snapshot, table_id, column_order, column_name, column_type,
+    initial_default, default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, branch_id)
+    VALUES (10, 10, 1, 7, 'g1', 'int32', NULL, NULL, true, NULL, 'literal', 'duckdb', 1)
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions (begin_snapshot, schema_version, table_id, branch_id)
+    VALUES (10, 9, 1, 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (10, 'altered_table:1', NULL, NULL, NULL, 1)
+
+statement ok
+COMMIT
+
+statement ok con1
+ALTER TABLE dl.t ADD COLUMN n INTEGER
+
+statement ok con1
+COMMIT
+
+query III
+SELECT column_id, column_name, branch_id FROM meta.ducklake_column WHERE table_id = 1 AND column_id > 9
+ORDER BY column_id
+----
+10	g1	1
+11	n	0
+
+query I
+SELECT next_column_id FROM meta.ducklake_column_id_counter WHERE table_id = 1
+----
+12
+
+# a transaction of main reads a table that a second attach then drops and an expiry removes with its row
+statement ok
+CREATE TABLE dl.d (i INTEGER)
+
+statement ok
+INSERT INTO dl.d VALUES (1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta2', DATA_INLINING_ROW_LIMIT 0, META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM dl.d
+----
+1
+
+statement ok
+DROP TABLE dl2.d
+
+statement ok
+INSERT INTO dl2.u VALUES (1)
+
+statement ok
+CALL ducklake_expire_snapshots('dl2', older_than => now())
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_table WHERE table_id = 5),
+    (SELECT count(*) FROM meta.ducklake_column_id_counter WHERE table_id = 5)
+----
+0	0
+
+# the ALTER reads the latest commits and finds no row, it ends with the text that names a dropped table
+statement error con1
+ALTER TABLE dl.d ADD COLUMN x INTEGER
+----
+The column id counter holds no row for the table with index "5" - another transaction has dropped the table, or a DuckLake build without the column id counter created it
+
+statement ok con1
+ROLLBACK
+
+statement ok
+DETACH dl2
+
+statement ok
+DETACH dl
