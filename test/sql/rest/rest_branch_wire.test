@@ -552,6 +552,17 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/2/
 ----
 true	false
 
+# the branch of dev reads the delete file of the 9 of dev, no delete file is earlier and the list is NULL and no member
+query III
+SELECT listed.snapshot_id, listed.earlier_delete_files,
+    json_exists(named.response, '$.deletions[0].earlier_delete_files')
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_feature/tables/2/changes',
+        '{"start_snapshot_id": 0, "changes": "deletions"}', part := 'deletions') listed,
+    ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_feature/tables/2/changes',
+        '{"start_snapshot_id": 0, "changes": "deletions"}') named
+----
+9	NULL	false
+
 # the direct feed of dev has the two deletes at the snapshots of the two delete files
 query IIII rest_db:rest_server_con
 SELECT snapshot_id, rowid, change_type, v FROM rest_lake_dev.table_changes('p', 9, 11) ORDER BY ALL
