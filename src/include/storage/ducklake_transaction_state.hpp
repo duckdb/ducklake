@@ -322,7 +322,7 @@ public:
 	void AddMergedFile(const string &path);
 	//! Removes the files the last attempt wrote for the merged branches
 	void RemoveMergedFiles();
-	//! Forgets the files the attempt wrote for the merged branches, the catalog names them now
+	//! Forgets the files the attempt wrote for the merged branches
 	void KeepMergedFiles();
 	//! The files this transaction wrote that no committed snapshot names yet
 	void GetWrittenFiles(vector<string> &result) const;
@@ -490,7 +490,7 @@ public:
 	map<idx_t, DuckLakeBranchChain> merged_chains;
 	//! The tables whose stats the merges of the commit attempt changed
 	set<TableIndex> merged_stats_tables;
-	//! The files the commit attempt wrote for the merged branches, removed unless the attempt commits
+	//! The files the commit attempt wrote for the merged branches, which a retry or CleanupFiles removes
 	vector<string> merged_files;
 	//! Guards the list against the listing of written files by another transaction
 	mutable mutex merged_files_lock;

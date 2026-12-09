@@ -834,6 +834,9 @@ struct MergeSideSnapshot {
 	set<TableIndex> tables_deleted_inlined_rows;
 	//! The data files that were deleted from or ended
 	set<DataFileIndex> files;
+	//! Whether the other side deleted from or compacted a table this snapshot deleted from
+	bool deleted_by_others = false;
+	bool compacted_by_others = false;
 };
 
 //! The snapshot of a side that a row with the given snapshot counts for, the list is ordered by id
@@ -860,6 +863,7 @@ TransactionChangeInformation MergedSnapshotChanges(const MergeSideSnapshot &snap
 	result.dropped_table_macros = changes.dropped_table_macros;
 	result.tables_inserted_into = changes.inserted_tables;
 	result.tables_deleted_from = changes.tables_deleted_from;
+	result.tables_delete_attempted = changes.tables_delete_attempted;
 	result.tables_inserted_inlined = changes.tables_inserted_inlined;
 	result.tables_deleted_inlined = changes.tables_deleted_inlined;
 	result.tables_flushed_inlined = changes.tables_flushed_inlined;
@@ -1327,11 +1331,19 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			other_inlined_files[row.GetValue<idx_t>(0)] = row.GetValue<idx_t>(1);
 		}
 	}
-	bool deleted_by_others = false;
 	bool compacted_by_others = false;
-	GetOtherFileChanges(own_deleted_tables, all_others, deleted_by_others, compacted_by_others);
 	set<DataFileIndex> own_files;
 	for (auto &snapshot : own) {
+		// a file of the snapshot that main holds as well belongs to a table the snapshot deleted from
+		auto tables = snapshot.changes.tables_deleted_from;
+		tables.insert(snapshot.changes.tables_deleted_inlined.begin(), snapshot.changes.tables_deleted_inlined.end());
+		GetOtherFileChanges(tables, all_others, snapshot.deleted_by_others, snapshot.compacted_by_others);
+		for (auto &table_id : tables) {
+			// a flush writes the deletions of inlined rows to a delete file without listing a delete
+			snapshot.deleted_by_others |=
+			    all_others.tables_deleted_inlined.find(table_id) != all_others.tables_deleted_inlined.end();
+		}
+		compacted_by_others |= snapshot.compacted_by_others;
 		own_files.insert(snapshot.files.begin(), snapshot.files.end());
 	}
 	set<DataFileIndex> compacted_files;
@@ -1393,8 +1405,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			auto other_inlined_file = other_inlined_files.find(file.index);
 			string conflict_action;
 			idx_t other_snapshot = target_head.snapshot_id;
-			if (other_file != other_files.end() && (deleted_by_others || compacted_by_others)) {
-				conflict_action = deleted_by_others ? "deleted from it" : "compacted it";
+			if (other_file != other_files.end() && (snapshot.deleted_by_others || snapshot.compacted_by_others)) {
+				conflict_action = snapshot.deleted_by_others ? "deleted from it" : "compacted it";
 				other_snapshot = other_file->second;
 			} else if (compacted_files.find(file) != compacted_files.end()) {
 				conflict_action = "compacted it";
@@ -1595,6 +1607,16 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	}
 	AddChangeInfo(commit_state, changes_made, changes.tables_inserted_into, "inserted_into_table");
 	AddChangeInfo(commit_state, changes_made, changes.tables_deleted_from, "deleted_from_table");
+	if (context.commit_chain.OnBranch()) {
+		// a merge checks the deletes a branch tried against the inserts of the branch it merges into
+		set<TableIndex> delete_attempted;
+		for (auto &table_id : changes.tables_delete_attempted) {
+			if (changes.tables_deleted_from.find(table_id) == changes.tables_deleted_from.end()) {
+				delete_attempted.insert(table_id);
+			}
+		}
+		AddChangeInfo(commit_state, changes_made, delete_attempted, "delete_attempted_on_table");
+	}
 	AddChangeInfo(commit_state, changes_made, changes.altered_tables, "altered_table");
 	AddChangeInfo(commit_state, changes_made, changes.altered_views, "altered_view");
 	AddChangeInfo(commit_state, changes_made, changes.tables_inserted_inlined, "inlined_insert");
@@ -4568,7 +4590,11 @@ bool DuckLakeTransactionState::IsDurableCommitError(const ErrorData &error) {
 }
 
 bool DuckLakeTransactionState::CommitMayHaveBeenPublished(const ErrorData &error) {
-	return error.Type() == ExceptionType::IO || IsDurableCommitError(error);
+	auto &message = error.RawMessage();
+	// a checkpoint that fails may have written the header that publishes the commit
+	bool checkpoint_failed = StringUtil::Contains(message, "Checkpoint failed for database") ||
+	                         StringUtil::Contains(message, "Failed to create checkpoint because of error");
+	return error.Type() == ExceptionType::IO || IsDurableCommitError(error) || checkpoint_failed;
 }
 
 ErrorData ErrorAfterPublication(const ErrorData &error) {
@@ -4577,9 +4603,14 @@ ErrorData ErrorAfterPublication(const ErrorData &error) {
 }
 
 ErrorData ErrorOfUnknownPublication(const ErrorData &error) {
-	return ErrorData(ExceptionType::IO, "It is unknown whether the transaction was committed, its commit was sent "
-	                                    "and failed without a rejection: " +
-	                                        error.RawMessage());
+	const string sentence = "It is unknown whether the transaction was committed, its commit was sent and failed "
+	                        "without a rejection: ";
+	auto &message = error.RawMessage();
+	// a message that holds the sentence keeps its text
+	if (StringUtil::Contains(message, sentence)) {
+		return ErrorData(ExceptionType::IO, message);
+	}
+	return ErrorData(ExceptionType::IO, sentence + message);
 }
 
 //! Commits the metadata connection. A commit that is durable although it reports an error is published: the error
@@ -4761,15 +4792,16 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			    retryable_metadata_error || (can_retry && DuckLakeTransaction::RetryOnError(error_without_query));
 			// a rejection is an answer of the catalog: it rolled back, so nothing was published
 			bool rejected = retryable || context.is_catalog_rejection(error.RawMessage());
-			if (commit_sent && (!rejected || CommitMayHaveBeenPublished(error))) {
+			bool publication_unknown = commit_sent && (!rejected || CommitMayHaveBeenPublished(error));
+			if (publication_unknown) {
 				// sent and not rejected, as after a lost connection: the commit may have been published
 				context.report_commit_outcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
-				// a published merge names the delete files it wrote, so they stay
-				KeepMergedFiles();
 			}
 			// an internal error is a bug that a retry cannot fix
 			// a retryable metadata error in the conflict check is retried, a conflict that it finds is not
-			bool retry_on_error = error.Type() != ExceptionType::INTERNAL && !context.skip_retry() && retryable;
+			// a commit that may have been published is not sent again
+			bool retry_on_error =
+			    error.Type() != ExceptionType::INTERNAL && !context.skip_retry() && retryable && !publication_unknown;
 			if (retry_on_error) {
 				try {
 					context.verify_retry();
@@ -4787,7 +4819,10 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			}
 			if (!retry_on_error || finished_retrying) {
 				// we abort after the max retry count
-				CleanupFiles();
+				// a commit that may have been published keeps its files, the metadata can name them
+				if (!publication_unknown) {
+					CleanupFiles();
+				}
 				string error_message = "Failed to commit DuckLake transaction.\n";
 				// only an error that another retry could solve gets the advice to raise the retry count
 				if (retry_on_error) {
@@ -4799,6 +4834,11 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 					    retry_config.max_retry_count, suggested_count);
 				}
 				error_message += context.commit_error_hint(error.Message());
+				// an internal error and an error that invalidates the database keep their type and their text
+				if (publication_unknown && error.Type() != ExceptionType::INTERNAL &&
+				    !Exception::InvalidatesDatabase(error.Type())) {
+					error = ErrorOfUnknownPublication(error);
+				}
 				error.Throw(error_message);
 			}
 

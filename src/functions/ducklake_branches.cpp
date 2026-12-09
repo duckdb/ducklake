@@ -30,13 +30,18 @@ static void RefuseBranchAttach(const DuckLakeCatalog &catalog) {
 	}
 }
 
-static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
-                                         DatabaseModificationType modification) {
+static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	RefuseRemoteCatalog(context, catalog);
 	if (!catalog.SupportsBranching()) {
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
 	}
+	return catalog;
+}
+
+static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
+                                         DatabaseModificationType modification) {
+	auto &catalog = GetBranchCatalog(context, input);
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog, modification);
 	return catalog;
 }
@@ -97,7 +102,7 @@ struct DuckLakeMergeBranchState : public GlobalTableFunctionState {
 
 static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = GetBranchCatalog(context, input, DatabaseModificationType::DROP_CATALOG_ENTRY);
+	auto &catalog = GetBranchCatalog(context, input);
 	if (catalog.OnBranch()) {
 		catalog.ThrowUnsupportedOnBranch("merging branches", "merge branches on an attach of main");
 	}
@@ -106,6 +111,11 @@ static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFun
 	Value dry_run;
 	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "dry_run", "boolean", dry_run)) {
 		result->dry_run = BooleanValue::Get(dry_run);
+	}
+	if (!result->dry_run) {
+		// a dry run only reads its plan
+		DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
+		                                                DatabaseModificationType::DROP_CATALOG_ENTRY);
 	}
 	names.emplace_back("source_snapshot");
 	return_types.emplace_back(LogicalType::BIGINT);

@@ -140,6 +140,7 @@ Value DuckLakeSnapshotsFunction::ChangesMadeToValue(const string &changes_made) 
 	PushIDChangeList(change_keys, change_values, other_changes.altered_tables, "tables_altered");
 	PushIDChangeList(change_keys, change_values, other_changes.inserted_tables, "tables_inserted_into");
 	PushIDChangeList(change_keys, change_values, other_changes.tables_deleted_from, "tables_deleted_from");
+	PushIDChangeList(change_keys, change_values, other_changes.tables_delete_attempted, "tables_delete_attempted");
 	PushIDChangeList(change_keys, change_values, other_changes.dropped_views, "views_dropped");
 	PushIDChangeList(change_keys, change_values, other_changes.dropped_scalar_macros, "scalar_macros_dropped");
 	PushIDChangeList(change_keys, change_values, other_changes.dropped_table_macros, "table_macros_dropped");

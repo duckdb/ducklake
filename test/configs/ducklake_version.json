@@ -416,10 +416,13 @@
         "test/sql/branches/branch_merge_batch_pinned.test",
         "test/sql/branches/branch_merge_concurrent.test",
         "test/sql/branches/branch_merge_conflicts.test",
+        "test/sql/branches/branch_merge_delete_attempted.test",
         "test/sql/branches/branch_merge_delete_file.test",
+        "test/sql/branches/branch_merge_dry_run_reads.test",
         "test/sql/branches/branch_merge_expire_record.test",
         "test/sql/branches/branch_merge_fast.test",
         "test/sql/branches/branch_merge_flushed_deletion.test",
+        "test/sql/branches/branch_merge_flushed_inlined_deletion.test",
         "test/sql/branches/branch_merge_folded_deletions.test",
         "test/sql/branches/branch_merge_inlined_rows.test",
         "test/sql/branches/branch_merge_inlined_rows_concurrent.test",
@@ -447,6 +450,7 @@
         "test/sql/branches/branch_merge_stats.test",
         "test/sql/branches/branch_merge_stats_unknown.test",
         "test/sql/branches/branch_merge_table_and_file_conflict.test",
+        "test/sql/branches/branch_merge_unknown_publication_files.test",
         "test/sql/branches/branch_merge_written.test",
         "test/sql/branches/branch_merge_written_concurrent.test",
         "test/sql/branches/branch_merge_written_encrypted.test",
@@ -543,10 +547,12 @@
         "test/sql/quack/branch_scan_late_materialization.test",
         "test/sql/quack/branch_write_delete_map_miss.test",
         "test/sql/quack/branch_write_delete_scans.test",
+        "test/sql/quack/branch_write_ended_commit_files.test",
         "test/sql/quack/quack_branch_commit_client_loop.test",
         "test/sql/rest/rest_main_beside_branch_files.test",
         "test/sql/retry/retry_main_beside_branch_delete_files.test",
-        "test/sql/branches/branch_invariants_flushed_versions.test"
+        "test/sql/branches/branch_invariants_flushed_versions.test",
+        "test/sql/branches/branch_write_unknown_publication_files.test"
       ]
     }
   ]

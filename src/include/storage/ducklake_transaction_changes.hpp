@@ -105,6 +105,8 @@ struct SnapshotChangeInformation {
 	set<MacroIndex> dropped_table_macros;
 	set<TableIndex> inserted_tables;
 	set<TableIndex> tables_deleted_from;
+	//! Tables a commit of a branch tried to delete from without deleting a row
+	set<TableIndex> tables_delete_attempted;
 	set<TableIndex> tables_compacted;
 	set<TableIndex> tables_merge_adjacent;
 	set<TableIndex> tables_rewrite_delete;
