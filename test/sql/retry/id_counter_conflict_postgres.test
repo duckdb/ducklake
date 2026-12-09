@@ -233,7 +233,7 @@ onlyif threadid=1
 statement error
 COMMIT
 ----
-invalid input syntax for type bigint: "Transaction conflict - another commit moved the id counter"
+Transaction conflict - another commit moved the id counter
 
 endloop
 
