@@ -3540,7 +3540,8 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(Duc
                                                                              const vector<TableIndex> &table_ids) {
 	auto result = Query(snapshot, GlobalTableStatsQuery(transaction.GetCatalog().SupportsV1_1Metadata(), table_ids));
 	auto global_stats = ParseGlobalTableStats(*result);
-	FillMissingTableSizes(global_stats, [&](string query) { return Query(snapshot, query); }, DataFiles());
+	FillMissingTableSizes(
+	    global_stats, [&](string query) { return Query(snapshot, query); }, DataFiles());
 	return global_stats;
 }
 

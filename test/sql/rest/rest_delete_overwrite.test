@@ -35,13 +35,6 @@ SELECT count(*) FROM ducklake_list_files('dl', 't') WHERE delete_file IS NOT NUL
 ----
 1
 
-# the two replaced delete files are scheduled with their size
-query II rest_db:rest_server_con
-SELECT count(*), count(*) FILTER (WHERE file_size_bytes > 0)
-FROM __ducklake_metadata_rest_lake.ducklake_files_scheduled_for_deletion
-----
-2	2
-
 # transactions that replace the same delete file conflict
 statement ok con1
 BEGIN

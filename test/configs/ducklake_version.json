@@ -19,7 +19,8 @@
       "paths": [
         "test/sql/cleanup/scheduled_file_size.test",
         "test/sql/cleanup/scheduled_file_size_flush.test",
-        "test/sql/cleanup/scheduled_file_size_dev1.test"
+        "test/sql/cleanup/scheduled_file_size_dev1.test",
+        "test/sql/rest/rest_scheduled_file_size.test"
       ]
     },
     {
