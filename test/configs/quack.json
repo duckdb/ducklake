@@ -56,6 +56,7 @@
         "test/sql/retry/column_id_counter_conflict_sqlite.test",
         "test/sql/retry/id_counter_row_ids_sqlite.test",
         "test/sql/retry/id_counter_sqlite_native_cast.test",
+        "test/sql/retry/commit_batch_error_conflict_words.test",
         "test/sql/branches/column_id_counter_hand_commit_read_sqlite.test",
         "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
         "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
@@ -238,7 +239,9 @@
         "test/sql/general/default_path.test",
         "test/sql/general/metadata_parameters.test",
         "test/sql/remove_orphans/metadata_in_data_path.test",
+        "test/sql/transaction/commit_unknown_publication_fatal_error.test",
         "test/sql/transaction/commit_unknown_publication_files.test",
+        "test/sql/transaction/commit_unknown_publication_conflict_words.test",
         "test/sql/transaction/commit_unknown_publication_initial_database.test",
         "test/sql/branches/branch_write_unknown_publication_files.test"
       ]
@@ -250,7 +253,7 @@
       ]
     },
     {
-      "reason": "The batch of a Quack commit publishes before the debug error of the metadata commit fires.",
+      "reason": "A Quack client stages the commit of the statement and the server commits it without the debug setting, so the statement succeeds.",
       "paths": [
         "test/sql/transaction/commit_unknown_publication_internal_error.test"
       ]

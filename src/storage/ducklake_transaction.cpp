@@ -2293,7 +2293,8 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	vector<DuckLakeBranchInfo> result;
-	if (!ducklake_catalog.SupportsBranching()) {
+	// the server may have migrated the DuckLake since a remote catalog attached
+	if (!ducklake_catalog.SupportsBranching() && !GetMetadataManager().IsRemote()) {
 		return result;
 	}
 	for (auto &branch : GetMetadataManager().LoadBranches()) {
