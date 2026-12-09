@@ -6931,12 +6931,8 @@ WHERE %s
 				entry.delete_file.format = DeleteFileFormatFromString(row.GetValue<string>(10));
 			}
 			// readers of remote storage such as Azure take the size as given instead of looking it up
-			if (!row.IsNull(11)) {
-				entry.delete_file.file_size_bytes = row.GetValue<idx_t>(11);
-			}
-			if (!row.IsNull(12)) {
-				entry.delete_file.footer_size = row.GetValue<idx_t>(12);
-			}
+			TryReadValue(row, 11, entry.delete_file.file_size_bytes);
+			entry.delete_file.footer_size = OptIdx(row, 12);
 		}
 		deletions.push_back(std::move(entry));
 	}
