@@ -526,7 +526,7 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
                                                     const DuckLakeSnapshot &latest_snapshot) {
 	branch_merges.clear();
 	merged_chains.clear();
-	if (new_branches.empty() && dropped_branches.empty() && merged_branches.empty()) {
+	if (new_branches.empty() && dropped_branches.empty() && merged_branches.empty() && rebased_branches.empty()) {
 		return;
 	}
 	// every branch change commits a snapshot, so a change these rows miss fails the snapshot insert of the attempt
@@ -539,8 +539,15 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 		merged_chains.emplace(merge.branch.branch_id, DuckLakeBranchChain::Resolve(branches, merge.branch.branch_id));
 	}
 	dropped_branch_keys = DroppedBranchKeys(context, branches, dropped_branch_holds_snapshot);
-	if (!new_branches.empty()) {
+	if (!new_branches.empty() || !rebased_branches.empty()) {
 		next_branch_id = AllocateBranchIds(context, branches);
+		// the rows of a rebased branch go to a new branch, which takes an id behind the created ones
+		auto moved_to = next_branch_id + new_branches.size();
+		for (auto &merge : branch_merges) {
+			if (merge.rebase) {
+				merge.moved_to = moved_to++;
+			}
+		}
 	}
 }
 
@@ -561,6 +568,14 @@ void DuckLakeTransactionState::CheckBranchConflicts(const vector<DuckLakeBranchI
 			ThrowNameConflict(branch.name, "merge branch", "created a branch that continues from it");
 		}
 	}
+	for (auto &branch : rebased_branches) {
+		if (!DuckLakeBranchChain::FindBranch(branches, branch.branch_id)) {
+			ThrowNameConflict(branch.name, "rebase branch", "dropped, merged or rebased it already");
+		}
+		if (DuckLakeBranchChain::FindChild(branches, branch.branch_id, dropped_branches)) {
+			ThrowNameConflict(branch.name, "rebase branch", "created a branch that continues from it");
+		}
+	}
 	for (auto &branch : new_branches) {
 		if (DuckLakeBranchChain::FindBranch(branches, branch.name, dropped_branches)) {
 			ThrowNameConflict(branch.name, "create branch", "created a branch with this name already");
@@ -572,14 +587,21 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
                                                                        const vector<DuckLakeBranchInfo> &branches,
                                                                        const DuckLakeSnapshot &target_head) const {
 	vector<DuckLakeBranchMerge> merges;
-	for (auto &merged : merged_branches) {
+	auto read_merge = [&](const DuckLakeBranchInfo &merged, bool rebase) {
 		auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchHeadQuery(merged.branch_id));
 		result->ThrowIfError("Failed to read the newest snapshot of a merged branch from DuckLake: ");
 		auto merge = DuckLakeMetadataManager::ReadBranchMerge(
 		    *DuckLakeBranchChain::FindBranch(branches, merged.branch_id), *result);
+		merge.rebase = rebase;
 		PlanBranchMerge(merge, target_head, context.list_inlined_tables, context.conflict_query_executor);
 		ThrowMergeConflict(merge);
 		merges.push_back(std::move(merge));
+	};
+	for (auto &merged : merged_branches) {
+		read_merge(merged, false);
+	}
+	for (auto &rebased : rebased_branches) {
+		read_merge(rebased, true);
 	}
 	return merges;
 }
@@ -587,6 +609,10 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 idx_t DuckLakeTransactionState::MergedSnapshotCount() const {
 	idx_t count = 0;
 	for (auto &merge : branch_merges) {
+		if (merge.rebase) {
+			// the snapshots of a rebased branch stay snapshots of the branch
+			continue;
+		}
 		count += merge.head - merge.branch.parent_branch_snapshot.GetIndex();
 	}
 	return count;
@@ -762,6 +788,10 @@ string DuckLakeTransactionState::MergedDataFilesSql(const DuckLakeBranchMerge &m
 string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge &merge,
                                                       const DuckLakeCommitContext &context,
                                                       DuckLakeCommitState &commit_state) const {
+	if (merge.rebase && merge.snapshot_offset == 0) {
+		// a rebase that moves no snapshot writes no file again and leaves the delete files of main alone
+		return {};
+	}
 	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
 	// a merge above commits of main read the files with its plan, their successors are written by now
 	auto files = merge.snapshot_offset > 0 ? merge.delete_files
@@ -799,6 +829,10 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 		if (file.folded_begin_snapshot.IsValid()) {
 			begin_snapshot = MinValue(begin_snapshot, file.folded_begin_snapshot.GetIndex());
 		}
+		if (merge.rebase) {
+			// a rebased branch keeps the file where its predecessor stood, the move of its rows carries the event
+			begin_snapshot = file.begin_snapshot;
+		}
 		auto successor = DuckLakeTransaction::GetNewDeleteFile(file.table_id, commit_state, written_file);
 		successor.begin_snapshot = begin_snapshot;
 		successor_paths.push_back(DuckLakeMetadataManager::GetRelativePath(successor.path, table_path, separator));
@@ -814,8 +848,14 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 		successors.push_back(std::move(successor));
 	}
 	auto result = DuckLakeMetadataManager::DeleteOverwrittenDeleteFiles(rewritten_files, rewritten_paths, true);
+	// the successors of a rebase are files of the branch, those of a merge files of the branch it merges into
+	const auto &chain = merge.rebase ? merged_chains.at(merge.branch.branch_id) : context.commit_chain;
 	result += DuckLakeMetadataManager::WriteNewDeleteFiles(successors, successor_paths, context.supports_v1_1_metadata,
-	                                                       true, context.commit_chain);
+	                                                       true, chain);
+	if (merge.rebase) {
+		// what main holds on the data files of the branch stays as it is
+		return result;
+	}
 	return result + DuckLakeMetadataManager::ReplaceMergedDeleteFilesSql(files, merge.branch.branch_id, fork, data_path,
 	                                                                     separator);
 }
@@ -1608,7 +1648,7 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	AddChangeInfo(commit_state, changes_made, changes.tables_inserted_into, "inserted_into_table");
 	AddChangeInfo(commit_state, changes_made, changes.tables_deleted_from, "deleted_from_table");
 	if (context.commit_chain.OnBranch()) {
-		// a merge checks the deletes a branch tried against the inserts of the branch it merges into
+		// a merge and a rebase check the deletes a branch tried against the inserts of the branch it continues from
 		set<TableIndex> delete_attempted;
 		for (auto &table_id : changes.tables_delete_attempted) {
 			if (changes.tables_deleted_from.find(table_id) == changes.tables_deleted_from.end()) {
@@ -2913,7 +2953,10 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 	auto result = MergedDataFilesSql(merge, context, commit_state);
 	// the delete files and the stats name the branch, so they come before its other rows move
 	result += MergedDeleteFilesSql(merge, context, commit_state);
-	result += MergedStatsSql(merge, stats, context, commit_state);
+	if (!merge.rebase) {
+		// the files of a rebased branch stay files of a branch, which the stats of main do not count
+		result += MergedStatsSql(merge, stats, context, commit_state);
+	}
 	result += DuckLakeMetadataManager::MoveBranchRowsSql(merge, inlined_tables);
 	return result;
 }
@@ -3940,16 +3983,23 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	}
 	// a merged branch gives its rows to main and then ends as a dropped branch does
 	auto ended_branch_keys = dropped_branch_keys;
+	auto created_branches = new_branches;
 	for (auto &merge : branch_merges) {
 		batch_queries += WriteBranchMerge(merge, stats, context, inlined_tables, commit_state);
 		ended_branch_keys[merge.branch.branch_id] = merge.head + 1;
+		if (merge.rebase) {
+			// a rebased branch gives its rows and its name to a new branch at the head of main the attempt read
+			auto rebased = merge.branch;
+			rebased.parent_branch_snapshot = merge.branch.parent_branch_snapshot.GetIndex() + merge.snapshot_offset;
+			created_branches.push_back(std::move(rebased));
+		}
 	}
 	if (!branch_merges.empty() && !commit_state.took_file_id) {
 		// cached stats are keyed by the next file id, which a merge that writes no file again keeps
 		commit_state.TakeFileId();
 	}
-	batch_queries +=
-	    DuckLakeMetadataManager::WriteBranchChanges(new_branches, next_branch_id, ended_branch_keys, inlined_tables);
+	batch_queries += DuckLakeMetadataManager::WriteBranchChanges(created_branches, next_branch_id, ended_branch_keys,
+	                                                             inlined_tables);
 	batch_queries += WriteDroppedBranchFiles(context);
 	auto relative_paths = [&](const auto &entries) {
 		vector<DuckLakePath> result;
@@ -4718,6 +4768,10 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			commit_snapshot.snapshot_id += MergedSnapshotCount();
 			merged_schema_version = optional_idx();
 			for (auto &merge : branch_merges) {
+				if (merge.rebase) {
+					// the schema changes of a rebased branch stay those of the branch
+					continue;
+				}
 				auto schema_version = merge.schema_version + merge.schema_version_offset;
 				if (schema_version > commit_snapshot.schema_version) {
 					// the schema changes of the branch are those of main from here on

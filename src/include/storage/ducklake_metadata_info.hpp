@@ -465,8 +465,11 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergedDataFile> data_files;
 
 	//! The verb that names the operation in the texts of its refusals
-	const char *Verb() const {
+	static const char *Verb(bool rebase) {
 		return rebase ? "rebase" : "merge";
+	}
+	const char *Verb() const {
+		return Verb(rebase);
 	}
 };
 

@@ -986,6 +986,7 @@ void DuckLakeTransaction::Rollback() {
 	state->new_branches.clear();
 	state->dropped_branches.clear();
 	state->merged_branches.clear();
+	state->rebased_branches.clear();
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
@@ -1077,7 +1078,7 @@ bool DuckLakeTransaction::HasNewNameMaps() const {
 }
 
 bool DuckLakeTransaction::ChangesMadeBesidesExpiry() const {
-	return CommitChangesMade() || !state->merged_branches.empty();
+	return CommitChangesMade() || !state->merged_branches.empty() || !state->rebased_branches.empty();
 }
 
 bool DuckLakeTransaction::CommitChangesMade() const {
@@ -1266,6 +1267,11 @@ TransactionChangeInformation DuckLakeTransaction::GetTransactionChanges() const 
 	}
 	for (auto &branch : state->merged_branches) {
 		changes.merged_branches.insert(branch.name);
+	}
+	for (auto &branch : state->rebased_branches) {
+		// a rebase ends the row of the branch and gives its name to a new row
+		changes.created_branches.insert(branch.name);
+		changes.dropped_branches.insert(branch.name);
 	}
 	return changes;
 }
@@ -1619,11 +1625,14 @@ void DuckLakeTransaction::FlushChanges() {
 		return;
 		// LCOV_EXCL_STOP
 	}
-	if (!state->merged_branches.empty() && ChangesMadeBesidesMerges()) {
+	bool rebases = !state->rebased_branches.empty();
+	const auto &replayed_branches = rebases ? state->rebased_branches : state->merged_branches;
+	if (!replayed_branches.empty() && ChangesMadeBesidesMerges()) {
 		// a failed commit never reaches the rollback, so the files of the refused transaction go here
 		CleanupFiles();
-		throw InvalidInputException("Cannot merge branch \"%s\", a branch is merged in a transaction of its own",
-		                            state->merged_branches[0].name);
+		auto verb = DuckLakeBranchMerge::Verb(rebases);
+		throw InvalidInputException("Cannot %s branch \"%s\", a branch is %sd in a transaction of its own", verb,
+		                            replayed_branches[0].name, verb);
 	}
 	state->local_changes.RecomputeOutdatedStats(*context.lock());
 	auto retry_config = DuckLakeRetryConfig::FromContext(*context.lock());
@@ -2362,12 +2371,22 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 }
 
 vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, bool dry_run, bool changes_made) {
+	return ReplayBranch(name, dry_run, changes_made, false);
+}
+
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::RebaseBranch(const string &name, bool dry_run, bool changes_made) {
+	return ReplayBranch(name, dry_run, changes_made, true);
+}
+
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &name, bool dry_run, bool changes_made,
+                                                                 bool rebase) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
+	auto verb = DuckLakeBranchMerge::Verb(rebase);
 	if (StringUtil::CIEquals(name, "main")) {
-		throw InvalidInputException("The main branch cannot be merged");
+		throw InvalidInputException("The main branch cannot be %sd", verb);
 	}
 	if (DuckLakeBranchChain::FindBranch(state->new_branches, name)) {
-		throw InvalidInputException("Cannot merge branch \"%s\", this transaction created it", name);
+		throw InvalidInputException("Cannot %s branch \"%s\", this transaction created it", verb, name);
 	}
 	auto branches = GetMetadataManager().LoadBranches();
 	auto committed = DuckLakeBranchChain::FindBranch(branches, name, state->dropped_branches);
@@ -2376,24 +2395,32 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 	}
 	if (committed->branch_id == 0) {
 		// the row of main under another name
-		throw InvalidInputException("The main branch cannot be merged");
+		throw InvalidInputException("The main branch cannot be %sd", verb);
 	}
-	if (DuckLakeBranchChain::FindBranch(state->merged_branches, committed->branch_id)) {
-		throw InvalidInputException("Cannot merge branch \"%s\", this transaction merges it already", committed->name);
+	auto &replayed_branches = rebase ? state->rebased_branches : state->merged_branches;
+	if (DuckLakeBranchChain::FindBranch(replayed_branches, committed->branch_id)) {
+		throw InvalidInputException("Cannot %s branch \"%s\", this transaction %ss it already", verb, committed->name,
+		                            verb);
 	}
 	auto child = DuckLakeBranchChain::FindChild(branches, committed->branch_id, state->dropped_branches);
 	if (child) {
+		if (rebase) {
+			throw NotImplementedException("Cannot rebase branch \"%s\" yet, branch \"%s\" continues from it",
+			                              committed->name, child->name);
+		}
 		throw InvalidInputException("Cannot merge branch \"%s\", branch \"%s\" continues from it", committed->name,
 		                            child->name);
 	}
 	if (ducklake_catalog.AttachedChain().OnBranch() || committed->parent_id.GetIndex() != 0) {
-		throw NotImplementedException("Cannot merge branch \"%s\" yet, a branch is merged into main, on a DuckLake "
-		                              "attached at main, and it has to continue from main",
-		                              committed->name);
+		throw NotImplementedException("Cannot %s branch \"%s\" yet, a branch is %s, on a DuckLake attached at main, "
+		                              "and it has to continue from main",
+		                              verb, committed->name,
+		                              rebase ? "rebased onto the head of main" : "merged into main");
 	}
 	auto merge = GetMetadataManager().LoadBranchMerge(*committed);
+	merge.rebase = rebase;
 	if (GetMetadataManager().BranchHoldsInlinedRows(committed->branch_id)) {
-		throw NotImplementedException("Cannot merge branch \"%s\" yet, it holds inlined rows", committed->name);
+		throw NotImplementedException("Cannot %s branch \"%s\" yet, it holds inlined rows", verb, committed->name);
 	}
 	DuckLakeTransactionState::PlanBranchMerge(
 	    merge, GetSnapshot(), [&]() { return GetMetadataManager().ListInlinedTables(); },
@@ -2403,12 +2430,12 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 		return snapshots;
 	}
 	DuckLakeTransactionState::ThrowMergeConflict(merge);
-	// what the functions beside the merge in its statement change is left to the commit
-	if (!state->merged_branches.empty() || changes_made) {
-		throw InvalidInputException("Cannot merge branch \"%s\", a branch is merged in a transaction of its own",
-		                            committed->name);
+	// what the functions beside the call in its statement change is left to the commit
+	if (!state->merged_branches.empty() || !state->rebased_branches.empty() || changes_made) {
+		throw InvalidInputException("Cannot %s branch \"%s\", a branch is %sd in a transaction of its own", verb,
+		                            committed->name, verb);
 	}
-	state->merged_branches.push_back(*committed);
+	replayed_branches.push_back(*committed);
 	return snapshots;
 }
 
