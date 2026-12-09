@@ -32,13 +32,19 @@ INSERT INTO __ducklake_metadata_rest_lake.ducklake_file_visibility VALUES (1, 1,
 statement ok rest_db:rest_server_con
 INSERT INTO rest_lake.t VALUES (44)
 
-include test/template/rest_branch_setup.test_template
-
 # the address of the server, without the prefix of a catalog
 statement ok rest_db:rest_server_con
 SET VARIABLE rest_address_value = regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1)
 
 set variable rest_address <variable:rest_server_con:rest_address_value>
+
+# the server serves main alone so far, a client that names a branch and no catalog is refused with its prefix
+statement error
+ATTACH 'ducklake:rest:{rest_address}' AS dev (BRANCH 'dev')
+----
+The DuckLake REST server does not serve branch "dev" under "rest_lake": a branch is served under a prefix of its own
+
+include test/template/rest_branch_setup.test_template
 
 # what the attachments of the server read, main and dev
 query II rest_db:rest_server_con
