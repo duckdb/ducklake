@@ -14,8 +14,7 @@ argument inlined_rows 1
 
 cache_file ${lake}_ready.marker
 
-# The rewrite keeps the old files and their inlined deletions for the snapshots before it
-# A rewritten file stays until its rewrite snapshot is expired, so a later snapshot comes first
+# The old files and their inlined deletions stay until the rewrite snapshot is expired, so a later snapshot follows
 load
 @create ${lake}_pristine
 @attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
