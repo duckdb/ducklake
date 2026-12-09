@@ -94,12 +94,6 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 	bool changes_made = false;
 };
 
-struct DuckLakeMergeBranchState : public GlobalTableFunctionState {
-	bool merged = false;
-	idx_t offset = 0;
-	vector<vector<Value>> rows;
-};
-
 static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = GetBranchCatalog(context, input);
@@ -108,10 +102,7 @@ static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFun
 	}
 	auto result = make_uniq<DuckLakeMergeBranchData>(
 	    catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
-	Value dry_run;
-	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "dry_run", "boolean", dry_run)) {
-		result->dry_run = BooleanValue::Get(dry_run);
-	}
+	result->dry_run = DuckLakeTableFunctionUtil::GetBooleanOption(input, "dry_run", false);
 	if (!result->dry_run) {
 		// a dry run only reads its plan
 		DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
@@ -135,15 +126,11 @@ static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFun
 	return std::move(result);
 }
 
-static unique_ptr<GlobalTableFunctionState> MergeBranchInit(ClientContext &context, TableFunctionInitInput &input) {
-	return make_uniq<DuckLakeMergeBranchState>();
-}
-
 static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &data = data_p.bind_data->Cast<DuckLakeMergeBranchData>();
-	auto &state = data_p.global_state->Cast<DuckLakeMergeBranchState>();
-	if (!state.merged) {
-		state.merged = true;
+	auto &state = data_p.global_state->Cast<DuckLakeRunOnceState>();
+	if (!state.executed) {
+		state.executed = true;
 		auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
 		for (auto &snapshot : transaction.MergeBranch(data.name, data.dry_run, data.changes_made)) {
 			vector<Value> row;
@@ -216,7 +203,7 @@ DuckLakeMergeBranchFunction::DuckLakeMergeBranchFunction()
                     FunctionSignature()
                         .AddPositionalOnly("catalog", LogicalType::VARCHAR)
                         .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
-                    MergeBranchExecute, MergeBranchBind, MergeBranchInit) {
+                    MergeBranchExecute, MergeBranchBind, DuckLakeRunOnceState::Init) {
 	GetSignature().WithTypedKwargs("options",
 	                               [&](TypedKwargs &options) { options.Add("dry_run", LogicalType::BOOLEAN); });
 }
