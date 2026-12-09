@@ -763,7 +763,10 @@ static void KeepCallableImplementations(DuckLakeMacroInfo &macro) {
 			macro_type = impl.type;
 		}
 		if (IsDuckDBDialect(impl.dialect) && known_type) {
-			callable.push_back(std::move(impl));
+			// an entry has one kind, the first implementation that DuckDB can call decides it
+			if (callable.empty() || impl.type == callable.front().type) {
+				callable.push_back(std::move(impl));
+			}
 			continue;
 		}
 		uncallable.insert(known_type ? "one of the dialect " + impl.dialect : "one of the type " + impl.type);

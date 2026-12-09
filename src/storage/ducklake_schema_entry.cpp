@@ -214,6 +214,13 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateFunction(CatalogTransactio
 	if (info.type != CatalogType::MACRO_ENTRY && info.type != CatalogType::TABLE_MACRO_ENTRY) {
 		throw NotImplementedException("DuckLake does not support %s functions", CatalogTypeToString(info.type));
 	}
+	auto macro_type = info.type == CatalogType::MACRO_ENTRY ? MacroType::SCALAR_MACRO : MacroType::TABLE_MACRO;
+	for (auto &macro : create_macro_info.macros) {
+		if (macro->type != macro_type) {
+			throw InvalidInputException("Macro %s cannot mix scalar and table implementations",
+			                            SQLIdentifier::ToString(info.GetFunctionName()));
+		}
+	}
 	auto macro_entry = MacroCatalogEntry::Create(ParentCatalog(), *this, create_macro_info);
 	// We check if there is a conflict, as multi-macro implementations are only supported if they do not exist yet
 	if (!HandleCreateConflict(transaction, info.type, info.GetFunctionName(), info)) {

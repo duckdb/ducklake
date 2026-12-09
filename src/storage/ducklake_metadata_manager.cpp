@@ -3288,7 +3288,7 @@ SELECT schema_id, ducklake_macro.macro_id, macro_name, (
 FROM {METADATA_CATALOG}.ducklake_macro
 WHERE  %s
 )",
-	                                                     ListAggregation(MACRO_IMPL_FIELDS),
+	                                                     ListAggregation(MACRO_IMPL_FIELDS, "impl_id ASC"),
 	                                                     LiveRowFilter(row_visibility, chain, "ducklake_macro", "macro",
 	                                                                   "{SNAPSHOT_ID} >= ducklake_macro.begin_snapshot "
 	                                                                   "AND ({SNAPSHOT_ID} < "
