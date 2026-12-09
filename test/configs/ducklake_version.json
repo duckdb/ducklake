@@ -221,6 +221,7 @@
         "test/sql/branches/branch_cherry_pick_partitioned.test",
         "test/sql/branches/branch_cherry_pick_refusals.test",
         "test/sql/branches/branch_cherry_pick_rests_on.test",
+        "test/sql/branches/branch_cherry_pick_rewrite_number.test",
         "test/sql/branches/branch_cherry_pick_segments.test",
         "test/sql/branches/branch_cherry_pick_two_attaches.test",
         "test/sql/branches/branch_cherry_pick_types.test",
