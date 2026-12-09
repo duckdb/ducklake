@@ -512,7 +512,8 @@
         "test/sql/branches/branch_invariants_flushed_versions.test",
         "test/sql/branches/branch_write_unknown_publication_files.test",
         "test/sql/branches/branch_write_chain_check_conflict_words.test",
-        "test/sql/branches/branch_write_expire_rewrite_snapshot.test"
+        "test/sql/branches/branch_write_expire_rewrite_snapshot.test",
+        "test/sql/branches/branch_write_feed_rewrite_below_fork.test"
       ]
     }
   ]
