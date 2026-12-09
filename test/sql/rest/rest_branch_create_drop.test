@@ -434,6 +434,12 @@ SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => 1)
 ----
 NULL
 
+# the value true casts to a snapshot id, its text is the name of the dropped branch and is refused
+statement error
+SELECT * FROM lake.t AT (VERSION => true)
+----
+A DuckLake REST catalog does not read branch "true" by its name in the transaction that creates or drops it: commit first
+
 statement ok
 ROLLBACK
 
