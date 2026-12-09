@@ -1,0 +1,103 @@
+# name: test/sql/branches/branch_merge_pinned_attach.test
+# description: the dry run of a merge on a lake attached at a snapshot name or number
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# the creation is snapshot 3, the branch continues from 2 and commits its snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+statement ok
+DETACH dev
+
+# main commits its snapshot 4
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	5	NULL
+
+# an attach at the name main reads the head of main, its dry run is that of a plain attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_main (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 'main')
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('at_main', 'dev', dry_run => true)
+----
+3	5	NULL
+
+# an attach at a snapshot at or above the fork plans against that snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_three (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 3)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('at_three', 'dev', dry_run => true)
+----
+3	4	NULL
+
+# an attach below the fork does not hold the snapshot the branch continues from
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 1)
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('at_one', 'dev', dry_run => true)
+----
+Cannot merge branch "dev" on a DuckLake attached at snapshot 1, the branch continues from snapshot 2
+
+# a merge writes, which an attach at a snapshot refuses
+statement error
+CALL ducklake_merge_branch('at_main', 'dev')
+----
+which is attached in read-only mode
+
+# the plain attach merges, the snapshot of the branch lands at 5
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+3	5	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM at_main.t
+----
+[1, 2, 3]
+
+statement ok
+DETACH at_main
+
+statement ok
+DETACH at_three
+
+statement ok
+DETACH at_one
+
+statement ok
+DETACH dl
