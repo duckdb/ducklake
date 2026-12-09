@@ -3425,12 +3425,22 @@ ErrorData ErrorOfCommitOutcome(DuckLakeCommitOutcome outcome, const ErrorData &e
 	}
 }
 
+//! Whether a test asked for an internal error of a commit that was sent, with ducklake_debug_internal_commit_error
+static bool DebugInternalCommitError(DatabaseInstance &db) {
+	Value setting;
+	db.TryGetCurrentSetting(Identifier("ducklake_debug_internal_commit_error"), setting);
+	return !setting.IsNull() && setting.GetValue<bool>();
+}
+
 //! Commits the metadata connection. A commit that is durable although it reports an error is published: the error
 //! is kept for the end of the commit, as nothing can be rolled back, retried or cleaned up after it
 static void CommitMetadata(DuckLakeTransactionState &state, const DuckLakeCommitContext &context,
                            ErrorData &error_after_commit, bool &commit_sent) {
 	commit_sent = true;
 	try {
+		if (DebugInternalCommitError(state.db)) {
+			throw InternalException("Debug internal error of a sent commit (ducklake_debug_internal_commit_error)");
+		}
 		context.commit_connection();
 	} catch (std::exception &ex) {
 		ErrorData error(ex);

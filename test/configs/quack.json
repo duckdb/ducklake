@@ -250,6 +250,12 @@
       ]
     },
     {
+      "reason": "The batch of a Quack commit publishes before the debug error of the metadata commit fires.",
+      "paths": [
+        "test/sql/transaction/commit_unknown_publication_internal_error.test"
+      ]
+    },
+    {
       "reason": "Memory-pressure test fails on commit.",
       "paths": [
         "test/sql/insert/insert_wide_table_low_memory.test_slow"
