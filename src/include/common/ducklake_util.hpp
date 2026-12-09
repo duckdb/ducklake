@@ -123,6 +123,8 @@ public:
 	static string ParseConfigOptionValue(ClientContext &context, const string &option, const Value &val);
 	static void ValidateConfigOptionScope(const string &option, bool has_schema, bool has_table);
 	static void ValidateConfigOptionName(const string &option);
+	//! The description of a config option, NULL if DuckLake does not know the option
+	static Value GetConfigOptionDescription(const string &option);
 	//! The value of an option of an ATTACH, found by its name in any case
 	static optional_ptr<const Value> FindAttachOption(const unordered_map<string, Value> &options, const string &name);
 
