@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_pinned_attach.test
-# description: the dry run of a rebase on a lake attached at a snapshot name or number, at the head and below the fork
+# description: the dry run of a rebase on a lake attached at a snapshot name or number, at the head of main and below it
 # group: [branches]
 
 require ducklake
@@ -68,7 +68,16 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('at_main',
 ----
 3	5	NULL
 
-# an attach below the fork reads no snapshot the branch continues from
+# a rebase is planned at the head of main, an attach at an older snapshot is refused, above the fork and below it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_three (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 3)
+
+statement error
+SELECT source_snapshot FROM ducklake_rebase_branch('at_three', 'dev', dry_run => true)
+----
+Invalid Input Error: Cannot rebase branch "dev" on a DuckLake attached at snapshot 3, a rebase is planned at the head of main, snapshot 4
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', SNAPSHOT_VERSION 1)
@@ -76,7 +85,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_
 statement error
 SELECT source_snapshot FROM ducklake_rebase_branch('at_one', 'dev', dry_run => true)
 ----
-Invalid Input Error: Cannot rebase branch "dev" on a DuckLake attached at snapshot 1, the branch continues from snapshot 2
+Invalid Input Error: Cannot rebase branch "dev" on a DuckLake attached at snapshot 1, a rebase is planned at the head of main, snapshot 4
 
 # a rebase writes, which an attach at a snapshot refuses
 statement error
@@ -90,7 +99,7 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'de
 ----
 3	5	NULL
 
-# a second rebase is snapshot 6 of main, the branch continues from 5, above the attach that planned the first
+# a second rebase is snapshot 6 of main, the attach that planned the first reads main two snapshots below its head
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev')
 ----
@@ -105,7 +114,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 statement error
 SELECT source_snapshot FROM ducklake_rebase_branch('at_four', 'dev', dry_run => true)
 ----
-Invalid Input Error: Cannot rebase branch "dev" on a DuckLake attached at snapshot 4, the branch continues from snapshot 5
+Invalid Input Error: Cannot rebase branch "dev" on a DuckLake attached at snapshot 4, a rebase is planned at the head of main, snapshot 6
 
 # the attach at the snapshot reads main as it stood there
 query I
@@ -124,10 +133,29 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('at_main'
 ----
 6	7	NULL
 
+# a tag names a snapshot below the head of main, its creation is snapshot 7
+statement ok
+CALL ducklake_create_tag('dl', 'first', version => 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_tag (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 'first')
+
+statement error
+SELECT source_snapshot FROM ducklake_rebase_branch('at_tag', 'dev', dry_run => true)
+----
+Invalid Input Error: Cannot rebase branch "dev" on a DuckLake attached at snapshot 1, a rebase is planned at the head of main, snapshot 7
+
 include test/template/branch_write_invariants.test_template
 
 statement ok
+DETACH at_tag
+
+statement ok
 DETACH at_main
+
+statement ok
+DETACH at_three
 
 statement ok
 DETACH at_one
