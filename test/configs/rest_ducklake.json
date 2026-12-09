@@ -980,7 +980,8 @@
         "test/sql/branches/branch_write_main_maintenance_frame.test",
         "test/sql/branches/branch_write_unknown_publication_files.test",
         "test/sql/branches/branch_write_expire_rewrite_snapshot.test",
-        "test/sql/branches/branch_write_feed_rewrite_below_fork.test"
+        "test/sql/branches/branch_write_feed_rewrite_below_fork.test",
+        "test/sql/branches/branch_write_rewrite_same_id.test"
       ]
     },
     {
