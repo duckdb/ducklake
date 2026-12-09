@@ -19,25 +19,26 @@ struct DuckLakeSnapshotTagData : public TableFunctionData {
 	Value expires_at = Value(LogicalType::TIMESTAMP_TZ);
 };
 
-static DuckLakeCatalog &GetTagCatalog(ClientContext &context, TableFunctionBindInput &input,
-                                      DatabaseModificationType modification) {
+//! Binds a function that changes the tag named by its second argument
+static unique_ptr<DuckLakeSnapshotTagData> BindTag(ClientContext &context, TableFunctionBindInput &input,
+                                                   vector<LogicalType> &return_types, vector<Identifier> &names,
+                                                   DatabaseModificationType modification) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	if (!catalog.SupportsSnapshotTags()) {
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "snapshot tags");
 	}
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog, modification);
-	return catalog;
+	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
+	return make_uniq<DuckLakeSnapshotTagData>(catalog,
+	                                          DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Tag"));
 }
 
 static unique_ptr<FunctionData> CreateTagBind(ClientContext &context, TableFunctionBindInput &input,
                                               vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = GetTagCatalog(context, input, DatabaseModificationType::CREATE_CATALOG_ENTRY);
-	auto result =
-	    make_uniq<DuckLakeSnapshotTagData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Tag"));
+	auto result = BindTag(context, input, return_types, names, DatabaseModificationType::CREATE_CATALOG_ENTRY);
 	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(input.inputs[1], "snapshot tag");
-	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
 	result->snapshot_id =
-	    DuckLakeTableFunctionUtil::SnapshotFromOptions(context, input, catalog, "ducklake_create_tag");
+	    DuckLakeTableFunctionUtil::SnapshotFromOptions(context, input, result->catalog, "ducklake_create_tag");
 	DuckLakeTableFunctionUtil::TryGetTimestampOption(input, "expires_at", result->expires_at);
 	return std::move(result);
 }
@@ -50,13 +51,11 @@ static void CreateTagExecute(ClientContext &context, TableFunctionInput &data_p,
 
 static unique_ptr<FunctionData> ReplaceTagBind(ClientContext &context, TableFunctionBindInput &input,
                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = GetTagCatalog(
-	    context, input, DatabaseModificationType::DROP_CATALOG_ENTRY | DatabaseModificationType::CREATE_CATALOG_ENTRY);
 	auto result =
-	    make_uniq<DuckLakeSnapshotTagData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Tag"));
-	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
+	    BindTag(context, input, return_types, names,
+	            DatabaseModificationType::DROP_CATALOG_ENTRY | DatabaseModificationType::CREATE_CATALOG_ENTRY);
 	result->snapshot_id =
-	    DuckLakeTableFunctionUtil::SnapshotFromOptions(context, input, catalog, "ducklake_replace_tag");
+	    DuckLakeTableFunctionUtil::SnapshotFromOptions(context, input, result->catalog, "ducklake_replace_tag");
 	result->expected_snapshot_id = DuckLakeTableFunctionUtil::GetSnapshotIdOption(input, "expected_snapshot");
 	return std::move(result);
 }
@@ -69,12 +68,9 @@ static void ReplaceTagExecute(ClientContext &context, TableFunctionInput &data_p
 
 static unique_ptr<FunctionData> DropTagBind(ClientContext &context, TableFunctionBindInput &input,
                                             vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = GetTagCatalog(context, input, DatabaseModificationType::DROP_CATALOG_ENTRY);
-	auto result =
-	    make_uniq<DuckLakeSnapshotTagData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Tag"));
-	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
+	auto result = BindTag(context, input, return_types, names, DatabaseModificationType::DROP_CATALOG_ENTRY);
 	// the commit conflicts with tag changes after the snapshot the drop was validated against
-	DuckLakeTransaction::Get(context, catalog).GetSnapshot();
+	DuckLakeTransaction::Get(context, result->catalog).GetSnapshot();
 	return std::move(result);
 }
 
@@ -86,17 +82,15 @@ static void DropTagExecute(ClientContext &context, TableFunctionInput &data_p, D
 
 static unique_ptr<FunctionData> SetTagExpiryBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = GetTagCatalog(
-	    context, input, DatabaseModificationType::DROP_CATALOG_ENTRY | DatabaseModificationType::CREATE_CATALOG_ENTRY);
 	auto result =
-	    make_uniq<DuckLakeSnapshotTagData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Tag"));
-	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
+	    BindTag(context, input, return_types, names,
+	            DatabaseModificationType::DROP_CATALOG_ENTRY | DatabaseModificationType::CREATE_CATALOG_ENTRY);
 	if (!input.inputs[2].IsNull()) {
 		DuckLakeTableFunctionUtil::CheckTimestampOption("expires_at", input.inputs[2]);
 		result->expires_at = input.inputs[2];
 	}
 	// the commit conflicts with tag changes after the snapshot the change was validated against
-	DuckLakeTransaction::Get(context, catalog).GetSnapshot();
+	DuckLakeTransaction::Get(context, result->catalog).GetSnapshot();
 	return std::move(result);
 }
 
