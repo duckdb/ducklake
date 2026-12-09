@@ -213,8 +213,12 @@
         "test/sql/branches/branch_compacted_fork_rows.test",
         "test/sql/branches/branch_delete_file_choice.test",
         "test/sql/branches/branch_delete_replacement.test",
+        "test/sql/branches/branch_expire_dropped_rewrite_marker.test",
         "test/sql/branches/branch_expire_dry_run.test",
         "test/sql/branches/branch_expire_inlined_end_only.test",
+        "test/sql/branches/branch_expire_rewrite_marker.test",
+        "test/sql/branches/branch_expire_rewrite_snapshot.test",
+        "test/sql/branches/branch_feed_expired_rewrite_snapshot.test",
         "test/sql/branches/branch_feed_full_delete_previous_file.test",
         "test/sql/branches/branch_feed_inherited_dated_deletes.test",
         "test/sql/branches/branch_feed_inherited_partial_file.test",
@@ -410,6 +414,7 @@
         "test/sql/branches/branchless_skips_guards.test",
         "test/sql/branches/sqlite_branch_without_id.test",
         "test/sql/rest/rest_branch_create_beside_expiry.test",
+        "test/sql/rest/rest_branch_listing.test",
         "test/sql/rest/rest_branch_names.test",
         "test/sql/retry/id_counter_conflict_branch_functions.test"
       ]
