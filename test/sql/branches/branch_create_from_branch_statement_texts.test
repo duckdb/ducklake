@@ -442,3 +442,57 @@ query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 56
 ----
 57	x{SNAPSHOT_ID}	1	6
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# by hand the next key of dev holds changes and no snapshot, every attempt of a creation under dev fails on that key
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (8, NULL, NULL, NULL, NULL, 1)
+
+statement ok
+SET ducklake_max_retry_count = 1
+
+# one transaction creates a branch from second and then a branch from dev
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'stuck_second', from_branch => 'second')
+
+statement ok
+CALL ducklake_create_branch('dl', 'stuck', from_branch => 'dev')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+COMMIT
+----
+Exceeded the maximum retry count of 1
+
+statement ok
+CALL disable_logging()
+
+statement ok
+RESET ducklake_max_retry_count
+
+# both attempts and the reads behind the last batch read the newest snapshot rows ahead of the branches and the fork
+query I
+WITH steps AS (SELECT timestamp AS logged, CASE
+        WHEN regexp_matches(query, 'INSERT INTO \S+ducklake_branch\b') THEN 'batch'
+        WHEN query LIKE '%c.snapshot_id > % AND c.branch_id = 0%' THEN 'changes of main'
+        WHEN query LIKE '%ducklake_snapshot WHERE branch_id = % ORDER BY snapshot_id DESC LIMIT 1;%'
+            THEN 'newest row of ' || regexp_extract(query, 'WHERE branch_id = (\d+) ORDER BY', 1)
+        WHEN query LIKE '%FROM %ducklake_branch;%' THEN 'branches'
+        WHEN query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %' THEN 'fork'
+        WHEN query LIKE '%SELECT MAX(branch_id) FROM %' THEN 'branch ids' END AS step
+    FROM duckdb_logs_parsed('DuckLakeMetadata')),
+    numbered AS (SELECT logged, step, count(*) FILTER (WHERE step = 'batch') OVER (ORDER BY logged
+        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS batches_before
+    FROM steps WHERE step IS NOT NULL)
+SELECT list(step ORDER BY logged) FROM numbered GROUP BY batches_before ORDER BY batches_before
+----
+[changes of main, newest row of 1, newest row of 2, branches, fork, branch ids, batch]
+[changes of main, newest row of 1, newest row of 2, branches, fork, branch ids, batch]
+[changes of main, newest row of 1, newest row of 2, branches, fork, branch ids]
