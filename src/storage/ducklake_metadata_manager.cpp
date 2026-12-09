@@ -8695,12 +8695,10 @@ vector<DuckLakeSnapshotInfo> DuckLakeMetadataManager::GetAllSnapshots(const Duck
 }
 
 vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOldFilesForCleanup(const string &older_than) {
-	auto has_file_size = transaction.GetCatalog().SchedulesFileSizes();
-	string query = StringUtil::Format(R"(
-SELECT data_file_id, path, path_is_relative, schedule_start, %s
+	string query = R"(
+SELECT data_file_id, path, path_is_relative, schedule_start
 FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
-)",
-	                                  has_file_size ? "file_size_bytes" : "NULL::BIGINT");
+)";
 	if (!older_than.empty()) {
 		query += StringUtil::Format("WHERE schedule_start::TIMESTAMPTZ < %s", SQLString::ToString(older_than));
 	}
@@ -8713,9 +8711,6 @@ FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
 		info.id = DataFileIndex(row.GetValue<idx_t>(0));
 		info.path = FromRelativePath(ReadPath(row, 1));
 		info.time = row.GetBaseValue(3).CastAs(*context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
-		if (!row.IsNull(4)) {
-			info.file_size_bytes = row.GetValue<idx_t>(4);
-		}
 		result.push_back(std::move(info));
 	}
 	return result;
