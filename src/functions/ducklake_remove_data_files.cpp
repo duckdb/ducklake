@@ -11,9 +11,11 @@ namespace duckdb {
 static unique_ptr<FunctionData> DuckLakeRemoveDataFilesBind(ClientContext &context, TableFunctionBindInput &input,
                                                             vector<LogicalType> &return_types,
                                                             vector<Identifier> &names) {
-	auto result = make_uniq<DuckLakeDataFilesBindData>(context, input);
+	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
+	catalog.VerifyWritable();
 	// the call would take a file from a cherry pick of its statement between the check and the delete of the pick
-	DuckLakeTransaction::Get(context, result->catalog).BindWithoutPick(context, "ducklake_remove_data_files");
+	DuckLakeTransaction::Get(context, catalog).BindWithoutPick(context, "ducklake_remove_data_files");
+	auto result = make_uniq<DuckLakeDataFilesBindData>(context, input);
 	result->BindPaths(input.inputs[2]);
 	names.emplace_back("filename");
 	return_types.emplace_back(LogicalType::VARCHAR);

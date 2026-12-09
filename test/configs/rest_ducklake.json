@@ -643,7 +643,8 @@
         "test/sql/branches/branch_expire_rewrite_marker.test",
         "test/sql/branches/branch_expire_rewrite_snapshot.test",
         "test/sql/branches/branch_feed_expired_rewrite_snapshot.test",
-        "test/sql/branches/branch_cherry_pick_rewrite_number.test"
+        "test/sql/branches/branch_cherry_pick_rewrite_number.test",
+        "test/sql/branches/branch_cherry_pick_beside_refused_call.test"
       ]
     },
     {
