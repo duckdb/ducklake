@@ -43,7 +43,7 @@ static constexpr int64_t MAX_COMMIT_HOLD_SECONDS = 60;
 
 bool DuckLakeRESTPendingCommit::CanShareSnapshotWith(const DuckLakeRESTPendingCommit &other) const {
 	return shares_snapshot && other.shares_snapshot && server == other.server && prefix == other.prefix &&
-	       accepts_arrow == other.accepts_arrow;
+	       branch_id == other.branch_id && accepts_arrow == other.accepts_arrow;
 }
 
 vector<reference<DuckLakeRESTPendingCommit>> DuckLakeRESTCommitQueue::TakeNext() {
@@ -357,6 +357,7 @@ int32_t DuckLakeRESTServer::HandleRequest(const RESTRoute &route, optional_ptr<c
 			commit.request_parts = std::move(request_parts);
 			commit.server = this;
 			commit.prefix = served.prefix;
+			commit.branch_id = served.branch_id;
 			commit.accepts_arrow = accepts_arrow;
 			served.commit_queue->Submit(
 			    commit, CommitHold(*served.db),
@@ -414,7 +415,8 @@ void DuckLakeRESTServer::RunCommit(const ServedCatalog &served, DuckLakeRESTPend
 	auto outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
 	try {
 		auto endpoint = DuckLakeRESTAPI::GetEndpoints().at(commit.endpoint);
-		DuckLakeRESTRequest request(*served.db, served.catalog_name, served.branch_id);
+		// the request that runs the queue can be one of another prefix, the branch is that of the commit
+		DuckLakeRESTRequest request(*served.db, served.catalog_name, commit.branch_id);
 		InitializeCommitRequest(request, commit);
 		try {
 			// the endpoint commits the transaction of the request
@@ -447,7 +449,7 @@ bool DuckLakeRESTServer::RunCommitGroup(const ServedCatalog &served,
 	string content_type;
 	ErrorData error;
 	try {
-		DuckLakeRESTRequest request(*served.db, served.catalog_name, served.branch_id);
+		DuckLakeRESTRequest request(*served.db, served.catalog_name, group[0].get().branch_id);
 		InitializeCommitRequest(request, group[0].get());
 		try {
 			response = DuckLakeRESTCommitGroup::Commit(request, group);

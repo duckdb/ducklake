@@ -43,6 +43,8 @@ struct DuckLakeRESTPendingCommit {
 	vector<RESTMultipartPart> request_parts;
 	optional_ptr<DuckLakeRESTServer> server;
 	string prefix;
+	//! The branch the catalog was served at under the prefix when the request arrived, 0 for main
+	idx_t branch_id = 0;
 	bool accepts_arrow = false;
 	//! Whether the commit can share its snapshot with other commits: a group commit that only appends data
 	bool shares_snapshot = false;
