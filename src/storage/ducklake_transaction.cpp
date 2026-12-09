@@ -2361,7 +2361,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 		throw NotImplementedException("Cannot merge branch \"%s\" yet, it holds inlined rows", committed->name);
 	}
 	if (target_head.snapshot_id != newest_snapshot_id) {
-		// the plan reads what main committed since the fork without a bound at an older snapshot
+		// the file reads of the plan have no bound at an older snapshot
 		throw InvalidInputException("Cannot merge branch \"%s\" on a DuckLake attached at snapshot %d, a merge is "
 		                            "planned at the head of main, snapshot %d",
 		                            committed->name, target_head.snapshot_id, newest_snapshot_id);
