@@ -3468,13 +3468,13 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				// the COMMIT itself failed, which the catalog can have carried out anyway
 				auto outcome = context.read_commit_outcome(error, commit_state);
 				if (outcome == DuckLakeCommitOutcome::PUBLISHED) {
-					context.report_commit_outcome(outcome);
+					ReportCommitOutcome(outcome);
 					committed_tables.swap(commit_state.committed_tables);
 					committed_entry_oids.swap(commit_state.new_entry_oids);
 					break;
 				}
 				if (outcome == DuckLakeCommitOutcome::PUBLICATION_UNKNOWN) {
-					context.report_commit_outcome(outcome);
+					ReportCommitOutcome(outcome);
 					error.Throw(
 					    "Failed to commit DuckLake transaction: the metadata catalog did not answer the COMMIT, "
 					    "and whether it carried the commit out is unknown. The files the transaction wrote are "
