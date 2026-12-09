@@ -2326,6 +2326,7 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, bool dry_run, bool changes_made) {
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
+	auto newest_snapshot_id = GetNewestVisibleSnapshotId();
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	if (StringUtil::CIEquals(name, "main")) {
 		throw InvalidInputException("The main branch cannot be merged");
@@ -2359,11 +2360,11 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 	if (GetMetadataManager().BranchHoldsInlinedRows(committed->branch_id)) {
 		throw NotImplementedException("Cannot merge branch \"%s\" yet, it holds inlined rows", committed->name);
 	}
-	auto fork = committed->parent_branch_snapshot.GetIndex();
-	if (ducklake_catalog.CatalogSnapshot() && target_head.snapshot_id < fork) {
-		throw InvalidInputException("Cannot merge branch \"%s\" on a DuckLake attached at snapshot %d, the branch "
-		                            "continues from snapshot %d",
-		                            committed->name, target_head.snapshot_id, fork);
+	if (target_head.snapshot_id != newest_snapshot_id) {
+		// the plan reads what main committed since the fork without a bound at an older snapshot
+		throw InvalidInputException("Cannot merge branch \"%s\" on a DuckLake attached at snapshot %d, a merge is "
+		                            "planned at the head of main, snapshot %d",
+		                            committed->name, target_head.snapshot_id, newest_snapshot_id);
 	}
 	DuckLakeTransactionState::PlanBranchMerge(
 	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables(); },

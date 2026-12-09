@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_pinned_attach.test
-# description: the dry run of a merge on a lake attached at a snapshot name or number
+# description: the dry run of a merge on a lake attached at a snapshot name or number, at the head of main and below it
 # group: [branches]
 
 require ducklake
@@ -53,17 +53,26 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('at_main',
 ----
 3	5	NULL
 
-# an attach at a snapshot at or above the fork plans against that snapshot
+# an attach at the number of the head plans as well
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_four (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 4)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('at_four', 'dev', dry_run => true)
+----
+3	5	NULL
+
+# a merge is planned at the head of main: an attach at an older snapshot is refused, above the fork and below it
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_three (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', SNAPSHOT_VERSION 3)
 
-query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('at_three', 'dev', dry_run => true)
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('at_three', 'dev', dry_run => true)
 ----
-3	4	NULL
+Cannot merge branch "dev" on a DuckLake attached at snapshot 3, a merge is planned at the head of main, snapshot 4
 
-# an attach below the fork does not hold the snapshot the branch continues from
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', SNAPSHOT_VERSION 1)
@@ -71,7 +80,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_
 statement error
 SELECT source_snapshot FROM ducklake_merge_branch('at_one', 'dev', dry_run => true)
 ----
-Cannot merge branch "dev" on a DuckLake attached at snapshot 1, the branch continues from snapshot 2
+Cannot merge branch "dev" on a DuckLake attached at snapshot 1, a merge is planned at the head of main, snapshot 4
 
 # a merge writes, which an attach at a snapshot refuses
 statement error
@@ -92,6 +101,9 @@ SELECT list(i ORDER BY i) FROM at_main.t
 
 statement ok
 DETACH at_main
+
+statement ok
+DETACH at_four
 
 statement ok
 DETACH at_three
