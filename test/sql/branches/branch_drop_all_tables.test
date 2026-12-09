@@ -1,0 +1,635 @@
+# name: test/sql/branches/branch_drop_all_tables.test
+# description: a drop deletes every row of the branch but those of its snapshot changes and no row of another branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# main holds a row of every kind
+statement ok
+CREATE SCHEMA dl.s1
+
+statement ok
+CREATE TABLE dl.t(i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 10), (2, 20)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (i)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (j)
+
+statement ok
+COMMENT ON TABLE dl.t IS 'c'
+
+statement ok
+COMMENT ON COLUMN dl.t.i IS 'ci'
+
+statement ok
+CREATE VIEW dl.v AS SELECT 1 AS x
+
+statement ok
+COMMENT ON COLUMN dl.v.x IS 'cx'
+
+statement ok
+CREATE MACRO dl.m(a) AS a + 1
+
+statement ok
+CALL ducklake_create_tag('dl', 'tg')
+
+statement ok
+CREATE TABLE dl.f(i INTEGER)
+
+statement ok
+INSERT INTO dl.f SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.f WHERE i = 3
+
+statement ok
+DELETE FROM dl.f WHERE i >= 50
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+query III
+SELECT table_id, table_name, begin_snapshot FROM meta.ducklake_table ORDER BY table_id
+----
+2	t	2
+7	f	12
+
+query I
+SELECT table_name FROM meta.ducklake_inlined_data_tables ORDER BY table_name
+----
+ducklake_inlined_data_2_2
+ducklake_inlined_data_2_3
+ducklake_inlined_data_7_10
+
+# dev is dropped below and keep stays, both continue from the snapshot their transaction reads
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'keep')
+
+statement ok
+COMMIT
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE keep = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'keep')
+
+statement ok
+SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+# the snapshot each branch commits below, and a snapshot no view reads
+statement ok
+SET VARIABLE own = getvariable('fork') + 1
+
+statement ok
+SET VARIABLE far = getvariable('fork') + 10
+
+# every statement below writes the same rows for dev and for keep
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT getvariable('own'), NOW(), schema_version, next_catalog_id, next_file_id, b
+FROM meta.ducklake_snapshot, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE snapshot_id = getvariable('fork') AND branch_id = 0
+
+# the changes row of the snapshot of a branch names the branch as its author
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes
+SELECT getvariable('own'), NULL, name, NULL, NULL, b
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions (begin_snapshot, schema_version, table_id, branch_id)
+SELECT getvariable('own'), schema_version, table_id, b
+FROM meta.ducklake_schema_versions, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE table_id = 7
+
+# the branch deletes the data file and the delete file of f
+statement ok
+INSERT INTO meta.ducklake_file_visibility
+SELECT b, table_id, data_file_id, getvariable('own'), TRUE
+FROM meta.ducklake_file_visibility, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility
+SELECT b, table_id, delete_file_id, getvariable('own'), TRUE
+FROM meta.ducklake_delete_file_visibility,
+    (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE branch_id = 0
+
+# per kind the branch creates a row and ends a row of main, and main holds an end of that row in no view
+statement ok
+INSERT INTO meta.ducklake_schema
+    (schema_id, schema_uuid, begin_snapshot, schema_name, path, path_is_relative, parent_schema_id, branch_id)
+SELECT 1000 + b, uuid(), getvariable('own'), 's_' || name, path, path_is_relative, parent_schema_id, b
+FROM meta.ducklake_schema, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE schema_name = 's1'
+
+statement ok
+INSERT INTO meta.ducklake_schema_visibility (branch_id, schema_id, row_branch_id, row_snapshot, end_snapshot)
+SELECT b, schema_id, 0, begin_snapshot, getvariable('own')
+FROM meta.ducklake_schema, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE schema_name = 's1'
+
+statement ok
+INSERT INTO meta.ducklake_schema_visibility (branch_id, schema_id, row_branch_id, row_snapshot, end_snapshot)
+SELECT 0, 1000 + b, b, getvariable('own'), getvariable('far')
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_table
+    (table_id, table_uuid, begin_snapshot, schema_id, table_name, path, path_is_relative, branch_id)
+SELECT 2000 + b, uuid(), getvariable('own'), schema_id, 't_' || name, 't_' || name || '/', path_is_relative, b
+FROM meta.ducklake_table, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE table_name = 'f'
+
+statement ok
+INSERT INTO meta.ducklake_table_visibility (branch_id, table_id, row_branch_id, row_snapshot, end_snapshot)
+SELECT b, table_id, 0, begin_snapshot, getvariable('own')
+FROM meta.ducklake_table, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE table_name = 't'
+
+statement ok
+INSERT INTO meta.ducklake_table_visibility (branch_id, table_id, row_branch_id, row_snapshot, end_snapshot)
+SELECT 0, 2000 + b, b, getvariable('own'), getvariable('far')
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_view
+    (view_id, view_uuid, begin_snapshot, schema_id, view_name, dialect, sql, column_aliases, branch_id)
+SELECT 3000 + b, uuid(), getvariable('own'), schema_id, 'v_' || name, dialect, sql, column_aliases, b
+FROM meta.ducklake_view, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_view_visibility (branch_id, view_id, row_branch_id, row_snapshot, end_snapshot)
+SELECT b, view_id, 0, begin_snapshot, getvariable('own')
+FROM meta.ducklake_view, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_view_visibility (branch_id, view_id, row_branch_id, row_snapshot, end_snapshot)
+SELECT 0, 3000 + b, b, getvariable('own'), getvariable('far')
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_column
+SELECT c.* REPLACE (2000 + b AS table_id, getvariable('own') AS begin_snapshot, b AS branch_id)
+FROM meta.ducklake_column c, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE c.table_id = 7
+
+statement ok
+INSERT INTO meta.ducklake_column_visibility (branch_id, table_id, column_id, row_branch_id, row_snapshot, end_snapshot)
+SELECT b, table_id, column_id, 0, begin_snapshot, getvariable('own')
+FROM meta.ducklake_column, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE table_id = 2 AND column_name = 'j'
+
+statement ok
+INSERT INTO meta.ducklake_column_visibility (branch_id, table_id, column_id, row_branch_id, row_snapshot, end_snapshot)
+SELECT 0, 2000 + b, 1, b, getvariable('own'), getvariable('far')
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_partition_info (partition_id, table_id, begin_snapshot, branch_id)
+SELECT 5000 + b, 2000 + b, getvariable('own'), b
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_partition_column
+SELECT 5000 + b, 2000 + b, 0, 1, 'identity'
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_partition_visibility (branch_id, partition_id, row_branch_id, row_snapshot, end_snapshot)
+SELECT b, partition_id, 0, begin_snapshot, getvariable('own')
+FROM meta.ducklake_partition_info, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_partition_visibility (branch_id, partition_id, row_branch_id, row_snapshot, end_snapshot)
+SELECT 0, 5000 + b, b, getvariable('own'), getvariable('far')
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_sort_info (sort_id, table_id, begin_snapshot, branch_id)
+SELECT 6000 + b, 2000 + b, getvariable('own'), b
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_sort_expression
+SELECT 6000 + b, 2000 + b, 0, 'i', 'duckdb', 'ASC', 'NULLS_LAST'
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_sort_visibility (branch_id, sort_id, row_branch_id, row_snapshot, end_snapshot)
+SELECT b, sort_id, 0, begin_snapshot, getvariable('own')
+FROM meta.ducklake_sort_info, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_sort_visibility (branch_id, sort_id, row_branch_id, row_snapshot, end_snapshot)
+SELECT 0, 6000 + b, b, getvariable('own'), getvariable('far')
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_macro (schema_id, macro_id, macro_name, begin_snapshot, branch_id)
+SELECT schema_id, 7000 + b, 'm_' || name, getvariable('own'), b
+FROM meta.ducklake_macro, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_macro_impl
+SELECT 7000 + b, impl_id, dialect, sql, type
+FROM meta.ducklake_macro_impl, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_macro_parameters
+SELECT p.* REPLACE (7000 + b AS macro_id)
+FROM meta.ducklake_macro_parameters p, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_macro_visibility (branch_id, macro_id, row_branch_id, row_snapshot, end_snapshot)
+SELECT b, macro_id, 0, begin_snapshot, getvariable('own')
+FROM meta.ducklake_macro, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_macro_visibility (branch_id, macro_id, row_branch_id, row_snapshot, end_snapshot)
+SELECT 0, 7000 + b, b, getvariable('own'), getvariable('far')
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_tag (object_id, begin_snapshot, key, value, branch_id)
+SELECT 2000 + b, getvariable('own'), 'comment', name, b
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_tag_visibility (branch_id, object_id, key, row_branch_id, row_snapshot, end_snapshot)
+SELECT b, object_id, key, 0, begin_snapshot, getvariable('own')
+FROM meta.ducklake_tag, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_tag_visibility (branch_id, object_id, key, row_branch_id, row_snapshot, end_snapshot)
+SELECT 0, 2000 + b, 'comment', b, getvariable('own'), getvariable('far')
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_column_tag (table_id, column_id, begin_snapshot, key, value, branch_id)
+SELECT 2000 + b, 1, getvariable('own'), 'comment', name, b
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_column_tag_visibility
+    (branch_id, table_id, column_id, key, row_branch_id, row_snapshot, end_snapshot)
+SELECT b, table_id, column_id, key, 0, begin_snapshot, getvariable('own')
+FROM meta.ducklake_column_tag, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_column_tag_visibility
+    (branch_id, table_id, column_id, key, row_branch_id, row_snapshot, end_snapshot)
+SELECT 0, 2000 + b, 1, 'comment', b, getvariable('own'), getvariable('far')
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_view_column_tag (view_id, column_name, begin_snapshot, key, value, branch_id)
+SELECT 3000 + b, 'x', getvariable('own'), 'comment', name, b
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_view_column_tag_visibility
+    (branch_id, view_id, column_name, key, row_branch_id, row_snapshot, end_snapshot)
+SELECT b, view_id, column_name, key, 0, begin_snapshot, getvariable('own')
+FROM meta.ducklake_view_column_tag, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_view_column_tag_visibility
+    (branch_id, view_id, column_name, key, row_branch_id, row_snapshot, end_snapshot)
+SELECT 0, 3000 + b, 'x', 'comment', b, getvariable('own'), getvariable('far')
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+# a tag born on the branch names a snapshot of main, the branch ends the tag of main
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag
+    (tag_name, snapshot_id, begin_snapshot, expires_at, branch_id, snapshot_branch_id)
+SELECT 'on_' || name, 5, getvariable('own'), NULL, b, 0
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag_visibility (branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot)
+SELECT b, tag_name, 0, begin_snapshot, getvariable('own')
+FROM meta.ducklake_snapshot_tag, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE tag_name = 'tg'
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag_visibility (branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot)
+SELECT 0, 'on_' || name, b, getvariable('own'), getvariable('far')
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+# a tag of main names the snapshot of the branch in two versions, main ended the older one
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag
+    (tag_name, snapshot_id, begin_snapshot, expires_at, branch_id, snapshot_branch_id)
+SELECT 'of_' || name, getvariable('own'), getvariable('fork') - step, NULL, 0, b
+FROM (VALUES (1), (2)) steps(step), (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag_visibility (branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot)
+SELECT 0, 'of_' || name, 0, getvariable('fork') - 2, getvariable('fork') - 1
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+# the branch ends the second inlined row of t and inserts a row of its own into every inlined table
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility
+    (table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot)
+SELECT 2, _ducklake_row_id, 0, _ducklake_begin_snapshot, b, getvariable('own')
+FROM meta.ducklake_inlined_data_2_2, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+WHERE i = 2
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_2_2 (_ducklake_row_id, _ducklake_begin_snapshot, i, j, _ducklake_branch_id)
+SELECT 100 + b, getvariable('own'), 7, 70, b
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_2_3 (_ducklake_row_id, _ducklake_begin_snapshot, i, j, _ducklake_branch_id)
+SELECT 200 + b, getvariable('own'), 8, 80, b
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_7_10 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+SELECT 300 + b, getvariable('own'), 9, b
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility
+    (table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot)
+SELECT 2, 100 + b, b, getvariable('own'), 0, getvariable('far')
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+# an inlined file deletion of the branch
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_7 (file_id, row_id, begin_snapshot, branch_id)
+SELECT data_file_id, 5, getvariable('own'), b
+FROM meta.ducklake_data_file, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
+# per table the rows that only its first or only its second branch column gives to dev, and the rows of others
+statement ok
+CREATE TEMP TABLE branch_rows(stage VARCHAR, table_name VARCHAR, total BIGINT, first_only BIGINT, second_only BIGINT,
+    others BIGINT)
+
+statement ok
+SET VARIABLE stage = 'before'
+
+foreach table file_visibility delete_file_visibility schema_versions snapshot_changes snapshot branch inlined_delete_7
+
+statement ok
+INSERT INTO branch_rows SELECT getvariable('stage'), 'ducklake_{table}', count(*),
+    count(*) FILTER (WHERE branch_id = getvariable('dev')), NULL,
+    count(*) FILTER (WHERE branch_id <> getvariable('dev'))
+FROM meta.ducklake_{table}
+
+endloop
+
+foreach table schema table view column partition_info sort_info macro tag column_tag view_column_tag
+
+statement ok
+INSERT INTO branch_rows SELECT getvariable('stage'), 'ducklake_{table}', count(*),
+    count(*) FILTER (WHERE branch_id = getvariable('dev')), NULL,
+    count(*) FILTER (WHERE branch_id <> getvariable('dev'))
+FROM meta.ducklake_{table}
+
+endloop
+
+foreach kind schema table view column partition sort macro tag column_tag view_column_tag snapshot_tag inlined_data
+
+statement ok
+INSERT INTO branch_rows SELECT getvariable('stage'), 'ducklake_{kind}_visibility', count(*),
+    count(*) FILTER (WHERE branch_id = getvariable('dev') AND row_branch_id <> getvariable('dev')),
+    count(*) FILTER (WHERE branch_id <> getvariable('dev') AND row_branch_id = getvariable('dev')),
+    count(*) FILTER (WHERE branch_id <> getvariable('dev') AND row_branch_id <> getvariable('dev'))
+FROM meta.ducklake_{kind}_visibility
+
+endloop
+
+statement ok
+INSERT INTO branch_rows SELECT getvariable('stage'), 'ducklake_snapshot_tag', count(*),
+    count(*) FILTER (WHERE branch_id = getvariable('dev') AND snapshot_branch_id <> getvariable('dev')),
+    count(*) FILTER (WHERE branch_id <> getvariable('dev') AND snapshot_branch_id = getvariable('dev')),
+    count(*) FILTER (WHERE branch_id <> getvariable('dev') AND snapshot_branch_id <> getvariable('dev'))
+FROM meta.ducklake_snapshot_tag
+
+foreach payload 2_2 2_3 7_10
+
+statement ok
+INSERT INTO branch_rows SELECT getvariable('stage'), 'ducklake_inlined_data_{payload}', count(*),
+    count(*) FILTER (WHERE _ducklake_branch_id = getvariable('dev')), NULL,
+    count(*) FILTER (WHERE _ducklake_branch_id <> getvariable('dev'))
+FROM meta.ducklake_inlined_data_{payload}
+
+endloop
+
+# every table holds a row that each of its branch columns alone gives to dev, and a row that does not name dev
+query IIIII
+SELECT count(*), count(second_only), bool_and(first_only > 0), bool_and(second_only > 0), bool_and(others > 0)
+FROM branch_rows
+----
+33	13	true	true	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL disable_logging()
+
+statement ok
+SET VARIABLE stage = 'after'
+
+foreach table file_visibility delete_file_visibility schema_versions snapshot_changes snapshot branch inlined_delete_7
+
+statement ok
+INSERT INTO branch_rows SELECT getvariable('stage'), 'ducklake_{table}', count(*),
+    count(*) FILTER (WHERE branch_id = getvariable('dev')), NULL,
+    count(*) FILTER (WHERE branch_id <> getvariable('dev'))
+FROM meta.ducklake_{table}
+
+endloop
+
+foreach table schema table view column partition_info sort_info macro tag column_tag view_column_tag
+
+statement ok
+INSERT INTO branch_rows SELECT getvariable('stage'), 'ducklake_{table}', count(*),
+    count(*) FILTER (WHERE branch_id = getvariable('dev')), NULL,
+    count(*) FILTER (WHERE branch_id <> getvariable('dev'))
+FROM meta.ducklake_{table}
+
+endloop
+
+foreach kind schema table view column partition sort macro tag column_tag view_column_tag snapshot_tag inlined_data
+
+statement ok
+INSERT INTO branch_rows SELECT getvariable('stage'), 'ducklake_{kind}_visibility', count(*),
+    count(*) FILTER (WHERE branch_id = getvariable('dev') AND row_branch_id <> getvariable('dev')),
+    count(*) FILTER (WHERE branch_id <> getvariable('dev') AND row_branch_id = getvariable('dev')),
+    count(*) FILTER (WHERE branch_id <> getvariable('dev') AND row_branch_id <> getvariable('dev'))
+FROM meta.ducklake_{kind}_visibility
+
+endloop
+
+statement ok
+INSERT INTO branch_rows SELECT getvariable('stage'), 'ducklake_snapshot_tag', count(*),
+    count(*) FILTER (WHERE branch_id = getvariable('dev') AND snapshot_branch_id <> getvariable('dev')),
+    count(*) FILTER (WHERE branch_id <> getvariable('dev') AND snapshot_branch_id = getvariable('dev')),
+    count(*) FILTER (WHERE branch_id <> getvariable('dev') AND snapshot_branch_id <> getvariable('dev'))
+FROM meta.ducklake_snapshot_tag
+
+foreach payload 2_2 2_3 7_10
+
+statement ok
+INSERT INTO branch_rows SELECT getvariable('stage'), 'ducklake_inlined_data_{payload}', count(*),
+    count(*) FILTER (WHERE _ducklake_branch_id = getvariable('dev')), NULL,
+    count(*) FILTER (WHERE _ducklake_branch_id <> getvariable('dev'))
+FROM meta.ducklake_inlined_data_{payload}
+
+endloop
+
+# no table holds a row that names dev in any of its branch columns, but for the snapshot changes
+query II
+SELECT count(*), count(*) FILTER (WHERE total = others) FROM branch_rows WHERE stage = 'after'
+----
+33	32
+
+query II
+SELECT table_name, total - others FROM branch_rows WHERE stage = 'after' AND total <> others
+----
+ducklake_snapshot_changes	2
+
+# the changes row of the snapshot of dev stays as it was written, the drop added the row under the key above it
+query IIIIII
+SELECT snapshot_id - getvariable('own'), changes_made, author, commit_message, commit_extra_info,
+    branch_id = getvariable('dev')
+FROM meta.ducklake_snapshot_changes WHERE branch_id = getvariable('dev') ORDER BY snapshot_id
+----
+0	NULL	dev	NULL	NULL	true
+1	NULL	NULL	NULL	NULL	true
+
+# the other rows are all there but for one end of the tag of main, the commit of the drop adds its two rows
+query II
+SELECT a.table_name, a.others - b.others
+FROM branch_rows a JOIN branch_rows b USING (table_name)
+WHERE a.stage = 'after' AND b.stage = 'before' AND a.others <> b.others
+ORDER BY a.table_name
+----
+ducklake_snapshot	1
+ducklake_snapshot_changes	1
+ducklake_snapshot_tag_visibility	-1
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE tag_name = 'of_dev'
+----
+0
+
+query IIIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot = getvariable('fork') - 2,
+    end_snapshot = getvariable('fork') - 1
+FROM meta.ducklake_snapshot_tag_visibility WHERE tag_name = 'of_keep'
+----
+0	of_keep	0	true	true
+
+# the batch of the drop deletes from the three inlined data tables and the deletion table ahead of the other tables
+query II
+SELECT ordinality, replace(target, '"', '')
+FROM (SELECT regexp_extract_all(query, 'DELETE FROM \S+\.(\S+) ', 1) AS targets
+        FROM duckdb_logs_parsed('DuckLakeMetadata')
+        WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
+    unnest(targets) WITH ORDINALITY AS target_list(target, ordinality)
+WHERE ordinality <= 5
+ORDER BY ordinality
+----
+1	ducklake_inlined_data_2_2
+2	ducklake_inlined_data_2_3
+3	ducklake_inlined_data_7_10
+4	ducklake_inlined_delete_7
+5	ducklake_file_visibility
+
+# main reads, expires and flushes as before
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.f)
+----
+1	49
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [1, 2]) ORDER BY snapshot_id
+----
+1
+2
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query I
+SELECT i FROM dl.t
+----
+2
+
+# the flush found the end of keep alone on the row it moved
+query II
+SELECT count(*), bool_and(branch_id = getvariable('keep')) FROM meta.ducklake_inlined_delete_2
+----
+1	true
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS keep (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'keep', READ_ONLY)
+
+# keep still reads what it wrote, its table in the place of t, its inlined row of f without the file, and its tags
+query I
+SELECT list(table_name ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'keep'
+----
+[f, t_keep]
+
+query I
+SELECT i FROM keep.f
+----
+9
+
+query II
+SELECT tag_name, snapshot_id = getvariable('own') FROM ducklake_tags('keep') ORDER BY tag_name
+----
+of_keep	true
+on_keep	false
+
+statement ok
+DETACH keep

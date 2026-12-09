@@ -198,12 +198,13 @@ struct StatsBlobOperator : public StatsFallbackOperator {
 	}
 };
 
-template <class T, class OP>
-DuckLakeColumnStats TemplatedUpdateStats(Vector &input_vec, const LogicalType &type, idx_t row_count) {
+//! The statistics of values cast to strings, which OP orders
+template <class OP>
+static DuckLakeColumnStats StringUpdateStats(Vector &input_vec, const LogicalType &type, idx_t row_count) {
 	UnifiedVectorFormat format;
 	input_vec.ToUnifiedFormat(format);
 
-	auto data = UnifiedVectorFormat::GetData<T>(format);
+	auto data = UnifiedVectorFormat::GetData<string_t>(format);
 	auto &validity = format.validity;
 	DuckLakeColumnStats result(type);
 	result.any_valid = false;
@@ -289,22 +290,22 @@ static DuckLakeColumnStats GetVariantStats(Vector &input_vec, idx_t row_count) {
 	return result;
 }
 
-DuckLakeColumnStats GetVectorStats(Vector &input_vec, idx_t row_count) {
+static DuckLakeColumnStats GetVectorStats(Vector &input_vec, idx_t row_count) {
 	auto &type = input_vec.GetType();
 	if (type.id() == LogicalTypeId::VARIANT) {
 		return GetVariantStats(input_vec, row_count);
 	}
 	if (type.id() == LogicalTypeId::BLOB) {
-		return TemplatedUpdateStats<string_t, StatsBlobOperator>(input_vec, type, row_count);
+		return StringUpdateStats<StatsBlobOperator>(input_vec, type, row_count);
 	}
 	Vector str_vector(LogicalType::VARCHAR, row_count);
 	VectorOperations::DefaultCast(input_vec, str_vector, row_count);
 	// FIXME: we can be more efficient here by templating on other types (numerics...)
 	DuckLakeColumnStats result(type);
 	if (RequiresValueComparison(type)) {
-		result = TemplatedUpdateStats<string_t, StatsNumericFallbackOperator>(str_vector, type, row_count);
+		result = StringUpdateStats<StatsNumericFallbackOperator>(str_vector, type, row_count);
 	} else {
-		result = TemplatedUpdateStats<string_t, StatsFallbackOperator>(str_vector, type, row_count);
+		result = StringUpdateStats<StatsFallbackOperator>(str_vector, type, row_count);
 	}
 	if (type.id() == LogicalTypeId::FLOAT) {
 		result.has_contains_nan = true;
@@ -316,8 +317,8 @@ DuckLakeColumnStats GetVectorStats(Vector &input_vec, idx_t row_count) {
 	return result;
 }
 
-void UpdateStats(vector<DuckLakeBaseColumnStats> &stats, idx_t c, Vector &data, idx_t row_count,
-                 const DuckLakeFieldId &field_id, const unordered_set<idx_t> &skipped_fields) {
+static void UpdateStats(vector<DuckLakeBaseColumnStats> &stats, idx_t c, Vector &data, idx_t row_count,
+                        const DuckLakeFieldId &field_id, const unordered_set<idx_t> &skipped_fields) {
 	if (c >= stats.size()) {
 		if (c != stats.size()) {
 			throw InternalException("Column stats not accessed in order?");
@@ -372,7 +373,7 @@ void UpdateStats(vector<DuckLakeBaseColumnStats> &stats, idx_t c, Vector &data, 
 	}
 }
 
-void SetFinalStats(DuckLakeBaseColumnStats &stats, DuckLakeInlinedData &result) {
+static void SetFinalStats(DuckLakeBaseColumnStats &stats, DuckLakeInlinedData &result) {
 	if (stats.has_stats) {
 		result.column_stats.insert(make_pair(stats.field_id, std::move(stats.stats)));
 	}
