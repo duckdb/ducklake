@@ -19,6 +19,21 @@ CREATE MACRO fixed(wire_text, lake) AS regexp_replace(regexp_replace(regexp_repl
     '((file_size_bytes|footer_size)"?[:=])\d+', '\1SIZE', 'g'),
     '(''parquet'', \d+, )\d+, \d+', '\1SIZE, SIZE', 'g')
 
+# a list of an answer with its members in the order of their texts
+statement ok rest_db:rest_server_con
+CREATE MACRO sorted_list(members) AS '[' || array_to_string(list_sort(from_json(members, '["JSON"]')), ',') || ']'
+
+# an answer with the lists sorted that no statement of the server orders
+statement ok rest_db:rest_server_con
+CREATE MACRO ordered(answer) AS list_reduce(flatten([json_extract(answer, '$..schemas'),
+    json_extract(answer, '$..views'), json_extract(answer, '$..macros'), json_extract(answer, '$..files'),
+    json_extract(answer, '$..extended_files'), json_extract(answer, '$..insertions'),
+    json_extract(answer, '$..deletions'), json_extract(answer, '$..column_stats'),
+    json_extract(answer, '$..column_min_max'), json_extract(answer, '$..inlined_file_deletions'),
+    json_extract(answer, '$..schema_settings'), json_extract(answer, '$..table_settings'),
+    json_extract(answer, '$..tags')]),
+    lambda text, members: replace(text, members, sorted_list(members)), answer::VARCHAR)
+
 # the queries the server sent to its metadata catalog since the log was emptied, their number and a digest of them
 statement ok rest_db:rest_server_con
 CREATE MACRO issued(lake) AS TABLE
@@ -161,7 +176,7 @@ SET VARIABLE request = (SELECT r FROM requests r WHERE position = {position})
 # an answer in JSON behind its status
 onlyif position<23
 statement ok rest_db:rest_server_con
-SET VARIABLE answer = (SELECT status || ' ' || response FROM ducklake_rest_request('{rest_server}',
+SET VARIABLE answer = (SELECT status || ' ' || ordered(response) FROM ducklake_rest_request('{rest_server}',
     getvariable('request').method, getvariable('request').path, getvariable('request').body))
 
 # the rows of a table of the answer as the reader of Arrow gets them
@@ -387,9 +402,9 @@ config for a branch	[2.0-dev1, 1.1, 1.0]	200 {"defaults":{},"overrides":{"prefix
 config without a catalog	[2.0-dev1, 1.1, 1.0]	200 {"defaults":{},"overrides":{"prefix":"rest_lake"},"endpoints":["GET /v1/config","GET /v1/snapshots/latest","GET /v1/metadata","GET /v1/snapshots/at","GET /v1/branches","GET /v1/snapshots","POST /v1/tables/{table_id}/scan","POST /v1/tables/{table_id}/changes","POST /v1/compactions","POST /v1/transactions/commit","POST /v1/transactions/group-commit"]}
 create a table	[2.0-dev1, 1.1, 1.0]	200 {"snapshot":{"snapshot_id":3,"schema_version":2,"next_catalog_id":3,"next_file_id":1},"entry_ids":[{"placeholder_id":-1,"type":"TABLE_ENTRY","id":2}],"table_options":[{"key":"data_inlining_row_limit","value":"0","table_id":2}]}
 compact	[2.0-dev1, 1.1, 1.0]	200 {"results":[]}
-metadata	[2.0-dev1]	200 {"tags":[{"key":"version","value":"2.0-dev1"},{"key":"created_by","value":"DuckDB BUILD"},{"key":"data_path","value":"LAKE_files/"},{"key":"encrypted","value":"false"},{"key":"data_inlining_row_limit","value":"10"}],"schema_settings":[],"table_settings":[{"table_id":2,"key":"data_inlining_row_limit","value":"0"}]}
-metadata	[1.1]	200 {"tags":[{"key":"version","value":"1.1"},{"key":"created_by","value":"DuckDB BUILD"},{"key":"data_path","value":"LAKE_files/"},{"key":"encrypted","value":"false"},{"key":"data_inlining_row_limit","value":"10"}],"schema_settings":[],"table_settings":[{"table_id":2,"key":"data_inlining_row_limit","value":"0"}]}
-metadata	[1.0]	200 {"tags":[{"key":"version","value":"1.0"},{"key":"created_by","value":"DuckDB BUILD"},{"key":"data_path","value":"LAKE_files/"},{"key":"encrypted","value":"false"},{"key":"data_inlining_row_limit","value":"10"}],"schema_settings":[],"table_settings":[{"table_id":2,"key":"data_inlining_row_limit","value":"0"}]}
+metadata	[2.0-dev1]	200 {"tags":[{"key":"created_by","value":"DuckDB BUILD"},{"key":"data_inlining_row_limit","value":"10"},{"key":"data_path","value":"LAKE_files/"},{"key":"encrypted","value":"false"},{"key":"version","value":"2.0-dev1"}],"schema_settings":[],"table_settings":[{"table_id":2,"key":"data_inlining_row_limit","value":"0"}]}
+metadata	[1.1]	200 {"tags":[{"key":"created_by","value":"DuckDB BUILD"},{"key":"data_inlining_row_limit","value":"10"},{"key":"data_path","value":"LAKE_files/"},{"key":"encrypted","value":"false"},{"key":"version","value":"1.1"}],"schema_settings":[],"table_settings":[{"table_id":2,"key":"data_inlining_row_limit","value":"0"}]}
+metadata	[1.0]	200 {"tags":[{"key":"created_by","value":"DuckDB BUILD"},{"key":"data_inlining_row_limit","value":"10"},{"key":"data_path","value":"LAKE_files/"},{"key":"encrypted","value":"false"},{"key":"version","value":"1.0"}],"schema_settings":[],"table_settings":[{"table_id":2,"key":"data_inlining_row_limit","value":"0"}]}
 insert a file	[2.0-dev1, 1.1, 1.0]	200 {"snapshot":{"snapshot_id":4,"schema_version":2,"next_catalog_id":3,"next_file_id":2},"entry_ids":[],"table_options":[]}
 aggregates from statistics	[2.0-dev1, 1.1, 1.0]	200 {"files":[],"page_tokens":[],"aggregate_results":[{"answered":true,"value":"7"},{"answered":true,"value":"1"},{"answered":true,"value":"13"},{"answered":true,"value":"7"}],"column_mappings":[]}
 delete a row of the file	[2.0-dev1, 1.1, 1.0]	200 {"snapshot":{"snapshot_id":5,"schema_version":2,"next_catalog_id":3,"next_file_id":3},"entry_ids":[],"table_options":[]}
