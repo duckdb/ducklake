@@ -170,6 +170,15 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 3	1	1	1
 
+# the snapshot of the transaction, the head of main, is read once and ahead of the first listing
+query II
+SELECT count(*), max(timestamp) < (SELECT min(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
+        WHERE query LIKE '%FROM %ducklake_branch;%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_metadata WHERE key = %version%WHERE (branch_id = 0) AND snapshot_id = (SELECT MAX(%'
+----
+1	true
+
 # one listing stands ahead of the head read, the head read ahead of the version, two listings between it and the check
 query III
 WITH log AS (SELECT timestamp AS logged, query FROM duckdb_logs_parsed('DuckLakeMetadata')),
