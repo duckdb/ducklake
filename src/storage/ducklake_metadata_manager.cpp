@@ -1324,15 +1324,21 @@ static bool NamesGuardedCounter(const string &counter) {
 		return true;
 	}
 	for (auto &name : {string(ROW_ID_COUNTER_NAME), string(COLUMN_ID_COUNTER_NAME)}) {
-		if (!StringUtil::StartsWith(counter, name) || counter.size() == name.size()) {
+		if (!StringUtil::StartsWith(counter, name)) {
 			continue;
 		}
-		for (auto digit = name.size(); digit < counter.size(); digit++) {
-			if (!StringUtil::CharacterIsDigit(counter[digit])) {
+		// the id of the table as the guards print it
+		auto table_id = counter.substr(name.size());
+		auto largest_id = to_string(NumericLimits<idx_t>::Maximum());
+		if (table_id.empty() || table_id.size() > largest_id.size() || (table_id.size() > 1 && table_id[0] == '0')) {
+			return false;
+		}
+		for (auto digit : table_id) {
+			if (!StringUtil::CharacterIsDigit(digit)) {
 				return false;
 			}
 		}
-		return true;
+		return table_id.size() < largest_id.size() || table_id <= largest_id;
 	}
 	return false;
 }
