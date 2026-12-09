@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_chain_check_conflict_words.test
-# description: the chain check of a commit names its branch where the name of the branch holds the conflict text of a counter guard
+# description: the chain check of a commit names its branch where the name of the branch is the conflict text of the id counter
 # group: [branches]
 
 require ducklake
@@ -23,13 +23,14 @@ INSERT INTO dl.t VALUES (1)
 statement ok
 INSERT INTO dl.t VALUES (2)
 
-# the name of the branch holds the text the cast of a guarded counter fails with
+# the name of the branch is the text the cast of the guarded id counter fails with
 statement ok
-CALL ducklake_create_branch('dl', 'Transaction conflict - another commit moved y')
+CALL ducklake_create_branch('dl', 'Transaction conflict - another commit moved the id counter')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS named (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'Transaction conflict - another commit moved y', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG 'meta', BRANCH 'Transaction conflict - another commit moved the id counter',
+    DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO named.t VALUES (70)
@@ -47,4 +48,4 @@ UPDATE meta.ducklake_branch SET parent_branch_snapshot = 2 WHERE branch_id = 1
 statement error
 INSERT INTO named.t VALUES (71)
 ----
-<REGEX>:.*\.\nBranch "Transaction conflict - another commit moved y" was dropped or changed since it was attached: detach and attach it again.*
+<REGEX>:.*\.\nBranch "Transaction conflict - another commit moved the id counter" was dropped or changed since it was attached: detach and attach it again.*
