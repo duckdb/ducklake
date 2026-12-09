@@ -35,6 +35,7 @@ jobs:
     needs: prepare
     uses: duckdb/extension-ci-tools/.github/workflows/build.yml@main
     with:
+      duckdb_repository: jdctinuiti/duckdb
       groups: |
         main:
           config: extension_config.cmake

@@ -36,10 +36,11 @@ unique_ptr<QueryResult> QuackMetadataManager::Query(string &query) {
 unique_ptr<QueryResult> QuackMetadataManager::AttachMetadata(const string &attach_query) {
 	auto query = attach_query;
 	SubstituteCatalogPlaceholders(query);
-	Connection fresh_conn(transaction.GetCatalog().GetDatabase());
+	auto fresh_conn = DuckLakeInternalConnectionState::CreateConnection(transaction.GetCatalog().GetDatabase(),
+	                                                                    transaction.context.lock());
 	// the attach error becomes part of the error of the DuckLake attach, which a global SET errors_as_json would nest
-	Settings::Set<ErrorsAsJSONSetting>(*fresh_conn.context, SetScope::SESSION, Value::BOOLEAN(false));
-	auto result = fresh_conn.Query(query);
+	Settings::Set<ErrorsAsJSONSetting>(*fresh_conn->context, SetScope::SESSION, Value::BOOLEAN(false));
+	auto result = fresh_conn->Query(query);
 
 	for (idx_t attempt = 0; attempt < 5 && result->HasError(); attempt++) {
 		auto raw_message = result->GetErrorObject().RawMessage();
@@ -49,7 +50,7 @@ unique_ptr<QueryResult> QuackMetadataManager::AttachMetadata(const string &attac
 		if (!retryable) {
 			break;
 		}
-		result = fresh_conn.Query(query);
+		result = fresh_conn->Query(query);
 	}
 	return std::move(result);
 }
@@ -97,6 +98,9 @@ void QuackMetadataManager::ProbeServerCapabilities() {
 	// extension is available server-side).
 	string probe = "SELECT 1 FROM duckdb_functions() WHERE function_name = 'ducklake_commit' LIMIT 1";
 	auto result = Query(probe);
+	if (result && result->HasError() && result->GetErrorObject().Type() == ExceptionType::INTERRUPT) {
+		result->ThrowIfError();
+	}
 	if (!result || result->HasError()) {
 		// LCOV_EXCL_START
 		return;
