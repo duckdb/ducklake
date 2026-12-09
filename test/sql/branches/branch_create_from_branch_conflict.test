@@ -373,11 +373,31 @@ COMMIT
 ----
 <REGEX>:.*create branch with name of_reborn - but another transaction has removed the branch it continues from.*
 
-# none of the five left a branch
+# main is asked for no row, by hand its row is gone behind a creation at a snapshot plain reads from main
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'of_main', from_branch => 'plain')
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 0
+
+statement ok con2
+INSERT INTO dl.t VALUES (35)
+
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (0, 'main', NULL, NULL)
+
+# of the six creations of_main alone left a branch
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 11
 ----
 16	reborn	0	33
+17	of_main	0	8
 
 query II
 SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 11 ORDER BY snapshot_id
@@ -405,6 +425,8 @@ SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 11 ORDER BY 
 32	{tables_inserted_into=[1]}
 33	{branches_dropped=[reborn]}
 34	{branches_created=[reborn]}
+35	{tables_inserted_into=[1]}
+36	{branches_created=[of_main]}
 
 # no creation wrote a snapshot of another branch
 query II
