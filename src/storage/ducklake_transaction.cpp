@@ -2366,6 +2366,13 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 		                            "planned at the head of main, snapshot %d",
 		                            committed->name, target_head.snapshot_id, newest_snapshot_id);
 	}
+	auto fork = committed->parent_branch_snapshot.GetIndex();
+	if (target_head.snapshot_id < fork) {
+		// a catalog that shows later commits can show a branch newer than what the transaction read of main
+		throw TransactionException("Transaction conflict - attempting to merge branch \"%s\" - but it continues from "
+		                           "snapshot %d of main and this transaction reads main at snapshot %d",
+		                           committed->name, fork, target_head.snapshot_id);
+	}
 	DuckLakeTransactionState::PlanBranchMerge(
 	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables(); },
 	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
