@@ -1315,13 +1315,16 @@ static string CounterConflictText(const string &counter) {
 
 string DuckLakeMetadataManager::EmbeddedCounterConflict(const string &message) {
 	auto embedded = string(TransactionConflictPrefix()) + " - another commit moved ";
-	auto start = message.find(embedded);
-	if (start == string::npos) {
-		return string();
+	for (auto start = message.find(embedded); start != string::npos; start = message.find(embedded, start + 1)) {
+		// the failed cast quotes the text, a commit that reported it gave it a line of its own
+		if (start > 0 && message[start - 1] != '\'' && message[start - 1] != '"' && message[start - 1] != '\n') {
+			continue;
+		}
+		// the quote of the catalog ends the text
+		auto end = message.find_first_of("'\"\n", start);
+		return message.substr(start, end == string::npos ? string::npos : end - start);
 	}
-	// the failed cast quotes the text, the quote of the catalog ends it
-	auto end = message.find_first_of("'\"\n", start);
-	return message.substr(start, end == string::npos ? string::npos : end - start);
+	return string();
 }
 
 //! A value whose cast fails with the conflict text unless the row holds what the commit read

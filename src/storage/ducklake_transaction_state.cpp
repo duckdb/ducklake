@@ -3607,7 +3607,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			if (publication_unknown) {
 				// sent and not rejected, as after a lost connection: the commit may have been published
 				ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
-			} else if (batch_failed) {
+			} else if (batch_failed && error.Type() != ExceptionType::INTERNAL) {
 				// the failed cast of a guarded counter carries its conflict text, which replaces the error of the cast
 				auto counter_conflict = DuckLakeMetadataManager::EmbeddedCounterConflict(error_without_query);
 				if (!counter_conflict.empty()) {
