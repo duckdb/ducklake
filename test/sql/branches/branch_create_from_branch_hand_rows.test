@@ -496,3 +496,24 @@ Cannot write to "ro", which is attached in read-only mode
 
 statement ok
 DETACH ro
+
+# by hand the branch table has no key and holds two rows of the id of dev, the first of them under another name
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+DROP TABLE meta.ducklake_branch
+
+statement ok
+CREATE TABLE meta.ducklake_branch(branch_id BIGINT, branch_name VARCHAR, parent_id BIGINT,
+    parent_branch_snapshot BIGINT)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (0, 'main', NULL, NULL), (1, 'first', 0, 3), (1, 'dev', 0, 3)
+
+# the call finds dev by its name, the row it lists again for the id of dev holds the other name
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'dev')
+----
+A branch with the name "dev" does not exist
