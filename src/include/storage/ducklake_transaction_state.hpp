@@ -416,6 +416,8 @@ public:
 	vector<DuckLakeBranchInfo> new_branches;
 	//! The committed branches this transaction drops
 	vector<DuckLakeBranchInfo> dropped_branches;
+	//! The branches other than main that held a name when this transaction created a branch under them
+	set<idx_t> named_parents;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;
 	//! The snapshot key that the commit attempt takes for every branch it drops, by the id of the branch

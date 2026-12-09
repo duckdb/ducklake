@@ -985,6 +985,7 @@ void DuckLakeTransaction::Rollback() {
 	state->expired_snapshot_tags.clear();
 	state->new_branches.clear();
 	state->dropped_branches.clear();
+	state->named_parents.clear();
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
@@ -2346,6 +2347,11 @@ void DuckLakeTransaction::CreateBranch(const string &name, const string &from_br
 	auto row_now = DuckLakeBranchChain::FindBranch(rows_now, named->branch_id);
 	if (!row_now || !StringUtil::CIEquals(row_now->name, named->name)) {
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", from_branch);
+	}
+	auto parent_now = DuckLakeBranchChain::FindBranch(rows_now, fork->branch_id);
+	if (fork->branch_id != 0 && parent_now && !parent_now->name.empty()) {
+		// the commit ends the creation once this parent lost the name it holds now
+		state->named_parents.insert(fork->branch_id);
 	}
 	QueueNewBranch(name, fork->branch_id, fork->snapshot_id);
 }

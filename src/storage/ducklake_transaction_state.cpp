@@ -524,6 +524,15 @@ void DuckLakeTransactionState::CheckBranchConflicts(const vector<DuckLakeBranchI
 		if (DuckLakeBranchChain::FindBranch(branches, branch.name, dropped_branches)) {
 			ThrowNameConflict(branch.name, "create branch", "created a branch with this name already");
 		}
+		auto parent_id = branch.parent_id.GetIndex();
+		if (parent_id == 0) {
+			continue;
+		}
+		// a parent other than main is gone without its row, or without the name it held at the call
+		auto parent = DuckLakeBranchChain::FindBranch(branches, parent_id);
+		if (!parent || (parent->name.empty() && named_parents.find(parent_id) != named_parents.end())) {
+			ThrowNameConflict(branch.name, "create branch", "removed the branch it continues from");
+		}
 	}
 }
 
