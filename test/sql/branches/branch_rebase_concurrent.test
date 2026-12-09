@@ -1,0 +1,13 @@
+# name: test/sql/branches/branch_rebase_concurrent.test
+# description: a rebase is refused at its commit when its branch row ended or a branch continues from it meanwhile
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_rebase_concurrent.test_template
