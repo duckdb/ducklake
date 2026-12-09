@@ -49,7 +49,7 @@ public:
 	                               optional_ptr<ClientContext> context = nullptr);
 	//! Casts stored text to a type when the value prints as the same text
 	static bool TryReadTextAs(const Value &text, const LogicalType &type, Value &result);
-	//! The snapshot id a VERSION string reads as, such a string is never the name of a snapshot tag
+	//! The snapshot id a VERSION string reads as, such a string is never the name of a snapshot tag or a branch
 	static optional<Value> TryParseSnapshotId(const Value &version);
 	//! The expression of a literal default stored as text, for a column of the given type
 	static unique_ptr<ParsedExpression> LiteralDefaultExpression(const Value &text, const LogicalType &type);
@@ -125,6 +125,8 @@ public:
 	static string ParseConfigOptionValue(ClientContext &context, const string &option, const Value &val);
 	static void ValidateConfigOptionScope(const string &option, bool has_schema, bool has_table);
 	static void ValidateConfigOptionName(const string &option);
+	//! The description of a config option, NULL if DuckLake does not know the option
+	static Value GetConfigOptionDescription(const string &option);
 
 	//! Storage type of an inlined column, VARIANT becomes a Parquet Variant BLOB where VARIANT is not native
 	static LogicalType GetInlinedStorageType(DuckLakeMetadataManager &metadata_manager, const LogicalType &type);

@@ -67,7 +67,7 @@ operation GetSnapshotAt {
         @httpQuery("unit")
         unit: AtUnit
 
-        /// The snapshot id or the name of a snapshot tag (for `version`), or the timestamp (for `timestamp`).
+        /// The snapshot id or the name of a snapshot tag or branch (for `version`), or the timestamp (for `timestamp`).
         @required
         @httpQuery("value")
         value: String
@@ -233,6 +233,20 @@ operation ListSnapshots {
 
         /// The token of the next page, absent on the last page.
         next_page_token: String
+    }
+}
+
+/// Returns the branches of the DuckLake.
+///
+/// The list is the one of `ducklake_branches` on the DuckLake that the server serves, `main` and every branch that was
+/// created and not dropped. A DuckLake before 2.0 has no branches and answers an empty list. The request reads the
+/// branches in a transaction of its own, so a client transaction that lists twice can get two lists.
+@http(method: "GET", uri: "/v1/branches")
+@readonly
+operation ListBranches {
+    output := {
+        /// The branches, ordered by their ids.
+        branches: BranchInfoList = []
     }
 }
 

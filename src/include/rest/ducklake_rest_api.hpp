@@ -169,6 +169,8 @@ struct RESTConfigResponse;
 struct RESTGetLatestSnapshotRequest;
 struct RESTGetMetadataRequest;
 struct RESTGetSnapshotAtRequest;
+struct RESTListBranchesRequest;
+struct RESTListBranchesResponse;
 struct RESTListSnapshotsRequest;
 struct RESTListSnapshotsResponse;
 struct RESTSelectRequest;
@@ -245,6 +247,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTAddField &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTAggregate &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTAggregateResult &value);
+	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeBranchInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeCatalogInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTChangeColumnType &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTColumnDefinition &value);
@@ -314,6 +317,8 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTGetLatestSnapshotRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTGetMetadataRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTGetSnapshotAtRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTListBranchesRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTListBranchesResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListSnapshotsRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListSnapshotsResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTSelectRequest &value);
@@ -342,6 +347,8 @@ template <>
 RESTAggregate DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTAggregateResult DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+DuckLakeBranchInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeCatalogInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -480,6 +487,10 @@ template <>
 RESTGetMetadataRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTGetSnapshotAtRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTListBranchesRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTListBranchesResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTListSnapshotsRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -1091,12 +1102,19 @@ struct RESTGetMetadataRequest {};
 struct RESTGetSnapshotAtRequest : public RESTSnapshotIncludes {
 	//! The unit of the value of the `AT` clause.
 	string unit;
-	//! The snapshot id or the name of a snapshot tag (for `version`), or the timestamp (for `timestamp`).
+	//! The snapshot id or the name of a snapshot tag or branch (for `version`), or the timestamp (for `timestamp`).
 	string value;
 	//! Whether a timestamp finds the last snapshot before or the first snapshot after it.
 	string bound = string("upper");
 	//! The newest snapshot that the clause can find, snapshots committed after a client's transaction started are
 	optional_idx newest_snapshot_id;
+};
+
+struct RESTListBranchesRequest {};
+
+struct RESTListBranchesResponse {
+	//! The branches, ordered by their ids.
+	vector<DuckLakeBranchInfo> branches;
 };
 
 struct RESTListSnapshotsRequest {
@@ -1409,6 +1427,9 @@ struct DuckLakeRESTEndpoints {
 	static DuckLakeMetadata GetMetadata(DuckLakeRESTRequest &request, const RESTGetMetadataRequest &parameters);
 	//! Returns the snapshot of an `AT` clause together with (optionally) the catalog and the table statistics of that
 	static RESTSnapshotData GetSnapshotAt(DuckLakeRESTRequest &request, const RESTGetSnapshotAtRequest &parameters);
+	//! Returns the branches of the DuckLake.
+	static RESTListBranchesResponse ListBranches(DuckLakeRESTRequest &request,
+	                                             const RESTListBranchesRequest &parameters);
 	//! Returns the snapshots, optionally filtered.
 	static RESTListSnapshotsResponse ListSnapshots(DuckLakeRESTRequest &request,
 	                                               const RESTListSnapshotsRequest &parameters);
@@ -1516,6 +1537,8 @@ public:
 	DuckLakeMetadata GetMetadata(const RESTGetMetadataRequest &request);
 	//! Returns the snapshot of an `AT` clause together with (optionally) the catalog and the table statistics of that
 	RESTSnapshotData GetSnapshotAt(const RESTGetSnapshotAtRequest &request);
+	//! Returns the branches of the DuckLake.
+	RESTListBranchesResponse ListBranches(const RESTListBranchesRequest &request);
 	//! Returns the snapshots, optionally filtered.
 	RESTListSnapshotsResponse ListSnapshots(const RESTListSnapshotsRequest &request);
 	//! Plans a scan of a table.
