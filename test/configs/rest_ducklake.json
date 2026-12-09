@@ -888,6 +888,7 @@
         "test/sql/branches/branch_snapshot_tag_rows.test",
         "test/sql/branches/branch_spec_rows.test",
         "test/sql/branches/branch_table_changes_across_fork.test",
+        "test/sql/branches/branch_table_info_ended_file.test",
         "test/sql/branches/branch_tag_above_fork.test",
         "test/sql/branches/branch_tag_rows.test",
         "test/sql/branches/branch_version_gate.test",

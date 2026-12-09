@@ -9816,13 +9816,18 @@ vector<DuckLakeTableSizeInfo> DuckLakeMetadataManager::GetTableSizes(DuckLakeSna
 	vector<DuckLakeTableSizeInfo> table_sizes;
 	auto row_visibility = transaction.GetCatalog().SupportsRowVisibility();
 	auto &chain = transaction.GetCatalog().AttachedChain();
-	// a branch counts the delete file its scan reads per data file, the chosen one
+	// a branch counts the delete file its scan reads per data file, the chosen one of a data file of its view
 	auto delete_files = DeleteFiles();
 	if (chain.OnBranch()) {
+		auto live_data_file = StringUtil::Format(
+		    "EXISTS (SELECT 1 FROM %s data WHERE data.data_file_id = del_src.data_file_id AND {SNAPSHOT_ID} >= "
+		    "data.begin_snapshot AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL))",
+		    DataFiles());
 		delete_files = "(" +
 		               ChosenDeleteFiles(chain, DeleteFiles(),
 		                                 "{SNAPSHOT_ID} >= del_src.begin_snapshot AND ({SNAPSHOT_ID} < "
-		                                 "del_src.end_snapshot OR del_src.end_snapshot IS NULL)") +
+		                                 "del_src.end_snapshot OR del_src.end_snapshot IS NULL) AND " +
+		                                     live_data_file) +
 		               ")";
 	}
 	auto result = Query(snapshot, StringUtil::Format(R"(
