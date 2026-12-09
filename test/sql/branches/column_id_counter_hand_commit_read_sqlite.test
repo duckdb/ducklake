@@ -1,0 +1,31 @@
+# name: test/sql/branches/column_id_counter_hand_commit_read_sqlite.test
+# description: on a SQLite catalog in WAL mode commits of two branches by hand number columns between commits of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal')
+
+# the catalog runs in the WAL journal mode
+query I
+SELECT * FROM sqlite_query('meta', 'PRAGMA journal_mode')
+----
+wal
+
+# the template attaches the branches at this catalog
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+include test/template/column_id_counter_state.test_template
+
+include test/template/hand_batch.test_template
+
+include test/template/column_id_counter_hand_commit_read.test_template
