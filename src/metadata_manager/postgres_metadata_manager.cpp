@@ -1,6 +1,7 @@
 #include "metadata_manager/postgres_metadata_manager.hpp"
 #include "common/ducklake_util.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_metadata_info.hpp"
@@ -230,6 +231,15 @@ PostgresMetadataManager::PostgresMetadataManager(DuckLakeTransaction &transactio
     : DuckLakeMetadataManager(transaction) {
 }
 
+unique_ptr<QueryResult> PostgresMetadataManager::AttachMetadata(const string &attach_query) {
+	// the scanner reads the setting on ATTACH, so a metadata catalog the session attached itself keeps its own
+	auto &metadata_context = *transaction.GetConnection().context;
+	ExtensionHelper::TryAutoLoadExtension(metadata_context, "postgres_scanner");
+	// Postgres plans whole pushed-down queries without statistics of freshly filled inlined tables
+	DuckLakeUtil::SetExtensionSetting(metadata_context, "pg_enable_remote_pushdown", Value::BOOLEAN(false));
+	return DuckLakeMetadataManager::AttachMetadata(attach_query);
+}
+
 bool PostgresMetadataManager::ShowsConcurrentCommits() const {
 	// READ COMMITTED metadata reads see the commits of other transactions
 	auto &parameters = transaction.GetCatalog().MetadataParameters();
@@ -358,17 +368,22 @@ string PostgresMetadataManager::GetColumnTypeInternal(const LogicalType &column_
 }
 
 optional_idx PostgresMetadataManager::BatchServerErrorStart(const string &message) const {
-	// the batch and the server error can contain any text, so the batch is found by its size
+	// the older scanner embeds the batch, which can contain any text, so its envelope is matched first by size
 	const string failed_batch = "Failed to execute query \"";
 	auto batch_start = message.find(failed_batch);
-	if (batch_start == string::npos) {
-		return optional_idx();
+	if (batch_start != string::npos) {
+		auto batch_end = batch_start + failed_batch.size() + executed_query_size;
+		if (batch_end + 3 <= message.size() && message.compare(batch_end, 3, "\": ") == 0) {
+			return batch_end;
+		}
 	}
-	auto batch_end = batch_start + failed_batch.size() + executed_query_size;
-	if (batch_end + 3 > message.size() || message.compare(batch_end, 3, "\": ") != 0) {
-		return optional_idx();
+	// the newer scanner omits the batch, so the server error follows the fixed prefix
+	const string failed_query = "Failed to execute query: ";
+	auto query_start = message.find(failed_query);
+	if (query_start != string::npos) {
+		return query_start + failed_query.size();
 	}
-	return batch_end;
+	return optional_idx();
 }
 
 string PostgresMetadataManager::CommitErrorWithoutQuery(const string &message) const {
