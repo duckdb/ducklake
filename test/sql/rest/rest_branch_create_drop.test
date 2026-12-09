@@ -413,6 +413,30 @@ FROM ducklake_snapshots('rest_lake')
 ----
 12	[1, 2, 9]	[main, timed, beside, OLD, 2026-12-09]
 
+# the client sends the text of a BOOLEAN as well, true reads the branch of that name
+statement ok
+CALL ducklake_create_branch('lake', 'true', version => 2)
+
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => true)
+----
+[1]
+
+statement ok
+CALL ducklake_drop_branch('lake', 'true')
+
+# the drop forgot what true read, the version 1 compares equal to true and reads its own snapshot
+query I
+SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => 1)
+----
+NULL
+
+statement ok
+ROLLBACK
+
 # a direct attach reads no name from a BLOB, it casts the value to a snapshot id
 statement ok rest_db:rest_server_con
 BEGIN
@@ -424,6 +448,29 @@ statement error rest_db:rest_server_con
 SELECT * FROM native_lake.t AT (VERSION => 'fresh'::BLOB)
 ----
 Unimplemented type for cast (BLOB -> UBIGINT)
+
+statement ok rest_db:rest_server_con
+ROLLBACK
+
+# a direct attach keeps what the string read ahead of the drop, the BLOB compares equal to it and reads the same
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('native_lake', 'true', version => 2)
+
+statement ok rest_db:rest_server_con
+BEGIN
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM native_lake.t AT (VERSION => 'true')
+----
+[1]
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('native_lake', 'true')
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM native_lake.t AT (VERSION => 'true'::BLOB)
+----
+[1]
 
 statement ok rest_db:rest_server_con
 ROLLBACK

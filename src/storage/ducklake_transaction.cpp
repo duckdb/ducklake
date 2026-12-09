@@ -2238,20 +2238,8 @@ void DuckLakeTransaction::DropBranch(const string &name, optional_idx expected_b
 		new_branches.erase_at(NumericCast<idx_t>(pending.get() - new_branches.data()));
 		committed_tag_names.erase(name);
 		committed_branch_names.erase(name);
-		{
-			// the name asks the committed rows again in every spelling
-			lock_guard<mutex> cache_guard(snapshot_lock);
-			for (auto entry = snapshot_cache.begin(); entry != snapshot_cache.end();) {
-				auto &unit = StructType::GetChildName(entry->first.type(), 0);
-				auto &version = StructValue::GetChildren(entry->first)[0];
-				if (unit == "version" && version.type().id() == LogicalTypeId::VARCHAR &&
-				    StringUtil::CIEquals(StringValue::Get(version), name)) {
-					entry = snapshot_cache.erase(entry);
-				} else {
-					entry++;
-				}
-			}
-		}
+		// the name asks the committed rows again in every spelling
+		ForgetSnapshotName(name);
 		ExpireReleasedSnapshots();
 		return;
 	}
@@ -2275,6 +2263,24 @@ void DuckLakeTransaction::DropBranch(const string &name, optional_idx expected_b
 	}
 	// what the branch kept from an expiry is released by the commit of the drop, not inside this transaction
 	state->dropped_branches.push_back(*committed);
+	if (GetMetadataManager().IsRemote()) {
+		// what the name read on a REST catalog would answer a version of another type that compares equal
+		ForgetSnapshotName(name);
+	}
+}
+
+void DuckLakeTransaction::ForgetSnapshotName(const string &name) {
+	lock_guard<mutex> guard(snapshot_lock);
+	for (auto entry = snapshot_cache.begin(); entry != snapshot_cache.end();) {
+		auto &unit = StructType::GetChildName(entry->first.type(), 0);
+		auto version = GetLookupVersion(StructValue::GetChildren(entry->first)[0]);
+		if (unit == "version" && version.type().id() == LogicalTypeId::VARCHAR &&
+		    StringUtil::CIEquals(StringValue::Get(version), name)) {
+			entry = snapshot_cache.erase(entry);
+		} else {
+			entry++;
+		}
+	}
 }
 
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
@@ -2703,6 +2709,11 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 	return resolved;
 }
 
+Value DuckLakeTransaction::GetLookupVersion(const Value &version) const {
+	// a REST catalog sends the text of a version of any type, which its server reads as a name
+	return metadata_manager->IsRemote() ? Value(version.ToString()) : version;
+}
+
 DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at_clause, SnapshotBound bound) {
 	if (!at_clause) {
 		// no AT-clause - get the latest snapshot
@@ -2710,8 +2721,7 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at
 	}
 	auto &version = at_clause->GetValue();
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(version);
-	// a REST catalog sends the text of a version of any type, which its server reads as a name
-	auto lookup_version = metadata_manager->IsRemote() ? Value(version.ToString()) : version;
+	auto lookup_version = GetLookupVersion(version);
 	if (at_clause->Unit() == "version" && lookup_version.type().id() == LogicalTypeId::VARCHAR &&
 	    !DuckLakeUtil::TryParseSnapshotId(lookup_version)) {
 		// the tags and branches this transaction changed are not in the metadata yet
