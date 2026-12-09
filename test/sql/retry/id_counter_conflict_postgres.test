@@ -229,11 +229,12 @@ SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_no_retry.csv', 1, {wait})
 
 endloop
 
+# the conflict text of the guard replaces the error of the cast and ends the message
 onlyif threadid=1
 statement error
 COMMIT
 ----
-Transaction conflict - another commit moved the id counter
+<REGEX>:.*Failed to commit DuckLake transaction\..*Transaction conflict - another commit moved the id counter\s*
 
 endloop
 

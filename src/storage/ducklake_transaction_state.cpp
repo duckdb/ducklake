@@ -4520,7 +4520,7 @@ bool DuckLakeTransactionState::IsDurableCommitError(const ErrorData &error) {
 }
 
 bool DuckLakeTransactionState::CommitMayHaveBeenPublished(const ErrorData &error) {
-	// an error that invalidates the database struck mid-commit: its checkpoint may have written the header
+	// an error that invalidates the database struck mid-commit, so its checkpoint may have written the header
 	if (Exception::InvalidatesDatabase(error.Type())) {
 		return true;
 	}
@@ -4608,6 +4608,8 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		bool retryable_metadata_error = false;
 		// only a commit that was sent can be published, a failure before that published nothing
 		bool commit_sent = false;
+		// the cast of a guarded counter fails in the commit batch and nowhere else
+		bool batch_failed = false;
 		auto attempt_changes = transaction_changes;
 		auto attempt_dropped_file_stats = dropped_file_stats;
 		try {
@@ -4717,6 +4719,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			if (res->HasError()) {
 				auto &commit_error = res->GetErrorObject();
 				retryable_metadata_error = context.is_retryable_metadata_error(commit_error.RawMessage());
+				batch_failed = true;
 				commit_error.Throw("Failed to flush changes into DuckLake: ");
 			}
 			if (!expired_snapshots.empty()) {
@@ -4736,12 +4739,6 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			retryable_metadata_error =
 			    retryable_metadata_error || context.is_retryable_metadata_error(error.RawMessage());
 			auto error_without_query = context.commit_error_without_query(error.RawMessage());
-			// the failed cast of a guarded counter carries its conflict text, which replaces the error of the cast
-			auto counter_conflict = DuckLakeMetadataManager::EmbeddedCounterConflict(error_without_query);
-			if (!counter_conflict.empty()) {
-				error = ErrorData(ExceptionType::TRANSACTION, counter_conflict);
-				error_without_query = counter_conflict;
-			}
 			bool retryable =
 			    retryable_metadata_error || (can_retry && DuckLakeTransaction::RetryOnError(error_without_query));
 			// a rejection is an answer of the catalog: it rolled back, so nothing was published
@@ -4750,6 +4747,12 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			if (publication_unknown) {
 				// sent and not rejected, as after a lost connection: the commit may have been published
 				ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
+			} else if (batch_failed && error.Type() != ExceptionType::INTERNAL) {
+				// the failed cast of a guarded counter carries its conflict text, which replaces the error of the cast
+				auto counter_conflict = DuckLakeMetadataManager::EmbeddedCounterConflict(error_without_query);
+				if (!counter_conflict.empty()) {
+					error = ErrorData(ExceptionType::TRANSACTION, counter_conflict);
+				}
 			}
 			// an internal error is a bug that a retry cannot fix
 			// a retryable metadata error in the conflict check is retried, a conflict that it finds is not

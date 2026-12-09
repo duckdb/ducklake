@@ -269,6 +269,7 @@
         "test/sql/branches/branch_snapshot_changes_key.test",
         "test/sql/branches/branch_snapshot_tag_rows.test",
         "test/sql/branches/branch_table_changes_across_fork.test",
+        "test/sql/branches/branch_table_info_ended_file.test",
         "test/sql/branches/branch_tag_above_fork.test",
         "test/sql/branches/branch_version_space.test",
         "test/sql/branches/column_id_counter_hand_commit_read.test",
@@ -483,6 +484,7 @@
         "test/sql/branches/sqlite_wal_branch_drop_writer_expired_fork.test",
         "test/sql/branches/sqlite_wal_branch_merge_written_concurrent.test",
         "test/sql/rest/rest_branch_create_beside_expiry.test",
+        "test/sql/rest/rest_branch_listing.test",
         "test/sql/rest/rest_branch_names.test",
         "test/sql/retry/id_counter_conflict_branch_functions.test",
         "test/sql/branches/branch_write_attach_migrated.test",
@@ -553,7 +555,8 @@
         "test/sql/rest/rest_main_beside_branch_files.test",
         "test/sql/retry/retry_main_beside_branch_delete_files.test",
         "test/sql/branches/branch_invariants_flushed_versions.test",
-        "test/sql/branches/branch_write_unknown_publication_files.test"
+        "test/sql/branches/branch_write_unknown_publication_files.test",
+        "test/sql/branches/branch_write_chain_check_conflict_words.test"
       ]
     }
   ]
