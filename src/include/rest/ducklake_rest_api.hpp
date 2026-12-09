@@ -1297,7 +1297,7 @@ struct RESTCreateMacroRequest : public RESTCommitRequest {
 	int64_t placeholder_id = 0;
 	//! The schema of the macro, see `create_table`.
 	int64_t schema_id = 0;
-	//! The macro (its ids are ignored).
+	//! The macro (its ids are ignored). The dialect of its implementations is only `duckdb` for now.
 	DuckLakeMacroInfo macro;
 };
 

@@ -1043,6 +1043,11 @@ void DuckLakeRESTCommit::CreateView(RESTCreateViewRequest &parameters) {
 }
 
 void DuckLakeRESTCommit::CreateMacro(RESTCreateMacroRequest &parameters) {
+	for (const auto &implementation : parameters.macro.implementations) {
+		if (implementation.dialect != "duckdb") {
+			throw NotImplementedException("Unsupported macro dialect \"%s\"", implementation.dialect);
+		}
+	}
 	CheckPlaceholderId(parameters.placeholder_id);
 	auto schema_path = GetSchemaPath(parameters.schema_id);
 	auto &schema = GetSchema(schema_path);
