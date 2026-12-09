@@ -35,7 +35,20 @@ unrelated diagnostic: Transaction conflict - another commit moved x
 statement ok
 SELECT * FROM sqlite_query('meta', 'DROP TRIGGER fail_snapshot')
 
-# nothing of the commit stayed
+# the same with the words in quotes, which name no counter
+statement ok
+SELECT * FROM sqlite_query('meta', 'CREATE TRIGGER fail_snapshot BEFORE INSERT ON ducklake_snapshot
+    BEGIN SELECT RAISE(ABORT, ''unrelated diagnostic: "Transaction conflict - another commit moved x"''); END')
+
+statement error
+INSERT INTO dl.t VALUES (2)
+----
+unrelated diagnostic: "Transaction conflict - another commit moved x"
+
+statement ok
+SELECT * FROM sqlite_query('meta', 'DROP TRIGGER fail_snapshot')
+
+# nothing of the two commits stayed
 query TI
 SELECT list(i ORDER BY i), (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/**')) FROM dl.t
 ----

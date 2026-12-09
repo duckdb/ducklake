@@ -1307,22 +1307,49 @@ const char *DuckLakeMetadataManager::TransactionConflictPrefix() {
 	return "Transaction conflict";
 }
 
+//! The guarded counters as their conflict texts name them
+static constexpr const char *ID_COUNTER_NAME = "the id counter";
+static constexpr const char *ROW_ID_COUNTER_NAME = "the row id counter of table ";
+static constexpr const char *COLUMN_ID_COUNTER_NAME = "the column id counter of table ";
+
 //! The text the cast of a guarded counter fails with, the retry of a commit takes it for a conflict
 static string CounterConflictText(const string &counter) {
 	return StringUtil::Format("'%s - another commit moved %s'", DuckLakeMetadataManager::TransactionConflictPrefix(),
 	                          counter);
 }
 
+//! Whether the text names a guarded counter as its conflict text does
+static bool NamesGuardedCounter(const string &counter) {
+	if (counter == ID_COUNTER_NAME) {
+		return true;
+	}
+	for (auto &name : {string(ROW_ID_COUNTER_NAME), string(COLUMN_ID_COUNTER_NAME)}) {
+		if (!StringUtil::StartsWith(counter, name) || counter.size() == name.size()) {
+			continue;
+		}
+		for (auto digit = name.size(); digit < counter.size(); digit++) {
+			if (!StringUtil::CharacterIsDigit(counter[digit])) {
+				return false;
+			}
+		}
+		return true;
+	}
+	return false;
+}
+
 string DuckLakeMetadataManager::EmbeddedCounterConflict(const string &message) {
 	auto embedded = string(TransactionConflictPrefix()) + " - another commit moved ";
 	for (auto start = message.find(embedded); start != string::npos; start = message.find(embedded, start + 1)) {
-		// the failed cast quotes the text, a commit that reported it gave it a line of its own
-		if (start > 0 && message[start - 1] != '\'' && message[start - 1] != '"' && message[start - 1] != '\n') {
-			continue;
-		}
-		// the quote of the catalog ends the text
 		auto end = message.find_first_of("'\"\n", start);
-		return message.substr(start, end == string::npos ? string::npos : end - start);
+		auto text_end = end == string::npos ? message.size() : end;
+		bool ends_line = end == string::npos || message[end] == '\n';
+		// the failed cast quotes the text, a commit that reported it gave it a line of its own
+		bool quoted = start > 0 && !ends_line && message[start - 1] == message[end];
+		bool own_line = ends_line && (start == 0 || message[start - 1] == '\n');
+		auto counter_start = start + embedded.size();
+		if ((quoted || own_line) && NamesGuardedCounter(message.substr(counter_start, text_end - counter_start))) {
+			return message.substr(start, text_end - start);
+		}
 	}
 	return string();
 }
@@ -1335,7 +1362,7 @@ static string GuardedCounterSql(const string &holds_read, idx_t value, const str
 string DuckLakeMetadataManager::MoveIdCounterSql(const DuckLakeIdCounter &read, const DuckLakeIdCounter &ended) {
 	auto holds_read =
 	    StringUtil::Format("next_catalog_id = %llu AND next_file_id = %llu", read.next_catalog_id, read.next_file_id);
-	auto next_catalog_id = GuardedCounterSql(holds_read, ended.next_catalog_id, CounterConflictText("the id counter"));
+	auto next_catalog_id = GuardedCounterSql(holds_read, ended.next_catalog_id, CounterConflictText(ID_COUNTER_NAME));
 	return StringUtil::Format(
 	    "UPDATE {METADATA_CATALOG}.ducklake_id_counter SET next_catalog_id = %s, next_file_id = %llu;", next_catalog_id,
 	    ended.next_file_id);
@@ -1368,7 +1395,7 @@ map<TableIndex, idx_t> DuckLakeMetadataManager::ParseColumnCounters(QueryResult 
 }
 
 string DuckLakeMetadataManager::MoveColumnCounterSql(TableIndex table_id, const DuckLakeColumnCounterMove &move) {
-	auto conflict_text = CounterConflictText(StringUtil::Format("the column id counter of table %d", table_id.index));
+	auto conflict_text = CounterConflictText(COLUMN_ID_COUNTER_NAME + to_string(table_id.index));
 	auto next_column_id =
 	    GuardedCounterSql(StringUtil::Format("next_column_id = %d", move.read), move.ended, conflict_text);
 	return StringUtil::Format(
@@ -8632,7 +8659,7 @@ string DuckLakeMetadataManager::InsertTableColumnStatsSql(const DuckLakeGlobalSt
 }
 
 static string RowCounterConflictText(TableIndex table_id) {
-	return CounterConflictText(StringUtil::Format("the row id counter of table %d", table_id.index));
+	return CounterConflictText(ROW_ID_COUNTER_NAME + to_string(table_id.index));
 }
 
 string DuckLakeMetadataManager::GuardedRowCounterSql(TableIndex table_id, idx_t base, idx_t next_row_id) {
