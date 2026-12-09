@@ -2837,7 +2837,7 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 				if (row.IsNull(3)) {
 					continue;
 				}
-				FieldIndex field_idx(static_cast<idx_t>(row.GetValue<int64_t>(3)));
+				FieldIndex field_idx(AsIdx(row, 3));
 				auto type_it = type_by_field.find(field_idx);
 				if (type_it == type_by_field.end()) {
 					continue;
