@@ -481,3 +481,9 @@ statement error
 CALL ducklake_create_branch('dev', 'child')
 ----
 Cannot write to "dev", which is attached in read-only mode
+
+# for adding data files the read only refusal stands in front of the refusal of a branch attach
+statement error
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
+----
+Cannot write to "dev", which is attached in read-only mode
