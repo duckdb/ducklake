@@ -449,11 +449,26 @@ idx_t DuckLakeMultiFileList::GetTotalFileCount() const {
 }
 
 unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &context) const {
-	auto stats = read_info.table.GetTableStats(context);
-	if (!stats || stats->record_count_unknown) {
+	if (!read_info.CanUseGlobalStats()) {
+		auto stats = read_info.table.GetTableStats(context);
+		if (!stats || stats->record_count_unknown) {
+			return nullptr;
+		}
+		return make_uniq<NodeStatistics>(stats->record_count);
+	}
+	auto &transaction = DuckLakeTransaction::Get(context, read_info.table.ParentCatalog());
+	auto record_count = read_info.table.GetRecordCount(transaction);
+	if (!record_count.IsValid()) {
 		return nullptr;
 	}
-	return make_uniq<NodeStatistics>(stats->record_count);
+	idx_t cardinality = record_count.GetIndex();
+	for (auto &file : transaction_local_files) {
+		cardinality += file.AddedRowCount();
+	}
+	if (transaction_local_data) {
+		cardinality += transaction_local_data->Count();
+	}
+	return make_uniq<NodeStatistics>(cardinality);
 }
 
 DuckLakeTableEntry &DuckLakeMultiFileList::GetTable() {
