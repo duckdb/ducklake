@@ -51,10 +51,26 @@ static void DuckLakeGetMetrics(TableFunctionGetMetricsInput &input) {
 	}
 	auto &gstate = input.global_state->Cast<MultiFileGlobalState>();
 	auto &file_list = gstate.file_list.Cast<DuckLakeMultiFileList>();
+	auto &files = file_list.GetFiles();
+
+	// the get_metrics of the parquet scan takes every open reader for one of its own, so it is only asked when the
+	// scan reads no inlined data - that is read by a DuckLakeInlinedDataReader
+	bool reads_inlined_data = false;
+	for (auto &file : files) {
+		if (file.data_type != DuckLakeDataType::DATA_FILE) {
+			reads_inlined_data = true;
+			break;
+		}
+	}
 
 	// take the counters from the parquet scan, the file info below replaces its own
 	auto get_parquet_metrics = parquet_get_metrics.load();
-	if (get_parquet_metrics) {
+	if (!get_parquet_metrics || reads_inlined_data) {
+		// report the rows scanned as the multi-file scan's own get_metrics would
+		if (input.local_state) {
+			input.operator_metrics.rows_scanned = input.local_state->Cast<MultiFileLocalState>().rows_scanned;
+		}
+	} else {
 		OperatorMetrics parquet_metrics;
 		TableFunctionGetMetricsInput parquet_input(input.context, input.bind_data, input.local_state,
 		                                           input.global_state, parquet_metrics);
@@ -66,7 +82,6 @@ static void DuckLakeGetMetrics(TableFunctionGetMetricsInput &input) {
 
 	// Count different types of files
 	auto files_loaded = gstate.file_index.load();
-	auto &files = file_list.GetFiles();
 	idx_t data_files_read = 0;
 	idx_t data_files_skipped = 0;
 	idx_t inlined_tables_read = 0;
