@@ -85,14 +85,14 @@ INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (1, 'dev', 0, 8
 
 endloop
 
-# behind the fork main also ends an inlined row at its 10 and adds a file of p at its 11
+# behind the fork main also ends an inlined row at its 10 and adds two files of p at its 11
 statement ok rest_db:rest_server_con
 DELETE FROM rest_lake.t WHERE i = 2
 
 statement ok rest_db:rest_server_con
-INSERT INTO rest_lake.p VALUES (2, 'd')
+INSERT INTO rest_lake.p VALUES (2, 'd'), (3, 'e')
 
-# at its 12 main merges that file into the file of two rows, the merged file dates its rows and begins ahead of the fork
+# at its 12 main merges the first into the file of two rows, the merged file dates its rows and begins ahead of the fork
 statement ok rest_db:rest_server_con
 CALL ducklake_merge_adjacent_files('rest_lake', 'p')
 
@@ -162,7 +162,7 @@ SELECT (SELECT list(v ORDER BY v) FROM rest_lake.p), (SELECT list(v ORDER BY v) 
     (SELECT list(v ORDER BY v) FROM rest_lake_dev.p AT (VERSION => 9)),
     (SELECT list(v ORDER BY v) FROM rest_lake_feature.p)
 ----
-[a, b, c, d]	[a]	[a, c]	[a, c]
+[a, b, c, d, e]	[a]	[a, c]	[a, c]
 
 # a config that names the branch of the catalog returns the name, behind the members a catalog at main returns
 query IIII
@@ -617,6 +617,13 @@ SELECT status, json_array_length(response->'$.files'), json_array_length(respons
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/2/scan', '{}')
 ----
 200	1	1
+
+# main lists a third file, the one it added behind the fork and did not merge
+query III
+SELECT status, json_array_length(response->'$.files'), json_array_length(response->'$.page_tokens')
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/tables/2/scan', '{}')
+----
+200	1	2
 
 statement ok
 SET VARIABLE page = (SELECT response->>'$.page_tokens[0]'
