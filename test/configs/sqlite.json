@@ -84,6 +84,7 @@
         "test/sql/remove_orphans/metadata_in_data_path.test",
         "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test",
         "test/sql/transaction/commit_unknown_publication_files.test",
+        "test/sql/transaction/commit_unknown_publication_conflict_words.test",
         "test/sql/transaction/commit_unknown_publication_initial_database.test",
         "test/sql/branches/branch_write_unknown_publication_files.test"
       ]
