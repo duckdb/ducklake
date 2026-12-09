@@ -102,14 +102,14 @@ first (`__ducklake_metadata_<name>` if the first names none). A DuckLake on a Du
 A client attaches such a catalog with the same branch. It names the branch once, in `config`. A catalog at a branch
 fails a `config` that names another branch or none, and returns the name of its branch. A catalog at `main` returns no
 name, and a client that named a branch does not connect without it. So a client that names no branch connects to a
-catalog at `main` only, and a client never attaches another branch than the one it named. A branch that no catalog is
-served at is read through a catalog at `main` by its name, as long as it holds no snapshot of its own.
+catalog at `main` only. A branch that no catalog is served at is read through a catalog at `main` by its name, as long
+as its head is a snapshot of `main`.
 
 A catalog at a branch differs from a catalog at `main` in this. It is read only: `commit_transaction`,
 `group_commit_transaction` and `compact` fail with a `501`. `snapshots/latest` and `snapshots/at` return no statistics
-and `scan` answers no aggregate, as the statistics of the tables are those of `main`. The tables of files have the
-columns of the bounds of a branch (see [Arrow](#arrow)). The inlined rows of a `scan` and of `insertions` have no end
-snapshot.
+and `scan` answers no aggregate, as the statistics of the tables are those of `main`. The tables `files`, `insertions`
+and `deletions` have the columns of the bounds of a branch (see [Arrow](#arrow)). The inlined rows of a `scan` and of
+`insertions` have no end snapshot.
 
 A prefix keeps its branch. When the served catalog is attached again at another branch while the server runs, every
 request under its prefix fails with a `501` until it is attached at the branch it was served at. A branch that was
