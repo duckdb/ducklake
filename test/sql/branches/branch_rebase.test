@@ -252,33 +252,113 @@ include test/template/branch_write_invariants.test_template
 
 include test/template/branch_named_files.test_template
 
-# the branch goes on under its new id with an insert and two deletes on the file of that insert
+# the branch goes on, and the merge takes it as any branch
 statement ok
-INSERT INTO at_dev.t VALUES (12), (13), (14)
+INSERT INTO at_dev.t VALUES (12)
+
+query I
+SELECT id FROM at_dev.current_snapshot()
+----
+6
 
 statement ok
-DELETE FROM at_dev.t WHERE i = 12
+DETACH at_dev
 
-# the second delete leaves a delete file that holds a snapshot id per deletion
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+5	6	NULL	0
+6	7	NULL	0
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+8	[1, 2, 3, 4, 10, 11, 12]
+
+query IT
+SELECT snapshot_id, changes::VARCHAR FROM ducklake_snapshots('dl') WHERE snapshot_id > 4 ORDER BY snapshot_id
+----
+5	{branches_created=[dev], branches_dropped=[dev]}
+6	{tables_inserted_into=[1]}
+7	{tables_inserted_into=[1]}
+8	{branches_merged=[dev]}
+
+# the record of the rebase went with its branch row, the merge records the numbers as they stood last
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+0	8	2	5	6
+0	8	2	6	7
+
+# both ids the name held keep their changes rows and the row under their next key
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0 ORDER BY ALL
+----
+1	3
+1	4
+2	5
+2	6
+2	7
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+
+include test/template/branch_merge_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+# a second branch of the name commits once, main moves with a table of its own, which raises its schema version
 statement ok
-DELETE FROM at_dev.t WHERE i = 13
+CALL ducklake_create_branch('dl', 'dev')
 
-# a delete on a data file of main, which holds no delete file there
 statement ok
-DELETE FROM at_dev.t WHERE i = 1
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
 
-# main goes on with a table of its own, which raises its schema version
+statement ok
+INSERT INTO at_dev.t VALUES (20), (21), (22)
+
+statement ok
+DETACH at_dev
+
 statement ok
 CREATE TABLE dl.o (i INTEGER)
 
 statement ok
 INSERT INTO dl.o VALUES (1)
 
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+----
+9	12	NULL	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the rebased branch goes on with two deletes on the file of its insert
+statement ok
+DELETE FROM at_dev.t WHERE i = 20
+
+# the second delete leaves a delete file that holds a snapshot id per deletion
+statement ok
+DELETE FROM at_dev.t WHERE i = 21
+
+# a delete on a data file of main, which holds no delete file there
+statement ok
+DELETE FROM at_dev.t WHERE i = 1
+
+statement ok
+INSERT INTO dl.o VALUES (2)
+
 # what the branch reads at each of its snapshots, with the row ids
 statement ok
 CREATE TEMP TABLE want (v BIGINT, t_rows INTEGER[], t_row_ids BIGINT[])
 
-loop v 5 10
+loop v 12 16
 
 statement ok
 INSERT INTO want SELECT {v}, list(i ORDER BY i), list(rowid ORDER BY i) FROM at_dev.t AT (VERSION => {v})
@@ -288,116 +368,110 @@ endloop
 query ITT
 SELECT * FROM want ORDER BY v
 ----
-5	[1, 2, 3, 4, 10, 11]	[0, 1, 2, 5, 3, 4]
-6	[1, 2, 3, 4, 10, 11, 12, 13, 14]	[0, 1, 2, 5, 3, 4, 6, 7, 8]
-7	[1, 2, 3, 4, 10, 11, 13, 14]	[0, 1, 2, 5, 3, 4, 7, 8]
-8	[1, 2, 3, 4, 10, 11, 14]	[0, 1, 2, 5, 3, 4, 8]
-9	[2, 3, 4, 10, 11, 14]	[1, 2, 5, 3, 4, 8]
+12	[1, 2, 3, 4, 10, 11, 12, 20, 21, 22]	[0, 1, 2, 5, 3, 4, 6, 7, 8, 9]
+13	[1, 2, 3, 4, 10, 11, 12, 21, 22]	[0, 1, 2, 5, 3, 4, 6, 8, 9]
+14	[1, 2, 3, 4, 10, 11, 12, 22]	[0, 1, 2, 5, 3, 4, 6, 9]
+15	[2, 3, 4, 10, 11, 12, 22]	[1, 2, 5, 3, 4, 6, 9]
 
 statement ok
 DETACH at_dev
 
-# a second rebase moves the five commits above the two commits of main and writes the dated delete file again
+# a second rebase moves the four commits above the commit of main and writes the dated delete file again
 query IITI
 SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
 ----
-5	8	NULL	0
-6	9	NULL	0
-7	10	NULL	1
-8	11	NULL	0
-9	12	NULL	0
+12	14	NULL	0
+13	15	NULL	1
+14	16	NULL	0
+15	17	NULL	0
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-3	dev	0	7
+5	dev	0	13
 
 # the moved snapshot rows hold the schema version main reached, the snapshot of the rebase holds the one of main
 query IIIII
 SELECT branch_id, snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
-WHERE snapshot_id > 7 ORDER BY ALL
+WHERE snapshot_id > 13 ORDER BY ALL
 ----
-0	8	2	3	10
-3	8	2	3	10
-3	9	2	3	10
-3	10	2	3	10
-3	11	2	3	10
-3	12	2	3	10
+0	14	2	3	14
+5	14	2	3	14
+5	15	2	3	14
+5	16	2	3	14
+5	17	2	3	14
 
-# the successor of the dated delete file stands where its predecessor stood, three snapshots up
+# the successor of the dated delete file stands where its predecessor stood, two snapshots up
 query IIIIII
 SELECT v.branch_id, v.snapshot_id, f.delete_file_id, f.data_file_id, f.delete_count, f.partial_max
 FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) ORDER BY ALL
 ----
-3	10	9	4	2	11
-3	12	7	0	1	NULL
+5	15	13	6	2	16
+5	17	11	0	1	NULL
 
 query I
 SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_files_scheduled_for_deletion
 ----
-[5, 6]
+[9, 10]
 
-# the record holds the last renumbering alone
+# the record of the branch holds its last renumbering alone
 query IIIII
 SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
-ORDER BY ALL
+WHERE branch_id <> 0 ORDER BY ALL
 ----
-3	8	2	5	8
-3	8	2	6	9
-3	8	2	7	10
-3	8	2	8	11
-3	8	2	9	12
+5	14	4	12	14
+5	14	4	13	15
+5	14	4	14	16
+5	14	4	15	17
 
 # a rebase right behind a rebase moves every commit one up, under a new id again
 query IITI
 SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
 ----
-8	9	NULL	0
-9	10	NULL	0
-10	11	NULL	1
-11	12	NULL	0
-12	13	NULL	0
+14	15	NULL	0
+15	16	NULL	1
+16	17	NULL	0
+17	18	NULL	0
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-4	dev	0	8
+6	dev	0	14
 
 query IIIIII
 SELECT v.branch_id, v.snapshot_id, f.delete_file_id, f.data_file_id, f.delete_count, f.partial_max
 FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) ORDER BY ALL
 ----
-4	11	10	4	2	12
-4	13	7	0	1	NULL
+6	16	14	6	2	17
+6	18	11	0	1	NULL
 
 query III
 SELECT (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_files_scheduled_for_deletion),
     next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 ----
-[5, 6, 9]	3	11
+[9, 10, 13]	3	15
 
 query IIIII
 SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
-ORDER BY ALL
+WHERE branch_id <> 0 ORDER BY ALL
 ----
-4	9	3	8	9
-4	9	3	9	10
-4	9	3	10	11
-4	9	3	11	12
-4	9	3	12	13
+6	15	5	14	15
+6	15	5	15	16
+6	15	5	16	17
+6	15	5	17	18
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev')
 
 # every commit reads at its new number what it read before the two rebases, under the same row ids
-loop v 5 10
+loop v 12 16
 
 query I
 SELECT (SELECT (t_rows, t_row_ids) FROM want WHERE v = {v}) =
-    (SELECT (list(i ORDER BY i), list(rowid ORDER BY i)) FROM at_dev.t AT (VERSION => {v} + 4))
+    (SELECT (list(i ORDER BY i), list(rowid ORDER BY i)) FROM at_dev.t AT (VERSION => {v} + 3))
 ----
 true
 
@@ -405,23 +479,24 @@ endloop
 
 # the branch lists its earlier rebases, their snapshots lie at or below its fork
 query IIT
-SELECT snapshot_id, schema_version, changes::VARCHAR FROM ducklake_snapshots('at_dev') WHERE snapshot_id > 4
+SELECT snapshot_id, schema_version, changes::VARCHAR FROM ducklake_snapshots('at_dev') WHERE snapshot_id > 8
 ORDER BY snapshot_id
 ----
-5	1	{branches_created=[dev], branches_dropped=[dev]}
-6	2	{tables_created=[main.o]}
-7	2	{tables_inserted_into=[2]}
-8	2	{branches_created=[dev], branches_dropped=[dev]}
-9	2	{tables_inserted_into=[1]}
-10	2	{tables_inserted_into=[1]}
-11	2	{tables_deleted_from=[1]}
-12	2	{tables_deleted_from=[1]}
-13	2	{tables_deleted_from=[1]}
+9	1	{branches_created=[dev]}
+10	2	{tables_created=[main.o]}
+11	2	{tables_inserted_into=[2]}
+12	2	{branches_created=[dev], branches_dropped=[dev]}
+13	2	{tables_inserted_into=[2]}
+14	2	{branches_created=[dev], branches_dropped=[dev]}
+15	2	{tables_inserted_into=[1]}
+16	2	{tables_deleted_from=[1]}
+17	2	{tables_deleted_from=[1]}
+18	2	{tables_deleted_from=[1]}
 
 query II
 SELECT (SELECT list(i ORDER BY i) FROM at_dev.o), (SELECT list(i ORDER BY i) FROM at_dev.t)
 ----
-[1]	[2, 3, 4, 10, 11, 14]
+[1, 2]	[2, 3, 4, 10, 11, 12, 22]
 
 include test/template/branch_write_invariants.test_template
 
@@ -430,21 +505,20 @@ include test/template/branch_named_files.test_template
 statement ok
 DETACH at_dev
 
-# the merge takes the rebased branch as any branch and moves its commits one up
+# the merge takes the branch behind its three rebases and moves its commits one up
 query IITI
 SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
 ----
-9	10	NULL	0
-10	11	NULL	0
-11	12	NULL	1
-12	13	NULL	0
-13	14	NULL	0
+15	16	NULL	0
+16	17	NULL	1
+17	18	NULL	0
+18	19	NULL	0
 
-loop v 5 10
+loop v 12 16
 
 query I
 SELECT (SELECT (t_rows, t_row_ids) FROM want WHERE v = {v}) =
-    (SELECT (list(i ORDER BY i), list(rowid ORDER BY i)) FROM dl.t AT (VERSION => {v} + 5))
+    (SELECT (list(i ORDER BY i), list(rowid ORDER BY i)) FROM dl.t AT (VERSION => {v} + 4))
 ----
 true
 
@@ -453,18 +527,19 @@ endloop
 query II
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
 ----
-15	[2, 3, 4, 10, 11, 14]
+20	[2, 3, 4, 10, 11, 12, 22]
 
-# the record of the rebases went with their branch rows, the merge records the numbers as they stood last
+# the records of the rebases went with their branch rows, the merge records the numbers as they stood last
 query IIIII
 SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
 ORDER BY ALL
 ----
-0	15	4	9	10
-0	15	4	10	11
-0	15	4	11	12
-0	15	4	12	13
-0	15	4	13	14
+0	8	2	5	6
+0	8	2	6	7
+0	20	6	15	16
+0	20	6	16	17
+0	20	6	17	18
+0	20	6	18	19
 
 # every id the name held keeps its changes rows and the row under its next key
 query IIII
@@ -472,9 +547,11 @@ SELECT branch_id, min(snapshot_id), max(snapshot_id), count(changes_made) FROM m
 WHERE branch_id > 0 GROUP BY ALL ORDER BY ALL
 ----
 1	3	4	1
-2	5	10	5
-3	8	13	5
-4	9	14	5
+2	5	7	2
+3	9	10	1
+4	12	16	4
+5	14	18	4
+6	15	19	4
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
@@ -490,13 +567,13 @@ statement ok
 CALL ducklake_create_branch('dl', 'idle')
 
 statement ok
-INSERT INTO dl.o VALUES (2)
+INSERT INTO dl.o VALUES (3)
 
 query II
 SELECT (SELECT count(*) FROM ducklake_rebase_branch('dl', 'idle', dry_run => true)),
     (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'idle')
 ----
-0	15
+0	20
 
 query I
 SELECT count(*) FROM ducklake_rebase_branch('dl', 'idle')
@@ -507,20 +584,20 @@ query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-6	idle	0	17
+8	idle	0	22
 
 query IT
-SELECT snapshot_id, changes::VARCHAR FROM ducklake_snapshots('dl') WHERE snapshot_id > 15 ORDER BY snapshot_id
+SELECT snapshot_id, changes::VARCHAR FROM ducklake_snapshots('dl') WHERE snapshot_id > 20 ORDER BY snapshot_id
 ----
-16	{branches_created=[idle]}
-17	{tables_inserted_into=[2]}
-18	{branches_created=[idle], branches_dropped=[idle]}
+21	{branches_created=[idle]}
+22	{tables_inserted_into=[2]}
+23	{branches_created=[idle], branches_dropped=[idle]}
 
 # the old id keeps the key behind its fork, no snapshot of a branch and no record of a renumbering is written
 query IIT
-SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id > 4 ORDER BY ALL
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id > 6 ORDER BY ALL
 ----
-5	16	NULL
+7	21	NULL
 
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0),
@@ -532,7 +609,7 @@ SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0),
 query II
 SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 ----
-3	14
+3	18
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS idle (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -541,7 +618,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS idle (DATA_PATH '{DATA_PATH}/{BASE_TE
 query II
 SELECT (SELECT id FROM idle.current_snapshot()), (SELECT list(i ORDER BY i) FROM idle.o)
 ----
-17	[1, 2]
+22	[1, 2, 3]
 
 statement ok
 DETACH idle
@@ -562,7 +639,7 @@ INSERT INTO dl.w SELECT i, 'm' FROM range(1, 9) r(i)
 statement ok
 INSERT INTO dl.p VALUES (1), (2)
 
-# 24 the fork
+# 29 the fork
 statement ok
 DELETE FROM dl.w WHERE i = 1
 
@@ -573,7 +650,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the snapshots 25 to 28 of the branch
+# the snapshots 30 to 33 of the branch
 statement ok
 INSERT INTO dev.w VALUES (100, 'b'), (101, 'b')
 
@@ -586,7 +663,7 @@ DELETE FROM dev.w WHERE i = 3
 statement ok
 DELETE FROM dev.w WHERE i = 4
 
-# the snapshots 26 to 29 of main
+# the snapshots 31 to 34 of main
 statement ok
 INSERT INTO dl.p VALUES (3)
 
@@ -604,12 +681,12 @@ statement ok
 CREATE TEMP TABLE expected (x BIGINT, r BIGINT, i INTEGER, s VARCHAR)
 
 statement ok
-CREATE TEMP TABLE w_fork AS SELECT rowid AS r, i, s FROM dl.w AT (VERSION => 24)
+CREATE TEMP TABLE w_fork AS SELECT rowid AS r, i, s FROM dl.w AT (VERSION => 29)
 
 statement ok
-CREATE TEMP TABLE w_head AS SELECT rowid AS r, i, s FROM dl.w AT (VERSION => 29)
+CREATE TEMP TABLE w_head AS SELECT rowid AS r, i, s FROM dl.w AT (VERSION => 34)
 
-loop x 25 29
+loop x 30 34
 
 statement ok
 INSERT INTO expected WITH own AS MATERIALIZED (SELECT rowid AS r, i, s FROM dev.w AT (VERSION => {x}))
@@ -621,17 +698,17 @@ endloop
 query III
 SELECT x, count(*), count(DISTINCT r) FROM expected GROUP BY ALL ORDER BY ALL
 ----
-25	9	9
-26	9	9
-27	8	8
-28	7	7
+30	9	9
+31	9	9
+32	8	8
+33	7	7
 
 # the change feed of main up to its head and the one of the commits of the branch
 statement ok
-CREATE TEMP TABLE feed_main AS SELECT snapshot_id, rowid AS r, change_type, i, s FROM dl.table_changes('w', 22, 29)
+CREATE TEMP TABLE feed_main AS SELECT snapshot_id, rowid AS r, change_type, i, s FROM dl.table_changes('w', 27, 34)
 
 statement ok
-CREATE TEMP TABLE feed_own AS SELECT snapshot_id, rowid AS r, change_type, i, s FROM dev.table_changes('w', 25, 28)
+CREATE TEMP TABLE feed_own AS SELECT snapshot_id, rowid AS r, change_type, i, s FROM dev.table_changes('w', 30, 33)
 
 query II
 SELECT (SELECT count(*) FROM feed_main), (SELECT count(*) FROM feed_own)
@@ -647,8 +724,8 @@ SELECT v.branch_id, v.snapshot_id, f.delete_file_id, f.data_file_id, f.delete_co
 FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
 WHERE f.table_id = 3 ORDER BY ALL
 ----
-0	24	16	14	1	NULL
-7	26	21	14	4	28
+0	29	20	18	1	NULL
+9	31	25	18	4	33
 
 statement ok
 SET VARIABLE scheduled_before = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
@@ -656,16 +733,16 @@ SET VARIABLE scheduled_before = (SELECT count(*) FROM meta.ducklake_files_schedu
 query IITTI
 SELECT * FROM ducklake_rebase_branch('dl', 'dev')
 ----
-25	30	{tables_inserted_into=[3]}	NULL	0
-26	31	{tables_inserted_into=[3], tables_deleted_from=[3]}	NULL	1
-27	32	{tables_deleted_from=[3]}	NULL	0
-28	33	{tables_deleted_from=[3]}	NULL	0
+30	35	{tables_inserted_into=[3]}	NULL	0
+31	36	{tables_inserted_into=[3], tables_deleted_from=[3]}	NULL	1
+32	37	{tables_deleted_from=[3]}	NULL	0
+33	38	{tables_deleted_from=[3]}	NULL	0
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main	NULL	NULL
-8	dev	0	29
+10	dev	0	34
 
 # the successor is an event of the branch, the delete file of main keeps its row and its event
 query IIIIII
@@ -673,33 +750,33 @@ SELECT v.branch_id, v.snapshot_id, f.delete_file_id, f.data_file_id, f.delete_co
 FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
 WHERE f.table_id = 3 ORDER BY ALL
 ----
-0	24	16	14	1	NULL
-8	31	25	14	4	33
+0	29	20	18	1	NULL
+10	36	29	18	4	38
 
 # the one file the rebase scheduled for deletion is the predecessor
 query II
 SELECT count(*) - getvariable('scheduled_before'), max(data_file_id) FROM meta.ducklake_files_scheduled_for_deletion
 ----
-1	21
+1	25
 
 # the moved snapshot rows rise by the schema version main added, the snapshot of the rebase holds the one of main
 query IIIII
 SELECT branch_id, snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
-WHERE snapshot_id > 28 ORDER BY ALL
+WHERE snapshot_id > 33 ORDER BY ALL
 ----
-0	29	5	5	25
-0	30	5	5	26
-8	30	5	5	26
-8	31	5	5	26
-8	32	5	5	26
-8	33	5	5	26
+0	34	5	5	29
+0	35	5	5	30
+10	35	5	5	30
+10	36	5	5	30
+10	37	5	5	30
+10	38	5	5	30
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # every commit of the branch reads five snapshots up the rows the oracle holds for it, by row id and values
-loop x 25 29
+loop x 30 34
 
 query I
 SELECT (SELECT list((r, i, s) ORDER BY r) FROM expected WHERE x = {x}) =
@@ -713,7 +790,7 @@ endloop
 statement ok
 CREATE TEMP TABLE main_versions (v BIGINT, r BIGINT, i INTEGER, s VARCHAR)
 
-loop v 22 30
+loop v 27 35
 
 statement ok
 INSERT INTO main_versions SELECT {v}, rowid, i, s FROM dl.w AT (VERSION => {v})
@@ -733,7 +810,7 @@ CREATE TEMP TABLE feed_want AS SELECT * FROM feed_main
 
 statement ok
 CREATE TEMP TABLE feed_got AS
-SELECT snapshot_id, rowid AS r, change_type, i, s FROM dev.table_changes('w', 22, 33)
+SELECT snapshot_id, rowid AS r, change_type, i, s FROM dev.table_changes('w', 27, 38)
 
 query II
 SELECT (SELECT count(*) FROM feed_got), count(*) FROM (
@@ -745,7 +822,7 @@ SELECT (SELECT count(*) FROM feed_got), count(*) FROM (
 # the feed of the commits of the branch alone is the feed they had, five snapshots up
 query II
 SELECT count(*), count(*) FILTER (WHERE (snapshot_id - 5, rowid, change_type, i, s) IN (SELECT (f.*) FROM feed_own f))
-FROM dev.table_changes('w', 30, 33)
+FROM dev.table_changes('w', 35, 38)
 ----
 6	6
 
@@ -763,14 +840,14 @@ SELECT i, w FROM dev.p ORDER BY i
 4	40
 
 query IIT
-SELECT snapshot_id, schema_version, changes::VARCHAR FROM ducklake_snapshots('dev') WHERE snapshot_id > 28
+SELECT snapshot_id, schema_version, changes::VARCHAR FROM ducklake_snapshots('dev') WHERE snapshot_id > 33
 ORDER BY snapshot_id
 ----
-29	5	{tables_deleted_from=[4]}
-30	5	{tables_inserted_into=[3]}
-31	5	{tables_inserted_into=[3], tables_deleted_from=[3]}
-32	5	{tables_deleted_from=[3]}
-33	5	{tables_deleted_from=[3]}
+34	5	{tables_deleted_from=[4]}
+35	5	{tables_inserted_into=[3]}
+36	5	{tables_inserted_into=[3], tables_deleted_from=[3]}
+37	5	{tables_deleted_from=[3]}
+38	5	{tables_deleted_from=[3]}
 
 include test/template/branch_write_invariants.test_template
 
@@ -783,12 +860,12 @@ DETACH dev
 query IITI
 SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
 ----
-30	31	NULL	0
-31	32	NULL	1
-32	33	NULL	0
-33	34	NULL	0
+35	36	NULL	0
+36	37	NULL	1
+37	38	NULL	0
+38	39	NULL	0
 
-loop x 25 29
+loop x 30 34
 
 query I
 SELECT (SELECT list((r, i, s) ORDER BY r) FROM expected WHERE x = {x}) =
@@ -804,7 +881,7 @@ SELECT v.branch_id, v.snapshot_id, f.data_file_id, f.delete_count, f.partial_max
 FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
 WHERE f.table_id = 3 ORDER BY ALL
 ----
-0	24	14	4	34
+0	29	18	4	39
 
 include test/template/branch_merge_named_files.test_template
 
@@ -835,7 +912,7 @@ DELETE FROM dl.r WHERE i <= 5
 statement ok
 INSERT INTO dl.n SELECT * FROM range(1, 7)
 
-# 44 the fork
+# 49 the fork
 statement ok
 INSERT INTO dl.k SELECT * FROM range(1, 7)
 
@@ -846,7 +923,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the snapshots 45 to 49 of the branch, inserts into three tables and two deletes
+# the snapshots 50 to 54 of the branch, inserts into three tables and two deletes
 statement ok
 INSERT INTO dev.c VALUES (50)
 
@@ -879,16 +956,16 @@ CALL ducklake_merge_adjacent_files('dl', 'c')
 statement ok
 CALL ducklake_rewrite_data_files('dl', 'r', delete_threshold => 0)
 
-# 51 main renames the table the branch deleted from and inserted into
+# 56 main renames the table the branch deleted from and inserted into
 statement ok
 ALTER TABLE dl.n RENAME TO n2
 
 query IT
-SELECT snapshot_id, changes::VARCHAR FROM ducklake_snapshots('dl') WHERE snapshot_id > 48 ORDER BY snapshot_id
+SELECT snapshot_id, changes::VARCHAR FROM ducklake_snapshots('dl') WHERE snapshot_id > 53 ORDER BY snapshot_id
 ----
-49	{merge_adjacent=[5]}
-50	{rewrite_delete=[6]}
-51	{tables_created=[main.n2]}
+54	{merge_adjacent=[5]}
+55	{rewrite_delete=[6]}
+56	{tables_created=[main.n2]}
 
 # the oracle of the three tables, the renamed one under its name at the fork and at the head of main
 statement ok
@@ -897,20 +974,20 @@ CREATE TEMP TABLE expected_tables (tbl VARCHAR, x BIGINT, r BIGINT, i INTEGER)
 foreach tbl c r
 
 statement ok
-CREATE TEMP TABLE {tbl}_fork AS SELECT rowid AS r, i FROM dl.{tbl} AT (VERSION => 44)
+CREATE TEMP TABLE {tbl}_fork AS SELECT rowid AS r, i FROM dl.{tbl} AT (VERSION => 49)
 
 statement ok
-CREATE TEMP TABLE {tbl}_head AS SELECT rowid AS r, i FROM dl.{tbl} AT (VERSION => 51)
+CREATE TEMP TABLE {tbl}_head AS SELECT rowid AS r, i FROM dl.{tbl} AT (VERSION => 56)
 
 endloop
 
 statement ok
-CREATE TEMP TABLE n2_fork AS SELECT rowid AS r, i FROM dl.n AT (VERSION => 44)
+CREATE TEMP TABLE n2_fork AS SELECT rowid AS r, i FROM dl.n AT (VERSION => 49)
 
 statement ok
-CREATE TEMP TABLE n2_head AS SELECT rowid AS r, i FROM dl.n2 AT (VERSION => 51)
+CREATE TEMP TABLE n2_head AS SELECT rowid AS r, i FROM dl.n2 AT (VERSION => 56)
 
-loop x 45 50
+loop x 50 55
 
 foreach tbl c r
 
@@ -929,17 +1006,17 @@ SELECT 'n2', {x}, * FROM ((SELECT * FROM n2_head EXCEPT (SELECT * FROM n2_fork E
 endloop
 
 query TT
-SELECT tbl, list(i ORDER BY i) FROM expected_tables WHERE x = 49 GROUP BY ALL ORDER BY ALL
+SELECT tbl, list(i ORDER BY i) FROM expected_tables WHERE x = 54 GROUP BY ALL ORDER BY ALL
 ----
 c	[1, 2, 3, 10, 11, 12, 50]
 n2	[1, 4, 5, 6, 70]
 r	[6, 7, 8, 9, 10, 60]
 
 statement ok
-CREATE TEMP TABLE feed_main_c AS SELECT snapshot_id, rowid AS r, change_type, i FROM dl.table_changes('c', 40, 51)
+CREATE TEMP TABLE feed_main_c AS SELECT snapshot_id, rowid AS r, change_type, i FROM dl.table_changes('c', 45, 56)
 
 statement ok
-CREATE TEMP TABLE feed_own_c AS SELECT snapshot_id, rowid AS r, change_type, i FROM dev.table_changes('c', 45, 49)
+CREATE TEMP TABLE feed_own_c AS SELECT snapshot_id, rowid AS r, change_type, i FROM dev.table_changes('c', 50, 54)
 
 query II
 SELECT (SELECT count(*) FROM feed_main_c), (SELECT count(*) FROM feed_own_c)
@@ -952,18 +1029,18 @@ DETACH dev
 query IITI
 SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
 ----
-45	52	NULL	0
-46	53	NULL	0
-47	54	NULL	1
-48	55	NULL	0
-49	56	NULL	0
+50	57	NULL	0
+51	58	NULL	0
+52	59	NULL	1
+53	60	NULL	0
+54	61	NULL	0
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch reads the merged file, the rewritten file and the renamed table of main under its own changes
-loop x 45 50
+loop x 50 55
 
 foreach tbl c r n2
 
@@ -983,7 +1060,7 @@ CREATE TEMP TABLE feed_want_c AS SELECT * FROM feed_main_c
     UNION ALL SELECT snapshot_id + 7, r, change_type, i FROM feed_own_c
 
 statement ok
-CREATE TEMP TABLE feed_got_c AS SELECT snapshot_id, rowid AS r, change_type, i FROM dev.table_changes('c', 40, 56)
+CREATE TEMP TABLE feed_got_c AS SELECT snapshot_id, rowid AS r, change_type, i FROM dev.table_changes('c', 45, 61)
 
 query II
 SELECT (SELECT count(*) FROM feed_got_c), count(*) FROM (
@@ -995,11 +1072,11 @@ SELECT (SELECT count(*) FROM feed_got_c), count(*) FROM (
 query IT
 SELECT snapshot_id, list(i ORDER BY i) FROM feed_got_c GROUP BY ALL ORDER BY ALL
 ----
-40	[1, 2, 3]
-46	[10]
-47	[11]
-48	[12]
-52	[50]
+45	[1, 2, 3]
+51	[10]
+52	[11]
+53	[12]
+57	[50]
 
 # the branch reads its rows under the name of main, the name it wrote the table by is gone
 query I
@@ -1022,7 +1099,7 @@ statement ok
 DELETE FROM dl.k WHERE i = 2
 
 # the branch reads the table as it stood at its fork, at its head and at each of its commits
-loop v 52 57
+loop v 57 62
 
 query I
 SELECT list(i ORDER BY i) FROM dev.k AT (VERSION => {v})
@@ -1031,7 +1108,7 @@ SELECT list(i ORDER BY i) FROM dev.k AT (VERSION => {v})
 
 endloop
 
-loop x 45 50
+loop x 50 55
 
 foreach tbl c r n2
 
@@ -1052,11 +1129,11 @@ DETACH dev
 query IITI
 SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
 ----
-52	55	NULL	0
-53	56	NULL	0
-54	57	NULL	1
-55	58	NULL	0
-56	59	NULL	0
+57	60	NULL	0
+58	61	NULL	0
+59	62	NULL	1
+60	63	NULL	0
+61	64	NULL	0
 
 query TTTT
 SELECT (SELECT list(i ORDER BY i) FROM dl.c), (SELECT list(i ORDER BY i) FROM dl.r),
@@ -1068,7 +1145,7 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.c), (SELECT list(i ORDER BY i) FROM dl
 foreach tbl c r n2
 
 query I
-SELECT (SELECT list((r, i) ORDER BY r) FROM expected_tables WHERE tbl = '{tbl}' AND x = 49) =
+SELECT (SELECT list((r, i) ORDER BY r) FROM expected_tables WHERE tbl = '{tbl}' AND x = 54) =
     (SELECT list((rowid, i) ORDER BY rowid) FROM dl.{tbl})
 ----
 true
@@ -1083,7 +1160,7 @@ include test/template/branch_write_invariants.test_template
 statement ok
 CREATE TABLE dl.g (i INTEGER)
 
-# 62 the fork
+# 67 the fork
 statement ok
 INSERT INTO dl.g VALUES (1), (2), (3)
 
@@ -1094,7 +1171,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the snapshots 63 and 64 of the branch, then 64 and 65 of main
+# the snapshots 68 and 69 of the branch, then 69 and 70 of main
 statement ok
 INSERT INTO dev.g VALUES (10)
 
@@ -1107,16 +1184,16 @@ INSERT INTO dl.g VALUES (4)
 statement ok
 INSERT INTO dl.g VALUES (5)
 
-# the reader has applied both commits of the branch, its bound is 64
+# the reader has applied both commits of the branch, its bound is 69
 query IITI
-SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('g', 63, 64) ORDER BY ALL
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('g', 68, 69) ORDER BY ALL
 ----
-63	3	insert	10
-64	4	insert	11
+68	3	insert	10
+69	4	insert	11
 
 statement ok
 SET VARIABLE created_at = (SELECT snapshot_time::TIMESTAMPTZ FROM meta.ducklake_snapshot
-    WHERE branch_id = 0 AND snapshot_id = 63)
+    WHERE branch_id = 0 AND snapshot_id = 68)
 
 statement ok
 DETACH dev
@@ -1124,20 +1201,20 @@ DETACH dev
 query IITI
 SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
 ----
-63	66	NULL	0
-64	67	NULL	0
+68	71	NULL	0
+69	72	NULL	0
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# behind its bound the insert of main at 64 never arrives and the two inserts it applied arrive again, without an error
+# behind its bound the insert of main at 69 never arrives and the two inserts it applied arrive again, without an error
 query IITI
-SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('g', 65, 67) ORDER BY ALL
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('g', 70, 72) ORDER BY ALL
 ----
-65	6	insert	5
-66	3	insert	10
-67	4	insert	11
+70	6	insert	5
+71	3	insert	10
+72	4	insert	11
 
 # the record and the branch row give the head of main the branch holds, the offset and the old fork
 query IIII
@@ -1146,22 +1223,22 @@ SELECT b.branch_id, b.parent_branch_snapshot, min(m.new_snapshot_id - m.old_snap
 FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot_remap m USING (branch_id)
 WHERE b.branch_name = 'dev' GROUP BY b.branch_id, b.parent_branch_snapshot
 ----
-12	65	3	62
+14	70	3	67
 
 # the delta to read is main from behind the old fork to the head the branch holds
 query IITI
-SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('g', 63, 65) ORDER BY ALL
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('g', 68, 70) ORDER BY ALL
 ----
-64	5	insert	4
-65	6	insert	5
+69	5	insert	4
+70	6	insert	5
 
 statement ok
 SET VARIABLE rebased_at = (SELECT snapshot_time::TIMESTAMPTZ FROM meta.ducklake_snapshot
-    WHERE branch_id = 0 AND snapshot_id = 66)
+    WHERE branch_id = 0 AND snapshot_id = 71)
 
 statement ok
 SET VARIABLE head_at = (SELECT snapshot_time::TIMESTAMPTZ FROM meta.ducklake_snapshot
-    WHERE branch_id = 0 AND snapshot_id = 65)
+    WHERE branch_id = 0 AND snapshot_id = 70)
 
 # by time both inserts of the branch are reported from the rebase on
 query I
