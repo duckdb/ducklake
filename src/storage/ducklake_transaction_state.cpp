@@ -3378,7 +3378,7 @@ bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionCha
 	} catch (std::exception &ex) {
 		ErrorData conflict(ex);
 		if (conflict.Type() == ExceptionType::TRANSACTION &&
-		    StringUtil::StartsWith(conflict.RawMessage(), "Transaction conflict")) {
+		    StringUtil::StartsWith(conflict.RawMessage(), DuckLakeMetadataManager::TransactionConflictPrefix())) {
 			error = std::move(conflict);
 			found_conflict = true;
 		}
@@ -3400,12 +3400,17 @@ bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionCha
 }
 
 bool DuckLakeTransactionState::IsDurableCommitError(const ErrorData &error) {
+	// the one signal that the commit itself landed, the text of duckdb duck_transaction_manager.cpp
 	return StringUtil::Contains(error.RawMessage(), "Transaction COMMIT succeeded and is durable");
 }
 
 bool DuckLakeTransactionState::CommitMayHaveBeenPublished(const ErrorData &error) {
+	// an error that invalidates the database struck mid-commit: its checkpoint may have written the header
+	if (Exception::InvalidatesDatabase(error.Type())) {
+		return true;
+	}
 	auto &message = error.RawMessage();
-	// a checkpoint that fails may have written the header that publishes the commit
+	// the checkpoint texts of duckdb storage_manager.cpp, for a relayed error whose type did not survive
 	bool checkpoint_failed = StringUtil::Contains(message, "Checkpoint failed for database") ||
 	                         StringUtil::Contains(message, "Failed to create checkpoint because of error");
 	return error.Type() == ExceptionType::IO || IsDurableCommitError(error) || checkpoint_failed;
@@ -3597,6 +3602,12 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			retryable_metadata_error =
 			    retryable_metadata_error || context.is_retryable_metadata_error(error.RawMessage());
 			auto error_without_query = context.commit_error_without_query(error.RawMessage());
+			// the failed cast of a guarded counter carries its conflict text, which replaces the error of the cast
+			auto counter_conflict = DuckLakeMetadataManager::EmbeddedCounterConflict(error_without_query);
+			if (!counter_conflict.empty()) {
+				error = ErrorData(ExceptionType::TRANSACTION, counter_conflict);
+				error_without_query = counter_conflict;
+			}
 			bool retryable =
 			    retryable_metadata_error || (can_retry && DuckLakeTransaction::RetryOnError(error_without_query));
 			// a rejection is an answer of the catalog: it rolled back, so nothing was published

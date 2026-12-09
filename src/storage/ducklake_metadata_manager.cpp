@@ -1303,9 +1303,25 @@ DuckLakeIdCounter DuckLakeMetadataManager::ParseIdCounter(QueryResult &result) {
 	return id_counter;
 }
 
+const char *DuckLakeMetadataManager::TransactionConflictPrefix() {
+	return "Transaction conflict";
+}
+
 //! The text the cast of a guarded counter fails with, the retry of a commit takes it for a conflict
 static string CounterConflictText(const string &counter) {
-	return "'Transaction conflict - another commit moved " + counter + "'";
+	return StringUtil::Format("'%s - another commit moved %s'", DuckLakeMetadataManager::TransactionConflictPrefix(),
+	                          counter);
+}
+
+string DuckLakeMetadataManager::EmbeddedCounterConflict(const string &message) {
+	auto embedded = string(TransactionConflictPrefix()) + " - another commit moved ";
+	auto start = message.find(embedded);
+	if (start == string::npos) {
+		return string();
+	}
+	// the failed cast quotes the text, the quote of the catalog ends it
+	auto end = message.find_first_of("'\"\n", start);
+	return message.substr(start, end == string::npos ? string::npos : end - start);
 }
 
 //! A value whose cast fails with the conflict text unless the row holds what the commit read
@@ -8648,6 +8664,13 @@ string DuckLakeMetadataManager::GuardedFirstRowCounterSql(TableIndex table_id, i
 	return GuardedCounterSql(no_stats_row, next_row_id, RowCounterConflictText(table_id));
 }
 
+//! The one shape of a new stats row: the count and the size of main, and the row counter every lineage shares
+static string InsertTableStatsRowSql(TableIndex table_id, const string &record_count, const string &next_row_id,
+                                     idx_t table_size_bytes) {
+	return StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_table_stats VALUES (%d, %s, %s, %d);",
+	                          table_id.index, record_count, next_row_id, table_size_bytes);
+}
+
 string DuckLakeMetadataManager::MoveRowCounterSql(const DuckLakeGlobalStatsInfo &stats) {
 	if (!stats.row_id_base.IsValid()) {
 		// a commit that numbered no row of the table leaves its row counter as it is
@@ -8656,9 +8679,9 @@ string DuckLakeMetadataManager::MoveRowCounterSql(const DuckLakeGlobalStatsInfo 
 		// LCOV_EXCL_STOP
 	}
 	if (!stats.stats_row_exists) {
-		// the first stats row of a table holds no count and no size
-		return StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_table_stats VALUES (%d, 0, %s, 0);",
-		                          stats.table_id.index, GuardedFirstRowCounterSql(stats.table_id, stats.next_row_id));
+		// a table without a stats row holds no data on main: the guard keeps that true, so the zero count is exact
+		return InsertTableStatsRowSql(stats.table_id, "0", GuardedFirstRowCounterSql(stats.table_id, stats.next_row_id),
+		                              0);
 	}
 	return StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_table_stats SET next_row_id=%s WHERE table_id=%d;",
 	                          GuardedRowCounterSql(stats.table_id, stats.row_id_base.GetIndex(), stats.next_row_id),
@@ -8675,9 +8698,7 @@ string DuckLakeMetadataManager::UpdateGlobalTableStatsSql(const DuckLakeGlobalSt
 	if (insert_stats_row) {
 		auto next_row_id = guard_row_counter ? GuardedFirstRowCounterSql(stats.table_id, stats.next_row_id)
 		                                     : to_string(stats.next_row_id);
-		batch_query +=
-		    StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_table_stats VALUES (%d, %s, %s, %d);",
-		                       stats.table_id.index, record_count, next_row_id, stats.table_size_bytes);
+		batch_query += InsertTableStatsRowSql(stats.table_id, record_count, next_row_id, stats.table_size_bytes);
 	} else {
 		// with the guard a statement that numbered no row leaves the row counter to the commits that number rows
 		string next_row_id;
