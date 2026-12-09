@@ -948,7 +948,7 @@ public:
 	static string BranchesQuery();
 	static vector<DuckLakeBranchInfo> ReadBranches(QueryResult &result);
 	//! Every branch of the catalog
-	vector<DuckLakeBranchInfo> LoadBranches();
+	virtual vector<DuckLakeBranchInfo> LoadBranches();
 	//! The statement that reads the newest snapshot a branch holds itself, NULL when it holds none
 	static string NewestOwnSnapshotQuery(idx_t branch_id);
 	//! A catalog table with the columns that hold the id of a branch
