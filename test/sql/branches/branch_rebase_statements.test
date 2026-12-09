@@ -379,13 +379,20 @@ CALL disable_logging()
 statement ok
 CREATE TEMP TABLE still_batch AS SELECT * FROM commit_batch('dropped_branch')
 
-# no snapshot moves, so the batch names no file, renumbers no row and reads no delete file of main
+# no snapshot moves, so the batch names no file and renumbers no row
 query III
 SELECT count(*), count(*) FILTER (WHERE statement LIKE '%ducklake_delete_file %'
     OR statement LIKE '%ducklake_files_scheduled_for_deletion%'), count(*) FILTER (WHERE statement LIKE '%CASE WHEN%'
     AND statement NOT LIKE '%ducklake_id_counter%') FROM still_batch
 ----
 77	0	0
+
+# neither the call nor its commit reads the delete files of the branch with what main holds on their data files
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE contains(query, 'ducklake_delete_file_visibility own')
+----
+0
 
 query IT
 SELECT position, statement FROM still_batch WHERE position IN (2, 3, 5, 44) ORDER BY position
@@ -409,6 +416,40 @@ SELECT (SELECT count(*) FROM meta_rebased.ducklake_files_scheduled_for_deletion)
     parent_branch_snapshot FROM meta_rebased.ducklake_branch WHERE branch_name = 'still'
 ----
 0	19
+
+# a merge of such a branch reads them once at its commit, where it ends the delete file of main
+statement ok
+INSERT INTO meta_merged.ducklake_branch VALUES (9, 'still', 0, 15)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}_merged' AS still (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_merged_files',
+    METADATA_CATALOG 'meta_merged', BRANCH 'still', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM still.t WHERE i = 5
+
+statement ok
+DETACH still
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl_merged', 'still')
+----
+16	16	NULL	0
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE contains(query, 'ducklake_delete_file_visibility own')
+----
+1
 
 statement ok
 DETACH dl_merged
