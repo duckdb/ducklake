@@ -110,7 +110,8 @@
         "test/sql/tags/tags_expire_open_conflict.test",
         "test/sql/time_travel/at_timestamp_expired_in_transaction.test",
         "test/sql/time_travel/at_timestamp_expired_snapshots.test",
-        "test/sql/time_travel/snapshot_attach_maintenance.test"
+        "test/sql/time_travel/snapshot_attach_maintenance.test",
+        "test/sql/table_changes/table_changes_rewrite_memo_expiry.test"
       ]
     },
     {
@@ -637,7 +638,14 @@
         "test/sql/retry/id_counter_failed_reads.test",
         "test/sql/compaction/merge_adjacent_beside_branches.test",
         "test/sql/transaction/commit_unknown_publication_files.test",
-        "test/sql/transaction/commit_unknown_publication_initial_database.test"
+        "test/sql/transaction/commit_unknown_publication_initial_database.test",
+        "test/sql/transaction/commit_unknown_publication_internal_error.test",
+        "test/sql/table_changes/table_changes_expired_rewrite_snapshots.test",
+        "test/sql/table_changes/table_changes_retained_rewrite_files.test",
+        "test/sql/branches/branch_expire_dropped_rewrite_marker.test",
+        "test/sql/branches/branch_expire_rewrite_marker.test",
+        "test/sql/branches/branch_expire_rewrite_snapshot.test",
+        "test/sql/branches/branch_feed_expired_rewrite_snapshot.test"
       ]
     },
     {
