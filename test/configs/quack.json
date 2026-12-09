@@ -251,7 +251,7 @@
       ]
     },
     {
-      "reason": "The batch of a Quack commit publishes before the debug error of the metadata commit fires.",
+      "reason": "A Quack client stages the commit of the statement and the server commits it without the debug setting, so the statement succeeds.",
       "paths": [
         "test/sql/transaction/commit_unknown_publication_internal_error.test"
       ]
