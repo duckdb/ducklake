@@ -3372,7 +3372,7 @@ bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionCha
 	} catch (std::exception &ex) {
 		ErrorData conflict(ex);
 		if (conflict.Type() == ExceptionType::TRANSACTION &&
-		    StringUtil::StartsWith(conflict.RawMessage(), "Transaction conflict")) {
+		    StringUtil::StartsWith(conflict.RawMessage(), DuckLakeMetadataManager::TransactionConflictPrefix())) {
 			error = std::move(conflict);
 			found_conflict = true;
 		}
@@ -3591,6 +3591,12 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			retryable_metadata_error =
 			    retryable_metadata_error || context.is_retryable_metadata_error(error.RawMessage());
 			auto error_without_query = context.commit_error_without_query(error.RawMessage());
+			// the failed cast of a guarded counter carries its conflict text, which replaces the error of the cast
+			auto counter_conflict = DuckLakeMetadataManager::EmbeddedCounterConflict(error_without_query);
+			if (!counter_conflict.empty()) {
+				error = ErrorData(ExceptionType::TRANSACTION, counter_conflict);
+				error_without_query = counter_conflict;
+			}
 			bool retryable =
 			    retryable_metadata_error || (can_retry && DuckLakeTransaction::RetryOnError(error_without_query));
 			// a rejection is an answer of the catalog: it rolled back, so nothing was published

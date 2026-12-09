@@ -1303,9 +1303,25 @@ DuckLakeIdCounter DuckLakeMetadataManager::ParseIdCounter(QueryResult &result) {
 	return id_counter;
 }
 
+const char *DuckLakeMetadataManager::TransactionConflictPrefix() {
+	return "Transaction conflict";
+}
+
 //! The text the cast of a guarded counter fails with, the retry of a commit takes it for a conflict
 static string CounterConflictText(const string &counter) {
-	return "'Transaction conflict - another commit moved " + counter + "'";
+	return StringUtil::Format("'%s - another commit moved %s'", DuckLakeMetadataManager::TransactionConflictPrefix(),
+	                          counter);
+}
+
+string DuckLakeMetadataManager::EmbeddedCounterConflict(const string &message) {
+	auto embedded = string(TransactionConflictPrefix()) + " - another commit moved ";
+	auto start = message.find(embedded);
+	if (start == string::npos) {
+		return string();
+	}
+	// the failed cast quotes the text, the quote of the catalog ends it
+	auto end = message.find_first_of("'\"\n", start);
+	return message.substr(start, end == string::npos ? string::npos : end - start);
 }
 
 //! A value whose cast fails with the conflict text unless the row holds what the commit read

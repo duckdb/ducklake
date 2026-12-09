@@ -945,6 +945,10 @@ public:
 	static string ReadIdCounterSql();
 	//! A table that does not hold one row with both counters is corrupt
 	static DuckLakeIdCounter ParseIdCounter(QueryResult &result);
+	//! The prefix of every conflict error, which the guards of the counters embed in the cast that fails
+	static const char *TransactionConflictPrefix();
+	//! The conflict text of a guarded counter in the error of its failed cast, empty when the error holds none
+	static string EmbeddedCounterConflict(const string &message);
 	//! Fails unless the row holds the counters the commit read
 	static string MoveIdCounterSql(const DuckLakeIdCounter &read, const DuckLakeIdCounter &ended);
 	//! The table that holds the id of the next column of every table
