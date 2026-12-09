@@ -15,6 +15,7 @@ argument inlined_rows 1
 cache_file ${lake}_ready.marker
 
 # The rewrite keeps the old files and their inlined deletions for the snapshots before it
+# A rewritten file stays until its rewrite snapshot is expired, so a later snapshot comes first
 load
 @create ${lake}_pristine
 @attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
@@ -31,6 +32,7 @@ SELECT CASE WHEN (SELECT count(*) <> 2 * ${files} FROM __ducklake_metadata_lake.
 OR (SELECT count(*) FROM ducklake_list_files('lake', 't')) <> ${files}
 OR (SELECT count(*) <> ${rows} - ${deleted} FROM lake.t)
 THEN error('the rewrite must replace the ${files} files of t') END;
+CREATE SCHEMA lake.later;
 CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
 DETACH lake;
 COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))

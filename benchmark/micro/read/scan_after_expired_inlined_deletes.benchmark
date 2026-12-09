@@ -39,4 +39,4 @@ SELECT expired, (SELECT count(*) FROM ducklake_cleanup_old_files('lake', dry_run
 (SELECT count(*) FROM lake.t)
 FROM __answer
 ----
-5	1	1800000
+6	1	1800000

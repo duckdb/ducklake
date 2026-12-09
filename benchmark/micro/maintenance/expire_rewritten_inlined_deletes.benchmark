@@ -24,4 +24,4 @@ result_query II
 SELECT expired, (SELECT count(*) FROM ducklake_cleanup_old_files('lake', dry_run => true, cleanup_all => true))
 FROM __answer
 ----
-5	2000
+6	2000
