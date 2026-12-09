@@ -1,0 +1,76 @@
+# Checks of the concurrent commits test on dl and meta, needs {id_counter_state}
+
+# commits by hand of both kinds landed in the first stage, where the two branch threads commit alone
+query II
+SELECT count(*) FILTER (WHERE contains(changes_made, '"h_0_')) > 0,
+    count(*) FILTER (WHERE commit_message = 'stage 0') > 0
+FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
+----
+true	true
+
+# every commit of main landed
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dl.t
+----
+17	17
+
+query I
+SELECT count(*) FROM meta.ducklake_table WHERE branch_id = 0
+----
+17
+
+# no id is held twice, the counters are their seeds plus the ids taken, main holds its 35 snapshots and changes alone
+query IIII
+SELECT twice, off, main_snapshots, main_changes FROM ({id_counter_state})
+----
+0	0	35	35
+
+# the snapshots of main have no hole and each names its change
+query II
+SELECT max(snapshot_id), count(*) FILTER (WHERE changes_made IS NULL) FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0
+----
+34	0
+
+# the stats row of t counts the rows of main alone
+query II
+SELECT table_id, record_count FROM meta.ducklake_table_stats
+----
+1	17
+
+# a commit by hand went in whole or not at all, each snapshot of a branch has its changes
+query I
+SELECT count(*) - (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0)
+FROM meta.ducklake_snapshot WHERE branch_id <> 0
+----
+0
+
+# and each of its commits that took ids has its table, its column, its schema version and its file
+query IIII
+SELECT count(*) - (SELECT count(*) FROM meta.ducklake_table WHERE branch_id <> 0),
+    count(*) - (SELECT count(*) FROM meta.ducklake_column WHERE branch_id <> 0),
+    count(*) - (SELECT count(*) FROM meta.ducklake_schema_versions WHERE branch_id <> 0),
+    count(*) - (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0)
+FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0 AND changes_made IS NOT NULL
+----
+0	0	0	0
+
+# a snapshot records the counter behind an id it took or the record of the snapshot it continues, no record falls
+query I
+SELECT count(*) FROM (SELECT s.next_catalog_id, s.next_file_id, p.next_catalog_id AS continued_catalog_id,
+        p.next_file_id AS continued_file_id,
+        (SELECT max(table_id) FROM meta.ducklake_table t
+            WHERE t.branch_id = s.branch_id AND t.begin_snapshot = s.snapshot_id) AS catalog_id,
+        (SELECT max(data_file_id) FROM meta.ducklake_file_visibility v
+            WHERE v.branch_id = s.branch_id AND v.snapshot_id = s.snapshot_id) AS file_id
+    FROM meta.ducklake_snapshot s JOIN meta.ducklake_snapshot p
+        ON (p.branch_id = s.branch_id AND p.snapshot_id = s.snapshot_id - 1)
+        OR (s.branch_id <> 0 AND s.snapshot_id = 3 AND p.branch_id = 0 AND p.snapshot_id = 2))
+WHERE next_catalog_id <> COALESCE(catalog_id + 1, continued_catalog_id) AND (catalog_id IS NOT NULL OR file_id IS NULL)
+    OR next_file_id <> COALESCE(file_id + 1, continued_file_id) AND (file_id IS NOT NULL OR catalog_id IS NULL)
+    OR next_catalog_id < continued_catalog_id OR next_file_id < continued_file_id
+----
+0
+
+statement ok
+DETACH dl
