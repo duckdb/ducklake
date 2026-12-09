@@ -3399,7 +3399,7 @@ bool DuckLakeTransactionState::IsDurableCommitError(const ErrorData &error) {
 }
 
 bool DuckLakeTransactionState::CommitMayHaveBeenPublished(const ErrorData &error) {
-	// an error that invalidates the database struck mid-commit: its checkpoint may have written the header
+	// an error that invalidates the database struck mid-commit, so its checkpoint may have written the header
 	if (Exception::InvalidatesDatabase(error.Type())) {
 		return true;
 	}

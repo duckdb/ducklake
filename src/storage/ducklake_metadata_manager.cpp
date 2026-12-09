@@ -8679,7 +8679,7 @@ string DuckLakeMetadataManager::GuardedFirstRowCounterSql(TableIndex table_id, i
 	return GuardedCounterSql(no_stats_row, next_row_id, RowCounterConflictText(table_id));
 }
 
-//! The one shape of a new stats row: the count and the size of main, and the row counter every lineage shares
+//! The one shape of a new stats row, with the count and the size of main and the row counter every lineage shares
 static string InsertTableStatsRowSql(TableIndex table_id, const string &record_count, const string &next_row_id,
                                      idx_t table_size_bytes) {
 	return StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_table_stats VALUES (%d, %s, %s, %d);",
@@ -8694,7 +8694,7 @@ string DuckLakeMetadataManager::MoveRowCounterSql(const DuckLakeGlobalStatsInfo 
 		// LCOV_EXCL_STOP
 	}
 	if (!stats.stats_row_exists) {
-		// a table without a stats row holds no data on main: the guard keeps that true, so the zero count is exact
+		// a table without a stats row holds no data on main and the guard keeps that true, so the zero count is exact
 		return InsertTableStatsRowSql(stats.table_id, "0", GuardedFirstRowCounterSql(stats.table_id, stats.next_row_id),
 		                              0);
 	}
