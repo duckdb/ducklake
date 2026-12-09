@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_commit_requests.test
-# description: A commit by hand creates and drops a branch with create_branch and drop_branch as the branch functions do
+# description: Commits by hand create and drop branches as the branch functions do, clients meet the conflicts at COMMIT
 # group: [rest]
 
 require json
@@ -241,6 +241,91 @@ FROM ducklake_snapshots('rest_lake') WHERE snapshot_id > 8
 ----
 2	[group0, group1]
 
+# the server replays the branch changes of a client at its commit and lists the branches of the moment
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS lake
+
+# two clients create one name, the commit that comes second answers the text of the branch function
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('lake', 'same')
+
+statement ok con2
+CALL ducklake_create_branch('lake', 'SAME')
+
+statement error con1
+COMMIT
+----
+A branch with the name "same" already exists
+
+# a drop names the id that its client listed, the server drops the branch and creates its name again meanwhile
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('lake', 'same')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'same')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'same')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to drop branch with name SAME - but another transaction has dropped it already
+
+# the branch that was created again stays
+query II rest_db:rest_server_con
+SELECT branch_id, branch_name FROM ducklake_branches('rest_lake') WHERE branch_name ILIKE 'same'
+----
+8	same
+
+# a branch written by hand comes to continue from the branch that a client drops
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('lake', 'same')
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (9, 'child', 8, 12)
+
+statement error con1
+COMMIT
+----
+Cannot drop branch "same", branch "child" continues from it
+
+# the snapshot that a creation names is expired meanwhile
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('lake', 'late', version => 2)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', versions => [2])
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to create branch late at snapshot 2 - but another transaction has expired the snapshot
+
+# no commit that lost left a snapshot
+query II rest_db:rest_server_con
+SELECT snapshot_id, changes FROM ducklake_snapshots('rest_lake') WHERE snapshot_id > 10 ORDER BY snapshot_id
+----
+11	{branches_created=[SAME]}
+12	{branches_dropped=[SAME]}
+13	{branches_created=[same]}
+14	{snapshots_expired=[2]}
+
+statement ok
+DETACH lake
+
 # a served lake before 2.0 answers the version text, the server issues no statement
 foreach version 1.1 1.0
 
@@ -399,6 +484,6 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
 query I rest_db:rest_server_con
 SELECT list(branch_name ORDER BY branch_name) FROM ducklake_branches('rest_lake')
 ----
-[Dev, beside, group0, group1, main]
+[Dev, beside, child, group0, group1, main, same]
 
 include test/template/rest_teardown.test_template
