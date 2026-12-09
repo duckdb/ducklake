@@ -86,6 +86,19 @@ SELECT count(*) FROM lake.r
 ----
 0
 
+# A lineage id identifies a file as foreign even if a regular id matches a dropped column.
+statement ok
+COPY (SELECT 4 AS a, 'iceberg' AS b, 100::BIGINT AS _row_id) TO '{DATA_PATH}/foreign_stale_id.parquet'
+(FIELD_IDS {a: 1, b: 2, _row_id: 2147483540})
+
+statement ok
+CALL ducklake_add_data_files('lake', 'r', '{DATA_PATH}/foreign_stale_id.parquet', ignore_extra_columns => true)
+
+query ITI
+SELECT a, b, rowid FROM lake.r
+----
+4	iceberg	0
+
 # also for a column added and dropped in the transaction
 statement ok
 CREATE TABLE lake.tx (a INTEGER)
