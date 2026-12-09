@@ -246,6 +246,15 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake_feature/snapsh
 ----
 200	9
 
+# FIXME: a defect of the listing of main that a served branch with no snapshot of its own reaches, the list is empty
+query IIII
+SELECT listed.status, list_transform(from_json(listed.response->'$.snapshots', '["JSON"]'),
+    lambda s: (s->>'$.snapshot_id')::BIGINT), older.status, older.response
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake_feature/snapshots', '') listed,
+    ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake_feature/snapshots?exclude_latest=true', '') older
+----
+200	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	200	{"snapshots":[]}
+
 # a scan lists the files of the chain, and no aggregate is answered from the statistics of main
 query IIII
 SELECT status, json_array_length(response->'$.files'), response->>'$.files[0].file.path' LIKE '%data_2.parquet',
