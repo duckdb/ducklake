@@ -36,7 +36,7 @@ public:
 	shared_ptr<ClientContext> GetContext() override;
 
 	//! Asks the server how to connect to a catalog: the properties of the server are merged with the properties of the
-	//! client, which finds the prefix of the catalog. The catalog is the one the URL names, if the name is empty
+	//! client, which finds the prefix. An empty name is the catalog of the URL, a named branch has to be confirmed
 	void Discover(const string &catalog_name, const string &branch_name);
 	//! The value of a property: the value of the server if it overrides it, the client value if it has one, else the
 	//! default
