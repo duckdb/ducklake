@@ -3303,7 +3303,7 @@ SELECT schema_id, ducklake_macro.macro_id, macro_name, (
 FROM {METADATA_CATALOG}.ducklake_macro
 WHERE  %s
 )",
-	                                                ListAggregation(MACRO_IMPL_FIELDS),
+	                                                ListAggregation(MACRO_IMPL_FIELDS, "impl_id ASC"),
 	                                                LiveRowFilter(row_visibility, chain, "ducklake_macro", "macro")));
 	result->ThrowIfError("Failed to get macro information from DuckLake: ");
 	auto &macros = catalog.macros;
@@ -3312,8 +3312,11 @@ WHERE  %s
 		macro_info.schema_id = SchemaIndex(row.GetValue<uint64_t>(0));
 		macro_info.macro_id = MacroIndex(row.GetValue<uint64_t>(1));
 		macro_info.macro_name = row.GetValue<Identifier>(2);
-		auto macro_implementations = row.GetValue<Value>(3);
-		macro_info.implementations = LoadMacroImplementations(macro_implementations);
+		// a macro without a row in ducklake_macro_impl has no list
+		if (!row.IsNull(3)) {
+			auto macro_implementations = row.GetValue<Value>(3);
+			macro_info.implementations = LoadMacroImplementations(macro_implementations);
+		}
 		macros.push_back(std::move(macro_info));
 	}
 
