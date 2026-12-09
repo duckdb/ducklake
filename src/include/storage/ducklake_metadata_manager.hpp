@@ -541,9 +541,11 @@ public:
 	//! The earlier delete files of the view dating the rows the undated chosen files of the entries copied
 	void ReadEarlierDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
 	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &undated_entries);
-	//! The snapshots of the range that rewrote data files of the table without changing its rows
+	//! The snapshots of the range that rewrote data files of the table and still exist, memoized per transaction
 	set<idx_t> GetTableRewriteSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot,
 	                                    DuckLakeSnapshot snapshot);
+	//! Forgets the memoized rewrite snapshots, as an expiry of the transaction removes some of them
+	void ClearRewriteSnapshotsMemo();
 	virtual vector<DuckLakeFileListExtendedEntry>
 	GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                         const FilterPushdownInfo *filter_info = nullptr,
@@ -861,8 +863,8 @@ public:
 	virtual vector<DuckLakeSnapshotInfo> GetAllSnapshots(const DuckLakeSnapshotFilter &filter = {});
 	//! The snapshots in the column order of ducklake_snapshots, then next_file_id
 	unique_ptr<QueryResult> ReadSnapshots(const string &filter);
-	//! The chain predicate of the attached branch with bare column names, preceded by AND, empty before 2.0
-	string BranchLineageFilter() const;
+	//! The chain predicate of the attached branch over the columns of the prefix, preceded by AND, empty before 2.0
+	string BranchLineageFilter(const string &prefix = "") const;
 	//! The chain predicate over the begin snapshots of the schema version rows, preceded by AND, empty before 2.0
 	string SchemaVersionsLineageFilter(const string &prefix) const;
 	//! The live snapshot tags, with the times of their snapshots if requested
@@ -1155,8 +1157,10 @@ protected:
 	string MainSnapshotFilter() const;
 	//! The WHERE conditions of a snapshot filter, the latest snapshot is the head of the attached branch from 2.0 on
 	string SnapshotFilterSql(const DuckLakeSnapshotFilter &filter) const;
-	//! The changes of the snapshots from first_snapshot to last_snapshot that recorded a rewrite
-	virtual string GetRewriteSnapshotsQuery(idx_t first_snapshot, idx_t last_snapshot) const;
+	//! The snapshots of the range that recorded a rewrite of the table and still exist
+	virtual string GetRewriteSnapshotsQuery(TableIndex table_id, idx_t first_snapshot, idx_t last_snapshot) const;
+	//! Excludes the files a rewrite ended while the rewrite snapshot exists, the change feed reads its changes
+	string RewrittenFilesFilter();
 
 	virtual string GenerateFileColumnStatsCTEBody(const CTERequirement &req, TableIndex table_id,
 	                                              const string &metadata_table_prefix);
@@ -1325,6 +1329,10 @@ protected:
 	//! Whether the pass read the columns of every metadata table at once
 	bool probed_all_columns = false;
 	bool read_file_counts = false;
+	//! The rewrite snapshots of a (table, snapshot range), valid for the transaction as they are committed
+	map<pair<idx_t, pair<idx_t, idx_t>>, set<idx_t>> rewrite_snapshots_memo;
+	//! Guards the memo, held across a lookup
+	mutex rewrite_snapshots_memo_lock;
 };
 
 } // namespace duckdb

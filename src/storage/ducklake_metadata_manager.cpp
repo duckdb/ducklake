@@ -4994,33 +4994,41 @@ void DuckLakeMetadataManager::ReadEarlierDeleteFiles(DuckLakeTableEntry &table, 
 
 set<idx_t> DuckLakeMetadataManager::GetTableRewriteSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot,
                                                              DuckLakeSnapshot snapshot) {
-	auto &catalog = transaction.GetCatalog();
-	set<idx_t> rewrite_snapshots;
-	if (catalog.TryGetRewriteSnapshots(table_id, start_snapshot.snapshot_id, snapshot.snapshot_id, rewrite_snapshots)) {
-		return rewrite_snapshots;
+	// the four feed scans of table_changes read their file lists concurrently, the lock makes them share one lookup
+	lock_guard<mutex> guard(rewrite_snapshots_memo_lock);
+	auto memo_key = make_pair(table_id.index, make_pair(start_snapshot.snapshot_id, snapshot.snapshot_id));
+	auto entry = rewrite_snapshots_memo.find(memo_key);
+	if (entry != rewrite_snapshots_memo.end()) {
+		return entry->second;
 	}
-	// the changes of committed snapshots never change, so the catalog caches them
-	auto result = Query(GetRewriteSnapshotsQuery(catalog.GetFirstUnreadRewriteSnapshot(), snapshot.snapshot_id));
+	auto result = Query(GetRewriteSnapshotsQuery(table_id, start_snapshot.snapshot_id, snapshot.snapshot_id));
 	result->ThrowIfError("Failed to get rewrite snapshots from DuckLake: ");
-	vector<pair<TableIndex, idx_t>> rewrites;
+	set<idx_t> rewrite_snapshots;
 	for (auto &row : *result) {
-		auto changes = SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(1));
-		for (auto &rewritten_table : changes.tables_rewrite_delete) {
-			rewrites.emplace_back(rewritten_table, row.GetValue<idx_t>(0));
-		}
+		rewrite_snapshots.insert(row.GetValue<idx_t>(0));
 	}
-	catalog.CacheRewriteSnapshots(rewrites, snapshot.snapshot_id);
-	catalog.TryGetRewriteSnapshots(table_id, start_snapshot.snapshot_id, snapshot.snapshot_id, rewrite_snapshots);
+	rewrite_snapshots_memo.emplace(memo_key, rewrite_snapshots);
 	return rewrite_snapshots;
 }
 
-string DuckLakeMetadataManager::GetRewriteSnapshotsQuery(idx_t first_snapshot, idx_t last_snapshot) const {
+void DuckLakeMetadataManager::ClearRewriteSnapshotsMemo() {
+	lock_guard<mutex> guard(rewrite_snapshots_memo_lock);
+	rewrite_snapshots_memo.clear();
+}
+
+string DuckLakeMetadataManager::GetRewriteSnapshotsQuery(TableIndex table_id, idx_t first_snapshot,
+                                                         idx_t last_snapshot) const {
+	// a rewrite stays out of the change feed while its snapshot exists, since the files it ended stay until then
+	// quoted names are stripped so a table name cannot spoof the rewrite marker
 	return StringUtil::Format(R"(
-SELECT snapshot_id, changes_made
-FROM {METADATA_CATALOG}.ducklake_snapshot_changes
-WHERE snapshot_id >= %d AND snapshot_id <= %d AND changes_made LIKE '%%rewrite_delete:%%'%s
+SELECT changes.snapshot_id
+FROM {METADATA_CATALOG}.ducklake_snapshot_changes changes
+JOIN {METADATA_CATALOG}.ducklake_snapshot snap ON snap.snapshot_id = changes.snapshot_id
+WHERE changes.snapshot_id >= %d AND changes.snapshot_id <= %d%s
+AND ',' || regexp_replace(changes.changes_made, '"[^"]*"', '', 'g') || ',' LIKE '%%,rewrite_delete:%d,%%'
 )",
-	                          first_snapshot, last_snapshot, BranchLineageFilter());
+	                          first_snapshot, last_snapshot,
+	                          BranchLineageFilter("changes") + BranchLineageFilter("snap"), table_id.index);
 }
 
 vector<DuckLakeFileListExtendedEntry>
@@ -7997,12 +8005,12 @@ WHERE (%s) AND %s;)",
 	                          head_predicate, HeadSnapshotFilter(head_predicate));
 }
 
-string DuckLakeMetadataManager::BranchLineageFilter() const {
+string DuckLakeMetadataManager::BranchLineageFilter(const string &prefix) const {
 	auto &catalog = transaction.GetCatalog();
 	if (!catalog.SupportsBranching()) {
 		return string();
 	}
-	return " AND (" + catalog.AttachedChain().Predicate("") + ")";
+	return " AND (" + catalog.AttachedChain().Predicate(prefix) + ")";
 }
 
 string DuckLakeMetadataManager::SchemaVersionsLineageFilter(const string &prefix) const {
@@ -9077,12 +9085,14 @@ string DuckLakeMetadataManager::WriteCompactions(const vector<DuckLakeCompactedF
 	}
 }
 
-//! Selects the files that the filter matches or whose range no remaining snapshot lies in
+//! Selects the files that the filter matches or whose range no remaining snapshot lies in, minus the retained ones
 static string UnusedFilesQuery(const string &file_source, const string &file_id_column, const string &filter,
-                               const string &visibility_guard, const string &snapshot_filter) {
+                               const string &retained_filter, const string &visibility_guard,
+                               const string &snapshot_filter) {
 	// only the first remaining snapshot of main at or after begin_snapshot matters
-	string unused =
-	    filter + "(f.end_snapshot IS NOT NULL AND (s.snapshot_id IS NULL OR s.snapshot_id >= f.end_snapshot))";
+	string unused = filter +
+	                "(f.end_snapshot IS NOT NULL AND (s.snapshot_id IS NULL OR s.snapshot_id >= f.end_snapshot)" +
+	                retained_filter + ")";
 	if (!visibility_guard.empty()) {
 		// the guard keeps what branches read, over every arm of the filter
 		unused = visibility_guard + " AND (" + unused + ")";
@@ -9403,6 +9413,27 @@ static optional_ptr<const DuckLakeMetadataManager::RowVisibilityKind> V2_0RowCom
 	return nullptr;
 }
 
+string DuckLakeMetadataManager::RewrittenFilesFilter() {
+	// the quoted names of the changes are parsed, so a table name cannot spoof the rewrite marker
+	auto result = Query(R"(
+SELECT changes.snapshot_id, changes.changes_made
+FROM {METADATA_CATALOG}.ducklake_snapshot_changes changes
+JOIN {METADATA_CATALOG}.ducklake_snapshot snap ON snap.snapshot_id = changes.snapshot_id
+WHERE changes.changes_made LIKE '%rewrite_delete:%')" +
+	                    BranchLineageFilter("changes") + BranchLineageFilter("snap") + ";");
+	result->ThrowIfError("Failed to get rewrite snapshots from DuckLake: ");
+	string filter;
+	for (auto &row : *result) {
+		auto changes = SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(1));
+		if (changes.tables_rewrite_delete.empty()) {
+			continue;
+		}
+		filter += StringUtil::Format("\nAND NOT (f.end_snapshot = %d AND f.table_id IN (%s))", row.GetValue<idx_t>(0),
+		                             GenerateIDList(changes.tables_rewrite_delete));
+	}
+	return filter;
+}
+
 void DuckLakeMetadataManager::CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots) {
 	unique_ptr<QueryResult> result;
 	bool row_visibility = transaction.GetCatalog().SupportsRowVisibility();
@@ -9477,9 +9508,10 @@ AND NOT EXISTS (
 	if (!deleted_table_ids.empty()) {
 		table_id_filter = StringUtil::Format("f.table_id IN (%s) OR ", deleted_table_ids);
 	}
+	auto rewritten_files_filter = RewrittenFilesFilter();
 
 	auto file_events = WritesFileVisibilityEvents();
-	result = Query(UnusedFilesQuery(DataFiles(), "data_file_id", table_id_filter,
+	result = Query(UnusedFilesQuery(DataFiles(), "data_file_id", table_id_filter, rewritten_files_filter,
 	                                FileVisibilityGuard("ducklake_file_visibility", "data_file_id"), main_filter));
 	auto cleanup_files = read_cleanup_files(*result);
 	auto deleted_file_ids = CleanupFileIdList(cleanup_files);
@@ -9508,9 +9540,9 @@ WHERE data_file_id IN (%s);
 		file_id_filter = StringUtil::Format("f.data_file_id IN (%s) OR ", deleted_file_ids);
 	}
 
-	result =
-	    Query(UnusedFilesQuery(DeleteFiles(), "delete_file_id", table_id_filter + file_id_filter,
-	                           FileVisibilityGuard("ducklake_delete_file_visibility", "delete_file_id"), main_filter));
+	result = Query(
+	    UnusedFilesQuery(DeleteFiles(), "delete_file_id", table_id_filter + file_id_filter, rewritten_files_filter,
+	                     FileVisibilityGuard("ducklake_delete_file_visibility", "delete_file_id"), main_filter));
 	auto cleanup_deletes = read_cleanup_files(*result);
 	if (!cleanup_deletes.empty()) {
 		// delete the delete files
