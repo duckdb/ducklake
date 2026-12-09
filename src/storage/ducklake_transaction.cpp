@@ -985,7 +985,6 @@ void DuckLakeTransaction::Rollback() {
 	state->expired_snapshot_tags.clear();
 	state->new_branches.clear();
 	state->dropped_branches.clear();
-	state->named_parents.clear();
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
