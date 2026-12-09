@@ -417,7 +417,7 @@ SELECT (SELECT count(*) FROM meta_rebased.ducklake_files_scheduled_for_deletion)
 ----
 0	19
 
-# a merge of such a branch reads them once at its commit, where it ends the delete file of main
+# on the other lake a merge of such a branch reads the delete files of the branch once, at its commit
 statement ok
 INSERT INTO meta_merged.ducklake_branch VALUES (9, 'still', 0, 15)
 
