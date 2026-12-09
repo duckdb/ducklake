@@ -76,17 +76,17 @@
       ]
     },
     {
+      "reason": "A restart runs on_init again, which drops the schemas of the shared database that hold the lake",
+      "paths": [
+        "test/sql/transaction/commit_unknown_publication_internal_error.test"
+      ]
+    },
+    {
       "reason": "on_init ends with USE memory, which a DuckLake opened as the main database does not have",
       "paths": [
         "test/sql/attach/ducklake_main_database.test",
         "test/sql/attach/ducklake_main_database_reopen.test",
         "test/sql/functions/ducklake_commit_unknown_publication.test"
-      ]
-    },
-    {
-      "reason": "The test restarts the database, and on_init then drops the schemas that hold the DuckLake",
-      "paths": [
-        "test/sql/transaction/commit_unknown_publication_internal_error.test"
       ]
     },
     {
