@@ -8234,13 +8234,9 @@ string DuckLakeMetadataManager::ReplaceMergedDataFilesSql(const vector<DuckLakeM
 			    column_sizes, data_file_index);
 		}
 		if (!files[i].variant_columns.empty()) {
-			string column_ids;
-			for (auto &column_id : files[i].variant_columns) {
-				column_ids += (column_ids.empty() ? "" : ", ") + to_string(column_id);
-			}
 			batch_query += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.ducklake_file_variant_stats WHERE "
 			                                  "data_file_id = %llu AND column_id IN (%s);\n",
-			                                  data_file_index, column_ids);
+			                                  data_file_index, GenerateIDList(files[i].variant_columns));
 		}
 		auto footer_size = written_file.footer_size.IsValid() ? to_string(written_file.footer_size.GetIndex()) : "NULL";
 		auto row_group_count =
