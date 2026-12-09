@@ -1,5 +1,4 @@
-# Attaches native_lake beside the served lake of rest_setup.test_template, both get a table and three snapshots,
-# and defines logged_statements(lake) on the REST server, what a lake logged for DuckLakeMetadata
+# Attaches native_lake beside the served lake, both get a table and three snapshots, defines logged_statements(lake)
 
 # a second lake with the history of the served one, the branch functions change it
 statement ok rest_db:rest_server_con
