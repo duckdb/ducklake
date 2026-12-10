@@ -62,6 +62,12 @@ include test/template/branch_write_invariants.test_template
 
 include test/template/branch_named_files.test_template
 
+include test/template/branch_rebase_concurrent_6.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
 include test/template/branch_merge_named_files.test_template
 
 # a statement of a commit waits in the server the first time its trigger fires, until its release
@@ -93,7 +99,7 @@ END $f$')
 
 endloop
 
-# the creation is snapshot 42 of main, the branch takes the id 26, continues from 41 and commits its snapshot 42
+# the creation is snapshot 52 of main, the branch takes the id 29, continues from 51 and commits its snapshot 52
 statement ok
 CALL ducklake_create_branch('dl', 'held')
 
@@ -121,7 +127,7 @@ onlyif threadid=0
 statement ok
 SET SESSION ducklake_max_retry_count = 0
 
-# the one attempt of the rebase read the head 42 and waits in front of the snapshot row 43
+# the one attempt of the rebase read the head 52 and waits in front of the snapshot row 53
 onlyif threadid=0
 statement error
 CALL ducklake_rebase_branch('dl', 'held')
@@ -157,15 +163,15 @@ query IIIT
 SELECT (SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM rebase_main_key_began')),
     (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
     (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes),
-    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 26)
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 29)
 ----
-2	43	26	[42]
+2	53	29	[52]
 
 # the call again lands above the insert
 query II
 SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'held')
 ----
-42	44
+52	54
 
 # the move of the id counter row is the fourth statement of the batch of a rebase
 statement ok
@@ -221,14 +227,14 @@ query IIIT
 SELECT (SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM rebase_counter_began')),
     (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
     (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes),
-    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 27)
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 30)
 ----
-2	44	27	[44]
+2	54	30	[54]
 
 query II
 SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'held')
 ----
-44	45
+54	55
 
 statement ok
 DETACH held
@@ -283,25 +289,25 @@ query IIITT
 SELECT (SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM rebase_old_key_began')),
     (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
     (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes),
-    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 28),
-    (SELECT list(changes_made ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 28)
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 31),
+    (SELECT list(changes_made ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 31)
 ----
-1	45	28	[45, 46]	['inserted_into_table:1', 'deleted_from_table:1']
+1	55	31	[55, 56]	['inserted_into_table:1', 'deleted_from_table:1']
 
 # the call again moves both commits
 query II
 SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'held')
 ----
-45	46
-46	47
+55	56
+56	57
 
 query ITII
 SELECT c.branch_id, list(c.snapshot_id ORDER BY c.snapshot_id), count(c.changes_made), count(s.snapshot_id)
 FROM meta.ducklake_snapshot_changes c LEFT JOIN meta.ducklake_snapshot s USING (branch_id, snapshot_id)
-WHERE c.branch_id IN (28, 29) GROUP BY ALL ORDER BY ALL
+WHERE c.branch_id IN (31, 32) GROUP BY ALL ORDER BY ALL
 ----
-28	[45, 46, 47]	2	0
-29	[46, 47]	2	2
+31	[55, 56, 57]	2	0
+32	[56, 57]	2	2
 
 statement ok
 DETACH held
@@ -313,7 +319,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TE
 query IT
 SELECT (SELECT id FROM held.current_snapshot()), (SELECT list(i ORDER BY i) FROM held.t)
 ----
-47	[1, 51, 53]
+57	[1, 51, 53]
 
 statement ok
 DETACH held
