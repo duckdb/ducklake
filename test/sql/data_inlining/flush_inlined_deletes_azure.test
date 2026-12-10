@@ -76,6 +76,15 @@ SELECT count(*), sum(i) FROM lake.t
 ----
 896	491552
 
+statement ok
+SET VARIABLE data_path = (SELECT value FROM lake_meta.ducklake_metadata WHERE key = 'data_path')
+
+# the data file and four delete files
+query I
+SELECT count(*) FROM glob(getvariable('data_path') || '**')
+----
+5
+
 # leave no files behind in the container
 statement ok
 DROP TABLE lake.t
@@ -87,6 +96,6 @@ statement ok
 CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
 
 query I
-SELECT count(*) FROM glob('az://{DUCKLAKE_AZURE_CONTAINER}/flush_inlined_deletes_{UUID}/**')
+SELECT count(*) FROM glob(getvariable('data_path') || '**')
 ----
 0
