@@ -23,6 +23,7 @@
     {
       "reason": "Reads the delete file directly as parquet (DESCRIBE/SELECT of *-delete.parquet) to inspect its columns/contents",
       "paths": [
+        "test/sql/branches/branch_rebase_delete_file_dates.test",
         "test/sql/delete/parquet_deletion_describe.test"
       ]
     },
