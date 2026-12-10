@@ -300,6 +300,8 @@ public:
 	//! Fails when a drop, a reset, a merge or a creation of this commit conflicts with a committed or a new branch
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches,
 	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;
+	//! Checks the branch changes again by the branch rows as they stand now, for a refusal that rests on later reads
+	void RecheckBranchConflicts(const DuckLakeCommitContext &context) const;
 	//! Fails when a new branch continues from a snapshot that was expired, or dropped with its branch, meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
 	//! The id of the first branch this commit creates

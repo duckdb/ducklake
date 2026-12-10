@@ -534,7 +534,13 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	auto continuing = ContinuingBranches(branches);
 	CheckBranchConflicts(branches, continuing);
 	CheckBranchForksExist(context);
-	branch_merges = ReadBranchMerges(context, branches, latest_snapshot);
+	try {
+		branch_merges = ReadBranchMerges(context, branches, latest_snapshot);
+	} catch (InvalidInputException &) {
+		// a refusal of the plan rests on rows read behind the listing, a drop or a reset since then is told first
+		RecheckBranchConflicts(context);
+		throw;
+	}
 	for (auto &merge : branch_merges) {
 		merged_chains.emplace(merge.branch.branch_id, DuckLakeBranchChain::Resolve(branches, merge.branch.branch_id));
 	}
@@ -659,6 +665,12 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 			ThrowNameConflict(branch.name, "create branch", "created a branch with this name already");
 		}
 	}
+}
+
+void DuckLakeTransactionState::RecheckBranchConflicts(const DuckLakeCommitContext &context) const {
+	auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchesQuery());
+	auto branches = DuckLakeMetadataManager::ReadBranches(*result);
+	CheckBranchConflicts(branches, ContinuingBranches(branches));
 }
 
 vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const DuckLakeCommitContext &context,
@@ -1568,9 +1580,7 @@ void DuckLakeTransactionState::CheckBranchForksExist(const DuckLakeCommitContext
 			bool reset = ResetsBranch(branch.name);
 			if (reset) {
 				// the snapshot of a reset also leaves with its branch, the rows of now tell that from an expiry
-				auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchesQuery());
-				auto branches = DuckLakeMetadataManager::ReadBranches(*result);
-				CheckBranchConflicts(branches, ContinuingBranches(branches));
+				RecheckBranchConflicts(context);
 			}
 			throw TransactionException("Transaction conflict - attempting to %s branch %s %s snapshot %d"
 			                           " - but another transaction has expired the snapshot",
