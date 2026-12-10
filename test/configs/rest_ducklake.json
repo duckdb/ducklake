@@ -979,6 +979,7 @@
         "test/sql/branches/branch_reset_rewrite_marker.test",
         "test/sql/branches/branch_reset_statement_texts.test",
         "test/sql/branches/branch_reset_sweep.test",
+        "test/sql/branches/branch_reset_table_info.test",
         "test/sql/branches/branch_reset_time_expired_in_transaction.test",
         "test/sql/branches/branch_stale_tag.test",
         "test/sql/branches/branch_stale_tag_same_transaction.test",

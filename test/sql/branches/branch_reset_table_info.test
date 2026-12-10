@@ -1,0 +1,408 @@
+# name: test/sql/branches/branch_reset_table_info.test
+# description: behind a reset the table info of the name counts the delete files of the data files its view holds
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+# the delete of snapshot 3 is inlined into the metadata
+statement ok
+CALL ducklake_set_option('dl', 'data_inlining_row_limit', 10)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# dev has the id 1 and continues from snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev holds the snapshots 4 to 6 by hand, its 5 ends the data file of t
+loop k 4 7
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 3
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 1), (5, NULL, NULL, NULL, NULL, 1),
+    (6, NULL, NULL, NULL, NULL, 1)
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 0, 5, true)
+
+# the flush of main writes a delete file for the data file, dated at the delete before the fork
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_delete_file_visibility WHERE is_delete = false
+----
+0	3
+
+statement ok
+SET VARIABLE main_bytes = (SELECT file_size_bytes FROM meta.ducklake_delete_file)
+
+query IIII
+SELECT table_name, file_count, delete_file_count, delete_file_size_bytes = getvariable('main_bytes')
+FROM ducklake_table_info('dl')
+----
+t	1	1	true
+
+# a reset to snapshot 5 keeps the commit that ended the data file, the row that loses the name is capped at it
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	3
+2	dev	1	5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT count(*) FROM at_dev.t)
+----
+5	0
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('at_dev', 't')
+----
+0	0
+
+# the name holds no data file of t, so its table info counts no delete file either
+query IIII
+SELECT table_name, file_count, delete_file_count, delete_file_size_bytes FROM ducklake_table_info('at_dev')
+----
+t	0	0	0
+
+statement ok
+DETACH at_dev
+
+# a reset to snapshot 4 removes that commit, the end lies above the cap of the id 1 now
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	3
+3	dev	1	4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+4	[2, 3, 4]
+
+query III
+SELECT count(*), count(delete_file), max(delete_file_size_bytes) = getvariable('main_bytes')
+FROM ducklake_list_files('at_dev', 't')
+----
+1	1	true
+
+# the name holds the data file again and counts the delete file of main with it
+query IIII
+SELECT table_name, file_count, delete_file_count, delete_file_size_bytes = getvariable('main_bytes')
+FROM ducklake_table_info('at_dev')
+----
+t	1	1	true
+
+statement ok
+DETACH at_dev
+
+# the id 3 holds the snapshot 5 by hand, its delete file holds the position main dated at 3 and one of its own
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 5, NOW(), schema_version, next_catalog_id, next_file_id, 3
+    FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 4
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (5, NULL, NULL, NULL, NULL, 3)
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, pos::BIGINT AS pos, snapshot::BIGINT AS _ducklake_internal_snapshot_id
+    FROM (VALUES (0, 3), (1, 5)) dated(pos, snapshot)) TO '{TEST_DIR}/{BASE_TEST_NAME}_id3_5.parquet'
+    (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes, partial_max) SELECT 1000, 1, 0, '{TEST_DIR}/{BASE_TEST_NAME}_id3_5.parquet', false,
+    'parquet', 2, file_size_bytes, 5 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_id3_5.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility VALUES (3, 1, 1000, 5, false)
+
+statement ok
+SET VARIABLE id3_bytes = (SELECT file_size_bytes FROM meta.ducklake_delete_file WHERE delete_file_id = 1000)
+
+# the sizes tell the delete file of the id 3 from the one of main
+query I
+SELECT getvariable('id3_bytes') <> getvariable('main_bytes')
+----
+true
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the number 5 names the commit of the id 3, the end the id 1 dated at it is not read
+query II
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+5	[3, 4]
+
+query III
+SELECT count(*), count(delete_file), max(delete_file_size_bytes) = getvariable('id3_bytes')
+FROM ducklake_list_files('at_dev', 't')
+----
+1	1	true
+
+query IIII
+SELECT table_name, file_count, delete_file_count, delete_file_size_bytes = getvariable('id3_bytes')
+FROM ducklake_table_info('at_dev')
+----
+t	1	1	true
+
+statement ok
+DETACH at_dev
+
+# its snapshot 6 ends the data file, a reset to 5 leaves that end above the cap of a second row without a name
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 3
+    FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 4
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, NULL, NULL, NULL, NULL, 3)
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (3, 1, 0, 6, true)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	3
+3	NULL	1	4
+4	dev	3	5
+
+# the id 4 holds the snapshot 6 by hand, the head of the name stands at or above both ends
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 4
+    FROM meta.ducklake_snapshot WHERE branch_id = 3 AND snapshot_id = 5
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, NULL, NULL, NULL, NULL, 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# through two rows without a name the name reads the data file and the delete file the id 3 dated at its cap
+query II
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+6	[3, 4]
+
+query III
+SELECT count(*), count(delete_file), max(delete_file_size_bytes) = getvariable('id3_bytes')
+FROM ducklake_list_files('at_dev', 't')
+----
+1	1	true
+
+query IIII
+SELECT table_name, file_count, delete_file_count, delete_file_size_bytes = getvariable('id3_bytes')
+FROM ducklake_table_info('at_dev')
+----
+t	1	1	true
+
+statement ok
+DETACH at_dev
+
+# the id 4 ends the data file at its snapshot 7, the delete file the id 3 wrote for it is counted no more
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 7, NOW(), schema_version, next_catalog_id, next_file_id, 4
+    FROM meta.ducklake_snapshot WHERE branch_id = 3 AND snapshot_id = 5
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (7, NULL, NULL, NULL, NULL, 4)
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (4, 1, 0, 7, true)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT count(*) FROM at_dev.t)
+----
+7	0
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('at_dev', 't')
+----
+0	0
+
+query IIII
+SELECT table_name, file_count, delete_file_count, delete_file_size_bytes FROM ducklake_table_info('at_dev')
+----
+t	0	0	0
+
+statement ok
+DETACH at_dev
+
+# a reset to snapshot 3 of main drops the row of the name with the end it dated and sweeps both rows without a name
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+5	dev	0	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+3	[2, 3, 4]
+
+query III
+SELECT count(*), count(delete_file), max(delete_file_size_bytes) = getvariable('main_bytes')
+FROM ducklake_list_files('at_dev', 't')
+----
+1	1	true
+
+# the name counts the delete file of main again
+query IIII
+SELECT table_name, file_count, delete_file_count, delete_file_size_bytes = getvariable('main_bytes')
+FROM ducklake_table_info('at_dev')
+----
+t	1	1	true
+
+statement ok
+DETACH at_dev
+
+# the id 5 holds the snapshots 4 and 5 by hand, at 4 a delete file with the position of main and two of its own
+loop k 4 6
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 5
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 3
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 5), (5, NULL, NULL, NULL, NULL, 5)
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, pos::BIGINT AS pos, snapshot::BIGINT AS _ducklake_internal_snapshot_id
+    FROM (VALUES (0, 3), (1, 4), (2, 4)) dated(pos, snapshot)) TO '{TEST_DIR}/{BASE_TEST_NAME}_id5_4.parquet'
+    (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes, partial_max) SELECT 1001, 1, 0, '{TEST_DIR}/{BASE_TEST_NAME}_id5_4.parquet', false,
+    'parquet', 3, file_size_bytes, 4 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_id5_4.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility VALUES (5, 1, 1001, 4, false)
+
+statement ok
+SET VARIABLE id5_bytes = (SELECT file_size_bytes FROM meta.ducklake_delete_file WHERE delete_file_id = 1001)
+
+query I
+SELECT getvariable('id5_bytes') <> getvariable('main_bytes')
+----
+true
+
+# kid continues from snapshot 5 of dev, a row by hand
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (6, 'kid', 5, 5)
+
+# a reset to its fork leaves the row of the id 5 without a name, since kid continues from it
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+5	NULL	0	3
+6	kid	5	5
+7	dev	0	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_CATALOG 'meta', BRANCH 'kid')
+
+# the name counts the delete file of main, the one of the id 5 is none of its lineage
+query II
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+3	[2, 3, 4]
+
+query III
+SELECT count(*), count(delete_file), max(delete_file_size_bytes) = getvariable('main_bytes')
+FROM ducklake_list_files('at_dev', 't')
+----
+1	1	true
+
+query IIII
+SELECT table_name, file_count, delete_file_count, delete_file_size_bytes = getvariable('main_bytes')
+FROM ducklake_table_info('at_dev')
+----
+t	1	1	true
+
+# kid counts the delete file of the id 5
+query II
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t)
+----
+5	[4]
+
+query III
+SELECT count(*), count(delete_file), max(delete_file_size_bytes) = getvariable('id5_bytes')
+FROM ducklake_list_files('at_kid', 't')
+----
+1	1	true
+
+query IIII
+SELECT table_name, file_count, delete_file_count, delete_file_size_bytes = getvariable('id5_bytes')
+FROM ducklake_table_info('at_kid')
+----
+t	1	1	true
+
+statement ok
+DETACH at_kid
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH dl
