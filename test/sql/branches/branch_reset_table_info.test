@@ -59,6 +59,12 @@ INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relat
 statement ok
 INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1002, 4, false)
 
+# no delete file exists while the delete of main is inlined
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+0
+
 # the flush of main writes a delete file for its data file, dated at the delete before the fork
 statement ok
 CALL ducklake_flush_inlined_data('dl')
