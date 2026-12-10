@@ -21,6 +21,7 @@ benchmark/micro/read/big_lake_cold_inlined_reads.benchmark
 benchmark/micro/read/big_lake_filtered_reads.benchmark
 benchmark/micro/read/sorted_probes.benchmark
 benchmark/micro/write/insert_commits_inlined.benchmark
+benchmark/micro/write/prepared_insert_commits.benchmark
 benchmark/micro/write/update_inlined_transaction.benchmark
 benchmark/micro/write/insert_commits_table_stats.benchmark
 benchmark/micro/write/wide_table_insert_commits.benchmark
@@ -95,6 +96,5 @@ benchmark/micro/write/delete_commit_retry_many_delete_files.benchmark
 benchmark/micro/compaction/merge_adjacent_beside_branch.benchmark
 benchmark/micro/time_travel/table_changes_over_rewrite.benchmark
 benchmark/micro/maintenance/big_lake_expire_snapshots_commit.benchmark
-benchmark/micro/write/prepared_insert_commits.benchmark
 benchmark/micro/maintenance/expire_rewritten_inlined_deletes.benchmark
 benchmark/micro/read/scan_after_expired_inlined_deletes.benchmark
