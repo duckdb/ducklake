@@ -64,7 +64,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 query II
 SELECT count(*), count(*) FILTER (WHERE contains(query, 'ducklake_id_counter'))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT INTO \S+\.ducklake_snapshot \(')
-    AND contains(query, 'deleted_from_table') AND NOT contains(query, 'ducklake_delete_file')
+    AND contains(query, 'deleted_from_table') AND NOT regexp_matches(query, 'INSERT INTO \S+\.ducklake_delete_file')
 ----
 1	0
 

@@ -95,8 +95,10 @@ struct DuckLakeCommitContext {
 		return false;
 	};
 	// LCOV_EXCL_STOP
-	//! Runs a metadata-DB query during post-commit cleanup.
+	//! Runs a metadata-DB query during commit or post-commit cleanup.
 	std::function<unique_ptr<QueryResult>(string)> query_metadata;
+	//! Protects inlined tables referenced by the commit from concurrent cleanup when the catalog requires it.
+	std::function<unique_ptr<QueryResult>(const set<TableIndex> &)> get_inlined_tables_for_commit;
 	//! The data path of a table the transaction snapshot sees, empty if the caller does not know it
 	std::function<string(TableIndex)> get_table_path = [](TableIndex) {
 		return string();
@@ -111,12 +113,13 @@ struct DuckLakeCommitContext {
 	        [](DuckLakeSnapshot &, const vector<DuckLakeFileInfo> &, const vector<DuckLakeTableInfo> &) {
 		        return false;
 	        };
-	//! Emits the SQL that registers new inlined data tables (CREATE TABLE + ducklake_inlined_data_tables INSERT).
+	//! Emits the SQL that registers new inlined data tables and records empty tables that it drops.
 	// LCOV_EXCL_START
-	std::function<string(DuckLakeSnapshot, const vector<DuckLakeTableInfo> &, const set<TableIndex> &)>
-	    write_inlined_tables = [](DuckLakeSnapshot, const vector<DuckLakeTableInfo> &, const set<TableIndex> &) {
-		    return string();
-	    };
+	std::function<string(DuckLakeSnapshot, const vector<DuckLakeTableInfo> &, const set<TableIndex> &, set<string> &)>
+	    write_inlined_tables =
+	        [](DuckLakeSnapshot, const vector<DuckLakeTableInfo> &, const set<TableIndex> &, set<string> &) {
+		        return string();
+	        };
 	//! Emits the SQL that appends inlined data for the given table changes (handles new inlined-table creation,
 	//! per-tx cache, and the per-row INSERT VALUES).
 	std::function<string(DuckLakeSnapshot &, const vector<DuckLakeInlinedDataInfo> &, const vector<DuckLakeTableInfo> &,
@@ -189,6 +192,8 @@ struct DuckLakeCommitContext {
 	bool publishes_with_batch = false;
 	//! When true, Commit() skips the post-commit DropEmptySupersededInlinedTables cleanup.
 	bool skip_drop_empty_inlined = false;
+	//! Combines column-bound invalidation and row-total refresh in one statement snapshot.
+	bool supports_data_modifying_cte = false;
 	//! The version of the metadata schema, which decides its layout
 	DuckLakeVersion catalog_version = DuckLakeVersion::UNSET;
 	bool SupportsV1_1Metadata() const {
@@ -335,13 +340,13 @@ public:
 	bool RecomputeGlobalStatsAfterRewrite(string &batch_query, TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                      const CompactionInformation &rewrite_changes,
 	                                      const set<DataFileIndex> &removed_source_ids,
-	                                      const DuckLakeCommitContext &context, bool &deleted_rows_remain);
+	                                      const DuckLakeCommitContext &context);
 	//! The recompute of RecomputeGlobalStatsAfterRewrite into `new_stats`, without writing it. `dropped_row_count`
 	//! live rows of files dropped by this commit are still part of the net row count of the table.
 	bool TryRecomputeGlobalStats(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                             const CompactionInformation &rewrite_changes,
 	                             const set<DataFileIndex> &removed_source_ids, const DuckLakeCommitContext &context,
-	                             bool &deleted_rows_remain, idx_t dropped_row_count, DuckLakeTableStats &new_stats);
+	                             idx_t dropped_row_count, DuckLakeTableStats &new_stats);
 	//! After dropping whole data files, recompute the EXACT global stats of `table_id` from the files that remain
 	//! instead of discarding its column stats. Returns false, leaving the stats to the caller, when the remaining
 	//! files are not delete-free.

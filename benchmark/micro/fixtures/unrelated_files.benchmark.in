@@ -1,0 +1,45 @@
+# name: benchmark/micro/fixtures/unrelated_files.benchmark.in
+# description: Two files to merge beside a table with one million synthetic file metadata rows
+# group: [fixtures]
+
+argument lake unrelated_files
+
+cache_file ${lake}_ready.marker
+
+# Synthetic URLs avoid filesystem lookups for the unused entries during cleanup.
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
+CALL lake.set_option('data_inlining_row_limit', 0);
+CREATE TABLE lake.big (i BIGINT);
+INSERT INTO lake.big VALUES (1);
+CREATE TABLE lake.small (i BIGINT);
+INSERT INTO lake.small SELECT range FROM range(1000);
+INSERT INTO lake.small SELECT range + 1000 FROM range(1000);
+INSERT INTO __ducklake_metadata_lake.ducklake_data_file
+SELECT f.* REPLACE (1000000 + r AS data_file_id,
+    'https://ducklake-benchmark.invalid/synthetic_' || r || '.parquet' AS path, false AS path_is_relative)
+FROM __ducklake_metadata_lake.ducklake_data_file f, range(1000000) t(r)
+WHERE f.table_id = 1;
+INSERT INTO __ducklake_metadata_lake.ducklake_file_visibility
+SELECT v.* REPLACE (1000000 + r AS data_file_id)
+FROM __ducklake_metadata_lake.ducklake_file_visibility v, range(1000000) t(r)
+WHERE v.table_id = 1;
+UPDATE __ducklake_metadata_lake.ducklake_snapshot SET next_file_id = 2000000
+WHERE snapshot_id = (SELECT max(snapshot_id) FROM __ducklake_metadata_lake.ducklake_snapshot);
+SELECT CASE WHEN (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_data_file WHERE table_id = 1) <> 1000001
+THEN error('unrelated_files: expected 1000001 files in big') END;
+DETACH lake;
+COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+TO '${BENCHMARK_DIR}/${lake}_filecount.csv' (FORMAT CSV, HEADER false);
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+<> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))
+THEN error('the fixture files were not restored') END;
+
+include benchmark/micro/fixtures/restore_reload.benchmark.in
