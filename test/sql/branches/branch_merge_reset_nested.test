@@ -127,12 +127,25 @@ ORDER BY ALL
 0	7	3	4	6
 
 # five data files and two delete files: three of main, two of the old row, two of kid; the merge scheduled none
-query IIII
-SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file),
-       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
-       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+query I
+SELECT count(*) FROM meta.ducklake_data_file
 ----
-5	2	0	7
+5
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+2
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+7
 
 # an expiry and a cleanup of main keep the fork of the old row and every file kid reads
 statement ok

@@ -48,12 +48,22 @@ CALL ducklake_rewrite_data_files('dl', '{name}', delete_threshold => 0)
 endloop
 
 # each rewrite removed the deleted row and kept its count and its bound
-query IIIII
-SELECT table_id, record_count, (SELECT count(*) FROM dl.added), (SELECT count(*) FROM dl.blob), max_value
-FROM meta.ducklake_table_stats JOIN meta.ducklake_table_column_stats USING (table_id) WHERE column_id = 1 ORDER BY ALL
+query II
+SELECT table_id, record_count FROM meta.ducklake_table_stats ORDER BY ALL
 ----
-1	6	5	3	100
-2	4	5	3	100
+1	6
+2	4
+
+query II
+SELECT (SELECT count(*) FROM dl.added), (SELECT count(*) FROM dl.blob)
+----
+5	3
+
+query II
+SELECT table_id, max_value FROM meta.ducklake_table_column_stats WHERE column_id = 1 ORDER BY ALL
+----
+1	100
+2	100
 
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
@@ -86,9 +96,19 @@ SELECT c FROM dl.{name} ORDER BY c DESC LIMIT 1
 endloop
 
 # the rows of the branch join each count, which stays above the rows of main
-query IIIII
-SELECT table_id, record_count, (SELECT count(*) FROM dl.added), (SELECT count(*) FROM dl.blob), max_value
-FROM meta.ducklake_table_stats JOIN meta.ducklake_table_column_stats USING (table_id) WHERE column_id = 1 ORDER BY ALL
+query II
+SELECT table_id, record_count FROM meta.ducklake_table_stats ORDER BY ALL
 ----
-1	8	7	5	100
-2	6	7	5	100
+1	8
+2	6
+
+query II
+SELECT (SELECT count(*) FROM dl.added), (SELECT count(*) FROM dl.blob)
+----
+7	5
+
+query II
+SELECT table_id, max_value FROM meta.ducklake_table_column_stats WHERE column_id = 1 ORDER BY ALL
+----
+1	100
+2	100

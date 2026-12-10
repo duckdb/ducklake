@@ -39,12 +39,20 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
 # the first write of the branch left the row counter of the table, without a count and without column stats
-query III
-SELECT record_count, (SELECT count(*) FROM meta.ducklake_table_column_stats),
-    (SELECT count(*) FROM meta.ducklake_inlined_data_tables)
-FROM meta.ducklake_table_stats
+query I
+SELECT record_count FROM meta.ducklake_table_stats
 ----
-0	0	0
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables
+----
+0
 
 statement ok con1
 BEGIN

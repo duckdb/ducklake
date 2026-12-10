@@ -199,11 +199,20 @@ SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM d
 16	[1, 3, 20, 31]
 
 # the five files the resets removed are scheduled, the files of the merged commits are files of main
-query III
-SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file),
-       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+query I
+SELECT count(*) FROM meta.ducklake_data_file
 ----
-3	1	5
+3
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+5
 
 include test/template/branch_merge_scheduled_live.test_template
 

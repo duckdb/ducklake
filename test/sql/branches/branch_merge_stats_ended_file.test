@@ -34,11 +34,15 @@ statement ok
 CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
 
 # the rewrite removed the deleted row and kept its count and its bound
-query III
-SELECT record_count, (SELECT count(*) FROM dl.t), max_value
-FROM meta.ducklake_table_stats JOIN meta.ducklake_table_column_stats USING (table_id) WHERE column_id = 1
+query II
+SELECT record_count, (SELECT count(*) FROM dl.t) FROM meta.ducklake_table_stats
 ----
-6	5	100
+6	5
+
+query I
+SELECT max_value FROM meta.ducklake_table_column_stats WHERE column_id = 1
+----
+100
 
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
@@ -68,11 +72,15 @@ SELECT c FROM dl.t ORDER BY c DESC LIMIT 1
 20
 
 # the three rows of the ended file leave the count and the two of the branch join it, the bounds go
-query III
-SELECT record_count, (SELECT count(*) FROM dl.t), (SELECT count(*) FROM meta.ducklake_table_column_stats)
-FROM meta.ducklake_table_stats
+query II
+SELECT record_count, (SELECT count(*) FROM dl.t) FROM meta.ducklake_table_stats
 ----
-5	4	0
+5	4
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats
+----
+0
 
 # main drops the file of the branch and then its own
 statement ok

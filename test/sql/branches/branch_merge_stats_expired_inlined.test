@@ -34,11 +34,15 @@ statement ok
 CALL ducklake_create_branch('dl', 'late')
 
 # the expiry removed the deleted row, its count and its bound stay
-query IIII
-SELECT record_count, (SELECT count(*) FROM dl.t), min_value, max_value
-FROM meta.ducklake_table_stats JOIN meta.ducklake_table_column_stats USING (table_id)
+query II
+SELECT record_count, (SELECT count(*) FROM dl.t) FROM meta.ducklake_table_stats
 ----
-3	2	1	100
+3	2
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats
+----
+1	100
 
 foreach name early late
 
@@ -68,11 +72,15 @@ SELECT c FROM dl.t ORDER BY c DESC LIMIT 1
 12
 
 # the two rows of the branch join the count, which stays above the four rows of main
-query IIII
-SELECT record_count, (SELECT count(*) FROM dl.t), min_value, max_value
-FROM meta.ducklake_table_stats JOIN meta.ducklake_table_column_stats USING (table_id)
+query II
+SELECT record_count, (SELECT count(*) FROM dl.t) FROM meta.ducklake_table_stats
 ----
-5	4	1	100
+5	4
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats
+----
+1	100
 
 statement ok
 CALL ducklake_merge_branch('dl', 'late')
@@ -87,8 +95,12 @@ SELECT c FROM dl.t ORDER BY c DESC LIMIT 1
 ----
 21
 
-query IIII
-SELECT record_count, (SELECT count(*) FROM dl.t), min_value, max_value
-FROM meta.ducklake_table_stats JOIN meta.ducklake_table_column_stats USING (table_id)
+query II
+SELECT record_count, (SELECT count(*) FROM dl.t) FROM meta.ducklake_table_stats
 ----
-6	5	1	100
+6	5
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats
+----
+1	100

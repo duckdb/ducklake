@@ -92,12 +92,25 @@ SELECT list(i ORDER BY i) FROM dev.t
 statement ok
 DETACH dev
 
-query IIIII
-SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t),
-       (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file),
-       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
 ----
-8	[1, 3, 60]	5	1	0
+8	[1, 3, 60]
+
+query I
+SELECT count(*) FROM meta.ducklake_data_file
+----
+5
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
 
 statement ok
 CALL ducklake_create_branch('dl', 'last')
@@ -139,11 +152,15 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%v.branch_id NOT I
 ----
 2	2
 
-query II
-SELECT (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch),
-       (SELECT list(DISTINCT branch_id ORDER BY branch_id) FROM meta.ducklake_snapshot)
+query I
+SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch
 ----
-[0]	[0]
+[0]
+
+query I
+SELECT list(DISTINCT branch_id ORDER BY branch_id) FROM meta.ducklake_snapshot
+----
+[0]
 
 query II
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
@@ -161,10 +178,15 @@ ORDER BY ALL
 0	12	4	10	11
 
 # the delete file of last stands in for the one other gave main, so one delete file is live
-query II
-SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file)
+query I
+SELECT count(*) FROM meta.ducklake_data_file
 ----
-3	1
+3
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+1
 
 include test/template/branch_merge_scheduled_live.test_template
 
