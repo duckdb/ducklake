@@ -1,0 +1,49 @@
+# name: test/sql/rest/rest_drop_field_not_struct.test
+# description: The REST server refuses a remove_field request that ends at a map key, a map value or a list element
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t (s STRUCT(m MAP(INTEGER, VARCHAR), l INTEGER[]), m MAP(INTEGER, VARCHAR))
+
+statement ok
+INSERT INTO dl.t VALUES ({'m': MAP {1: 'a'}, 'l': [1]}, MAP {2: 'b'})
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"alter": {"entry_id": 1, "alter": {"remove_field": {"column_path": ["s", "m", "key"]}}}}]}')
+----
+404	Cannot drop field "key" from column "s" - it's not a struct
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"alter": {"entry_id": 1, "alter": {"remove_field": {"column_path": ["s", "m", "value"]}}}}]}')
+----
+404	Cannot drop field "value" from column "s" - it's not a struct
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"alter": {"entry_id": 1, "alter": {"remove_field": {"column_path": ["s", "l", "element"]}}}}]}')
+----
+404	Cannot drop field "element" from column "s" - it's not a struct
+
+statement error
+ALTER TABLE dl.t DROP COLUMN s.m.key
+----
+Cannot drop field "key" from column "s" - it's not a struct
+
+# the server still serves the table
+query II
+SELECT * FROM dl.t
+----
+{'m': {1=a}, 'l': [1]}	{2=b}
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM rest_lake.t
+----
+1
+
+include test/template/rest_teardown.test_template
