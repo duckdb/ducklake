@@ -15,7 +15,7 @@ set ignore_error_messages
 
 set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
 
-# the catalog file keeps the journal mode of the attach that creates it
+# in WAL mode a commit runs while another transaction is open on the catalog
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)

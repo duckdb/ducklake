@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_concurrent_read_committed_postgres.test
-# description: under READ COMMITTED a rebase beside commits of main, of its branch and of branch functions
+# description: under READ COMMITTED a rebase beside commits and branch functions, and with a statement of its batch held
 # group: [branches]
 
 require ducklake
