@@ -753,6 +753,43 @@ CALL ducklake_rebase_branch('dl', 'dry')
 ----
 Cannot write to "dl", which is attached in read-only mode
 
+# an attach at a time is read only as well, at the time of the head of main it reads the plan
+statement ok
+SET VARIABLE head_time = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 13)
+
+statement ok
+SET VARIABLE fork_time = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 12)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_head (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_TIME getvariable('head_time'))
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('at_head', 'dry', dry_run => true)
+----
+13	14	NULL
+
+# at an older time the dry run is refused in the sentence of a merge and the rebase as a write
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_fork (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_TIME getvariable('fork_time'))
+
+statement error
+SELECT * FROM ducklake_rebase_branch('at_fork', 'dry', dry_run => true)
+----
+Invalid Input Error: Cannot rebase branch "dry" on a DuckLake attached at snapshot 12, a rebase is planned at the head of main, snapshot 13
+
+statement error
+CALL ducklake_rebase_branch('at_fork', 'dry')
+----
+Cannot write to "at_fork", which is attached in read-only mode
+
+statement ok
+DETACH at_head
+
+statement ok
+DETACH at_fork
+
 statement ok
 DETACH dl
 
