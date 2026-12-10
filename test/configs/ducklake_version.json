@@ -419,6 +419,7 @@
         "test/sql/branches/branch_listing.test",
         "test/sql/branches/branch_macro_rows.test",
         "test/sql/branches/branch_merge_concurrent.test",
+        "test/sql/branches/branch_merge_concurrent_attempts.test",
         "test/sql/branches/branch_merge_conflicts.test",
         "test/sql/branches/branch_merge_delete_attempted.test",
         "test/sql/branches/branch_merge_delete_file.test",

@@ -1054,6 +1054,7 @@
         "test/sql/branches/branch_invariants_flushed_versions.test",
         "test/sql/branches/branch_keyed_tables.test",
         "test/sql/branches/branch_merge_concurrent.test",
+        "test/sql/branches/branch_merge_concurrent_attempts.test",
         "test/sql/branches/branch_merge_conflicts.test",
         "test/sql/branches/branch_merge_delete_attempted.test",
         "test/sql/branches/branch_merge_delete_file.test",
