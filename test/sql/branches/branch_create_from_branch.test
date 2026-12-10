@@ -531,10 +531,14 @@ SELECT changes FROM dl.snapshots() ORDER BY snapshot_id DESC LIMIT 1
 {branches_dropped=[dev, first, gk, kid2, old, second, timed]}
 
 # the files the dropped branches added are scheduled, main and base2 read the files of main
-query III
-SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
-    (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM at_base2.t)
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 ----
-8	[1, 2, 3]	[1]
+8
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM at_base2.t)
+----
+[1, 2, 3]	[1]
 
 include test/template/branch_write_invariants.test_template
