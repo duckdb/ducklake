@@ -31,7 +31,7 @@ DELETE FROM dl.t WHERE i = 1
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
-# dev holds the snapshots 4 to 6 by hand, its 5 ends the data file of t
+# dev holds the snapshots 4 to 6 by hand, its 5 ends the data file of main
 loop k 4 7
 
 statement ok
@@ -47,7 +47,19 @@ INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 1)
 statement ok
 INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 0, 5, true)
 
-# the flush of main writes a delete file for the data file, dated at the delete before the fork
+# its 4 adds a data file with the row 20, a file by hand
+statement ok
+COPY (SELECT 20::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_id1_4.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1002, 1, '{TEST_DIR}/{BASE_TEST_NAME}_id1_4.parquet', false,
+    'parquet', 1, file_size_bytes, 1000 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_id1_4.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1002, 4, false)
+
+# the flush of main writes a delete file for its data file, dated at the delete before the fork
 statement ok
 CALL ducklake_flush_inlined_data('dl')
 
@@ -65,7 +77,7 @@ FROM ducklake_table_info('dl')
 ----
 t	1	1	true
 
-# a reset to snapshot 5 keeps the commit that ended the data file, the row that loses the name is capped at it
+# a reset to snapshot 5 keeps the commit that ended the data file of main, the row that loses the name is capped at it
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 5)
 
@@ -80,20 +92,20 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
 
 query II
-SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT count(*) FROM at_dev.t)
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
 ----
-5	0
+5	[20]
 
 query II
 SELECT count(*), count(delete_file) FROM ducklake_list_files('at_dev', 't')
 ----
-0	0
+1	0
 
-# the name holds no data file of t, so its table info counts no delete file either
+# the name holds the data file of the id 1 alone, so its table info counts no delete file
 query IIII
 SELECT table_name, file_count, delete_file_count, delete_file_size_bytes FROM ducklake_table_info('at_dev')
 ----
-t	0	0	0
+t	1	0	0
 
 statement ok
 DETACH at_dev
@@ -115,20 +127,20 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRAN
 query II
 SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
 ----
-4	[2, 3, 4]
+4	[2, 3, 4, 20]
 
 query III
 SELECT count(*), count(delete_file), max(delete_file_size_bytes) = getvariable('main_bytes')
 FROM ducklake_list_files('at_dev', 't')
 ----
-1	1	true
+2	1	true
 
-# the name holds the data file again and counts the delete file of main with it
+# the name holds the data file of main again and counts the delete file of main with it
 query IIII
 SELECT table_name, file_count, delete_file_count, delete_file_size_bytes = getvariable('main_bytes')
 FROM ducklake_table_info('at_dev')
 ----
-t	1	1	true
+t	2	1	true
 
 statement ok
 DETACH at_dev
@@ -170,24 +182,24 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRAN
 query II
 SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
 ----
-5	[3, 4]
+5	[3, 4, 20]
 
 query III
 SELECT count(*), count(delete_file), max(delete_file_size_bytes) = getvariable('id3_bytes')
 FROM ducklake_list_files('at_dev', 't')
 ----
-1	1	true
+2	1	true
 
 query IIII
 SELECT table_name, file_count, delete_file_count, delete_file_size_bytes = getvariable('id3_bytes')
 FROM ducklake_table_info('at_dev')
 ----
-t	1	1	true
+t	2	1	true
 
 statement ok
 DETACH at_dev
 
-# its snapshot 6 ends the data file and its own delete file, behind a reset to 5 both ends lie above its cap
+# its snapshot 6 ends the data file of main and its own delete file, behind a reset to 5 both ends lie above its cap
 statement ok
 INSERT INTO meta.ducklake_snapshot SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 3
     FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 4
@@ -223,28 +235,28 @@ INSERT INTO meta.ducklake_snapshot_changes VALUES (6, NULL, NULL, NULL, NULL, 4)
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
 
-# through two rows without a name the name reads the data file and the delete file the id 3 dated at its cap
+# through two rows without a name the name reads the data file of main and the delete file the id 3 dated at its cap
 query II
 SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
 ----
-6	[3, 4]
+6	[3, 4, 20]
 
 query III
 SELECT count(*), count(delete_file), max(delete_file_size_bytes) = getvariable('id3_bytes')
 FROM ducklake_list_files('at_dev', 't')
 ----
-1	1	true
+2	1	true
 
 query IIII
 SELECT table_name, file_count, delete_file_count, delete_file_size_bytes = getvariable('id3_bytes')
 FROM ducklake_table_info('at_dev')
 ----
-t	1	1	true
+t	2	1	true
 
 statement ok
 DETACH at_dev
 
-# the id 4 ends the data file at its snapshot 7, the delete file the id 3 wrote for it is counted no more
+# the id 4 ends the data file of main at its snapshot 7, the delete file the id 3 wrote for it is counted no more
 statement ok
 INSERT INTO meta.ducklake_snapshot SELECT 7, NOW(), schema_version, next_catalog_id, next_file_id, 4
     FROM meta.ducklake_snapshot WHERE branch_id = 3 AND snapshot_id = 5
@@ -259,19 +271,19 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
 
 query II
-SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT count(*) FROM at_dev.t)
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
 ----
-7	0
+7	[20]
 
 query II
 SELECT count(*), count(delete_file) FROM ducklake_list_files('at_dev', 't')
 ----
-0	0
+1	0
 
 query IIII
 SELECT table_name, file_count, delete_file_count, delete_file_size_bytes FROM ducklake_table_info('at_dev')
 ----
-t	0	0	0
+t	1	0	0
 
 statement ok
 DETACH at_dev
