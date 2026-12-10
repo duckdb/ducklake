@@ -13,6 +13,7 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "common/index.hpp"
@@ -118,6 +119,11 @@ struct DuckLakeTableInfo {
 	//! The next free column id, if known
 	optional_idx next_column_id;
 };
+
+//! Empty dialects default to DuckDB
+inline bool IsDuckDBDialect(const string &dialect) {
+	return dialect.empty() || StringUtil::CIEquals(dialect, "duckdb");
+}
 
 //! Stores the information on macro parameters
 struct DuckLakeMacroParameters {
