@@ -72,26 +72,35 @@ MERGE INTO lake.t USING (VALUES (10), (2), (1)) v(id) ON t.id = v.id WHEN MATCHE
 statement ok
 COMMIT
 
-# the rows the pick inserted take row ids of main at the commit, the other rows keep theirs
+# the rows main held keep their row ids
 query IIT
-SELECT rowid, id, s FROM lake.t ORDER BY id
+SELECT rowid, id, s FROM lake.t WHERE id < 10 ORDER BY id
 ----
 0	1	a!
 1	2	B!
 2	3	c
-8	10	x!
-7	11	y
 
-# the feed of main reads the commit as two inserts and two updates
+# the row the MERGE wrote again takes the row id 8 or 10 by which of its two files ends first
+query ITII
+SELECT id, s, rowid = 7, rowid IN (8, 10) FROM lake.t WHERE id >= 10 ORDER BY id
+----
+10	x!	false	true
+11	y	true	false
+
+# the feed of main reads the commit as two updates and two inserts
 query ITIT
-SELECT rowid, change_type, id, s FROM lake.table_changes('t', 3, 3) ORDER BY rowid, change_type DESC
+SELECT rowid, change_type, id, s FROM lake.table_changes('t', 3, 3) WHERE id < 10 ORDER BY rowid, change_type DESC
 ----
 0	update_preimage	1	a
 0	update_postimage	1	a!
 1	update_preimage	2	b
 1	update_postimage	2	B!
-7	insert	11	y
-8	insert	10	x!
+
+query TITII
+SELECT change_type, id, s, rowid = 7, rowid IN (8, 10) FROM lake.table_changes('t', 3, 3) WHERE id >= 10 ORDER BY id
+----
+insert	10	x!	false	true
+insert	11	y	true	false
 
 statement ok
 DETACH lake
