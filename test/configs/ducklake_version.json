@@ -433,6 +433,7 @@
         "test/sql/branches/branch_merge_inlined_rows.test",
         "test/sql/branches/branch_merge_pinned_attach.test",
         "test/sql/branches/branch_merge_read_committed_postgres.test",
+        "test/sql/branches/branch_merge_refusal_retry_words.test",
         "test/sql/branches/branch_merge_refusals.test",
         "test/sql/branches/branch_merge_replay.test",
         "test/sql/branches/branch_merge_replay_data_files.test",

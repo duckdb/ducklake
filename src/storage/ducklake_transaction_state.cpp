@@ -797,37 +797,44 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 				table_types.emplace(row.GetValue<idx_t>(0), DuckLakeTypes::FromString(row.GetValue<string>(2)));
 			}
 		}
-		for (auto &file : merge.data_files) {
-			auto committed_file = file;
-			committed_file.column_types = column_types[file.table_id];
-			committed_file.path = DuckLakeMetadataManager::FromRelativePath(
-			    DuckLakePath {file.path, file.path_is_relative}, table_paths[file.table_id.index], separator);
-			file.rewritten = context.rewrite_merged_data_file(committed_file, fork, merge.snapshot_offset);
-			moved_data_files[file.data_file_id.index] = file.rewritten.file_name;
-		}
-		for (auto &file : merge.delete_files) {
-			if (!file.HoldsSnapshots() && !file.data_file_moved) {
-				continue;
+		try {
+			for (auto &file : merge.data_files) {
+				auto committed_file = file;
+				committed_file.column_types = column_types[file.table_id];
+				committed_file.path = DuckLakeMetadataManager::FromRelativePath(
+				    DuckLakePath {file.path, file.path_is_relative}, table_paths[file.table_id.index], separator);
+				file.rewritten = context.rewrite_merged_data_file(committed_file, fork, merge.snapshot_offset);
+				moved_data_files[file.data_file_id.index] = file.rewritten.file_name;
 			}
-			auto committed_file = file;
-			auto &table_path = table_paths[file.table_id.index];
-			committed_file.path = DuckLakeMetadataManager::FromRelativePath(
-			    DuckLakePath {file.path, file.path_is_relative}, table_path, separator);
-			auto moved_data_file = moved_data_files.find(file.data_file_id.index);
-			committed_file.data_file_path =
-			    moved_data_file != moved_data_files.end()
-			        ? moved_data_file->second
-			        : DuckLakeMetadataManager::FromRelativePath(
-			              DuckLakePath {file.data_file_path, file.data_file_path_is_relative}, table_path, separator);
-			file.rewritten = context.rewrite_merged_delete_file(committed_file, fork, merge.snapshot_offset);
-			if (!file.rewritten.file_name.empty()) {
-				continue;
+			for (auto &file : merge.delete_files) {
+				if (!file.HoldsSnapshots() && !file.data_file_moved) {
+					continue;
+				}
+				auto committed_file = file;
+				auto &table_path = table_paths[file.table_id.index];
+				committed_file.path = DuckLakeMetadataManager::FromRelativePath(
+				    DuckLakePath {file.path, file.path_is_relative}, table_path, separator);
+				auto moved_data_file = moved_data_files.find(file.data_file_id.index);
+				committed_file.data_file_path =
+				    moved_data_file != moved_data_files.end()
+				        ? moved_data_file->second
+				        : DuckLakeMetadataManager::FromRelativePath(
+				              DuckLakePath {file.data_file_path, file.data_file_path_is_relative}, table_path,
+				              separator);
+				file.rewritten = context.rewrite_merged_delete_file(committed_file, fork, merge.snapshot_offset);
+				if (!file.rewritten.file_name.empty()) {
+					continue;
+				}
+				if (file.replaced_begin_snapshot.IsValid() || file.folded_begin_snapshot.IsValid()) {
+					throw InvalidInputException("Cannot merge branch \"%s\", its delete file %s holds no snapshot "
+					                            "ids for the deletions main made on its data file before the fork",
+					                            merge.branch.name, file.path);
+				}
 			}
-			if (file.replaced_begin_snapshot.IsValid() || file.folded_begin_snapshot.IsValid()) {
-				throw InvalidInputException("Cannot merge branch \"%s\", its delete file %s holds no snapshot ids "
-				                            "for the deletions main made on its data file before the fork",
-				                            merge.branch.name, file.path);
-			}
+		} catch (...) {
+			// what the rewrite of a file finds is final, its text holds a path
+			merge_refused = true;
+			throw;
 		}
 	}
 }
@@ -3031,6 +3038,8 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 		inlined_rows->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
 		for (auto &row : *inlined_rows) {
 			if (row.GetValue<bool>(0)) {
+				// the text holds the name of the branch
+				merge_refused = true;
 				throw NotImplementedException("Cannot merge branch \"%s\" yet, it holds inlined rows",
 				                              merge.branch.name);
 			}
@@ -4772,6 +4781,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		auto attempt_dropped_file_stats = dropped_file_stats;
 		try {
 			can_retry = false;
+			merge_refused = false;
 			context.verify_branch_writes();
 			if (i > 0 || files_owned_by_client || attempt_changes.HasRefChanges()) {
 				// a retry, a commit of catalog-wide names or one from the older snapshot of a client checks first
@@ -4897,8 +4907,9 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			retryable_metadata_error =
 			    retryable_metadata_error || context.is_retryable_metadata_error(error.RawMessage());
 			auto error_without_query = context.commit_error_without_query(error.RawMessage());
-			bool retryable =
-			    retryable_metadata_error || (can_retry && DuckLakeTransaction::RetryOnError(error_without_query));
+			// a refusal of a merge is final, a name or a path in its text can hold a word of a conflict
+			bool retryable = !merge_refused && (retryable_metadata_error ||
+			                                    (can_retry && DuckLakeTransaction::RetryOnError(error_without_query)));
 			// a rejection is an answer of the catalog: it rolled back, so nothing was published
 			bool rejected = retryable || context.is_catalog_rejection(error.RawMessage());
 			bool publication_unknown = commit_sent && (!rejected || CommitMayHaveBeenPublished(error));
@@ -4948,7 +4959,9 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 					    "Consider increasing the value with: e.g., \"SET ducklake_max_retry_count = %d;\"\n",
 					    retry_config.max_retry_count, suggested_count);
 				}
-				error_message += context.commit_error_hint(error.Message());
+				if (!merge_refused) {
+					error_message += context.commit_error_hint(error.Message());
+				}
 				// an internal error and an error that invalidates the database keep their type and their text
 				if (publication_unknown && error.Type() != ExceptionType::INTERNAL &&
 				    !Exception::InvalidatesDatabase(error.Type())) {
