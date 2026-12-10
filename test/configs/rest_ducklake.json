@@ -926,6 +926,8 @@
         "test/sql/migration/v20_column_id_counter_migration.test",
         "test/sql/migration/v20_id_counter_migration.test",
         "test/sql/retry/retry_conflict_read_branch_events.test",
+        "test/sql/transaction/lost_commit_reply_branch_delete.test",
+        "test/sql/transaction/lost_commit_reply_branch_delete_copies.test",
         "test/sql/branches/branch_write_after_main_ddl.test",
         "test/sql/branches/branch_write_ahead.test",
         "test/sql/branches/branch_write_attach.test",
