@@ -127,7 +127,8 @@
         "test/sql/branches/branch_write_statements_postgres.test",
         "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_concurrent_read_committed_postgres.test",
-        "test/sql/branches/branch_rebase_stale_transaction_read_committed_postgres.test"
+        "test/sql/branches/branch_rebase_stale_transaction_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_transaction_at_fork_read_committed_postgres.test"
       ]
     },
     {
