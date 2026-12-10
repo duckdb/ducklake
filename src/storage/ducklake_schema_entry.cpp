@@ -214,6 +214,13 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateFunction(CatalogTransactio
 	if (info.type != CatalogType::MACRO_ENTRY && info.type != CatalogType::TABLE_MACRO_ENTRY) {
 		throw NotImplementedException("DuckLake does not support %s functions", CatalogTypeToString(info.type));
 	}
+	auto macro_type = info.type == CatalogType::MACRO_ENTRY ? MacroType::SCALAR_MACRO : MacroType::TABLE_MACRO;
+	for (auto &macro : create_macro_info.macros) {
+		if (macro->type != macro_type) {
+			throw InvalidInputException("Macro %s cannot mix scalar and table implementations",
+			                            SQLIdentifier::ToString(info.GetFunctionName()));
+		}
+	}
 	auto macro_entry = MacroCatalogEntry::Create(ParentCatalog(), *this, create_macro_info);
 	// We check if there is a conflict, as multi-macro implementations are only supported if they do not exist yet
 	if (!HandleCreateConflict(transaction, info.type, info.GetFunctionName(), info)) {
@@ -294,7 +301,8 @@ static bool HasSameTypes(const vector<LogicalType> &left, const vector<LogicalTy
 }
 
 static bool IsIdenticalView(DuckLakeViewEntry &view, const CreateViewInfo &info, const string &query_sql) {
-	if (view.GetQuerySQL() != query_sql || info.binding_mode != CreateViewBindingMode::BIND_ON_CREATE ||
+	if (!IsDuckDBDialect(view.GetDialect()) || view.GetQuerySQL() != query_sql ||
+	    info.binding_mode != CreateViewBindingMode::BIND_ON_CREATE ||
 	    view.name.GetIdentifierName() != info.GetViewName().GetIdentifierName() ||
 	    !HasSameSpelling(view.aliases, info.aliases) || !Value::NotDistinctFrom(view.comment, info.comment) ||
 	    view.tags != info.tags || view.HasColumnComments() || !info.column_comments_map.empty()) {

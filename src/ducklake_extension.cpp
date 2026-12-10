@@ -16,6 +16,7 @@
 
 namespace duckdb {
 
+ScalarFunction DuckLakeUncallableMacroFunction();
 ScalarFunction DuckLakeMurmur3Function();
 ScalarFunction DuckLakeUnreadableMacroDefaultFunction();
 
@@ -97,6 +98,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	DuckLakeDropBranchFunction drop_branch;
 	loader.RegisterFunction(drop_branch);
 
+	DuckLakeResetBranchFunction reset_branch;
+	loader.RegisterFunction(reset_branch);
+
 	DuckLakeMergeBranchFunction merge_branch;
 	loader.RegisterFunction(merge_branch);
 
@@ -121,6 +125,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	// secrets
 	loader.RegisterSecretType(DuckLakeSecret::GetSecretType());
 	loader.RegisterFunction(DuckLakeSecret::GetFunction());
+
+	auto uncallable_macro_func = DuckLakeUncallableMacroFunction();
+	loader.RegisterFunction(uncallable_macro_func);
 
 	// Register murmur3_32 scalar function for Iceberg-compatible bucket partitioning
 	loader.RegisterFunction(DuckLakeMurmur3Function());

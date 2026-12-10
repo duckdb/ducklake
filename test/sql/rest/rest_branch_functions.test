@@ -32,7 +32,28 @@ DESCRIBE SELECT * FROM ducklake_drop_branch('dl', 'dev')
 DuckLake REST catalogs do not support branches
 
 statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 1)
+----
+DuckLake REST catalogs do not support branches
+
+statement error
 CALL ducklake_merge_branch('dl', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+DESCRIBE SELECT * FROM ducklake_reset_branch('dl', 'dev', version => 1)
+----
+DuckLake REST catalogs do not support branches
+
+# the refusal answers ahead of the check of the options
+statement error
+CALL ducklake_reset_branch('dl', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 1, timestamp => now(), expected_snapshot => 1)
 ----
 DuckLake REST catalogs do not support branches
 
