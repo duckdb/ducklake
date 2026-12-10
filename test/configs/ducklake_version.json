@@ -512,6 +512,7 @@
         "test/sql/quack/branch_rebase_delete_files_retried.test",
         "test/sql/quack/branch_rebase_stale_transaction.test",
         "test/sql/quack/branch_rebase_transaction_at_fork.test",
+        "test/sql/quack/branch_rebase_unknown_publication_internal_error.test",
         "test/sql/rest/rest_branch_create_beside_expiry.test",
         "test/sql/rest/rest_branch_listing.test",
         "test/sql/rest/rest_branch_names.test",

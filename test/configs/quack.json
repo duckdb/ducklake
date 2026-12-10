@@ -266,7 +266,7 @@
       ]
     },
     {
-      "reason": "A catalog that commits each statement publishes a rebase with its commit batch, so the internal error the test raises behind the batch leaves the rebase in the metadata.",
+      "reason": "A catalog that commits each statement publishes a rebase with its commit batch, so the internal error the test raises behind the batch leaves the rebase in the metadata, test/sql/quack/branch_rebase_unknown_publication_internal_error.test covers the catalog.",
       "paths": [
         "test/sql/branches/branch_rebase_unknown_publication_internal_error.test"
       ]
