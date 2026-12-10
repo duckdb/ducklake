@@ -1,0 +1,50 @@
+# name: test/sql/transaction/lost_commit_reply_branch_delete.test
+# description: A delete on a branch whose COMMIT reply is lost is found published, like the same delete on main
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_debug_lose_commit_reply = 'after'
+
+# main: the delete file of the commit holds the deletion of the earlier commit as well
+statement ok
+DELETE FROM dl.t WHERE i = 4
+
+# the branch: the delete file of the commit holds the deletion it inherits from main
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+RESET ducklake_debug_lose_commit_reply
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[2, 3]	[3, 4]
