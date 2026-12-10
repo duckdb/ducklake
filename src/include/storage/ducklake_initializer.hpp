@@ -33,6 +33,8 @@ private:
 	void RestartMetadataTransaction(DuckLakeTransaction &transaction);
 	bool DuckLakeIsInitialized(DuckLakeTransaction &transaction);
 	void InitializeDataPath();
+	//! Throws unless the attach may create or migrate the DuckLake, which an attach at a branch never does
+	void VerifyCanChangeLayout() const;
 	string GetAttachOptions();
 	DuckLakeVersion ResolveTargetVersion(DuckLakeVersion catalog_version, const string &catalog_version_str);
 	//! Sets the chain of the catalog when the attach names a branch other than main

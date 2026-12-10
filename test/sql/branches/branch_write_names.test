@@ -1,0 +1,186 @@
+# name: test/sql/branches/branch_write_names.test
+# description: the name of a branch reads its fork until the branch commits, then its attach alone reads the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# dev and sib continue from main, main goes on behind both
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'sib')
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS sib (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'sib', DATA_INLINING_ROW_LIMIT 0)
+
+# before dev commits its name read through main answers the snapshot it continues from
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FROM sib.t AT (VERSION => 'dev')
+----
+[1, 2]
+
+# an attach of main pinned at the name reads that snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2]
+
+# the bounds of the change feeds and the version of a file listing take the name
+query I
+SELECT list(i ORDER BY i) FROM ducklake_table_changes('dl', 'main', 't', 'dev', 'main')
+----
+[2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM ducklake_table_insertions('dl', 'main', 't', 'dev', 'main')
+----
+[2, 3]
+
+query I
+SELECT count(*) FROM ducklake_table_deletions('dl', 'main', 't', 'dev', 'main')
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't', snapshot_version => 'dev')
+----
+2
+
+# the first commit of dev
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+# from then on the name is refused on every attach whose chain does not hold the head of dev
+statement error
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
+statement error
+SELECT list(i ORDER BY i) FROM sib.t AT (VERSION => 'dev')
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
+# every statement through the pinned attach that reads its snapshot ends with that text
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
+statement error
+SELECT id FROM at_dev.current_snapshot()
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
+# the listing of the branches reads no snapshot
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('at_dev')
+----
+[main, dev, sib]
+
+# a statement that reads every attached catalog fails until the pinned attach is detached
+statement error
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
+statement ok
+DETACH at_dev
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
+----
+t
+
+# the change feeds and the file listing refuse the name as a bound
+statement error
+SELECT list(i ORDER BY i) FROM ducklake_table_changes('dl', 'main', 't', 'dev', 'main')
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
+statement error
+SELECT list(i ORDER BY i) FROM ducklake_table_insertions('dl', 'main', 't', 'dev', 'main')
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
+statement error
+SELECT count(*) FROM ducklake_table_deletions('dl', 'main', 't', 'dev', 'main')
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
+statement error
+SELECT count(*) FROM ducklake_list_files('dl', 't', snapshot_version => 'dev')
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
+# the listing of the branches shows the snapshot dev continues from, not its head
+query TI
+SELECT branch_name, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev'
+----
+dev	3
+
+# through its own attach dev answers its head and main the snapshot it continues from
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'dev')
+----
+[1, 2, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'main')
+----
+[1, 2]
+
+# sib did not commit, its name still reads the snapshot it continues from where the attached chain holds it
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'sib')
+----
+[1, 2]
+
+# the chain of dev ends below that snapshot of main
+statement error
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'sib')
+----
+Reading branch "sib" requires attaching it with the BRANCH option
+
+# main reads its rows by its own name
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'main')
+----
+[1, 2, 3]

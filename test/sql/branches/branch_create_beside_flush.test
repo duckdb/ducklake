@@ -1,0 +1,17 @@
+# name: test/sql/branches/branch_create_beside_flush.test
+# description: a flush and an expiry of main commit beside a branch that is created and writes in their window
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_create_beside_flush.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

@@ -28,6 +28,9 @@ static unique_ptr<DuckLakeSnapshotTagData> BindTag(ClientContext &context, Table
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "snapshot tags");
 	}
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog, modification);
+	if (catalog.OnBranch()) {
+		catalog.ThrowUnsupportedOnBranch("snapshot tags");
+	}
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
 	return make_uniq<DuckLakeSnapshotTagData>(catalog,
 	                                          DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Tag"));
@@ -56,10 +59,7 @@ static unique_ptr<FunctionData> ReplaceTagBind(ClientContext &context, TableFunc
 	            DatabaseModificationType::DROP_CATALOG_ENTRY | DatabaseModificationType::CREATE_CATALOG_ENTRY);
 	result->snapshot_id =
 	    DuckLakeTableFunctionUtil::SnapshotFromOptions(context, input, result->catalog, "ducklake_replace_tag");
-	Value expected;
-	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "expected_snapshot", "integer", expected)) {
-		result->expected_snapshot_id = expected.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
-	}
+	result->expected_snapshot_id = DuckLakeTableFunctionUtil::GetSnapshotIdOption(input, "expected_snapshot");
 	return std::move(result);
 }
 

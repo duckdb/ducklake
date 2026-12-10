@@ -42,21 +42,6 @@ optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindBranch(const vec
 	return result;
 }
 
-optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindChild(const vector<DuckLakeBranchInfo> &branches,
-                                                                      idx_t branch_id,
-                                                                      const vector<DuckLakeBranchInfo> &ignored) {
-	for (auto &branch : branches) {
-		// a row that names itself as its parent is no other branch
-		if (branch.branch_id == branch_id || !branch.parent_id.IsValid() || branch.parent_id.GetIndex() != branch_id) {
-			continue;
-		}
-		if (!FindBranch(ignored, branch.branch_id)) {
-			return &branch;
-		}
-	}
-	return nullptr;
-}
-
 DuckLakeBranchChain DuckLakeBranchChain::Resolve(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) {
 	vector<DuckLakeBranchSegment> segments;
 	// the cap of a parent is the fork snapshot of its child, clamped by the caps below it
@@ -88,12 +73,36 @@ DuckLakeBranchChain DuckLakeBranchChain::Resolve(const vector<DuckLakeBranchInfo
 	return DuckLakeBranchChain(std::move(segments));
 }
 
+optional_idx DuckLakeBranchChain::YoungestFork(const vector<DuckLakeBranchInfo> &branches) {
+	optional_idx youngest_fork;
+	for (auto &branch : branches) {
+		// a row without a fork snapshot forks nothing
+		if (!branch.parent_id.IsValid() || branch.parent_id.GetIndex() != 0 ||
+		    !branch.parent_branch_snapshot.IsValid()) {
+			continue;
+		}
+		auto fork = branch.parent_branch_snapshot.GetIndex();
+		if (!youngest_fork.IsValid() || fork > youngest_fork.GetIndex()) {
+			youngest_fork = fork;
+		}
+	}
+	return youngest_fork;
+}
+
 idx_t DuckLakeBranchChain::BranchId() const {
 	return segments.back().branch_id;
 }
 
 bool DuckLakeBranchChain::OnBranch() const {
 	return BranchId() != 0;
+}
+
+optional_idx DuckLakeBranchChain::ForkSnapshot() const {
+	if (segments.size() < 2) {
+		return optional_idx();
+	}
+	// the fork of the attached branch alone caps the segment of its parent
+	return segments[segments.size() - 2].last_snapshot;
 }
 
 const vector<DuckLakeBranchSegment> &DuckLakeBranchChain::Segments() const {
