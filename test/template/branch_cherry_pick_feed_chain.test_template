@@ -166,7 +166,7 @@ ORDER BY branch_id, snapshot_id
 11	1	inserted_into_table:1
 12	1	deleted_from_table:1
 
-# main read its changes up to snapshot 9, the attach keeps the rewrite it found there
+# main reads its changes up to snapshot 9, the rewrite it finds there inserts no row
 query IT
 SELECT snapshot_id, list(id ORDER BY id) FROM ducklake_table_insertions('lake', 'main', 't', 4, 9) GROUP BY ALL
 ORDER BY snapshot_id
