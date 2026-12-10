@@ -604,12 +604,7 @@ static Value FileFieldIds(const LogicalType &type, const MultiFileColumnDefiniti
 	if (type.id() == LogicalTypeId::MAP && children.get().size() == 1) {
 		children = children.get()[0].children;
 	}
-	if (children.get().size() != child_types.size()) {
-		throw InvalidInputException("Cannot write the data file %s again, its column \"%s\" holds %d nested fields "
-		                            "where its type %s has %d",
-		                            path, column.name.GetIdentifierName(), children.get().size(), type.ToString(),
-		                            child_types.size());
-	}
+	D_ASSERT(children.get().size() == child_types.size());
 	child_list_t<Value> values;
 	values.emplace_back("__duckdb_field_id", std::move(field_id));
 	for (auto &child_type : child_types) {
@@ -622,16 +617,17 @@ static Value FileFieldIds(const LogicalType &type, const MultiFileColumnDefiniti
 	return Value::STRUCT(std::move(values));
 }
 
-//! The leaf of a file that a statistics name of the parquet writer leads to, with where the fields of a variant begin
-static bool FindStatsField(const vector<string> &path, const vector<Identifier> &names,
-                           const vector<LogicalType> &types, const vector<MultiFileColumnDefinition> &columns,
-                           idx_t &field_id, LogicalType &field_type, optional_idx &variant_offset) {
+//! The field of a file that a statistics name of the parquet writer leads to, with where the fields of a variant begin
+static idx_t FindStatsField(const vector<string> &path, const vector<Identifier> &names,
+                            const vector<LogicalType> &types, const vector<MultiFileColumnDefinition> &columns,
+                            LogicalType &field_type, optional_idx &variant_offset) {
 	reference<const vector<MultiFileColumnDefinition>> level(columns);
 	child_list_t<LogicalType> level_types;
 	for (idx_t col_idx = 0; col_idx < names.size(); col_idx++) {
 		level_types.emplace_back(names[col_idx], types[col_idx]);
 	}
-	for (idx_t depth = 0; depth < path.size(); depth++) {
+	optional_idx field_id;
+	for (idx_t depth = 0; depth < path.size() && !variant_offset.IsValid(); depth++) {
 		optional_idx child_idx;
 		for (idx_t idx = 0; idx < level_types.size(); idx++) {
 			if (StringUtil::CIEquals(level_types[idx].first.GetIdentifierName(), path[depth])) {
@@ -639,35 +635,21 @@ static bool FindStatsField(const vector<string> &path, const vector<Identifier> 
 				break;
 			}
 		}
-		if (!child_idx.IsValid()) {
-			return false;
-		}
+		// the writer names the fields it was given, each of them passed FileFieldIds
 		auto &column = level.get()[child_idx.GetIndex()];
-		if (column.identifier.IsNull()) {
-			return false;
-		}
 		field_id = column.identifier.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
 		field_type = level_types[child_idx.GetIndex()].second;
 		if (field_type.id() == LogicalTypeId::VARIANT) {
 			variant_offset = depth + 1;
-			return depth + 1 < path.size();
-		}
-		if (depth + 1 == path.size()) {
-			return !DuckLakeTypes::IsNested(field_type);
-		}
-		if (!DuckLakeTypes::IsNested(field_type)) {
-			return false;
-		}
-		level_types = LogicalType::GetNamedChildTypes(field_type);
-		level = column.children;
-		if (field_type.id() == LogicalTypeId::MAP && level.get().size() == 1) {
-			level = level.get()[0].children;
-		}
-		if (level.get().size() != level_types.size()) {
-			return false;
+		} else if (depth + 1 < path.size()) {
+			level_types = LogicalType::GetNamedChildTypes(field_type);
+			level = column.children;
+			if (field_type.id() == LogicalTypeId::MAP && level.get().size() == 1) {
+				level = level.get()[0].children;
+			}
 		}
 	}
-	return false;
+	return field_id.GetIndex();
 }
 
 DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
@@ -804,13 +786,10 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 		if (column_size == column_stats.end()) {
 			continue;
 		}
-		idx_t field_id;
 		LogicalType field_type;
 		optional_idx variant_offset;
 		auto path = DuckLakeUtil::ParseQuotedList(stats_name, '.');
-		if (!FindStatsField(path, names, written_types, columns, field_id, field_type, variant_offset)) {
-			continue;
-		}
+		auto field_id = FindStatsField(path, names, written_types, columns, field_type, variant_offset);
 		if (field_id == MultiFileReader::ROW_ID_FIELD_ID ||
 		    field_id == MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID) {
 			continue;
