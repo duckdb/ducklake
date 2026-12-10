@@ -48,3 +48,18 @@ query II
 SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dev.t)
 ----
 [2, 3]	[3, 4]
+
+statement ok
+SET ducklake_debug_lose_commit_reply = 'after'
+
+# the next delete of the branch replaces its delete file, which keeps the snapshot of the replaced file
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+RESET ducklake_debug_lose_commit_reply
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[4]
