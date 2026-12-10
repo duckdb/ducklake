@@ -44,7 +44,7 @@ CALL enable_logging('HTTP', storage => 'memory')
 statement ok
 CALL ducklake_flush_inlined_data('lake')
 
-# the recorded size is passed on, so the flush neither asks for the size nor reads the whole file
+# the recorded size is passed on, so the flush sends no HEAD and no GET without a range
 query II
 SELECT count(*) FILTER (WHERE request.type = 'HEAD'),
        count(*) FILTER (WHERE request.type = 'GET' AND request.headers['Range'] IS NULL)
