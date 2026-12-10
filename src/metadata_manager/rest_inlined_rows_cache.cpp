@@ -6,21 +6,14 @@
 
 namespace duckdb {
 
-static RESTInlinedField ToInlinedField(const DuckLakeProjectedColumn &column) {
-	RESTInlinedField result;
-	result.all = column.children.empty();
-	for (auto &child : column.children) {
-		result.fields[child.field_index.index] = ToInlinedField(child);
-	}
-	return result;
-}
-
 RESTInlinedField RESTInlinedField::From(optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
 	RESTInlinedField result;
 	if (projection) {
 		result.all = false;
 		for (auto &column : *projection) {
-			result.fields[column.field_index.index] = ToInlinedField(column);
+			// a scan finds its rows in the cache by column name, so every response has whole columns: two scans that
+			// read different fields of a struct would otherwise read each other's rows
+			result.fields[column.field_index.index] = RESTInlinedField();
 		}
 	}
 	return result;

@@ -751,9 +751,7 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 	auto transaction_ref = read_info.GetTransaction();
 	auto &transaction = *transaction_ref;
 	identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> inlined_rows;
-	// A remote catalog returns the inlined rows of the table along with its file list. Reading the files first
-	// answers whether the table has inlined rows from that response; asking first costs a request of its own,
-	// which the server answers with the complete file list of the table.
+	// a remote catalog returns the inlined rows with the file list, so it reads the files first
 	bool files_first = transaction.GetMetadataManager().IsRemote() && !IsTransactionLocal(read_info.table_id);
 	if (files_first) {
 		files = ReadCommittedFiles(transaction, inlined_rows);

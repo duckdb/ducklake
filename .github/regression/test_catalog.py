@@ -90,6 +90,15 @@ class CatalogOperationTest(unittest.TestCase):
             with self.subTest(database=database), self.assertRaisesRegex(ValueError, "invalid PostgreSQL database"):
                 PostgresCatalog(database)
 
+    def test_rest_client_attach_renders_verbatim(self):
+        line = "ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS remote;"
+        for catalog in (DuckDBCatalog(), SQLiteCatalog(), PostgresCatalog("bench")):
+            with self.subTest(catalog=type(catalog).__name__):
+                self.assertEqual(render("x.benchmark", "run\n" + line + "\n", catalog, False), "run\n" + line + "\n")
+        attach = "ATTACH 'ducklake:rest:' || 'ducklake:x.db' AS remote;"
+        with self.assertRaisesRegex(ValueError, r"^x\.benchmark:2: "):
+            render("x.benchmark", "run\n" + attach + "\n", DuckDBCatalog(), False)
+
     def test_invalid_operations(self):
         catalog = DuckDBCatalog()
         for line in ("@restore lake", "@copy a b", "@attach a", "@create a'b", "@", "ATTACH 'ducklake:x.db' AS lake;"):

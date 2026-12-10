@@ -1,0 +1,32 @@
+# name: benchmark/micro/read/rest_point_lookups.benchmark
+# description: Run 300 point lookups in autocommit through a REST client on a table of 1000 files
+# group: [read]
+
+name REST Point Lookups
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument work rest_point_lookups_work
+
+include benchmark/micro/fixtures/compaction.benchmark.in
+
+# Every query of the client is its own transaction, so it asks the server for the file list each time
+run
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake', host := '127.0.0.1'));
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS remote;
+@for i in range(300)
+SELECT s FROM remote.frag WHERE id = @{i * 6827};
+@end
+
+cleanup
+DETACH DATABASE IF EXISTS remote;
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1));
+
+result_query I
+SELECT * FROM __answer
+----
+value_2041273
