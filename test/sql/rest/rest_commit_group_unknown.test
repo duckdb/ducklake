@@ -61,7 +61,7 @@ SET ducklake_debug_rest_commit_hold = 0
 
 # both commits get the IO error of the group with the error of its commit: they did not run one by one
 query ITII
-SELECT status, error_type, contains(message, 'It is unknown whether the transaction was committed')::INTEGER, contains(message, 'Failed to commit')::INTEGER FROM outcomes
+SELECT status, error_type, len(string_split(message, 'It is unknown whether the transaction was committed')) - 1, contains(message, 'Failed to commit')::INTEGER FROM outcomes
 ----
 500	IO	1	1
 500	IO	1	1

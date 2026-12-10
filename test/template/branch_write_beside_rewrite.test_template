@@ -1,0 +1,325 @@
+# Writes of a branch on files main deleted from commit beside a rewrite of main that takes those files, in both orders
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# ten data files, file k holds the rows 10k + 1 to 10k + 6
+loop k 0 10
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range({k} * 10 + 1, {k} * 10 + 7)
+
+endloop
+
+# main deletes two rows of every file, dev forks at that snapshot, 12
+statement ok
+DELETE FROM dl.t WHERE i % 10 IN (1, 2)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 12)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev deletes a row of the files 3 and 8, kid forks from dev behind that commit
+statement ok
+DELETE FROM dev.t WHERE i IN (33, 83)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 13)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# behind the fork main deletes two more rows of the files 0 to 4, four of their six rows are gone
+statement ok
+DELETE FROM dl.t WHERE i % 10 IN (3, 4) AND i < 50
+
+# the transaction of main begins and reads, then dev and kid commit five writes on the files 0 to 4
+statement ok con_main
+BEGIN
+
+query I con_main
+SELECT count(*) FROM dl.t
+----
+30
+
+# a delete file of dev on file 0 that copies the two deletions dev inherits
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+# an end event of dev on file 1
+statement ok
+DELETE FROM dev.t WHERE i BETWEEN 13 AND 16
+
+# the update of dev writes a delete file on file 2 and a data file of dev
+statement ok
+UPDATE dev.t SET i = i + 1000 WHERE i = 25
+
+# the second delete of dev on file 3 replaces its delete file
+statement ok
+DELETE FROM dev.t WHERE i = 34
+
+# a delete file of kid on file 4
+statement ok
+DELETE FROM kid.t WHERE i = 45
+
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one snapshot the rewrite of main takes the five files
+skipif catalog=quack
+query II con_main
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.5)
+----
+5	1
+
+# where reads show concurrent commits the rewrite sees the end event of dev and leaves file 1
+onlyif catalog=quack
+query II con_main
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.5)
+----
+4	1
+
+endloop
+
+statement ok con_main
+COMMIT
+
+# an event of main or of dev ends each of the five files
+query I
+SELECT count(DISTINCT data_file_id) FROM meta.ducklake_file_visibility WHERE is_delete AND branch_id IN (0, 1)
+----
+5
+
+# every file main added at or below the fork keeps its row
+query II
+SELECT count(*), sum(f.record_count) FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility a ON a.data_file_id = f.data_file_id AND a.branch_id = 0 AND NOT a.is_delete
+WHERE a.snapshot_id <= 12
+----
+10	60
+
+# the delete files of dev and of kid, the rows they delete and the data files each of the two ended
+query IIII
+SELECT v.branch_id, count(*), sum(d.delete_count),
+       (SELECT count(*) FROM meta.ducklake_file_visibility e WHERE e.branch_id = v.branch_id AND e.is_delete)
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id <> 0 GROUP BY ALL ORDER BY ALL
+----
+1	4	13	1
+2	1	3	0
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t WHERE i < 50
+----
+[5, 6, 15, 16, 25, 26, 35, 36, 45, 46]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 12) WHERE i < 50
+----
+[3, 4, 5, 6, 13, 14, 15, 16, 23, 24, 25, 26, 33, 34, 35, 36, 43, 44, 45, 46]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t WHERE i < 50 OR i = 1025
+----
+[3, 4, 6, 23, 24, 26, 35, 36, 43, 44, 45, 46, 1025]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 12) WHERE i < 50
+----
+[3, 4, 5, 6, 13, 14, 15, 16, 23, 24, 25, 26, 33, 34, 35, 36, 43, 44, 45, 46]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t WHERE i < 50
+----
+[3, 4, 5, 6, 13, 14, 15, 16, 23, 24, 25, 26, 34, 35, 36, 43, 44, 46]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 13) WHERE i < 50
+----
+[3, 4, 5, 6, 13, 14, 15, 16, 23, 24, 25, 26, 34, 35, 36, 43, 44, 45, 46]
+
+# the feeds of dev and of kid hold each commit at its snapshot
+query ITT
+SELECT snapshot_id, change_type, list(i ORDER BY i) FROM dev.table_changes('t', 14, 17) GROUP BY ALL ORDER BY ALL
+----
+14	delete	[5]
+15	delete	[13, 14, 15, 16]
+16	update_postimage	[1025]
+16	update_preimage	[25]
+17	delete	[34]
+
+query II
+SELECT snapshot_id, i FROM kid.table_changes('t', 14, 14) WHERE change_type = 'delete'
+----
+14	45
+
+# main deletes two more rows of the files 5 to 9, the transactions of dev and of kid write on them and stay open
+statement ok
+DELETE FROM dl.t WHERE i % 10 IN (3, 4) AND i > 50
+
+statement ok con_dev
+BEGIN
+
+statement ok con_dev
+DELETE FROM dev.t WHERE i = 55
+
+statement ok con_dev
+DELETE FROM dev.t WHERE i BETWEEN 63 AND 66
+
+statement ok con_dev
+UPDATE dev.t SET i = i + 1000 WHERE i = 75
+
+statement ok con_dev
+DELETE FROM dev.t WHERE i = 84
+
+statement ok con_kid
+BEGIN
+
+statement ok con_kid
+DELETE FROM kid.t WHERE i = 95
+
+# main rewrites the five files in a statement of its own, then dev and kid commit
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.5)
+----
+5	1
+
+statement ok con_dev
+COMMIT
+
+statement ok con_kid
+COMMIT
+
+query II
+SELECT count(*), sum(f.record_count) FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility a ON a.data_file_id = f.data_file_id AND a.branch_id = 0 AND NOT a.is_delete
+WHERE a.snapshot_id <= 12
+----
+10	60
+
+query IIII
+SELECT v.branch_id, count(*), sum(d.delete_count),
+       (SELECT count(*) FROM meta.ducklake_file_visibility e WHERE e.branch_id = v.branch_id AND e.is_delete)
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id <> 0 GROUP BY ALL ORDER BY ALL
+----
+1	6	20	2
+2	2	6	0
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t WHERE i > 50
+----
+[55, 56, 65, 66, 75, 76, 85, 86, 95, 96]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 12) WHERE i > 50
+----
+[53, 54, 55, 56, 63, 64, 65, 66, 73, 74, 75, 76, 83, 84, 85, 86, 93, 94, 95, 96]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t WHERE i BETWEEN 50 AND 100 OR i = 1075
+----
+[53, 54, 56, 73, 74, 76, 85, 86, 93, 94, 95, 96, 1075]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 12) WHERE i > 50
+----
+[53, 54, 55, 56, 63, 64, 65, 66, 73, 74, 75, 76, 83, 84, 85, 86, 93, 94, 95, 96]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t WHERE i > 50
+----
+[53, 54, 55, 56, 63, 64, 65, 66, 73, 74, 75, 76, 84, 85, 86, 93, 94, 96]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 13) WHERE i > 50
+----
+[53, 54, 55, 56, 63, 64, 65, 66, 73, 74, 75, 76, 84, 85, 86, 93, 94, 95, 96]
+
+query ITT
+SELECT snapshot_id, change_type, list(i ORDER BY i) FROM dev.table_changes('t', 18, 18) GROUP BY ALL ORDER BY ALL
+----
+18	delete	[55, 63, 64, 65, 66, 84]
+18	update_postimage	[1075]
+18	update_preimage	[75]
+
+query II
+SELECT snapshot_id, i FROM kid.table_changes('t', 15, 15) WHERE change_type = 'delete'
+----
+15	95
+
+# an expiry and a cleanup of main keep the files the rewrites ended and the delete files dev and kid read
+query T
+SELECT count(*) > 0 FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+true
+
+query T
+SELECT count(*) > 0 FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+true
+
+query II
+SELECT count(*), sum(i) FROM dev.t
+----
+26	3370
+
+query II
+SELECT count(*), sum(i) FROM dev.t AT (VERSION => 12)
+----
+40	1980
+
+query II
+SELECT count(*), sum(i) FROM kid.t
+----
+36	1724
+
+query II
+SELECT count(*), sum(i) FROM kid.t AT (VERSION => 13)
+----
+38	1864
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+20	1010
+
+query II
+SELECT count(*), sum(i) FROM dl.t AT (VERSION => 12)
+----
+40	1980
+
+query ITT
+SELECT snapshot_id, change_type, list(i ORDER BY i) FROM dev.table_changes('t', 13, 18) GROUP BY ALL ORDER BY ALL
+----
+13	delete	[33, 83]
+14	delete	[5]
+15	delete	[13, 14, 15, 16]
+16	update_postimage	[1025]
+16	update_preimage	[25]
+17	delete	[34]
+18	delete	[55, 63, 64, 65, 66, 84]
+18	update_postimage	[1075]
+18	update_preimage	[75]
+
+foreach lake dl dev kid
+
+query T
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+endloop

@@ -32,8 +32,9 @@ private:
 	void RestartMetadataTransaction(DuckLakeTransaction &transaction);
 	bool DuckLakeIsInitialized(DuckLakeTransaction &transaction);
 	void InitializeDataPath();
+	//! Throws unless the attach may create or migrate the DuckLake, which an attach at a branch never does
+	void VerifyCanChangeLayout() const;
 	string GetAttachOptions();
-	void SetVersionedMetadataManager(DuckLakeTransaction &transaction, DuckLakeVersion version);
 	DuckLakeVersion ResolveTargetVersion(DuckLakeVersion catalog_version, const string &catalog_version_str);
 
 private:

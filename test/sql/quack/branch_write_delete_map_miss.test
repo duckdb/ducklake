@@ -1,0 +1,152 @@
+# name: test/sql/quack/branch_write_delete_map_miss.test
+# description: a delete of a branch lists the files of its plan again while a scan still takes files from that list
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+# a scan takes the next entry of its file list when it has read the one before
+statement ok
+SET threads = 1
+
+statement ok
+SET read_ahead_depth = 0
+
+# main inlines up to ten rows, the inlined data table of t is registered with the table
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the new column supersedes the inlined data table of t, both stay registered
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+query IT
+SELECT schema_version, table_name FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+1	ducklake_inlined_data_1_1
+2	ducklake_inlined_data_1_2
+
+# one data file, a hundred rows a value of j, more than a join holds back from its sink
+statement ok
+INSERT INTO dl.t SELECT range, range % 10 FROM range(1000)
+
+# main stores three rows inlined
+statement ok
+INSERT INTO dl.t VALUES (1000, 0), (1001, 1), (1002, 2)
+
+# dev forks from main behind the inlined rows
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dev.t
+----
+1003	1003
+
+# the listings of dev in the log before and behind the last commit of main, those of its scans and of its delete map
+statement ok
+CREATE MACRO listings_around_flush() AS TABLE
+SELECT count(*) FILTER (WHERE scan AND timestamp < flush) AS scans_before,
+       count(*) FILTER (WHERE scan AND timestamp > flush) AS scans_behind,
+       count(*) FILTER (WHERE delete_map AND timestamp < flush) AS delete_map_before,
+       count(*) FILTER (WHERE delete_map AND timestamp > flush) AS delete_map_behind
+FROM (SELECT *, query LIKE '%del.begin_segment, del.delete_file_id%' AS scan,
+             lower(regexp_replace(query, '\s+', '', 'g'))
+                 LIKE '%selectdata.data_file_id,del.delete_file_id,data.record_count,%' AS delete_map
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'),
+     (SELECT max(timestamp) AS flush FROM duckdb_logs_parsed('DuckLakeMetadata')
+      WHERE catalog = 'dl' AND query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# main waits 3000 ms for the delete to end its plan, the stall of 8000 ms holds the scans until main has flushed
+onlyif threadid=0
+statement ok
+DELETE FROM dev.t USING (SELECT hash(j) AS h, file_row_number AS frn FROM dev.t) src
+WHERE hash(t.j) = src.h AND src.frn >= 0 AND t.i IN (SELECT 1000 WHERE sleep_ms(8000) IS NULL)
+
+# main flushes its inlined rows into a data file while the delete stalls
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(3000)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# main flushed behind the plan, the scan of the target alone listed behind it and the delete map listed both lists again
+query IIII
+SELECT * FROM listings_around_flush()
+----
+2	1	2	2
+
+# the flush dropped the superseded inlined data table
+query IT
+SELECT schema_version, table_name FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+2	ducklake_inlined_data_1_2
+
+# dev lost row 1000 and reads each of its rows once
+query III
+SELECT count(*), count(DISTINCT rowid), count(*) FILTER (WHERE i = 1000) FROM dev.t
+----
+1002	1002	0
+
+# the delete file of dev stands on the file of three rows main flushed and holds one row
+query III
+SELECT v.branch_id, f.record_count, d.delete_count FROM meta.ducklake_delete_file d
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) JOIN meta.ducklake_data_file f USING (data_file_id)
+----
+1	3	1
+
+# main keeps row 1000 and reads each of its rows once
+query III
+SELECT count(*), count(DISTINCT rowid), count(*) FILTER (WHERE i = 1000) FROM dl.t
+----
+1003	1003	1
+
+# the creation of dev, the flush of main and the delete of dev each have a snapshot with its changes row
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id >= 5 ORDER BY ALL
+----
+0	5	created_branch:"dev"
+0	6	inline_flush:1
+1	5	deleted_from_table:1
+
+# no snapshot of either lineage is without its changes row
+query II
+SELECT count(*), count(*) FILTER (WHERE c.snapshot_id IS NULL)
+FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+----
+8	0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
