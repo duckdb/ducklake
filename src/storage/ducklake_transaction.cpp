@@ -2186,6 +2186,10 @@ void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_s
 	branch.parent_id = ducklake_catalog.AttachedChain().OwnerOf(parent_branch_snapshot);
 	branch.parent_branch_snapshot = parent_branch_snapshot;
 	state->new_branches.push_back(std::move(branch));
+	if (GetMetadataManager().IsRemote()) {
+		// on a REST catalog the name can have read a branch that another commit dropped since
+		ForgetSnapshotName(name);
+	}
 }
 
 void DuckLakeTransaction::DropBranch(const string &name, optional_idx expected_branch_id) {

@@ -443,6 +443,34 @@ A DuckLake REST catalog does not read branch "true" by its name in the transacti
 statement ok
 ROLLBACK
 
+# a creation forgets as well, the server drops the branch that true read and the client creates the name
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => true)
+----
+[1]
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'true')
+
+statement ok
+CALL ducklake_create_branch('lake', 'true')
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => 1)
+----
+NULL
+
+statement error
+SELECT * FROM lake.t AT (VERSION => true)
+----
+A DuckLake REST catalog does not read branch "true" by its name in the transaction that creates or drops it: commit first
+
+statement ok
+ROLLBACK
+
 # a direct attach reads no name from a BLOB, it casts the value to a snapshot id
 statement ok rest_db:rest_server_con
 BEGIN
@@ -472,6 +500,15 @@ SELECT list(i ORDER BY i) FROM native_lake.t AT (VERSION => 'true')
 
 statement ok rest_db:rest_server_con
 CALL ducklake_drop_branch('native_lake', 'true')
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM native_lake.t AT (VERSION => 'true'::BLOB)
+----
+[1]
+
+# the direct attach keeps it behind a creation of the name as well
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('native_lake', 'true')
 
 query I rest_db:rest_server_con
 SELECT list(i ORDER BY i) FROM native_lake.t AT (VERSION => 'true'::BLOB)
