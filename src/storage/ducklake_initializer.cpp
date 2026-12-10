@@ -81,6 +81,15 @@ void DuckLakeInitializer::Initialize() {
 		}
 		return;
 	}
+	if (!options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main")) {
+		// a type in another case would run the branch on the generic manager
+		auto &metadata_type = catalog.MetadataType();
+		auto manager_name = DuckLakeMetadataManager::BuiltInManagerName(metadata_type);
+		if (!manager_name.empty() && manager_name != metadata_type) {
+			catalog.ThrowUnsupportedOnBranch(StringUtil::Format("the metadata type \"%s\"", metadata_type),
+			                                 StringUtil::Format("spell it \"%s\"", manager_name));
+		}
+	}
 	// attach the metadata database
 	AttachMetadata(transaction);
 
@@ -109,7 +118,7 @@ void DuckLakeInitializer::Initialize() {
 			                            "new DuckLake is explicitly disabled",
 			                            options.metadata_path);
 		}
-		catalog.VerifyWritable();
+		VerifyCanChangeLayout();
 		try {
 			InitializeNewDuckLake(transaction, has_explicit_schema);
 			transaction.MarkCatalogCreated();
@@ -140,10 +149,25 @@ void DuckLakeInitializer::Initialize() {
 			throw InvalidInputException("No branch with the name \"%s\" exists", options.branch_name);
 		}
 		catalog.SetAttachedChain(DuckLakeBranchChain::Resolve(branches, branch->branch_id));
+		if (!transaction.SupportsBranchWrites()) {
+			// an attach that names no access mode has the mode of the process and is read only here
+			if (options.names_access_mode && options.access_mode == AccessMode::READ_WRITE) {
+				transaction.ThrowUnsupportedBranchWrites();
+			}
+			catalog.GetAttached().SetReadOnlyDatabase();
+		}
 	}
 	if (options.at_clause) {
 		// if the user specified a snapshot try to load it to trigger an error if it does not exist
 		transaction.GetSnapshot();
+	}
+}
+
+void DuckLakeInitializer::VerifyCanChangeLayout() const {
+	catalog.VerifyWritable();
+	if (!options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main")) {
+		throw InvalidInputException(
+		    "A BRANCH attach does not create or migrate a DuckLake - attach the catalog without BRANCH first");
 	}
 }
 
@@ -311,7 +335,7 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 				    tag.value, DuckLakeVersionToString(target_version));
 			}
 			if (catalog_version < target_version) {
-				catalog.VerifyWritable();
+				VerifyCanChangeLayout();
 				metadata_cache_stale = true;
 			}
 			if (catalog_version == DuckLakeVersion::V2_0_DEV1 && target_version == DuckLakeVersion::V2_0_DEV1) {
@@ -324,7 +348,7 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 					    tag.value, missing_step);
 				}
 				if (!missing_step.empty()) {
-					catalog.VerifyWritable();
+					VerifyCanChangeLayout();
 					metadata_cache_stale = true;
 				}
 			}

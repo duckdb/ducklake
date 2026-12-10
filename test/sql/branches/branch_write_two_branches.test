@@ -1,0 +1,51 @@
+# name: test/sql/branches/branch_write_two_branches.test
+# description: commits of two lineages behind one another land by a retry where they meet, without one the later fails
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# a DuckDB file fails the update of a row a later commit changed, Postgres under repeatable read reports the same
+statement ok
+SET VARIABLE conflict_text = (SELECT CASE WHEN type = 'postgres'
+    THEN 'could not serialize access due to concurrent update' ELSE 'Conflict on update!' END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+# on a DuckDB file the file rows are appended before the batch, so a file id another file holds fails on its key
+statement ok
+SET VARIABLE file_conflict_text = (SELECT CASE WHEN type = 'postgres'
+    THEN 'could not serialize access due to concurrent update'
+    ELSE 'Duplicate key "data_file_id: ' END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+# an attempt on a Quack catalog reads the id counter row as the other commit left it and lands without a retry
+statement ok
+SET VARIABLE later_fails = (SELECT type <> 'quack' FROM duckdb_databases() WHERE database_name = 'meta')
+
+# a delete of main that empties a table and an insert of a branch into it write one stats row, Postgres fails the later
+statement ok
+SET VARIABLE stats_pair_fails = (SELECT type = 'postgres' FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable conflict_text <variable:conflict_text>
+
+set variable file_conflict_text <variable:file_conflict_text>
+
+set variable later_fails <variable:later_fails>
+
+set variable stats_pair_fails <variable:stats_pair_fails>
+
+# a commit that takes no id shares no row with a commit of another lineage
+set variable no_id_fails false
+
+include test/template/branch_write_two_branches.test_template
+
+include test/template/branch_write_invariants.test_template

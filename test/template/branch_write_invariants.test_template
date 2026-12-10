@@ -1,0 +1,67 @@
+# Counts rows of a branch dated at or below its fork, files not added exactly once and delete files another branch ended
+
+query IIII
+SELECT (SELECT count(*) FROM (SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot
+                              UNION ALL SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes
+                              UNION ALL SELECT branch_id, snapshot_id FROM meta.ducklake_file_visibility
+                              UNION ALL SELECT branch_id, snapshot_id FROM meta.ducklake_delete_file_visibility) r
+        JOIN meta.ducklake_branch b USING (branch_id) WHERE r.snapshot_id <= b.parent_branch_snapshot),
+       (SELECT count(*) FROM meta.ducklake_delete_file d
+        JOIN meta.ducklake_delete_file_visibility v ON v.delete_file_id = d.delete_file_id AND NOT v.is_delete
+        JOIN meta.ducklake_branch b ON b.branch_id = v.branch_id
+        WHERE d.partial_max <= b.parent_branch_snapshot),
+       (SELECT count(*) FROM meta.ducklake_data_file f
+        WHERE (SELECT count(*) FROM meta.ducklake_file_visibility v
+               WHERE v.data_file_id = f.data_file_id AND NOT v.is_delete) <> 1)
+       + (SELECT count(*) FROM meta.ducklake_delete_file d
+          WHERE (SELECT count(*) FROM meta.ducklake_delete_file_visibility v
+                 WHERE v.delete_file_id = d.delete_file_id AND NOT v.is_delete) <> 1),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility e
+        JOIN meta.ducklake_delete_file_visibility a ON a.delete_file_id = e.delete_file_id AND NOT a.is_delete
+        WHERE e.is_delete AND e.branch_id <> a.branch_id)
+----
+0	0	0	0
+
+# Counts ids given out twice, counters at or below an id in use or below a record, and records that fall along a lineage
+query IIIII
+WITH RECURSIVE file_ids AS (SELECT data_file_id AS id FROM meta.ducklake_data_file
+                            UNION ALL SELECT delete_file_id FROM meta.ducklake_delete_file
+                            UNION ALL SELECT mapping_id FROM meta.ducklake_column_mapping),
+     catalog_ids AS (SELECT schema_id AS id FROM meta.ducklake_schema
+                     UNION ALL SELECT table_id FROM meta.ducklake_table
+                     UNION ALL SELECT view_id FROM meta.ducklake_view
+                     UNION ALL SELECT macro_id FROM meta.ducklake_macro
+                     UNION ALL SELECT partition_id FROM meta.ducklake_partition_info
+                     UNION ALL SELECT sort_id FROM meta.ducklake_sort_info),
+     numbered_files AS (SELECT row_id_start, max(row_id_start + record_count) OVER (
+                                   PARTITION BY table_id ORDER BY row_id_start, data_file_id
+                                   ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS rows_before_end
+                        FROM meta.ducklake_data_file WHERE row_id_start IS NOT NULL AND partial_max IS NULL),
+     records AS (SELECT next_catalog_id, next_file_id, lag(next_catalog_id) OVER lineage AS catalog_id_before,
+                        lag(next_file_id) OVER lineage AS file_id_before
+                 FROM meta.ducklake_snapshot WINDOW lineage AS (PARTITION BY branch_id ORDER BY snapshot_id)),
+     inherited AS (SELECT branch_id, parent_id AS ancestor_id, parent_branch_snapshot AS last_snapshot
+                   FROM meta.ducklake_branch WHERE parent_id IS NOT NULL
+                   UNION
+                   SELECT i.branch_id, b.parent_id, least(i.last_snapshot, b.parent_branch_snapshot)
+                   FROM inherited i JOIN meta.ducklake_branch b ON b.branch_id = i.ancestor_id
+                   WHERE b.parent_id IS NOT NULL)
+SELECT (SELECT count(*) FROM (SELECT id FROM file_ids GROUP BY id HAVING count(*) > 1)),
+       (SELECT count(*) FROM numbered_files WHERE row_id_start < rows_before_end),
+       (SELECT count(*) FROM meta.ducklake_id_counter c
+        WHERE c.next_file_id <= (SELECT max(id) FROM file_ids)
+           OR c.next_catalog_id <= (SELECT max(id) FROM catalog_ids)
+           OR c.next_file_id < (SELECT max(next_file_id) FROM meta.ducklake_snapshot)
+           OR c.next_catalog_id < (SELECT max(next_catalog_id) FROM meta.ducklake_snapshot)),
+       (SELECT count(*) FROM meta.ducklake_data_file f LEFT JOIN meta.ducklake_table_stats s USING (table_id)
+        WHERE f.row_id_start IS NOT NULL
+          AND (s.next_row_id IS NULL OR f.row_id_start >= s.next_row_id
+               OR (f.partial_max IS NULL AND f.row_id_start + f.record_count > s.next_row_id))),
+       (SELECT count(*) FROM records WHERE next_catalog_id < catalog_id_before OR next_file_id < file_id_before)
+       + (SELECT count(*) FROM inherited i
+          JOIN meta.ducklake_snapshot earlier
+              ON earlier.branch_id = i.ancestor_id AND earlier.snapshot_id <= i.last_snapshot
+          JOIN meta.ducklake_snapshot s ON s.branch_id = i.branch_id
+          WHERE s.next_catalog_id < earlier.next_catalog_id OR s.next_file_id < earlier.next_file_id)
+----
+0	0	0	0	0
