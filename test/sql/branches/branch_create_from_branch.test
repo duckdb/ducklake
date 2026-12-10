@@ -430,11 +430,11 @@ endloop
 
 include test/template/branch_write_invariants.test_template
 
-# dev is not dropped while a branch continues from it
+# dev is not dropped while a branch continues from it, the refusal names one of them
 statement error
 CALL ducklake_drop_branch('dl', 'dev')
 ----
-Cannot drop branch "dev", branch "kid" continues from it
+<REGEX>:.*Cannot drop branch "dev", branch "(kid|kid2|old|timed|first|second)" continues from it.*
 
 # idle_kid continues from main, the drop of idle does not ask for it
 statement ok
@@ -485,11 +485,11 @@ SELECT * FROM at_kid.t
 ----
 The branch "kid" that DuckLake "at_kid" is attached at was dropped
 
-# dev still has children
+# dev still has children, the refusal names one of them
 statement error
 CALL ducklake_drop_branch('dl', 'dev')
 ----
-Cannot drop branch "dev", branch "kid2" continues from it
+<REGEX>:.*Cannot drop branch "dev", branch "(kid2|old|timed|first|second)" continues from it.*
 
 # kid2 is not dropped ahead of gk in one transaction either
 statement ok
