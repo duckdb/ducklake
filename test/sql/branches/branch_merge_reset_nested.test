@@ -126,7 +126,7 @@ ORDER BY ALL
 0	7	3	3	5
 0	7	3	4	6
 
-# five data files and two delete files: two of main, two of the old row, three of kid; the merge scheduled none
+# five data files and two delete files: three of main, two of the old row, two of kid; the merge scheduled none
 query IIII
 SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file),
        (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
