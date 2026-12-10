@@ -1,0 +1,56 @@
+# name: test/sql/quack/branch_scan_late_materialization.test
+# description: a scan of a branch attach on a quack catalog offers no late materialization, a scan of main does
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.t SELECT range, 'a' FROM range(100)
+
+# dev forks from main at the insert
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# late materialization joins two listings of a table on the row numbers of its files, dev plans no such join
+query II
+EXPLAIN DELETE FROM dev.t WHERE i IN (SELECT i FROM dev.t ORDER BY s DESC LIMIT 3)
+----
+physical_plan	<!REGEX>:.*file_row_number = file_row_number.*
+
+# main plans it on the same catalog
+query II
+EXPLAIN DELETE FROM dl.t WHERE i IN (SELECT i FROM dl.t ORDER BY s DESC LIMIT 3)
+----
+physical_plan	<REGEX>:.*file_row_number = file_row_number.*
+
+# a scan the optimizer copies for a common table expression that is read twice is planned the same way
+query II
+EXPLAIN WITH c AS (SELECT * FROM dev.t)
+SELECT x.i FROM (SELECT i FROM c ORDER BY s DESC LIMIT 3) x JOIN c y ON x.i = y.i LIMIT 100
+----
+physical_plan	<!REGEX>:.*file_row_number = file_row_number.*
+
+query II
+EXPLAIN WITH c AS (SELECT * FROM dl.t)
+SELECT x.i FROM (SELECT i FROM c ORDER BY s DESC LIMIT 3) x JOIN c y ON x.i = y.i LIMIT 100
+----
+physical_plan	<REGEX>:.*file_row_number = file_row_number.*

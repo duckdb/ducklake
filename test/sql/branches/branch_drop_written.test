@@ -1,0 +1,687 @@
+# name: test/sql/branches/branch_drop_written.test
+# description: a drop of a branch that wrote removes its file rows and schedules its files, its changes rows stay
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+# three files of main, the first holds a delete file of main
+statement ok
+INSERT INTO dl.t SELECT i, 'm' FROM range(0, 10) r(i)
+
+statement ok
+INSERT INTO dl.t SELECT i, 'm' FROM range(10, 20) r(i)
+
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+INSERT INTO dl.t SELECT i, 'm' FROM range(20, 30) r(i)
+
+# p is partitioned and holds a variant, so each of its files has a partition value and a variant statistics row
+statement ok
+CREATE TABLE dl.p (k INTEGER, v VARIANT)
+
+statement ok
+ALTER TABLE dl.p SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.p VALUES (1, 21::VARIANT), (2, 42::VARIANT)
+
+# the function gives dev the id 1 and sib the id 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'sib')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS sib (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'sib', DATA_INLINING_ROW_LIMIT 0)
+
+# dev inserts, also into the partitioned table
+statement ok
+INSERT INTO dev.t SELECT i, 'd' FROM range(100, 110) r(i)
+
+statement ok
+INSERT INTO dev.p VALUES (1, 30::VARIANT), (3, 60::VARIANT)
+
+# it deletes from an inherited file, then from the inherited file that holds a delete file of main
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+# a second delete on the first of them replaces the delete file of dev
+statement ok
+DELETE FROM dev.t WHERE i = 12
+
+# it deletes from its own file and every row of an inherited file
+statement ok
+DELETE FROM dev.t WHERE i = 100
+
+statement ok
+DELETE FROM dev.t WHERE i >= 20 AND i < 30
+
+# its update commits with a message
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'an author', 'a message', extra_info => '{"k": 1}')
+
+statement ok
+UPDATE dev.t SET s = 'u' WHERE i = 13
+
+statement ok
+COMMIT
+
+# the sibling and main write as well
+statement ok
+INSERT INTO sib.t SELECT i, 's' FROM range(200, 205) r(i)
+
+statement ok
+DELETE FROM sib.t WHERE i = 14
+
+statement ok
+INSERT INTO dl.t SELECT i, 'm2' FROM range(30, 35) r(i)
+
+statement ok
+DELETE FROM dl.t WHERE i = 15
+
+query III
+SELECT count(*), sum(i), (SELECT count(*) FROM dev.p) FROM dev.t
+----
+25	1111	4
+
+# the rows of every table with a branch column that name the branch 1, one table of the catalog per statement
+statement ok
+CREATE TEMP TABLE dev_rows (stage VARCHAR, table_name VARCHAR, n BIGINT)
+
+statement ok
+SET VARIABLE stage = 'before'
+
+include test/template/branch_drop_written_rows.test_template
+
+# what dev holds, its eight commits, four files added, a file of main ended and three delete files
+query TI
+SELECT table_name, n FROM dev_rows WHERE stage = 'before' AND n > 0 ORDER BY table_name
+----
+ducklake_branch	1
+ducklake_delete_file_visibility	3
+ducklake_file_visibility	5
+ducklake_snapshot	8
+ducklake_snapshot_changes	8
+
+# the two files dev added to p hold a variant statistics row and a partition value each, as the two of main do
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_file_variant_stats s
+        JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_file_partition_value s
+        JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_file_variant_stats s
+        JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 0),
+       (SELECT count(*) FROM meta.ducklake_file_partition_value s
+        JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 0)
+----
+2	2	2	2
+
+# no inlined table exists, so no table outside that list holds a branch column
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables
+----
+0
+
+# the paths under the data path of the files dev added, the delete files it replaced are scheduled already
+statement ok
+CREATE TEMP TABLE dev_files AS
+SELECT s.path || t.path || f.path AS path
+FROM (SELECT d.table_id, d.path FROM meta.ducklake_data_file d
+      JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 1 AND NOT v.is_delete
+      UNION ALL
+      SELECT d.table_id, d.path FROM meta.ducklake_delete_file d
+      JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE v.branch_id = 1 AND NOT v.is_delete) f
+JOIN (SELECT DISTINCT table_id, schema_id, path FROM meta.ducklake_table) t USING (table_id)
+JOIN (SELECT DISTINCT schema_id, path FROM meta.ducklake_schema) s USING (schema_id)
+
+statement ok
+INSERT INTO dev_files SELECT path FROM meta.ducklake_files_scheduled_for_deletion
+
+query II
+SELECT count(*), count(*) FILTER (WHERE path LIKE '%delete%') FROM dev_files
+----
+9	5
+
+# the file of main that dev ended and the delete file of main on the file dev copied its deletes from
+statement ok
+CREATE TEMP TABLE kept_files AS
+SELECT 'data file' AS kind, f.path FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 1 AND v.is_delete
+UNION ALL
+SELECT 'delete file', m.path FROM meta.ducklake_delete_file m
+JOIN meta.ducklake_delete_file_visibility mv ON mv.delete_file_id = m.delete_file_id AND mv.branch_id = 0
+WHERE mv.snapshot_id <= (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id = 1)
+  AND EXISTS (SELECT 1 FROM meta.ducklake_delete_file d
+              JOIN meta.ducklake_delete_file_visibility dv ON dv.delete_file_id = d.delete_file_id
+              WHERE dv.branch_id = 1 AND d.data_file_id = m.data_file_id)
+
+query TI
+SELECT kind, count(*) FROM kept_files GROUP BY ALL ORDER BY ALL
+----
+data file	1
+delete file	1
+
+# what main and the sibling read at their heads, at every version and as their files
+statement ok
+CREATE TEMP TABLE reads (stage VARCHAR, lake VARCHAR, version BIGINT, n BIGINT, total HUGEINT)
+
+statement ok
+SET VARIABLE stage = 'before'
+
+loop version 1 13
+
+statement ok
+INSERT INTO reads SELECT getvariable('stage'), 'dl', {version}, count(*), sum(i) FROM dl.t AT (VERSION => {version})
+
+endloop
+
+loop version 1 12
+
+statement ok
+INSERT INTO reads SELECT getvariable('stage'), 'sib', {version}, count(*), sum(i) FROM sib.t AT (VERSION => {version})
+
+endloop
+
+statement ok
+INSERT INTO reads SELECT getvariable('stage'), 'dl files', NULL, count(*),
+    hash(string_agg(data_file || coalesce(delete_file, ''), ',' ORDER BY data_file))
+FROM ducklake_list_files('dl', 't')
+
+statement ok
+INSERT INTO reads SELECT getvariable('stage'), 'sib files', NULL, count(*),
+    hash(string_agg(data_file || coalesce(delete_file, ''), ',' ORDER BY data_file))
+FROM ducklake_list_files('sib', 't')
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT sum(i) FROM dl.t), (SELECT count(*) FROM dl.p),
+       (SELECT id FROM dl.current_snapshot())
+----
+33	580	2	12
+
+query IIII
+SELECT (SELECT count(*) FROM sib.t), (SELECT sum(i) FROM sib.t), (SELECT count(*) FROM sib.p),
+       (SELECT id FROM sib.current_snapshot())
+----
+33	1431	2	11
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+19
+
+# a statement log is compared where the catalog is a DuckDB file, SQLite, Postgres or Quack
+statement ok
+CREATE MACRO counted() AS
+    (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres', 'quack')
+
+# the statements of a drop from the head read of its branch on, by kind, a kind of no interest is left out
+statement ok
+CREATE MACRO drop_statements() AS (
+SELECT list(kind ORDER BY timestamp) FROM (
+	SELECT timestamp,
+	       CASE WHEN regexp_matches(query, 'MAX\(snapshot_id\) FROM \S+ducklake_snapshot WHERE branch_id = \d+;')
+	                THEN 'head'
+	            WHEN query LIKE '%(SELECT MAX(value) FROM %ducklake_metadata WHERE key = %' THEN 'head of main'
+	            WHEN query LIKE '%f.data_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'data files'
+	            WHEN query LIKE '%f.delete_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'delete files'
+	            WHEN query LIKE '%s.path_is_relative AS s_path_is_relative%' THEN 'table paths'
+	            WHEN regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') THEN 'batch'
+	            WHEN regexp_matches(query, 'FROM \S+ducklake_(schema|table|column)\b') THEN 'catalog'
+	            END AS kind
+	FROM duckdb_logs_parsed('DuckLakeMetadata')
+	WHERE timestamp >= (
+	    SELECT min(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
+	    WHERE regexp_matches(query, 'MAX\(snapshot_id\) FROM \S+ducklake_snapshot WHERE branch_id = \d+;')))
+WHERE kind IS NOT NULL)
+
+# the statements of the batch of a drop that name a file table, and the files it schedules
+statement ok
+CREATE MACRO drop_file_statements() AS TABLE
+SELECT regexp_extract_all(query, '(?:DELETE FROM|INSERT INTO) \S+ducklake_(data_file|file_column_stats|' ||
+                                 'file_variant_stats|file_partition_value|delete_file|files_scheduled_for_deletion)\b',
+                          1) AS targets,
+       len(regexp_extract_all(query, ', NOW\(\)\)')) AS scheduled
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+
+query I
+SELECT count(*) FROM dl.t
+----
+33
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL disable_logging()
+
+# the two listings stand behind the head read of dev, nothing reads the head of main, its catalog or a table path
+query T
+SELECT CASE WHEN counted() THEN drop_statements() ELSE ['head', 'data files', 'delete files', 'batch'] END
+----
+[head, data files, delete files, batch]
+
+# behind the block of the branch and the sweep of tag ends the batch deletes the file rows and schedules seven files
+query TI
+SELECT CASE WHEN counted() THEN targets ELSE ['data_file', 'file_column_stats', 'file_variant_stats',
+           'file_partition_value', 'delete_file', 'files_scheduled_for_deletion'] END,
+       CASE WHEN counted() THEN scheduled ELSE 7 END
+FROM drop_file_statements()
+----
+[data_file, file_column_stats, file_variant_stats, file_partition_value, delete_file, files_scheduled_for_deletion]	7
+
+query T
+SELECT CASE WHEN counted() THEN
+    query LIKE '%ducklake_branch WHERE branch_id = 1;%ducklake_snapshot_tag_visibility AS e%ducklake_data_file WHERE%'
+    ELSE true END
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+true
+
+# the batch schedules the files ahead of the key of the branch and writes the changes row of main behind the key
+query T
+SELECT CASE WHEN counted() THEN
+    query LIKE '%ducklake_files_scheduled_for_deletion%ducklake_snapshot_changes (snapshot_id, branch_id)%' ||
+               'ducklake_snapshot_changes (snapshot_id, changes_made%'
+    ELSE true END
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+true
+
+# no row of any table names the branch but its changes rows, one for each commit and the key of the drop
+statement ok
+SET VARIABLE stage = 'after'
+
+include test/template/branch_drop_written_rows.test_template
+
+query TII
+SELECT table_name, n, (SELECT count(*) FROM dev_rows WHERE stage = 'after') FROM dev_rows
+WHERE stage = 'after' AND n > 0 ORDER BY table_name
+----
+ducklake_snapshot_changes	9	29
+
+# the row of the commit with the message is as it was, the row of the drop holds its key alone
+query ITTTT
+SELECT snapshot_id, changes_made, author, commit_message, commit_extra_info FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 AND (commit_message IS NOT NULL OR changes_made IS NULL) ORDER BY snapshot_id
+----
+16	inserted_into_table:1,deleted_from_table:1	an author	a message	{"k": 1}
+17	NULL	NULL	NULL	NULL
+
+# no file row is left without an event and no statistics, variant or partition row without its file row
+query IIIII
+SELECT (SELECT count(*) FROM meta.ducklake_data_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_file_visibility v WHERE v.data_file_id = f.data_file_id)),
+       (SELECT count(*) FROM meta.ducklake_delete_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_delete_file_visibility v WHERE v.delete_file_id = f.delete_file_id)),
+       (SELECT count(*) FROM meta.ducklake_file_column_stats c WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_data_file f WHERE f.data_file_id = c.data_file_id)),
+       (SELECT count(*) FROM meta.ducklake_file_variant_stats c WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_data_file f WHERE f.data_file_id = c.data_file_id)),
+       (SELECT count(*) FROM meta.ducklake_file_partition_value c WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_data_file f WHERE f.data_file_id = c.data_file_id))
+----
+0	0	0	0	0
+
+# the variant statistics rows and the partition values left are those of the two files of main
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_file_variant_stats),
+       (SELECT count(*) FROM meta.ducklake_file_partition_value),
+       (SELECT count(*) FROM meta.ducklake_file_variant_stats s
+        JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 0),
+       (SELECT count(*) FROM meta.ducklake_file_partition_value s
+        JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 0)
+----
+2	2	2	2
+
+# the scheduled files are the files dev added and the delete files it had replaced
+statement ok
+CREATE OR REPLACE TEMP TABLE scheduled AS
+SELECT path, path_is_relative::BOOLEAN AS path_is_relative FROM meta.ducklake_files_scheduled_for_deletion
+
+# a scheduled path that is not relative to the data path ends with the path of its file under it
+query III
+SELECT (SELECT count(*) FROM scheduled),
+       (SELECT count(*) FROM scheduled s WHERE NOT EXISTS (
+            SELECT 1 FROM dev_files d
+            WHERE s.path = d.path OR NOT s.path_is_relative AND ends_with(s.path, '/' || d.path))),
+       (SELECT count(*) FROM dev_files d WHERE NOT EXISTS (
+            SELECT 1 FROM scheduled s
+            WHERE s.path = d.path OR NOT s.path_is_relative AND ends_with(s.path, '/' || d.path)))
+----
+9	0	0
+
+# the drop stores a path in the form the commits of dev stored the paths of the delete files they replaced
+query I
+SELECT count(DISTINCT path_is_relative) FROM scheduled
+----
+1
+
+# the file of main that dev had ended has its row and no end, the delete file of main has its row
+statement ok
+CREATE TEMP TABLE live_files AS
+SELECT 'data file' AS kind, f.path FROM meta.ducklake_data_file f
+WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_file_visibility v
+                  WHERE v.data_file_id = f.data_file_id AND v.is_delete::BOOLEAN)
+UNION ALL
+SELECT 'delete file', f.path FROM meta.ducklake_delete_file f
+
+query II
+SELECT count(*), count(l.path) FROM kept_files k LEFT JOIN live_files l USING (kind, path)
+----
+2	2
+
+include test/template/branch_write_invariants.test_template
+
+# main and the sibling read what they read before, at every version and as their files
+statement ok
+SET VARIABLE stage = 'after'
+
+loop version 1 13
+
+statement ok
+INSERT INTO reads SELECT getvariable('stage'), 'dl', {version}, count(*), sum(i) FROM dl.t AT (VERSION => {version})
+
+endloop
+
+loop version 1 12
+
+statement ok
+INSERT INTO reads SELECT getvariable('stage'), 'sib', {version}, count(*), sum(i) FROM sib.t AT (VERSION => {version})
+
+endloop
+
+statement ok
+INSERT INTO reads SELECT getvariable('stage'), 'dl files', NULL, count(*),
+    hash(string_agg(data_file || coalesce(delete_file, ''), ',' ORDER BY data_file))
+FROM ducklake_list_files('dl', 't')
+
+statement ok
+INSERT INTO reads SELECT getvariable('stage'), 'sib files', NULL, count(*),
+    hash(string_agg(data_file || coalesce(delete_file, ''), ',' ORDER BY data_file))
+FROM ducklake_list_files('sib', 't')
+
+query II
+SELECT count(*), count(*) FILTER (WHERE b.n IS DISTINCT FROM a.n OR b.total IS DISTINCT FROM a.total)
+FROM (SELECT * FROM reads WHERE stage = 'before') b
+FULL JOIN (SELECT * FROM reads WHERE stage = 'after') a
+ON a.lake = b.lake AND a.version IS NOT DISTINCT FROM b.version
+----
+25	0
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT sum(i) FROM dl.t), (SELECT count(*) FROM dl.p),
+       (SELECT id FROM dl.current_snapshot())
+----
+33	580	2	13
+
+query IIII
+SELECT (SELECT count(*) FROM sib.t), (SELECT sum(i) FROM sib.t), (SELECT count(*) FROM sib.p),
+       (SELECT id FROM sib.current_snapshot())
+----
+33	1431	2	11
+
+# the orphan listing is empty in front of the cleanup and behind it, the cleanup removes the nine scheduled files
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+10
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+# a file on storage is found by its name, which holds on either path separator
+query I
+SELECT count(*) FROM dev_files d WHERE EXISTS (
+    SELECT 1 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g WHERE parse_filename(g.file) = parse_filename(d.path))
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+# gone is a table main drops behind the fork of a branch that inserted into it
+statement ok
+CREATE TABLE dl.gone (i INTEGER)
+
+statement ok
+INSERT INTO dl.gone VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'wrote_gone')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS wrote_gone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'wrote_gone', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO wrote_gone.gone VALUES (2)
+
+statement ok
+DETACH wrote_gone
+
+statement ok
+CREATE TEMP TABLE gone_table AS SELECT DISTINCT table_id FROM meta.ducklake_table WHERE table_name = 'gone'
+
+statement ok
+DROP TABLE dl.gone
+
+query I
+SELECT count(*) FROM dl.t
+----
+33
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'wrote_gone')
+
+statement ok
+CALL disable_logging()
+
+# the schema of the head of main does not hold the table, one statement behind the listings reads its path
+query T
+SELECT CASE WHEN counted() THEN drop_statements()
+            ELSE ['head', 'data files', 'delete files', 'table paths', 'batch'] END
+----
+[head, data files, delete files, table paths, batch]
+
+# that statement names the dropped table alone
+query T
+SELECT CASE WHEN counted() THEN
+    regexp_extract(query, 'WHERE table_id IN \(([^)]*)\)', 1) = (SELECT table_id::VARCHAR FROM gone_table)
+    ELSE true END
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE NOT counted() OR query LIKE '%s.path_is_relative AS s_path_is_relative%' LIMIT 1
+----
+true
+
+query TI
+SELECT CASE WHEN counted() THEN targets ELSE ['data_file', 'file_column_stats', 'file_variant_stats',
+           'file_partition_value', 'files_scheduled_for_deletion'] END,
+       CASE WHEN counted() THEN scheduled ELSE 1 END
+FROM drop_file_statements()
+----
+[data_file, file_column_stats, file_variant_stats, file_partition_value, files_scheduled_for_deletion]	1
+
+# the file is scheduled under the path of the dropped table, the cleanup removes it
+statement ok
+CREATE TEMP TABLE gone_file AS
+SELECT path, path_is_relative::BOOLEAN AS path_is_relative FROM meta.ducklake_files_scheduled_for_deletion
+
+query II
+SELECT count(*), count(*) FILTER (WHERE (path LIKE 'main/gone/%' OR NOT path_is_relative AND path LIKE '%/main/gone/%')
+    AND EXISTS (SELECT 1 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g
+                WHERE parse_filename(g.file) = parse_filename(path)))
+FROM gone_file
+----
+1	1
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+query I
+SELECT count(*) FROM gone_file f WHERE EXISTS (
+    SELECT 1 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g WHERE parse_filename(g.file) = parse_filename(f.path))
+----
+0
+
+# the one commit of ended deletes every row of a file of main, which ends that file and adds none
+statement ok
+CALL ducklake_create_branch('dl', 'ended')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ended (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ended', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM ended.t WHERE i >= 30 AND i < 35
+
+statement ok
+DETACH ended
+
+query II
+SELECT count(*) FILTER (WHERE v.is_delete::BOOLEAN), count(*) FILTER (WHERE NOT v.is_delete::BOOLEAN)
+FROM meta.ducklake_file_visibility v JOIN meta.ducklake_branch b USING (branch_id) WHERE b.branch_name = 'ended'
+----
+1	0
+
+query I
+SELECT count(*) FROM dl.t
+----
+33
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'ended')
+
+statement ok
+CALL disable_logging()
+
+# the branch committed, so both listings run, they list nothing and the batch names no file table
+query T
+SELECT CASE WHEN counted() THEN drop_statements() ELSE ['head', 'data files', 'delete files', 'batch'] END
+----
+[head, data files, delete files, batch]
+
+query TI
+SELECT CASE WHEN counted() THEN targets ELSE [] END, CASE WHEN counted() THEN scheduled ELSE 0 END
+FROM drop_file_statements()
+----
+[]	0
+
+query I
+SELECT count(*) FROM dl.t
+----
+33
+
+# idle never committed
+statement ok
+CALL ducklake_create_branch('dl', 'idle')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'idle')
+
+statement ok
+CALL disable_logging()
+
+# no listing is issued and the batch names no file table, its deletes are those by the branch and the sweep
+query T
+SELECT CASE WHEN counted() THEN drop_statements() ELSE ['head', 'batch'] END
+----
+[head, batch]
+
+query TI
+SELECT CASE WHEN counted() THEN targets ELSE [] END, CASE WHEN counted() THEN scheduled ELSE 0 END
+FROM drop_file_statements()
+----
+[]	0
+
+query I
+SELECT CASE WHEN counted() THEN len(regexp_extract_all(query, 'DELETE FROM ')) ELSE 29 END
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+29
+
+# an expiry of main runs, main and the sibling read on
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+33	580
+
+query II
+SELECT count(*), sum(i) FROM sib.t
+----
+33	1431

@@ -1,0 +1,107 @@
+# name: test/sql/branches/branch_write_read_committed_type_swap_postgres.test
+# description: a commit of a branch is refused once a Postgres catalog at READ COMMITTED replaced its DuckDB catalog
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# a lake in Postgres and its twin in a DuckDB file, built by the same statements over one data path
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dl', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DATA_PATH}/{BASE_TEST_NAME}_twin.db' AS twin (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_twin', METADATA_SCHEMA 'public', DATA_INLINING_ROW_LIMIT 0)
+
+foreach lake dl twin
+
+statement ok
+CREATE TABLE {lake}.t (i INTEGER)
+
+statement ok
+INSERT INTO {lake}.t SELECT range FROM range(10)
+
+# dev forks from main behind the insert
+statement ok
+CALL ducklake_create_branch('{lake}', 'dev')
+
+endloop
+
+# dev attaches the twin, whose catalog type has no metadata manager of its own
+statement ok
+ATTACH 'ducklake:{DATA_PATH}/{BASE_TEST_NAME}_twin.db' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_twin', METADATA_SCHEMA 'public', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DETACH twin
+
+query TTT
+SELECT database_name, type, readonly FROM duckdb_databases() WHERE database_name IN ('dev', 'meta_twin') ORDER BY ALL
+----
+dev	ducklake	false
+meta_twin	duckdb	false
+
+# the lake in Postgres replaces the metadata catalog of dev under READ COMMITTED, which leaves the attach writable
+statement ok
+ATTACH OR REPLACE '{DUCKLAKE_CONNECTION}' AS meta_twin (ISOLATION_LEVEL 'READ COMMITTED')
+
+query TTT
+SELECT (SELECT type FROM duckdb_databases() WHERE database_name = 'meta_twin'),
+       (SELECT * FROM postgres_query('meta_twin', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev')
+----
+postgres	read committed	false
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a commit of dev finds the level and is refused, the file its insert wrote is removed
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (100)
+
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
+
+statement error
+COMMIT
+----
+<REGEX>:.*A DuckLake attached at a branch does not support writes while its metadata catalog reads at READ COMMITTED.*
+
+statement error
+DELETE FROM dev.t WHERE i = 3
+----
+<REGEX>:.*COMMITTED yet: attach the branch with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to write it\n
+
+# the refused commits left no file and no snapshot of dev in the lake in Postgres
+query II
+SELECT (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+       (SELECT count(*) FROM meta_dl.ducklake_snapshot WHERE branch_id = 1)
+----
+0	0
+
+# with the twin back as its metadata catalog dev commits again
+statement ok
+ATTACH OR REPLACE '{DATA_PATH}/{BASE_TEST_NAME}_twin.db' AS meta_twin
+
+statement ok
+INSERT INTO dev.t VALUES (101)
+
+query IT
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i >= 100) FROM dev.t
+----
+11	[101]

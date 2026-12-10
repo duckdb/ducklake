@@ -1,0 +1,17 @@
+# name: test/sql/branches/branch_write_beside_merge.test
+# description: every write of a branch on an inherited file commits beside a merge of main in flight, in both orders
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_write_beside_merge.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

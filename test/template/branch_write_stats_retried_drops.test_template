@@ -1,0 +1,270 @@
+# Retried commits of dev that end files or number rows on dl and meta, each moves a row counter once or not at all
+
+statement ok
+SET immediate_transaction_mode=true
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# t, u, w and x are the tables 1 to 4 with the files (1, 2, 3) and (11, 12, 13), the head of main is 12
+foreach tbl t u w x
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (11), (12), (13)
+
+endloop
+
+# big and big2 are the tables 5 and 6 with one row each
+foreach tbl big big2
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+endloop
+
+foreach tbl big big2
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (1)
+
+endloop
+
+# dev forks from main at 16
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the stats row of a table, its count is the one main stored
+statement ok
+CREATE MACRO stats_row(tbl) AS TABLE
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = tbl
+
+# round 1, two transactions each end one of the two inherited files of t, neither commit writes a stats table
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dev.t WHERE i < 10
+
+statement ok con2
+DELETE FROM dev.t WHERE i > 10
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM dev.t
+----
+0
+
+query II
+FROM stats_row(1)
+----
+6	6
+
+# the first rows of dev in t are numbered behind the rows of main
+statement ok
+INSERT INTO dev.t VALUES (5), (6)
+
+query II
+FROM stats_row(1)
+----
+6	8
+
+# round 2, two transactions each end one of the two files dev wrote into u, the row counter stays where it was
+statement ok
+INSERT INTO dev.u VALUES (20)
+
+statement ok
+INSERT INTO dev.u VALUES (30), (31)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dev.u WHERE i = 20
+
+statement ok con2
+DELETE FROM dev.u WHERE i >= 30
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dev.u
+----
+[1, 2, 3, 11, 12, 13]
+
+query II
+FROM stats_row(2)
+----
+6	9
+
+# round 3, the first rows of dev in w are committed by a retry, after main named w past the fork
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.w VALUES (70)
+
+statement ok
+INSERT INTO dl.w VALUES (999)
+
+statement ok con2
+INSERT INTO dev.x VALUES (80)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT (SELECT list((i, rowid) ORDER BY i) FROM dev.w WHERE i > 13),
+       (SELECT list((i, rowid) ORDER BY i) FROM dev.x WHERE i > 13)
+----
+[(70, 7)]	[(80, 6)]
+
+# the retry read the row counter of w again and moved it once, behind the row of main, as the first commit did for x
+query II
+FROM stats_row(3)
+----
+7	8
+
+query II
+FROM stats_row(4)
+----
+6	7
+
+# round 4, a delete that ends an inherited file of x is retried behind a delete file on the other one
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dev.x WHERE i < 10
+
+statement ok con2
+DELETE FROM dev.x WHERE i = 11
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dev.x
+----
+[12, 13, 80]
+
+query II
+FROM stats_row(4)
+----
+6	7
+
+# round 5, two inserts into t, the retried one numbers its row behind the rows of the other
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (7)
+
+statement ok con2
+INSERT INTO dev.t VALUES (8), (9)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list((i, rowid) ORDER BY i) FROM dev.t
+----
+[(5, 6), (6, 7), (7, 10), (8, 8), (9, 9)]
+
+query II
+FROM stats_row(1)
+----
+6	11
+
+# round 6, an insert behind a delete of the same table is a conflict of the branch as it is on main, nothing is stored
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (100)
+
+statement ok con2
+DELETE FROM dev.t WHERE i = 5
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to insert into table with index "1" - but another transaction has deleted from it.*
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[6, 7, 8, 9]
+
+query II
+FROM stats_row(1)
+----
+6	11
+
+# round 7, the first rows of dev in big and big2 continue the row ids of main, in big2 through a retried commit
+statement ok
+INSERT INTO dev.big VALUES (2)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.big2 VALUES (2)
+
+statement ok con2
+INSERT INTO dev.big VALUES (3)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT (SELECT list((i, rowid) ORDER BY i) FROM dev.big), (SELECT list((i, rowid) ORDER BY i) FROM dev.big2)
+----
+[(1, 0), (2, 1), (3, 2)]	[(1, 0), (2, 1)]
+
+# every count and every bound is the one main stored for its own rows
+query IIII
+SELECT table_id, record_count, min_value, max_value FROM meta.ducklake_table_stats
+JOIN meta.ducklake_table_column_stats USING (table_id) ORDER BY table_id
+----
+1	6	1	13
+2	6	1	13
+3	7	1	999
+4	6	1	13
+5	1	1	1
+6	1	1	1
+
+# every row of dev has its own row id, a filter past the rows of main finds the rows of dev
+foreach tbl t u w x big big2
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM dev.{tbl}
+----
+true
+
+endloop
+
+query III
+SELECT (SELECT count(*) FROM dev.t WHERE i < 10), (SELECT count(*) FROM dev.w WHERE i > 13),
+       (SELECT count(*) FROM dev.x WHERE i > 13)
+----
+4	1	1
+
+# main reads its own rows through all of it
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM dl.u), (SELECT max(i) FROM dl.w),
+       (SELECT count(*) FROM dl.x WHERE i > 13)
+----
+[1, 2, 3, 11, 12, 13]	6	999	0
