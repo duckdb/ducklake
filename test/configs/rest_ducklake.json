@@ -55,7 +55,8 @@
         "test/sql/stats/null_first_bounds_unrelated_commits.test",
         "test/sql/deletion_inlining/inlined_file_deletes_concurrent_branch_column.test",
         "test/sql/alter/column_id_statements.test",
-        "test/sql/branches/branch_cherry_pick_call_reads.test"
+        "test/sql/branches/branch_cherry_pick_call_reads.test",
+        "test/sql/branches/branch_cherry_pick_rewrite_query.test"
       ]
     },
     {
