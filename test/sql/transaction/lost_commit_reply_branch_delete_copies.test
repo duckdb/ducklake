@@ -59,7 +59,12 @@ DELETE FROM kid.t WHERE i = 3
 statement ok
 RESET ducklake_debug_lose_commit_reply
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dev.t WHERE i < 6), (SELECT list(i ORDER BY i) FROM kid.t WHERE i < 6)
+query I
+SELECT list(i ORDER BY i) FROM dev.t WHERE i < 6
 ----
-[3, 4, 5]	[4, 5]
+[3, 4, 5]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t WHERE i < 6
+----
+[4, 5]
