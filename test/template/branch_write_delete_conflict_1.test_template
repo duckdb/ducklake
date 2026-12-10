@@ -1,0 +1,32 @@
+# Setup of the delete conflict test of a branch on dl and meta, three files of main, the branch dev, a delete of main
+
+statement ok
+SET immediate_transaction_mode=true
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# three data files, file k holds the rows from 10k + 1 on
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1, 7)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(11, 17)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(21, 27)
+
+# dev forks from main at 4 and has no snapshot of its own
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# main deletes from file 1 past the fork, its delete file and its snapshot are no part of the lineage of dev
+statement ok
+DELETE FROM dl.t WHERE i = 16

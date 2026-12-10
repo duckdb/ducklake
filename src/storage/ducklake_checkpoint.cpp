@@ -13,6 +13,9 @@
 namespace duckdb {
 
 void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) {
+	if (ducklake_catalog.OnBranch() && !ducklake_catalog.GetAttached().IsReadOnly()) {
+		ducklake_catalog.ThrowUnsupportedOnBranch("CHECKPOINT");
+	}
 	auto conn = make_uniq<Connection>(ducklake_catalog.GetDatabase());
 	DuckLakeUtil::CopyExtensionSettings(context, *conn->context);
 	// the errors of the steps become part of the CHECKPOINT error, which a global SET errors_as_json would nest

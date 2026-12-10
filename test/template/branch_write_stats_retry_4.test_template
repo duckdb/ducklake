@@ -1,0 +1,161 @@
+# Checks of main behind the retried commits of dev, then the first two writers of late under a table main dropped
+
+# the commits of dev changed no row of main, main reads the rows and the stats it wrote
+query I
+SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+query III
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*), (SELECT count(*) FROM dl.t WHERE i > 7) FROM dl.t
+----
+[1, 2, 3, 4, 5, 6, 7]	true	0
+
+# late forks from the head of main through the function, so it has no snapshot of its own
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+query III
+SELECT branch_id, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_name = 'late'
+----
+2	0	4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+# past that fork main writes a delete file on file 0 of t and drops t
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+DROP TABLE dl.t
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	created_branch:"late"
+6	deleted_from_table:1
+7	dropped_table:1
+
+# the id counter row and the stats row of t in front of the two writers of late
+query IIIII
+SELECT next_catalog_id, next_file_id, table_id, record_count, next_row_id
+FROM meta.ducklake_id_counter, meta.ducklake_table_stats
+----
+2	7	1	7	12
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+# the first two writers of late insert into the table main dropped, the later commit is sent again
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+INSERT INTO late.t VALUES (50)
+
+statement ok con2
+INSERT INTO late.t VALUES (60), (61)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+# two writers of late delete from two files, the commit that is sent again is on the file main deleted from
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM late.t WHERE i = 5
+
+statement ok con2
+DELETE FROM late.t WHERE i = 2
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the four commits are the four snapshots of late, the retried insert numbered its rows behind the row of the first
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 2
+----
+[5, 6, 7, 8]
+
+# each snapshot of late has its changes row
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 ORDER BY snapshot_id
+----
+5	inserted_into_table:1
+6	inserted_into_table:1
+7	deleted_from_table:1
+8	deleted_from_table:1
+
+# late still reads the row main deleted and none of the rows its own writers deleted
+query II
+SELECT list((i, rowid) ORDER BY i), count(DISTINCT rowid) = count(*) FROM late.t
+----
+[(1, 0), (3, 2), (4, 6), (6, 8), (7, 9), (50, 12), (60, 13), (61, 14)]	true
+
+# the row counter of the dropped table lies behind the rows of both inserts, the count is the one main stored
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	7	15
+
+# the four commits took one file id each, the two attempts that were sent again took none
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	11
+
+# the delete file of late on file 0 holds its own row alone, the one of main stays the delete file of main
+query IIII
+SELECT v.branch_id, d.data_file_id, d.delete_count, v.snapshot_id FROM meta.ducklake_delete_file d
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE NOT v.is_delete ORDER BY ALL
+----
+0	0	1	6
+2	0	1	8
+2	3	1	7
+
+# main gained no snapshot and reads no table t
+query II
+SELECT count(*), max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+8	7
+
+statement error
+SELECT * FROM dl.t
+----
+Table with name t does not exist
+
+# each retried commit read the changes of late alone, the four commits read the id counter row six times
+query III
+SELECT CASE WHEN counted THEN conflict_reads ELSE 2 END, CASE WHEN counted THEN own_changes ELSE 2 END,
+       CASE WHEN counted THEN id_reads ELSE 6 END
+FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres', 'quack') AS counted,
+             count(*) FILTER (WHERE conflict_read) AS conflict_reads,
+             count(*) FILTER (WHERE conflict_read AND q LIKE '%c.snapshot_id > % AND c.branch_id = 2 %') AS own_changes,
+             count(*) FILTER (WHERE q LIKE '%SELECT next_catalog_id, next_file_id FROM %') AS id_reads
+      FROM (SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q,
+                   query LIKE '%ducklake_snapshot_changes c%' AS conflict_read
+            FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'late'))
+----
+2	2	6
