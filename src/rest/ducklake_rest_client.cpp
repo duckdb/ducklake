@@ -60,6 +60,12 @@ unique_ptr<duckdb_httplib::Client> DuckLakeRESTClient::GetConnection(bool &reuse
 	}
 	reused = false;
 	auto connection = make_uniq<duckdb_httplib::Client>(server_url);
+	if (!connection->is_valid()) {
+		// httplib creates a client that cannot be used when the port of the URL is not one
+		throw InvalidInputException("\"%s\" is not a valid URL of a DuckLake REST server: the port has to be a number "
+		                            "from 1 to 65535",
+		                            server_url);
+	}
 	connection->set_keep_alive(true);
 	connection->set_tcp_nodelay(true);
 	connection->set_read_timeout(300, 0);
