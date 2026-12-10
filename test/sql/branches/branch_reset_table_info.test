@@ -304,6 +304,13 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 0	main	NULL	NULL
 5	dev	0	3
 
+# no file event of a branch id is left
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0),
+    (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id <> 0)
+----
+0	0
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
 
