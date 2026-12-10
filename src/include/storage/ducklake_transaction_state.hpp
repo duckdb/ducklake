@@ -348,7 +348,8 @@ public:
 	                            DuckLakeCommitState &commit_state) const;
 	//! The table stats of main take in the data files the merged branch added and ended
 	string MergedStatsSql(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
-	                      const DuckLakeCommitContext &context, DuckLakeCommitState &commit_state);
+	                      const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,
+	                      DuckLakeCommitState &commit_state);
 	//! The ids of the snapshots the tags point at, as a SQL list
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,

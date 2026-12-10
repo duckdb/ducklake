@@ -2845,6 +2845,7 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStatsAfterDrop(TableIndex table
 string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge,
                                                 optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
                                                 const DuckLakeCommitContext &context,
+                                                const DuckLakeInlinedTables &inlined_tables,
                                                 DuckLakeCommitState &commit_state) {
 	auto events =
 	    context.conflict_query_executor(DuckLakeMetadataManager::MergedDataFilesQuery(merge.branch.branch_id));
@@ -2889,6 +2890,16 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 			}
 		}
 	}
+	// the inlined data tables the attempt listed, the catalog of the transaction can lack one main registered since
+	set<TableIndex> inlined_table_ids;
+	for (auto &payload : inlined_tables.payloads) {
+		idx_t schema_version;
+		auto payload_table =
+		    DuckLakeMetadataManager::ParseInlinedTableName(payload.GetIdentifierName(), schema_version);
+		if (payload_table.IsValid()) {
+			inlined_table_ids.insert(TableIndex(payload_table.GetIndex()));
+		}
+	}
 	// the columns of a table are those the branch reads at its head, main reads them once the batch moved its rows
 	auto &chain = merged_chains.at(merge.branch.branch_id);
 	auto head_snapshot = commit_state.commit_snapshot;
@@ -2918,7 +2929,7 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		// stats are updated where the table holds column stats rows or main holds rows of it, and written new else
 		bool updates_stats = current_stats && !current_stats->column_stats.empty();
 		if (!updates_stats) {
-			updates_stats = !context.get_inlined_table_names(table_id).empty();
+			updates_stats = inlined_table_ids.find(table_id) != inlined_table_ids.end();
 			auto live_files =
 			    context.conflict_query_executor(DuckLakeMetadataManager::LiveDataFileCountQuery(table_id));
 			live_files->ThrowIfError("Failed to count the data files of a table from DuckLake: ");
@@ -2932,6 +2943,7 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		}
 		auto row_counter = row_counters.find(table_id);
 		auto &added = added_files[table_id];
+		auto &ended = ended_files[table_id];
 		if (!updates_stats && added.empty() && row_counter == row_counters.end()) {
 			// a table without a row of either side gets no stats row
 			continue;
@@ -2944,14 +2956,28 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		// the merge numbers no row, the counter of the stats row stays as every branch left it
 		new_globals.stats_row_exists = row_counter != row_counters.end();
 		new_stats.next_row_id = new_globals.stats_row_exists ? row_counter->second : 0;
-		if (!added.empty() && !clear_column_stats) {
+		// the count follows a commit of main, the rows of a file main gains join it and those of a file it ends leave
+		idx_t added_rows = 0;
+		idx_t ended_rows = 0;
+		auto counted_files = added;
+		counted_files.insert(ended.begin(), ended.end());
+		bool merges_bounds = !added.empty() && !clear_column_stats;
+		if (!counted_files.empty()) {
 			auto file_stats = context.conflict_query_executor(
-			    DuckLakeMetadataManager::FileColumnStatsQuery(added, context.SupportsV1_1Metadata()));
+			    DuckLakeMetadataManager::FileColumnStatsQuery(counted_files, context.SupportsV1_1Metadata()));
 			file_stats->ThrowIfError("Failed to read the column stats of a merged branch from DuckLake: ");
 			bool has_exactness = DuckLakeMetadataManager::ResultHasColumn(*file_stats, "min_is_exact");
 			map<FieldIndex, idx_t> files_with_stats;
+			optional_idx counted_file;
 			for (auto &row : *file_stats) {
-				if (row.IsNull(3)) {
+				auto file_id = AsIdx(row, 0);
+				bool is_added = added.find(DataFileIndex(file_id)) != added.end();
+				if (!counted_file.IsValid() || counted_file.GetIndex() != file_id) {
+					counted_file = file_id;
+					auto &counted_rows = is_added ? added_rows : ended_rows;
+					counted_rows += AsIdx(row, 1);
+				}
+				if (!merges_bounds || !is_added || row.IsNull(3)) {
 					continue;
 				}
 				FieldIndex field_idx(AsIdx(row, 3));
@@ -2969,11 +2995,15 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 			}
 			for (auto &entry : new_stats.column_stats) {
 				// bounds that miss the rows of a file without stats for the column are no bounds
-				clear_column_stats = clear_column_stats || files_with_stats[entry.first] != added.size();
+				clear_column_stats =
+				    clear_column_stats || (merges_bounds && files_with_stats[entry.first] != added.size());
 			}
 		}
+		if (!new_stats.record_count_unknown) {
+			new_stats.record_count = SubtractDroppedFileStat(new_stats.record_count, ended_rows) + added_rows;
+		}
 		result += WriteGlobalTableStatsSql(table_id, new_globals, clear_column_stats, context);
-		// the live files decide the size and the record count once the batch moved the events of the branch
+		// the live files decide the size once the batch moved the events of the branch
 		refreshed_table_sizes.insert(table_id);
 	}
 	merged_stats_tables = std::move(changed_tables);
@@ -2999,7 +3029,7 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 	auto result = MergedDataFilesSql(merge, context, commit_state);
 	// the delete files and the stats name the branch, so they come before its other rows move
 	result += MergedDeleteFilesSql(merge, context, commit_state);
-	result += MergedStatsSql(merge, stats, context, commit_state);
+	result += MergedStatsSql(merge, stats, context, inlined_tables, commit_state);
 	result += DuckLakeMetadataManager::MoveBranchRowsSql(merge, inlined_tables);
 	return result;
 }
@@ -4263,7 +4293,6 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	batch_queries += DuckLakeMetadataManager::GenerateDeleteFlushedInlinedData(
 	    flushed_inlined_tables, flushed_inlined_file_deletions, deleted_payloads, context.InlinedColNames(),
 	    context.SupportsRowVisibility());
-	refreshed_record_counts.insert(merged_stats_tables.begin(), merged_stats_tables.end());
 	// the live files and inlined rows decide the stats that this commit cannot update from memory
 	batch_queries += DuckLakeMetadataManager::RefreshTableSizesSql(refreshed_table_sizes, refreshed_record_counts,
 	                                                               context.SupportsFileVisibilityEvents());
