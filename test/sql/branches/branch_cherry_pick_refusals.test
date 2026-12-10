@@ -906,16 +906,16 @@ A branch with the name "side" does not exist
 statement ok
 ROLLBACK
 
-# an attach at a branch cannot write and is no target, the refusal answers ahead of the checks of the name
+# an attach at a branch is no target, the refusal answers ahead of the checks of the name
 statement error
 CALL ducklake_cherry_pick('dev_at', 'dev', 6)
 ----
-Cannot write to "dev_at", which is attached in read-only mode
+A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
 
 statement error
 CALL ducklake_cherry_pick('dev_at', NULL, NULL)
 ----
-Cannot write to "dev_at", which is attached in read-only mode
+A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
 
 # a table the commit names that main does not hold, by hand, dropped behind the fork or by the picking transaction
 statement ok
