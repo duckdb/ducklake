@@ -962,6 +962,10 @@ public:
 	static string ReadIdCounterSql();
 	//! A table that does not hold one row with both counters is corrupt
 	static DuckLakeIdCounter ParseIdCounter(QueryResult &result);
+	//! The prefix of every conflict error, which the guards of the counters embed in the cast that fails
+	static const char *TransactionConflictPrefix();
+	//! The conflict text of a guarded counter where an error quotes it whole or holds it as a line, empty otherwise
+	static string EmbeddedCounterConflict(const string &message);
 	//! Fails unless the row holds the counters the commit read
 	static string MoveIdCounterSql(const DuckLakeIdCounter &read, const DuckLakeIdCounter &ended);
 	//! The table that holds the id of the next column of every table
@@ -975,7 +979,7 @@ public:
 	static string BranchesQuery();
 	static vector<DuckLakeBranchInfo> ReadBranches(QueryResult &result);
 	//! Every branch of the catalog
-	vector<DuckLakeBranchInfo> LoadBranches();
+	virtual vector<DuckLakeBranchInfo> LoadBranches();
 	//! The statement that reads the newest snapshot a branch holds itself, NULL when it holds none
 	static string NewestOwnSnapshotQuery(idx_t branch_id);
 	//! The statement that reads the newest snapshot row a branch holds itself, no row when it holds none

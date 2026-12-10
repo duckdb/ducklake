@@ -907,6 +907,26 @@ structure SnapshotInfo {
     commit_extra_info: Text
 }
 
+/// A branch of the DuckLake.
+@cppClass("DuckLakeBranchInfo")
+structure BranchInfo {
+    /// The id of the branch, `0` for `main`.
+    @required
+    branch_id: UInt64
+
+    /// The name of the branch.
+    @required
+    @cppMember("name")
+    branch_name: String
+
+    /// The id of the branch that the branch continues from, absent for `main`.
+    parent_id: UInt64
+
+    /// The snapshot of that branch that the branch continues from, absent for `main`. It is a snapshot id of the
+    /// lineage of that branch.
+    parent_branch_snapshot: UInt64
+}
+
 /// The commit information of a transaction.
 @cppClass("DuckLakeSnapshotCommit")
 structure CommitInfo {
@@ -1010,6 +1030,10 @@ structure InlinedFileDeletionsEntry {
 
     @required
     snapshot_id: UInt64
+}
+
+list BranchInfoList {
+    member: BranchInfo
 }
 
 list ColumnIdentifierList {

@@ -620,6 +620,13 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 	return result;
 }
 
+RESTListBranchesResponse DuckLakeRESTEndpoints::ListBranches(DuckLakeRESTRequest &request,
+                                                             const RESTListBranchesRequest &parameters) {
+	RESTListBranchesResponse result;
+	result.branches = request.transaction->GetBranches();
+	return result;
+}
+
 RESTListSnapshotsResponse DuckLakeRESTEndpoints::ListSnapshots(DuckLakeRESTRequest &request,
                                                                const RESTListSnapshotsRequest &parameters) {
 	DuckLakeSnapshotFilter filter;
