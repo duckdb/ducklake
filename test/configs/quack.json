@@ -402,7 +402,7 @@
       ]
     },
     {
-      "reason": "A call of a Quack client reads what is committed when it runs, so the one attempt of a rebase plans above a commit that landed behind its call and no attempt of it fails, test/sql/branches/branch_rebase_delete_files_failed.test holds the files of failed attempts on the catalog",
+      "reason": "A call of a Quack client reads what is committed when it runs, so the one attempt of a rebase plans above a commit that landed behind its call and no attempt of it fails, test/sql/quack/branch_rebase_delete_files_retried.test covers the catalog and test/sql/branches/branch_rebase_delete_files_failed.test the files of failed attempts",
       "paths": [
         "test/sql/branches/branch_rebase_delete_files_retried.test"
       ]
