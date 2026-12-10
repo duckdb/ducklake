@@ -207,13 +207,16 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 2	dev	0	6
 
 # the metadata names the file, the lake has no orphan
-query III
+query II
 SELECT (SELECT count(*) FROM new_files()),
-    (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)),
-    (SELECT count(*) FROM meta.ducklake_delete_file
-        WHERE regexp_extract(path, '[^/\\]+$') IN (SELECT name FROM new_files()))
+    (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
 ----
-1	0	1
+1	0
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file WHERE regexp_extract(path, '[^/\\]+$') IN (SELECT name FROM new_files())
+----
+1
 
 include test/template/branch_write_invariants.test_template
 
