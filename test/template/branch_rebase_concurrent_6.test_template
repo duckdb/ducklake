@@ -1,4 +1,4 @@
-# A compaction of main lands behind the call of a rebase, needs the setup and {writer_catalog}
+# A compaction of main lands behind the call of a rebase, needs parts 1 to 5 and {writer_catalog}
 
 # c is snapshot 42 of main, the creation 43, the branch takes the id 26, continues from 42 and commits its snapshot 43
 statement ok

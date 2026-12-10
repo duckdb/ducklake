@@ -1,4 +1,4 @@
-# A branch row that continues from the branch arrives behind the call of a rebase, needs the setup and {writer_catalog}
+# A branch row that continues from the branch arrives behind the call of a rebase, needs parts 1 and 2, {writer_catalog}
 
 # the creation is snapshot 16 of main, the branch takes the id 9, continues from 15 and commits its snapshot 16
 statement ok

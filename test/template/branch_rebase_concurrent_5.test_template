@@ -1,4 +1,4 @@
-# Commits of main and branch functions beside a rebase, in both orders, needs the setup, main_reads, {writer_catalog}
+# Commits of main and branch functions beside a rebase, in both orders, needs parts 1 to 4, main_reads, {writer_catalog}
 
 # the creation is snapshot 22 of main, the branch takes the id 13, continues from 21 and commits its snapshot 22
 statement ok
@@ -205,7 +205,7 @@ ORDER BY branch_id
 22	third	0	34
 23	beside	0	35
 
-# a branch that shares no table with the rebase inserts behind the call of a rebase that makes one attempt
+# a branch that shares no table with the rebase inserts behind its call on once, which part 1 set to one attempt
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{writer_catalog}', BRANCH 'other')
@@ -226,7 +226,7 @@ DETACH other
 
 foreach reads <variable:main_reads>
 
-# the insert moved the id counter row, which the rebase moves for the file id it takes
+# the insert moved the id counter row, which the rebase moves for the file id it takes, with the text part 1 set
 onlyif reads=snapshot
 statement error once
 COMMIT

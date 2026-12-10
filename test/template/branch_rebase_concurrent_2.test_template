@@ -1,4 +1,4 @@
-# A conflict with main arrives behind the call of a rebase, needs the setup, main_reads and {writer_catalog}
+# A conflict with main arrives behind the call of a rebase, needs part 1, main_reads and {writer_catalog}
 
 # the creation is snapshot 14 of main, the branch takes the id 8, continues from 13 and removes a file of o
 statement ok

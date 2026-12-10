@@ -1,4 +1,4 @@
-# Writers and a reader of the branch stay open across a rebase, needs the setup, branch_reads and {writer_catalog}
+# Writers and a reader of the branch stay open across a rebase, needs parts 1 to 3, branch_reads and {writer_catalog}
 
 # the including file says whether a transaction of a branch attach holds one snapshot or reads what is committed
 query T
