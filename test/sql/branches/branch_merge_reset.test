@@ -71,11 +71,15 @@ CALL ducklake_create_branch('dl', 'idle')
 statement ok
 CALL ducklake_reset_branch('dl', 'idle', version => 2)
 
-query II
-SELECT (SELECT count(*) FROM ducklake_merge_branch('dl', 'idle', dry_run => true)),
-       (SELECT count(*) FROM ducklake_merge_branch('dl', 'idle'))
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'idle', dry_run => true)
 ----
-0	0
+0
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'idle')
+----
+0
 
 query IT
 SELECT (SELECT id FROM dl.current_snapshot()),
