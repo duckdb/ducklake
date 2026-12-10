@@ -24,4 +24,15 @@ ATTACH 'ducklake:rest:{rest_server}' AS dev (BRANCH 'dev')
 ----
 BRANCH attaches through a REST catalog are not supported yet
 
+# the access mode of the attach changes nothing
+statement error
+ATTACH 'ducklake:rest:{rest_server}' AS dev (BRANCH 'dev', READ_WRITE)
+----
+BRANCH attaches through a REST catalog are not supported yet
+
+statement error
+ATTACH 'ducklake:rest:{rest_server}' AS dev (BRANCH 'dev', READ_ONLY)
+----
+BRANCH attaches through a REST catalog are not supported yet
+
 include test/template/rest_teardown.test_template

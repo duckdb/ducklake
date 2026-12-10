@@ -99,13 +99,15 @@ CALL ducklake_merge_adjacent_files('dl', 'm')
 statement ok con2
 CALL ducklake_create_branch('dl', 'merged', version => 9)
 
-statement ok con1
+statement error con1
 COMMIT
+----
+Transaction conflict - attempting to compact table with index "2" - but another transaction has created a branch
 
 query I
 SELECT count(*) FROM ducklake_list_files('dl', 'm')
 ----
-1
+3
 
 # a flush of the inlined rows of main on both sides of a fork is open while the branch is created
 statement ok
@@ -121,7 +123,7 @@ statement ok
 INSERT INTO dl.f VALUES (3)
 
 query I
-SELECT list(i ORDER BY i) FROM dl.f AT (VERSION => 15)
+SELECT list(i ORDER BY i) FROM dl.f AT (VERSION => 14)
 ----
 [1, 2]
 
@@ -132,7 +134,7 @@ statement ok con1
 CALL ducklake_flush_inlined_data('dl', table_name => 'f')
 
 statement ok con2
-CALL ducklake_create_branch('dl', 'flushed', version => 15)
+CALL ducklake_create_branch('dl', 'flushed', version => 14)
 
 statement ok con1
 COMMIT
@@ -149,7 +151,7 @@ ORDER BY branch_id
 dev	0	3
 held	0	4
 merged	0	9
-flushed	0	15
+flushed	0	14
 
 statement ok
 DETACH dl
