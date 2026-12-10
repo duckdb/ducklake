@@ -442,8 +442,10 @@ CALL ducklake_drop_branch('dl', 'idle')
 
 # the drop of kid schedules the file kid added and writes nothing on dev
 statement ok
-SET VARIABLE kid_file = (SELECT f.path FROM meta.ducklake_data_file f
-    JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 2)
+SET VARIABLE kid_file_id = (SELECT data_file_id FROM meta.ducklake_file_visibility WHERE branch_id = 2)
+
+statement ok
+SET VARIABLE kid_file = (SELECT path FROM meta.ducklake_data_file WHERE data_file_id = getvariable('kid_file_id'))
 
 statement ok
 CALL ducklake_drop_branch('dl', 'kid')
