@@ -1,0 +1,70 @@
+# name: test/sql/remove_orphans/sqlite_orphan_cleanup_locked_writer.test
+# description: on a SQLite catalog orphan cleanup behind a large change of its transaction reads the view of that transaction
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which only the statement that expects one may raise
+set ignore_error_messages
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_orphan_cleanup_locked_writer.db' AS dl (DATA_PATH '{TEST_DIR}/sqlite_orphan_cleanup_locked_writer', META_JOURNAL_MODE 'delete', META_BUSY_TIMEOUT 100, DATA_INLINING_ROW_LIMIT 1000000)
+
+statement ok
+CREATE TABLE dl.f (i INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'f')
+
+statement ok
+INSERT INTO dl.f VALUES (1)
+
+statement ok
+CREATE TABLE dl.t (i BIGINT, s VARCHAR)
+
+# the rows are inlined, a hundred bytes each
+statement ok
+INSERT INTO dl.t SELECT range, repeat('x', 100) FROM range(100000)
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'kept')
+
+statement ok con1
+BEGIN
+
+# the expiry deletes more inlined rows than the page cache of SQLite holds
+query I con1
+SELECT COUNT(*) > 0 FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+true
+
+# the catalog now locks every other connection out
+statement error con2
+SELECT COUNT(*) FROM dl.f
+----
+database is locked
+
+query I con1
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+statement ok con1
+COMMIT
+
+query I
+SELECT i FROM dl.f
+----
+1
+
+query IT
+SELECT * FROM dl.t
+----
+1	kept

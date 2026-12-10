@@ -87,7 +87,9 @@
         "test/sql/remove_orphans/concurrent_insert_orphan_cleanup.test",
         "test/sql/remove_orphans/mixed_paths.test",
         "test/sql/remove_orphans/non_canonical_data_path.test",
+        "test/sql/remove_orphans/orphan_cleanup_later_commit.test",
         "test/sql/remove_orphans/orphan_cleanup_open_transaction.test",
+        "test/sql/remove_orphans/orphan_cleanup_other_attach.test",
         "test/sql/remove_orphans/remove_orphaned_files.test",
         "test/sql/rewrite_data_files/last_snapshot_multiple_inserts.test",
         "test/sql/rewrite_data_files/test_last_snapshot_merge_rewrite.test",
@@ -110,6 +112,10 @@
         "test/sql/time_travel/at_timestamp_expired_in_transaction.test",
         "test/sql/time_travel/at_timestamp_expired_snapshots.test",
         "test/sql/time_travel/snapshot_attach_maintenance.test",
+        "test/sql/remove_orphans/orphan_cleanup_head_error.test",
+        "test/sql/remove_orphans/orphan_cleanup_attach_in_transaction.test",
+        "test/sql/remove_orphans/orphan_cleanup_repair_in_transaction.test",
+        "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow",
         "test/sql/table_changes/table_changes_rewrite_memo_expiry.test"
       ]
     },

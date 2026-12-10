@@ -252,7 +252,8 @@
         "test/sql/transaction/commit_unknown_publication_files.test",
         "test/sql/transaction/commit_unknown_publication_conflict_words.test",
         "test/sql/transaction/commit_unknown_publication_initial_database.test",
-        "test/sql/branches/branch_write_unknown_publication_files.test"
+        "test/sql/branches/branch_write_unknown_publication_files.test",
+        "test/sql/remove_orphans/orphan_cleanup_head_error.test"
       ]
     },
     {
@@ -422,6 +423,13 @@
       "paths": [
         "test/sql/branches/branch_write_concurrent_main.test",
         "test/sql/branches/branch_write_concurrent_branches.test"
+      ]
+    },
+    {
+      "reason": "A quack catalog commits each statement, so a migration leaves no step open for a cleanup in its transaction to wait on",
+      "paths": [
+        "test/sql/remove_orphans/orphan_cleanup_repair_in_transaction.test",
+        "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow"
       ]
     }
   ]

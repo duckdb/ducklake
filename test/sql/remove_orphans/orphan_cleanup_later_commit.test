@@ -1,0 +1,124 @@
+# name: test/sql/remove_orphans/orphan_cleanup_later_commit.test
+# description: orphan cleanup keeps the files of a commit made after its transaction first read the catalog
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+# the transaction that creates the catalog reads it in its own view, with one statement
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+query I
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+query I
+SELECT COUNT(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_files_scheduled_for_deletion f%'
+----
+1
+
+statement ok
+COMMIT
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT COUNT(*) FROM dl.t
+----
+1
+
+statement ok con2
+INSERT INTO dl.t VALUES (2)
+
+# the transaction of con1 still reads the catalog as it was, the file of the later commit is no orphan
+query I con1
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+# it read the catalog once more, at the head and without a second try
+query I
+SELECT COUNT(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_files_scheduled_for_deletion f%'
+----
+2
+
+query I con1
+SELECT COUNT(*) FROM dl.t
+----
+1
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+# a transaction that changed an option reads the head beside its own view
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL dl.set_option('parquet_compression', 'zstd')
+
+statement ok con2
+INSERT INTO dl.t VALUES (3)
+
+query I con1
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+statement ok con1
+COMMIT
+
+# so does one that expired snapshots
+statement ok con1
+BEGIN
+
+query I con1
+SELECT COUNT(*) > 0 FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+true
+
+statement ok con2
+INSERT INTO dl.t VALUES (4)
+
+query I con1
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]

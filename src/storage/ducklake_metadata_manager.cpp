@@ -8999,12 +8999,41 @@ FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion f
 )";
 }
 
+unique_ptr<QueryResult> DuckLakeMetadataManager::QueryAtHead(string query) {
+	if (CommitsEachStatement()) {
+		// such a catalog reads its head with every statement
+		return Query(query);
+	}
+	SubstituteCatalogPlaceholders(query);
+	return transaction.ExecuteRawAtHead(std::move(query));
+}
+
 vector<string> DuckLakeMetadataManager::GetKnownFilePaths() {
-	auto known_files_res = Query(GetKnownFilesForCleanupQuery());
-	known_files_res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
+	auto query = GetKnownFilesForCleanupQuery();
 	vector<string> result;
-	for (auto &row : *known_files_res) {
-		result.push_back(row.GetValue<string>(0));
+	auto read_paths = [&](unique_ptr<QueryResult> known_files_res) {
+		known_files_res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
+		for (auto &row : *known_files_res) {
+			result.push_back(row.GetValue<string>(0));
+		}
+	};
+	// the view of the transaction names what it wrote itself
+	bool read_view = transaction.WroteMetadata();
+	auto &metadata_catalog = transaction.GetMetadataCatalog();
+	if (metadata_catalog.InMemory() && !metadata_catalog.IsDuckCatalog()) {
+		// the only transaction a SQLite catalog in memory takes sees its head
+		read_view = true;
+	} else if (!transaction.CreatedCatalog()) {
+		// the head names what other transactions committed
+		auto head_files_res = QueryAtHead(query);
+		// a SQLite writer can lock its own second connection out, no other transaction commits beside such a lock
+		bool locked_out = read_view && head_files_res->HasError() && IsRetryableCommitError(head_files_res->GetError());
+		if (!locked_out) {
+			read_paths(std::move(head_files_res));
+		}
+	}
+	if (read_view) {
+		read_paths(Query(query));
 	}
 	return result;
 }
@@ -9052,14 +9081,10 @@ vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup
 		auto path_end = query_start == string::npos ? normalized.size() : query_start;
 		return normalized.substr(path_start, path_end - path_start);
 	};
-	// files of open transactions, collected before the metadata read and again after the listing
+	// files of the open transactions of every DuckLake, collected before the listing and again behind it
 	auto &transaction_manager = transaction.manager.Cast<DuckLakeTransactionManager>();
 	vector<string> written_files;
 	transaction_manager.GetWrittenFiles(written_files);
-	unordered_set<string> known_files;
-	for (auto &path : GetKnownFilePaths()) {
-		known_files.insert(canonical_path(path));
-	}
 
 	auto query = StringUtil::Format(R"(SELECT filename
 FROM read_blob({DATA_PATH} || '**') files
@@ -9070,6 +9095,11 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	auto res = transaction.ExecuteRaw(query);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
 	transaction_manager.GetWrittenFiles(written_files);
+	// a head read here includes writers that committed before the second collection
+	unordered_set<string> known_files;
+	for (auto &path : GetKnownFilePaths()) {
+		known_files.insert(canonical_path(path));
+	}
 	for (auto &path : written_files) {
 		known_files.insert(canonical_path(path));
 	}
