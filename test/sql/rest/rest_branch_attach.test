@@ -70,6 +70,17 @@ ATTACH 'ducklake:rest:{rest_server}' AS dev (BRANCH 'dev')
 ----
 The DuckLake REST server does not serve branch "dev" under "rest_lake": a branch is served under a prefix of its own
 
+# the access mode of the attach changes nothing
+statement error
+ATTACH 'ducklake:rest:{rest_server}' AS dev (BRANCH 'dev', READ_WRITE)
+----
+The DuckLake REST server does not serve branch "dev" under "rest_lake": a branch is served under a prefix of its own
+
+statement error
+ATTACH 'ducklake:rest:{rest_server}' AS dev (BRANCH 'dev', READ_ONLY)
+----
+The DuckLake REST server does not serve branch "dev" under "rest_lake": a branch is served under a prefix of its own
+
 # a client that names the catalog by the option is refused with the prefix that the server returned
 statement error
 ATTACH 'ducklake:rest:{rest_address}' AS dev (META_CATALOG 'rest_lake', BRANCH 'dev')
@@ -132,7 +143,7 @@ which is attached in read-only mode
 statement error
 ATTACH 'ducklake:rest:{rest_server_dev}' AS writer (BRANCH 'dev', READ_WRITE)
 ----
-BRANCH can only be used in read-only mode
+A DuckLake attached at a branch does not support writes through a REST catalog yet
 
 # the catalog is named by the option as well, and the branch in another case
 statement ok
@@ -314,16 +325,5 @@ DETACH again
 
 statement ok
 DETACH dev
-
-# the access mode of the attach changes nothing
-statement error
-ATTACH 'ducklake:rest:{rest_server}' AS dev (BRANCH 'dev', READ_WRITE)
-----
-BRANCH attaches through a REST catalog are not supported yet
-
-statement error
-ATTACH 'ducklake:rest:{rest_server}' AS dev (BRANCH 'dev', READ_ONLY)
-----
-BRANCH attaches through a REST catalog are not supported yet
 
 include test/template/rest_teardown.test_template
