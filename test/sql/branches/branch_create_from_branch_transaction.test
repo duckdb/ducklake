@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_create_from_branch_transaction.test
-# description: creations from a branch other than main inside one transaction, beside reads, an expiry and drops
+# description: creations from a branch other than main in one transaction, beside reads, an expiry, drops and a reset
 # group: [branches]
 
 require ducklake
@@ -339,3 +339,32 @@ ORDER BY branch_id
 0	[0, 1, 2, 3, 6, 7, 8, 9]
 1	[4, 5, 6]
 3	[7, 8]
+
+# a branch its transaction resets takes no snapshot for the branch created under it, the reset alone takes its next key
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'f', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+COMMIT
+
+# f continues from the row that lost the name, at its head, and dev from its snapshot 4
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+WHERE branch_id IN (1, 9, 10) ORDER BY branch_id
+----
+1	(empty)	0	3
+9	f	1	6
+10	dev	1	4
+
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT list(changes_made ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 1 AND snapshot_id > 6)
+----
+[4, 5, 6]	[NULL]
