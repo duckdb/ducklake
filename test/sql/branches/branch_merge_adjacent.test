@@ -148,7 +148,7 @@ SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 11)
 [1, 2, 10, 12, 13]
 
 # a branch that forks from dev later, inside the merged range, reads the merged file up to its fork
-# only a row written by hand names a parent other than main
+# no function creates a branch on a branch, so its row is written by hand
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (50, 'late', 1, 7)
 
