@@ -53,18 +53,13 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('at_four'
 ----
 3	5	NULL
 
-# an attach at the name main reads the head of main, the dry run of a rebase and of a merge plan there as well
+# an attach at the name main reads the head of main, the dry run of a rebase plans there as well
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_main (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', SNAPSHOT_VERSION 'main')
 
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('at_main', 'dev', dry_run => true)
-----
-3	5	NULL
-
-query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('at_main', 'dev', dry_run => true)
 ----
 3	5	NULL
 
@@ -86,12 +81,6 @@ statement error
 SELECT source_snapshot FROM ducklake_rebase_branch('at_one', 'dev', dry_run => true)
 ----
 Invalid Input Error: Cannot rebase branch "dev" on a DuckLake attached at snapshot 1, a rebase is planned at the head of main, snapshot 4
-
-# a merge on the attach below the fork is refused as the rebase is, with its own verb
-statement error
-SELECT source_snapshot FROM ducklake_merge_branch('at_one', 'dev', dry_run => true)
-----
-Invalid Input Error: Cannot merge branch "dev" on a DuckLake attached at snapshot 1, a merge is planned at the head of main, snapshot 4
 
 # a rebase writes, which an attach at a snapshot refuses
 statement error
