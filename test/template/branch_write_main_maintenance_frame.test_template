@@ -56,9 +56,9 @@ SELECT count(*) FILTER (WHERE q LIKE '%SELECT next_catalog_id, next_file_id FROM
        count(*) FILTER (WHERE conflict_read) AS conflict_reads,
        count(*) FILTER (WHERE conflict_read AND q LIKE '%c.snapshot_id > % AND c.branch_id = ' || branch || ' %')
            AS own_reads
-FROM (SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q,
-             query LIKE '%ducklake_snapshot_changes c%' AS conflict_read
-      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach)
+FROM (SELECT q, q LIKE '%ducklake_snapshot_changes c WHERE%' AS conflict_read
+      FROM (SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q
+            FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach))
 
 # what the commit of an attach logged in each frame, one row per commit
 statement ok

@@ -109,7 +109,8 @@
         "test/sql/tags/tags_expire_open_conflict.test",
         "test/sql/time_travel/at_timestamp_expired_in_transaction.test",
         "test/sql/time_travel/at_timestamp_expired_snapshots.test",
-        "test/sql/time_travel/snapshot_attach_maintenance.test"
+        "test/sql/time_travel/snapshot_attach_maintenance.test",
+        "test/sql/table_changes/table_changes_rewrite_memo_expiry.test"
       ]
     },
     {
@@ -200,6 +201,7 @@
         "test/sql/cleanup/read_only_attach_cleanup.test",
         "test/sql/compaction/compaction_added_file_finer_timestamps.test",
         "test/sql/compaction/compaction_transient_partition_spec.test",
+        "test/sql/compaction/merge_adjacent_max_files_unpaired.test",
         "test/sql/compaction/merge_adjacent_nested_field_readded.test",
         "test/sql/compaction/merge_adjacent_row_group_size.test",
         "test/sql/compaction/merge_adjacent_target_size_heuristics.test",
@@ -636,8 +638,17 @@
         "test/sql/concurrent/id_counter_concurrent.test",
         "test/sql/retry/id_counter_failed_reads.test",
         "test/sql/compaction/merge_adjacent_beside_branches.test",
+        "test/sql/transaction/commit_unknown_publication_fatal_error.test",
         "test/sql/transaction/commit_unknown_publication_files.test",
-        "test/sql/transaction/commit_unknown_publication_initial_database.test"
+        "test/sql/transaction/commit_unknown_publication_conflict_words.test",
+        "test/sql/transaction/commit_unknown_publication_initial_database.test",
+        "test/sql/transaction/commit_unknown_publication_internal_error.test",
+        "test/sql/table_changes/table_changes_expired_rewrite_snapshots.test",
+        "test/sql/table_changes/table_changes_retained_rewrite_files.test",
+        "test/sql/branches/branch_expire_dropped_rewrite_marker.test",
+        "test/sql/branches/branch_expire_rewrite_marker.test",
+        "test/sql/branches/branch_expire_rewrite_snapshot.test",
+        "test/sql/branches/branch_feed_expired_rewrite_snapshot.test"
       ]
     },
     {
@@ -718,6 +729,7 @@
       "reason": "Tests a PostgreSQL, SQLite or Quack metadata catalog, but the REST server serves the DuckLake from a DuckDB database",
       "paths": [
         "test/sql/benchmark/postgres_catalog.test",
+        "test/sql/branches/branch_merge_read_committed_postgres.test",
         "test/sql/compaction/compaction_idle_metadata_transaction.test",
         "test/sql/compaction/postgres_expire_snapshots_time_zone.test",
         "test/sql/concurrent/postgres_concurrent_attach_new.test",
@@ -797,6 +809,7 @@
         "test/sql/quack/column_id_counter_commits.test",
         "test/sql/retry/id_counter_row_ids_sqlite.test",
         "test/sql/retry/id_counter_sqlite_native_cast.test",
+        "test/sql/retry/commit_batch_error_conflict_words.test",
         "test/sql/retry/id_counter_row_ids_postgres.test",
         "test/sql/retry/id_counter_batch_order_postgres.test",
         "test/sql/retry/column_id_counter_batch_order_postgres.test",
@@ -879,6 +892,7 @@
         "test/sql/branches/branch_inlined_shared_version_number.test",
         "test/sql/branches/branch_inlined_table_changes.test",
         "test/sql/branches/branch_insertions_delete_choice.test",
+        "test/sql/branches/branch_listing.test",
         "test/sql/branches/branch_listing_after_main_flush.test",
         "test/sql/branches/branch_macro_rows.test",
         "test/sql/branches/branch_merge_first_branch_deletion.test",
@@ -908,6 +922,7 @@
         "test/sql/branches/branch_snapshot_tag_rows.test",
         "test/sql/branches/branch_spec_rows.test",
         "test/sql/branches/branch_table_changes_across_fork.test",
+        "test/sql/branches/branch_table_info_ended_file.test",
         "test/sql/branches/branch_tag_above_fork.test",
         "test/sql/branches/branch_tag_rows.test",
         "test/sql/branches/branch_version_gate.test",
@@ -928,6 +943,7 @@
         "test/sql/branches/branch_write_beside_merge.test",
         "test/sql/branches/branch_write_beside_rewrite.test",
         "test/sql/branches/branch_write_chain_check.test",
+        "test/sql/branches/branch_write_chain_check_conflict_words.test",
         "test/sql/branches/branch_write_defining.test",
         "test/sql/branches/branch_write_delete_conflict.test",
         "test/sql/branches/branch_write_delete_copy_and_fold.test",
@@ -970,7 +986,11 @@
         "test/sql/branches/branch_write_two_branches.test",
         "test/sql/branches/branch_write_concurrent_branches.test",
         "test/sql/branches/branch_write_main_maintenance_frame.test",
-        "test/sql/branches/branch_write_unknown_publication_files.test"
+        "test/sql/branches/branch_write_unknown_publication_files.test",
+        "test/sql/branches/branch_write_expire_rewrite_snapshot.test",
+        "test/sql/branches/branch_write_feed_rewrite_below_fork.test",
+        "test/sql/branches/branch_write_rewrite_same_id.test",
+        "test/sql/branches/branch_write_rewrite_lookup_statements.test"
       ]
     },
     {
@@ -994,7 +1014,7 @@
       ]
     },
     {
-      "reason": "Creates, drops, merges, rebases or lists branches, which a REST client cannot",
+      "reason": "Creates, drops, merges or rebases branches, which a REST client cannot",
       "paths": [
         "test/sql/branches/branch_concurrent_commits.test",
         "test/sql/branches/branch_conflict.test",
@@ -1020,7 +1040,6 @@
         "test/sql/branches/branch_ids_hand_rows.test",
         "test/sql/branches/branch_invariants_flushed_versions.test",
         "test/sql/branches/branch_keyed_tables.test",
-        "test/sql/branches/branch_listing.test",
         "test/sql/branches/branch_merge_batch_pinned.test",
         "test/sql/branches/branch_merge_concurrent.test",
         "test/sql/branches/branch_merge_conflicts.test",
@@ -1034,6 +1053,7 @@
         "test/sql/branches/branch_merge_folded_deletions.test",
         "test/sql/branches/branch_merge_inlined_rows.test",
         "test/sql/branches/branch_merge_inlined_rows_concurrent.test",
+        "test/sql/branches/branch_merge_pinned_attach.test",
         "test/sql/branches/branch_merge_refusals.test",
         "test/sql/branches/branch_merge_replay.test",
         "test/sql/branches/branch_merge_replay_data_files.test",

@@ -137,7 +137,7 @@ SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
 ----
 10
 
-# a merge in a transaction that read main before a rebase takes the fork above its snapshot for a corrupt lake
+# a merge in a transaction that read main before a rebase is a conflict that names both snapshots
 statement ok con1
 BEGIN
 
@@ -157,7 +157,7 @@ SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
 statement error con1
 SELECT source_snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-Invalid Input Error: Corrupt DuckLake - branch "dev" continues from snapshot 11, which main does not hold
+Transaction conflict - attempting to merge branch "dev" - but it continues from snapshot 11 of main and this transaction reads main at snapshot 10
 
 statement ok con1
 ROLLBACK

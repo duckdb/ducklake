@@ -77,6 +77,15 @@ maps the paths between its data path and the data path of the server (`DataPath`
 sees its own data path. Paths outside of the data path are not mapped. Data files are read and written by the
 client directly, so the data path has to be accessible from both the client and the server.
 
+### Branches
+
+A server serves the `main` branch of its DuckLake. A catalog that is attached at a branch is not served, and when
+the served catalog is attached again at a branch while the server runs, every request fails with a `501` until it
+is attached at `main` again. A client cannot attach with a `BRANCH` other than `main`. Branches are created and
+dropped on the DuckLake that the server serves. A client lists them with `ducklake_branches` (`GET /v1/branches`)
+and reads `main`, a snapshot tag or a branch by its name wherever it names a version; a branch that holds a
+snapshot of its own is not read through the server.
+
 ### Commit scheduling
 
 The requests of `commit_transaction` and `group_commit_transaction` for the same attached catalog wait in one queue within the server process and run one at a time. The queue is shared across URL prefixes and listeners that serve that catalog. The metadata transaction of a commit starts when it is its turn, so it sees earlier publications.
@@ -289,6 +298,24 @@ Parameters in the URL (the other fields of the request are the JSON body):
 Request: no body.
 
 Response: [`SnapshotData`](#snapshotdata).
+
+### `list_branches`
+
+Returns the branches of the DuckLake.
+
+The list is the one of `ducklake_branches` on the DuckLake that the server serves, `main` and every branch that was
+created and not dropped. A DuckLake before 2.0 has no branches and answers an empty list. The request reads the
+branches in a transaction of its own, so a client transaction that lists twice can get two lists.
+
+`GET /v1/branches`
+
+Request: no body.
+
+Response:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branches` | list of [`BranchInfo`](#branchinfo) (default `[]`) | The branches, ordered by their ids. |
 
 ### `list_snapshots`
 
@@ -746,6 +773,17 @@ The unit of an `AT` clause.
 |-------|-------------|
 | `version` | A snapshot id. |
 | `timestamp` | A timestamp. |
+
+### `BranchInfo`
+
+A branch of the DuckLake.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch_id` | `uint64` | The id of the branch, `0` for `main`. |
+| `branch_name` | `string` | The name of the branch. |
+| `parent_id` | `uint64` (optional) | The id of the branch that the branch continues from, absent for `main`. |
+| `parent_branch_snapshot` | `uint64` (optional) | The snapshot of that branch that the branch continues from, absent for `main`. It is a snapshot id of the lineage of that branch. |
 
 ### `CatalogEntryType`
 

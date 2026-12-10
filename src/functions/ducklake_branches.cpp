@@ -96,12 +96,6 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 	bool rebase = false;
 };
 
-struct DuckLakeMergeBranchState : public GlobalTableFunctionState {
-	bool merged = false;
-	idx_t offset = 0;
-	vector<vector<Value>> rows;
-};
-
 //! The bind a merge and a rebase share, the flag says which of the two the function does
 static unique_ptr<FunctionData> ReplayBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names,
@@ -115,10 +109,7 @@ static unique_ptr<FunctionData> ReplayBranchBind(ClientContext &context, TableFu
 	auto result = make_uniq<DuckLakeMergeBranchData>(
 	    catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	result->rebase = rebase;
-	Value dry_run;
-	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "dry_run", "boolean", dry_run)) {
-		result->dry_run = BooleanValue::Get(dry_run);
-	}
+	result->dry_run = DuckLakeTableFunctionUtil::GetBooleanOption(input, "dry_run", false);
 	if (!result->dry_run) {
 		// a dry run only reads its plan
 		DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
@@ -152,15 +143,11 @@ static unique_ptr<FunctionData> RebaseBranchBind(ClientContext &context, TableFu
 	return ReplayBranchBind(context, input, return_types, names, true);
 }
 
-static unique_ptr<GlobalTableFunctionState> MergeBranchInit(ClientContext &context, TableFunctionInitInput &input) {
-	return make_uniq<DuckLakeMergeBranchState>();
-}
-
 static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &data = data_p.bind_data->Cast<DuckLakeMergeBranchData>();
-	auto &state = data_p.global_state->Cast<DuckLakeMergeBranchState>();
-	if (!state.merged) {
-		state.merged = true;
+	auto &state = data_p.global_state->Cast<DuckLakeRunOnceState>();
+	if (!state.executed) {
+		state.executed = true;
 		auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
 		auto snapshots = data.rebase ? transaction.RebaseBranch(data.name, data.dry_run, data.changes_made)
 		                             : transaction.MergeBranch(data.name, data.dry_run, data.changes_made);
@@ -180,7 +167,6 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 static unique_ptr<FunctionData> BranchesBind(ClientContext &context, TableFunctionBindInput &input,
                                              vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	RefuseRemoteCatalog(context, catalog);
 	auto result = make_uniq<MetadataBindData>();
 	names.emplace_back("branch_id");
 	return_types.emplace_back(LogicalType::BIGINT);
@@ -235,7 +221,7 @@ DuckLakeMergeBranchFunction::DuckLakeMergeBranchFunction()
                     FunctionSignature()
                         .AddPositionalOnly("catalog", LogicalType::VARCHAR)
                         .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
-                    MergeBranchExecute, MergeBranchBind, MergeBranchInit) {
+                    MergeBranchExecute, MergeBranchBind, DuckLakeRunOnceState::Init) {
 	GetSignature().WithTypedKwargs("options",
 	                               [&](TypedKwargs &options) { options.Add("dry_run", LogicalType::BOOLEAN); });
 }
@@ -245,7 +231,7 @@ DuckLakeRebaseBranchFunction::DuckLakeRebaseBranchFunction()
                     FunctionSignature()
                         .AddPositionalOnly("catalog", LogicalType::VARCHAR)
                         .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
-                    MergeBranchExecute, RebaseBranchBind, MergeBranchInit) {
+                    MergeBranchExecute, RebaseBranchBind, DuckLakeRunOnceState::Init) {
 	GetSignature().WithTypedKwargs("options",
 	                               [&](TypedKwargs &options) { options.Add("dry_run", LogicalType::BOOLEAN); });
 }

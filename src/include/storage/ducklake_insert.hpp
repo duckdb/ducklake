@@ -31,6 +31,7 @@ class DuckLakeInlineData;
 struct DuckLakeCopyOptions;
 struct DuckLakeCopyInput;
 struct DuckLakeMergedDataFile;
+struct DuckLakeOptionScope;
 class DuckLakeTransaction;
 
 enum class InsertVirtualColumns { NONE, WRITE_ROW_ID, WRITE_ROW_ID_AND_SNAPSHOT_ID };
@@ -132,17 +133,18 @@ public:
 	static unique_ptr<CopyInfo> GetParquetCopyInfo(const string &file_path, Value field_ids,
 	                                               const string &encryption_key);
 	//! The options of the parquet writer that a catalog, a schema or a table sets
-	static void AddParquetOptions(const DuckLakeCatalog &catalog, SchemaIndex schema_id, TableIndex table_id,
-	                              optional_ptr<const map<string, string>> table_options, CopyInfo &info);
+	static void AddParquetOptions(const DuckLakeCatalog &catalog, const DuckLakeOptionScope &scope, CopyInfo &info);
 	//! The rows and the bytes of a row group that a catalog, a schema or a table sets
-	static void GetRowGroupLimits(const DuckLakeCatalog &catalog, SchemaIndex schema_id, TableIndex table_id,
-	                              optional_ptr<const map<string, string>> table_options, idx_t &row_group_size,
-	                              optional_idx &row_group_size_bytes);
+	static void GetRowGroupLimits(const DuckLakeCatalog &catalog, const DuckLakeOptionScope &scope,
+	                              idx_t &row_group_size, optional_idx &row_group_size_bytes);
 	static DuckLakeCopyOptions GetCopyOptions(ClientContext &context, DuckLakeCopyInput &copy_input);
 	//! Write a committed data file again with the snapshots of its rows above the fork moved
 	static DuckLakeDataFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
 	                                      const DuckLakeMergedDataFile &data_file, idx_t fork, idx_t offset,
 	                                      const std::function<void(const string &)> &on_create);
+	//! The internal columns that data and delete files can hold besides the columns of the table
+	static constexpr const char *ROW_ID_COLUMN = "_ducklake_internal_row_id";
+	static constexpr const char *SNAPSHOT_ID_COLUMN = "_ducklake_internal_snapshot_id";
 	//! The name under which a file stores an internal column, one that no column of the table has
 	static Identifier InternalColumnName(const DuckLakeFieldData &field_data, const Identifier &name);
 	static DuckLakeInsertPipeline PlanInsertPipeline(ClientContext &context, PhysicalPlanGenerator &planner,
