@@ -1,0 +1,422 @@
+# name: test/sql/branches/branch_attach_replace_written.test
+# description: an alias moved by ATTACH OR REPLACE between main and branches that hold commits of their own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('lake'))
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 2)
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+# the statement names no mode, two inserts through the alias at dev are commits of dev
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+statement ok con1
+INSERT INTO lake.t VALUES (10)
+
+statement ok con1
+INSERT INTO lake.t VALUES (11)
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+# main and dev hold the snapshots 3 and 4 at one schema version, the alias reads each lineage at these numbers
+query IIII con1
+SELECT (SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM lake.t),
+       (SELECT id FROM lake.current_snapshot()),
+       (SELECT list((snapshot_id, schema_version) ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
+        WHERE snapshot_id > 2)
+----
+[1]	[1, 2]	4	[(3, 1), (4, 1)]
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+query IIII con1
+SELECT (SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM lake.t),
+       (SELECT id FROM lake.current_snapshot()),
+       (SELECT list((snapshot_id, schema_version) ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
+        WHERE snapshot_id > 2)
+----
+[1, 10]	[1, 10, 11]	4	[(3, 1), (4, 1)]
+
+# a transaction of another connection holds a pending insert on dev while the alias moves to main
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO lake.t VALUES (12)
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+# the options name main, the transaction reads and writes the branch it began on
+query II con2
+SELECT options['branch'], (SELECT list(i ORDER BY i) FROM lake.t) FROM duckdb_databases()
+WHERE database_name = 'lake'
+----
+NULL	[1, 10, 11, 12]
+
+statement ok con2
+DELETE FROM lake.t WHERE i = 10
+
+statement ok con2
+INSERT INTO lake.t VALUES (13)
+
+statement ok con2
+COMMIT
+
+# behind its commit the connection follows the alias, main holds no row of the transaction
+query I con2
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2]
+
+# a new attach of dev reads what the transaction committed
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 11, 12, 13]
+
+# the statement that repeats the branch attaches anew, the open transaction commits beside the new attach
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO lake.t VALUES (14)
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 11, 12, 13]
+
+statement ok con2
+COMMIT
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 11, 12, 13, 14]
+
+statement ok con2
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# such a transaction is refused a look at every catalog behind the move
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO lake.t VALUES (15)
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement error con2
+SHOW TABLES
+----
+Database name "lake" was already used by a different database in this transaction
+
+# the attach it was refused is replaced in turn, its commit answers and leaves the insert on no branch and no file
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+statement ok con2
+COMMIT
+
+query II con2
+SELECT (SELECT list(i ORDER BY i) FROM lake.t),
+       getvariable('files') = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+[1, 11, 12, 13, 14]	true
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I con2
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2]
+
+# a transaction that has not used the alias moves it and writes through it
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+statement ok con1
+INSERT INTO lake.t VALUES (15)
+
+# the move is in effect at once for the other connection, the insert with the commit
+query I con2
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 11, 12, 13, 14]
+
+statement ok con1
+COMMIT
+
+query I con2
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 11, 12, 13, 14, 15]
+
+statement ok con1
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+statement ok con1
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a transaction that wrote through the alias is refused the move, its commit answers and the insert is gone
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (16)
+
+statement error con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok con1
+COMMIT
+
+query IIII con1
+SELECT database_oid = getvariable('oid'), options['branch'], (SELECT list(i ORDER BY i) FROM lake.t),
+       getvariable('files') = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	dev	[1, 11, 12, 13, 14, 15]	true
+
+# the name is checked before the branch of the statement is looked up
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (16)
+
+statement error con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'nope')
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok con1
+ROLLBACK
+
+statement ok con1
+USE lake
+
+# the alias is the default database, a branch is created at main and written through bare names
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement ok con1
+CALL ducklake_create_branch('lake', 'feat', version => 4)
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'feat')
+
+statement ok con1
+INSERT INTO t VALUES (30), (31), (32)
+
+statement ok con1
+UPDATE t SET i = i + 100 WHERE i = 31
+
+statement ok con1
+DELETE FROM t WHERE i = 30
+
+statement ok con1
+MERGE INTO t USING (SELECT unnest([32, 33]) AS i) AS src ON t.i = src.i
+WHEN MATCHED THEN UPDATE SET i = 132 WHEN NOT MATCHED THEN INSERT VALUES (src.i)
+
+query IIII con1
+SELECT current_database(), options['branch'], readonly, (SELECT list(i ORDER BY i) FROM t) FROM duckdb_databases()
+WHERE database_name = 'lake'
+----
+lake	feat	false	[1, 2, 33, 131, 132]
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement ok con1
+CALL ducklake_create_branch('lake', 'sub', version => 4)
+
+statement ok con2
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a SQLite catalog in its rollback journal mode refuses a commit beside an open transaction
+foreach catalog <variable:catalog_type>
+
+# the commit of a transaction that was open across a move is refused once its branch is dropped
+skipif catalog=sqlite
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'sub')
+
+skipif catalog=sqlite
+statement ok con2
+BEGIN
+
+skipif catalog=sqlite
+statement ok con2
+INSERT INTO lake.t VALUES (40)
+
+skipif catalog=sqlite
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+skipif catalog=sqlite
+statement ok con1
+CALL ducklake_drop_branch('lake', 'sub')
+
+skipif catalog=sqlite
+statement error con2
+COMMIT
+----
+The branch "sub" that DuckLake "lake" is attached at was
+
+# so it is once the branch is dropped and created again under its name
+skipif catalog=sqlite
+statement ok con1
+CALL ducklake_create_branch('lake', 'sub', version => 4)
+
+skipif catalog=sqlite
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'sub')
+
+skipif catalog=sqlite
+statement ok con2
+BEGIN
+
+skipif catalog=sqlite
+statement ok con2
+INSERT INTO lake.t VALUES (41)
+
+skipif catalog=sqlite
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+skipif catalog=sqlite
+statement ok con1
+CALL ducklake_drop_branch('lake', 'sub')
+
+skipif catalog=sqlite
+statement ok con1
+CALL ducklake_create_branch('lake', 'sub', version => 4)
+
+skipif catalog=sqlite
+statement error con2
+COMMIT
+----
+The branch "sub" that DuckLake "lake" is attached at was
+
+endloop
+
+# no row and no file of a refused commit is left, on the branch of the name or on main
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'sub')
+
+query II con2
+SELECT (SELECT list(i ORDER BY i) FROM lake.t),
+       getvariable('files') = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+[1, 2]	true
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query II con1
+SELECT (SELECT list(i ORDER BY i) FROM t),
+       (SELECT list(branch_name ORDER BY branch_name) FROM ducklake_branches('lake'))
+----
+[1, 2]	[dev, feat, main, sub]
+
+# the lake of the last block is a DuckDB file in every configuration
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS file_lake
+
+statement ok
+CREATE TABLE file_lake.t (i INTEGER)
+
+statement ok
+INSERT INTO file_lake.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('file_lake', 'dev', version => 2)
+
+# a CHECKPOINT in a transaction of main that is open across a move to a branch is refused at the branch
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO file_lake.t VALUES (2)
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS file_lake (BRANCH 'dev')
+
+statement error con2
+CHECKPOINT file_lake
+----
+Failed to perform CHECKPOINT; in DuckLake:  A DuckLake attached at a branch does not support flushing inlined data yet
+
+statement ok con2
+COMMIT
+
+# in a transaction that wrote the branch it is refused by the attach the transaction began on
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO file_lake.t VALUES (10)
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS file_lake
+
+statement error con2
+CHECKPOINT file_lake
+----
+A DuckLake attached at a branch does not support CHECKPOINT yet
+
+statement ok con2
+COMMIT
+
+# both transactions are aborted, main and the branch hold no row of them
+query I con2
+SELECT list(i ORDER BY i) FROM file_lake.t
+----
+[1]
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS file_lake (BRANCH 'dev')
+
+query I con2
+SELECT list(i ORDER BY i) FROM file_lake.t
+----
+[1]

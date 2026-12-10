@@ -390,6 +390,7 @@
         "test/sql/branches/branch_attach_replace_stale.test",
         "test/sql/branches/branch_attach_replace_statements.test",
         "test/sql/branches/branch_attach_replace_transactions.test",
+        "test/sql/branches/branch_attach_replace_written.test",
         "test/sql/branches/branch_concurrent_commits.test",
         "test/sql/branches/branch_conflict.test",
         "test/sql/branches/branch_create_beside_cleanup.test",
