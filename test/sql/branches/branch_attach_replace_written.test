@@ -102,6 +102,9 @@ SELECT list(i ORDER BY i) FROM lake.t
 ----
 [1, 11, 12, 13]
 
+statement ok con1
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
 # the statement that repeats the branch attaches anew, the open transaction commits beside the new attach
 statement ok con2
 BEGIN
@@ -112,10 +115,11 @@ INSERT INTO lake.t VALUES (14)
 statement ok con1
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
 
-query I con1
-SELECT list(i ORDER BY i) FROM lake.t
+query II con1
+SELECT database_oid <> getvariable('oid'), (SELECT list(i ORDER BY i) FROM lake.t) FROM duckdb_databases()
+WHERE database_name = 'lake'
 ----
-[1, 11, 12, 13]
+true	[1, 11, 12, 13]
 
 statement ok con2
 COMMIT
@@ -369,7 +373,7 @@ statement ok
 INSERT INTO file_lake.t VALUES (1)
 
 statement ok
-CALL ducklake_create_branch('file_lake', 'dev', version => 2)
+CALL ducklake_create_branch('file_lake', 'dev', version => 1)
 
 # a CHECKPOINT in a transaction of main that is open across a move to a branch is refused at the branch
 statement ok con2
@@ -419,4 +423,4 @@ ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS file_lake (B
 query I con2
 SELECT list(i ORDER BY i) FROM file_lake.t
 ----
-[1]
+NULL
