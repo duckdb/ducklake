@@ -48,8 +48,8 @@ public:
 	//! The first branch outside the ignored ones that continues from the branch
 	static optional_ptr<const DuckLakeBranchInfo> FindChild(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id,
 	                                                        const vector<DuckLakeBranchInfo> &ignored);
-	//! The highest snapshot a child forks main at, unset when no branch forks from main
-	static optional_idx YoungestFork(const vector<DuckLakeBranchInfo> &branches);
+	//! The highest snapshot a child forks the branch at, unset when no branch forks from it
+	static optional_idx YoungestFork(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id = 0);
 
 	//! The attached branch
 	idx_t BranchId() const;

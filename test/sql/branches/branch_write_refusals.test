@@ -315,38 +315,31 @@ A DuckLake attached at a branch does not support flushing inlined data yet
 
 include test/template/branch_lake_state.test_template
 
-statement error
+# a compaction runs on a branch, here it finds no file of the branch to take and writes nothing
+statement ok
 CALL ducklake_merge_adjacent_files('dev')
-----
-A DuckLake attached at a branch does not support compacting files yet
 
 include test/template/branch_lake_state.test_template
 
-statement error
+statement ok
 CALL ducklake_rewrite_data_files('dev')
-----
-A DuckLake attached at a branch does not support compacting files yet
 
 include test/template/branch_lake_state.test_template
 
-statement error
+# an expiry runs on a branch too, here the branch holds no snapshot but its head
+statement ok
 CALL ducklake_expire_snapshots('dev', older_than => now())
-----
-A DuckLake attached at a branch does not support expiring snapshots yet
 
 include test/template/branch_lake_state.test_template
 
-statement error
+# the two cleanup calls run on a branch too, here no file is scheduled and none is an orphan
+statement ok
 CALL ducklake_cleanup_old_files('dev', cleanup_all => true)
-----
-A DuckLake attached at a branch does not support cleaning up files yet
 
 include test/template/branch_lake_state.test_template
 
-statement error
+statement ok
 CALL ducklake_delete_orphaned_files('dev', cleanup_all => true)
-----
-A DuckLake attached at a branch does not support deleting orphaned files yet
 
 include test/template/branch_lake_state.test_template
 
@@ -368,10 +361,9 @@ A DuckLake attached at a branch does not support adding data files yet
 
 include test/template/branch_lake_state.test_template
 
-statement error
+# so does a checkpoint, which has nothing to do here
+statement ok
 CHECKPOINT dev
-----
-A DuckLake attached at a branch does not support CHECKPOINT yet
 
 include test/template/branch_lake_state.test_template
 

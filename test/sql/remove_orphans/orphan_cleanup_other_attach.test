@@ -1,0 +1,94 @@
+# name: test/sql/remove_orphans/orphan_cleanup_other_attach.test
+# description: orphan cleanup keeps the files written by open transactions of another attach of the DuckLake
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (1)
+
+query I con2
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('other', cleanup_all => true)
+----
+0
+
+statement ok con1
+COMMIT
+
+query I
+SELECT i FROM dl.t
+----
+1
+
+# nor those of a transaction whose attach was detached meanwhile
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (2)
+
+statement ok con2
+DETACH dl
+
+query I con2
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('other', cleanup_all => true)
+----
+0
+
+statement ok con1
+COMMIT
+
+query I
+SELECT i FROM other.t ORDER BY i
+----
+1
+2
+
+# nor those of a transaction whose attach another lake replaced under its name
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (3)
+
+statement ok con2
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_second.db' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_second')
+
+query I con2
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('other', cleanup_all => true)
+----
+0
+
+statement ok con1
+COMMIT
+
+query I
+SELECT i FROM other.t ORDER BY i
+----
+1
+2
+3

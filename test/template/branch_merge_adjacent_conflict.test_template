@@ -1,0 +1,168 @@
+# A merge on a branch conflicts with a delete and a merge of the same branch, not with an insert or main
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET immediate_transaction_mode=true
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+# a delete that commits behind a merge of the file it deletes from conflicts
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+query TII con1
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+t	2	1
+
+statement ok con2
+DELETE FROM dev.t WHERE i = 10
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*Transaction conflict.*
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+# a merge that commits behind a delete from one of its files conflicts
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM dev.t WHERE i = 12
+
+query TII con2
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+t	3	1
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*Transaction conflict.*
+
+statement ok
+INSERT INTO dev.t VALUES (14)
+
+# of two merges of the same files the second conflicts
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+query TII con1
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+t	3	1
+
+query TII con2
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+t	3	1
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*Transaction conflict.*
+
+statement ok
+INSERT INTO dev.t VALUES (15)
+
+# a merge and an insert of the branch both commit
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+query TII con1
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+t	2	1
+
+statement ok con2
+INSERT INTO dev.t VALUES (16)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+statement ok
+INSERT INTO dev.t VALUES (17)
+
+# a merge on the branch and a commit of main both commit
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+query TII con1
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+t	3	1
+
+statement ok con2
+INSERT INTO dl.t VALUES (2)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10, 11, 13, 14, 15, 16, 17]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]

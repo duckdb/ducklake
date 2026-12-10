@@ -1,0 +1,17 @@
+# name: test/sql/branches/branch_maintenance_beside_main.test
+# description: a maintenance call of a branch commits beside a maintenance call of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_maintenance_beside_main.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
