@@ -36,8 +36,8 @@ SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_id = 1
 ----
 401
 
-# row 0 lives in the first payload, rows 199 and 200 in the last payload of the first group and the first of the second
-# row 400 lives in the only payload of the third group
+# the sweep groups the payloads in the order the catalog lists them: listed as registered, rows 199 and 200 live on
+# both sides of the first cut and row 400 in the only payload of the third group
 statement ok
 DELETE FROM dl.t WHERE i = 0
 
