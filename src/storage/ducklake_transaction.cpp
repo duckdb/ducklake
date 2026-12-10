@@ -2004,7 +2004,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		}
 	};
 	context.read_commit_outcome = [&](const ErrorData &error, const DuckLakeCommitState &commit_state) {
-		// a COMMIT the catalog refused was rolled back, only a lost connection leaves the outcome open
+		// the catalog is asked after a lost connection alone, the commit loop classifies every other failed COMMIT
 		if (lost_reply_debug.empty() && !metadata_manager->IsCommitOutcomeUnknown(error.RawMessage())) {
 			return DuckLakeCommitOutcome::NOT_PUBLISHED;
 		}
