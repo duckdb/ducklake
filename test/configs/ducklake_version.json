@@ -46,6 +46,7 @@
       "reason": "Snapshot tags need DuckLake 2.0 and are not available when ducklake_default_version is pinned to 1.0",
       "paths": [
         "test/sql/cleanup/expire_retry_keeps_tagged_files.test",
+        "test/sql/deletion_inlining/inlined_deletions_expire_open_transaction.test",
         "test/sql/settings/set_option_concurrent_insert_expiry.test",
         "test/sql/tags/tags_basic.test",
         "test/sql/tags/tags_conflict.test",
@@ -66,6 +67,12 @@
         "test/sql/tags/tags_time_travel.test",
         "test/sql/tags/tags_transaction.test",
         "test/sql/tags/tags_row_collation.test"
+      ]
+    },
+    {
+      "reason": "A catalog pinned to 1.0 expires without a snapshot and deletes the inlined deletions after its commit",
+      "paths": [
+        "test/sql/deletion_inlining/inlined_deletions_expire_at_commit.test"
       ]
     },
     {
@@ -326,6 +333,7 @@
         "test/sql/compaction/rewrite_deletes_full_file_delete_after_flush.test",
         "test/sql/compaction/rewrite_narrow_older_transaction.test",
         "test/sql/compaction/rewrite_record_count.test",
+        "test/sql/data_inlining/expire_deletes_inlined_rows_at_commit.test",
         "test/sql/delete/multi_deletes.test",
         "test/sql/deletion_inlining/test_deletion_from_file_and_inserted_inlining.test",
         "test/sql/deletion_inlining/test_deletion_from_file_and_inserted_inlining_non_sequential.test",

@@ -908,9 +908,17 @@ public:
 	static string DeleteSnapshotsSql(const vector<DuckLakeSnapshotInfo> &snapshots, bool branch_aware,
 	                                 const string &branch_id = "{BRANCH_ID}");
 	//! Deletes the snapshots once the caller checked the catalog version
-	virtual void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots);
+	virtual void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
 	//! Deletes the metadata that only the deleted snapshots referenced, once the caller checked the catalog version
-	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots);
+	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
+	//! Deletes the versions of inlined rows that no snapshot reads any more, and their ends
+	void DeleteUnreachableInlinedRows();
+	//! Deletes the inlined deletions of unlisted files in the tables an expiry of this transaction took files from
+	void DeleteExpiredFileDeletions();
+	//! Whether DeleteExpiredFileDeletions has tables to visit
+	bool HasExpiredFileTables() const {
+		return !expired_file_tables.empty();
+	}
 	//! Deletes the ends of a kind whose version row is gone
 	void DeleteOrphanRowEnds(const RowVisibilityKind &kind);
 	//! The statement that deletes those ends, a branch drop runs it in its commit batch
@@ -1343,6 +1351,8 @@ private:
 	unordered_set<idx_t> delete_inlined_table_cache;
 	//! The inlined deletion tables listed for the running commit attempt
 	unique_ptr<unordered_set<string>> committed_inlined_deletion_tables;
+	//! The tables whose data files an expiry of this transaction removed from the catalog
+	set<TableIndex> expired_file_tables;
 
 protected:
 	DuckLakeTransaction &transaction;

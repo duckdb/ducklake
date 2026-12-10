@@ -1,0 +1,26 @@
+# name: benchmark/micro/maintenance/big_lake_expire_snapshots_commit.benchmark
+# description: Expire 355 of 356 snapshots of a 2110-table lake and commit, which deletes the unreachable inlined rows
+# group: [maintenance]
+
+name Big Lake Expire Snapshots Commit
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+argument work big_lake_expire_commit_work
+
+include benchmark/micro/fixtures/big_lake.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+SELECT count(*) AS expired FROM ducklake_expire_snapshots('lake', older_than => TIMESTAMPTZ '2999-01-01');
+
+# A missed reset leaves nothing to expire in the next run
+result_query I
+SELECT expired FROM __answer
+----
+355

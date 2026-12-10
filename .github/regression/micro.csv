@@ -12,6 +12,7 @@ benchmark/micro/maintenance/delete_orphaned_files.benchmark
 benchmark/micro/maintenance/flush_inlined_sorted.benchmark
 benchmark/micro/maintenance/big_lake_checkpoint.benchmark
 benchmark/micro/maintenance/big_lake_expire_snapshots.benchmark
+benchmark/micro/maintenance/big_lake_expire_snapshots_commit.benchmark
 benchmark/micro/time_travel/at_version_history.benchmark
 benchmark/micro/time_travel/table_changes_incremental_poll.benchmark
 benchmark/micro/read/warm_small_queries.benchmark
@@ -66,6 +67,8 @@ benchmark/micro/read/float_bounded_pruning_added_files.benchmark
 benchmark/micro/compaction/rewrite_data_files_timestamptz.benchmark
 benchmark/micro/write/delete_commits_v10_history.benchmark
 benchmark/micro/maintenance/expire_one_snapshot.benchmark
+benchmark/micro/maintenance/expire_rewritten_inlined_deletes.benchmark
+benchmark/micro/read/scan_after_expired_inlined_deletes.benchmark
 benchmark/micro/read/topn_float_many_files.benchmark
 benchmark/micro/time_travel/table_insertions_many_files.benchmark
 benchmark/micro/read/null_first_column_pruning.benchmark

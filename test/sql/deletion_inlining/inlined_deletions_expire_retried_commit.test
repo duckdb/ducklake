@@ -1,0 +1,59 @@
+# name: test/sql/deletion_inlining/inlined_deletions_expire_retried_commit.test
+# description: an expiry whose commit is retried deletes the inlined deletions of the file it removes
+# group: [deletion_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (
+	DATA_PATH '{DATA_PATH}/inlined_deletions_expire_retried_commit_files',
+	METADATA_CATALOG 'ducklake_meta',
+	DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+CREATE TABLE ducklake.t AS SELECT range AS i FROM range(100)
+
+statement ok
+DELETE FROM ducklake.t WHERE i = 5
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', 't', delete_threshold => 0)
+
+# a rewritten file stays until its rewrite snapshot is expired, so a later snapshot comes first
+statement ok
+CREATE SCHEMA ducklake.later
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake.t
+----
+99
+
+statement ok con1
+CALL ducklake_expire_snapshots('ducklake', older_than => TIMESTAMPTZ '2999-01-01')
+
+# another commit takes the snapshot of the open expiry, whose commit expires again
+statement ok
+INSERT INTO ducklake.t VALUES (100)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT count(*), (SELECT count(*) FROM ducklake_meta.ducklake_data_file) FROM ducklake_meta.ducklake_inlined_delete_1
+----
+0	1
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i = 5) FROM ducklake.t
+----
+100	0
