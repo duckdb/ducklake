@@ -1025,17 +1025,10 @@ DuckLakeTransactionState::GetNewDeleteFiles(DuckLakeCommitState &commit_state,
 					// LCOV_EXCL_STOP
 				}
 				auto delete_file = DuckLakeTransaction::GetNewDeleteFile(table_id, commit_state, file);
-				bool decides_begin = commit_branch_id != 0 && file.source == DeleteFileSource::REGULAR;
-				if (decides_begin) {
-					// the delete file of a branch begins at the commit unless it replaces a file in place
-					delete_file.begin_snapshot = optional_idx();
-				}
+				delete_file.begin_snapshot = DeleteFileBeginSnapshot(file, commit_branch_id);
 				if (overwrites_file) {
 					// track the old delete file for deletion from metadata and disk
 					overwritten_delete_files.push_back(overwritten_file);
-					if (decides_begin) {
-						delete_file.begin_snapshot = overwritten_file.begin_snapshot;
-					}
 				}
 				result.push_back(std::move(delete_file));
 			}
@@ -1053,6 +1046,15 @@ DuckLakeTransactionState::GetNewDeleteFiles(DuckLakeCommitState &commit_state,
 		}
 	}
 	return result;
+}
+
+optional_idx DuckLakeTransactionState::DeleteFileBeginSnapshot(const DuckLakeDeleteFile &file, idx_t commit_branch_id) {
+	if (commit_branch_id == 0 || file.source != DeleteFileSource::REGULAR) {
+		return file.begin_snapshot;
+	}
+	// the delete file of a branch begins at the commit unless it replaces a file in place
+	auto &overwritten_file = file.overwritten_delete_file;
+	return overwritten_file.delete_file_id.IsValid() ? overwritten_file.begin_snapshot : optional_idx();
 }
 
 vector<DuckLakeDeletedInlinedDataInfo>

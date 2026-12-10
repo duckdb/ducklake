@@ -351,6 +351,8 @@ public:
 	vector<DuckLakeDeleteFileInfo>
 	GetNewDeleteFiles(DuckLakeCommitState &commit_state,
 	                  vector<DuckLakeOverwrittenDeleteFile> &overwritten_delete_files) const;
+	//! The begin snapshot of a new delete file of a committed data file, unset for the commit snapshot
+	static optional_idx DeleteFileBeginSnapshot(const DuckLakeDeleteFile &file, idx_t commit_branch_id);
 	vector<DuckLakeDeletedInlinedDataInfo> GetNewInlinedDeletes(DuckLakeCommitState &commit_state) const;
 	vector<DuckLakeInlinedFileDeletionInfo> GetNewInlinedFileDeletes(DuckLakeCommitState &commit_state);
 	NewNameMapInfo GetNewNameMaps(DuckLakeCommitState &commit_state);
