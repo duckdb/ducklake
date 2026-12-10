@@ -173,6 +173,10 @@ SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'held')
 ----
 52	54
 
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
 # the move of the id counter row is the fourth statement of the batch of a rebase
 statement ok
 CALL postgres_execute('pg', 'CREATE TRIGGER rebase_hold_counter BEFORE UPDATE ON ducklake_id_counter
@@ -235,6 +239,10 @@ query II
 SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'held')
 ----
 54	55
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
 
 statement ok
 DETACH held
