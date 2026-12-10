@@ -1,0 +1,177 @@
+# name: test/sql/branches/branch_write_update.test
+# description: a branch updates and merges into inherited and own rows, the rows keep their row ids
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+statement ok
+DELETE FROM dl.t WHERE i = 4
+
+# dev forks from main at 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO dev.t VALUES (10, 'x'), (11, 'y')
+
+# an update of an inherited row deletes it in a delete file of dev and writes the new version with its row id
+statement ok
+UPDATE dev.t SET j = 'B' WHERE i = 2
+
+query IIII
+SELECT delete_file_id, data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete
+----
+4	0	2	5
+
+query IIITT
+FROM dev.table_changes('t', 5, 5) ORDER BY ALL
+----
+5	1	update_postimage	2	B
+5	1	update_preimage	2	b
+
+# an update of a row dev inserted
+statement ok
+UPDATE dev.t SET j = 'X' WHERE i = 10
+
+query IIITT
+FROM dev.table_changes('t', 6, 6) ORDER BY ALL
+----
+6	4	update_postimage	10	X
+6	4	update_preimage	10	x
+
+query ITI
+SELECT i, j, rowid FROM dev.t ORDER BY i
+----
+1	a	0
+2	B	1
+3	c	2
+10	X	4
+11	y	5
+
+# a merge updates an inherited and an own row and inserts a row
+statement ok
+MERGE INTO dev.t USING (SELECT * FROM (VALUES (3, 'C'), (11, 'Y'), (12, 'z')) v(i, j)) src ON t.i = src.i
+WHEN MATCHED THEN UPDATE SET j = src.j WHEN NOT MATCHED THEN INSERT VALUES (src.i, src.j)
+
+query IIITT
+SELECT snapshot_id, CASE WHEN i = 12 THEN 12 ELSE rowid END, change_type, i, j
+FROM dev.table_changes('t', 7, 7) ORDER BY i, change_type
+----
+7	2	update_postimage	3	C
+7	2	update_preimage	3	c
+7	5	update_postimage	11	Y
+7	5	update_preimage	11	y
+7	12	insert	12	z
+
+# a merge deletes an inherited and an own row, the last row of the inherited file ends the file
+statement ok
+MERGE INTO dev.t USING (SELECT * FROM (VALUES (1), (10)) v(i)) src ON t.i = src.i WHEN MATCHED THEN DELETE
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+# the one file scheduled for deletion is the delete file the first merge of dev replaced
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
+
+query IIITT
+FROM dev.table_changes('t', 8, 8) ORDER BY ALL
+----
+8	0	delete	1	a
+8	4	delete	10	X
+
+query IIT
+SELECT branch_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE data_file_id = 0 ORDER BY ALL
+----
+0	2	false
+1	8	true
+
+query ITI
+SELECT i, j, CASE WHEN i = 12 THEN 12 ELSE rowid END FROM dev.t ORDER BY i
+----
+2	B	1
+3	C	2
+11	Y	5
+12	z	12
+
+query III
+SELECT count(*), count(DISTINCT rowid),
+       min(rowid) FILTER (WHERE i = 12) > (SELECT max(rowid) FROM dev.t AT (VERSION => 6)) FROM dev.t
+----
+4	4	true
+
+# every version of dev reads the versions its commits wrote
+query III
+SELECT (SELECT list(j ORDER BY i) FROM dev.t AT (VERSION => 7)),
+       (SELECT list(j ORDER BY i) FROM dev.t AT (VERSION => 5)),
+       (SELECT list(j ORDER BY i) FROM dev.t AT (VERSION => 4))
+----
+[a, B, C, X, Y, z]	[a, B, c, x, y]	[a, b, c, x, y]
+
+# the deleted and the inserted versions of the feeds, the files dev reads
+query IIII
+SELECT (SELECT list(j ORDER BY i) FROM dev.t AT (VERSION => 2)),
+       (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 3, 8)),
+       (SELECT list(i ORDER BY i) FROM ducklake_table_insertions('dev', 'main', 't', 3, 8)),
+       (SELECT count(*) FROM ducklake_list_files('dev', 't'))
+----
+[a, b, c, d]	[1, 2, 3, 4, 10, 10, 11]	[2, 3, 10, 10, 11, 11, 12]	3
+
+query II
+SELECT file_count, delete_file_count FROM ducklake_table_info('dev')
+----
+3	0
+
+# the feed across the fork pairs the images of every update at the snapshot of dev
+query IIITT
+SELECT snapshot_id, rowid, change_type, i, j FROM dev.table_changes('t', 2, 8) WHERE i < 10 ORDER BY ALL
+----
+2	0	insert	1	a
+2	1	insert	2	b
+2	2	insert	3	c
+2	3	insert	4	d
+3	3	delete	4	d
+5	1	update_postimage	2	B
+5	1	update_preimage	2	b
+7	2	update_postimage	3	C
+7	2	update_preimage	3	c
+8	0	delete	1	a
+
+# main keeps its rows
+query ITI
+SELECT i, j, rowid FROM dl.t ORDER BY i
+----
+1	a	0
+2	b	1
+3	c	2
+
+include test/template/branch_write_invariants.test_template

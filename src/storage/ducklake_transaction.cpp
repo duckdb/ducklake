@@ -1220,6 +1220,17 @@ bool DuckLakeTransaction::ChangesMade() const {
 	return ChangesMadeBesidesExpiry() || ExpiresSnapshotsOnCommit();
 }
 
+bool DuckLakeTransaction::SupportsBranchWrites() const {
+	// a transaction of several statements that shows concurrent commits runs one read at several states
+	return !metadata_manager->ShowsConcurrentCommits() || metadata_manager->CommitsEachStatement();
+}
+
+void DuckLakeTransaction::ThrowUnsupportedBranchWrites() const {
+	ducklake_catalog.ThrowUnsupportedOnBranch(
+	    "writes while its metadata catalog reads at READ COMMITTED",
+	    "attach the branch with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to write it");
+}
+
 bool DuckLakeTransaction::HasNewNameMaps() const {
 	lock_guard<mutex> guard(name_map_lock);
 	return !new_name_maps.name_maps.empty();
@@ -1723,6 +1734,18 @@ void DuckLakeTransaction::FlushChanges() {
 	state->local_changes.RecomputeOutdatedStats(*context.lock());
 	auto retry_config = DuckLakeRetryConfig::FromContext(*context.lock());
 	auto transaction_changes = GetTransactionChanges();
+	if (ducklake_catalog.OnBranch()) {
+		// a commit on a branch writes data files, delete files and file events alone
+		bool writes_files_alone = transaction_changes.OnlyWritesFiles() && GetFlushedInlinedTables().empty() &&
+		                          GetFlushedInlinedFileDeletions().empty() && !HasNewNameMaps() &&
+		                          ConfigOptionLockSql().empty() && !ExpiresSnapshotsOnCommit();
+		if (!writes_files_alone) {
+			// LCOV_EXCL_START
+			CleanupFiles();
+			ducklake_catalog.ThrowUnsupportedOnBranch("this change");
+			// LCOV_EXCL_STOP
+		}
+	}
 	// deleted rows may be the values a commit found, also a concurrent one
 	auto forget_columns_with_values = [&]() {
 		ducklake_catalog.ForgetColumnsWithValues(transaction_changes.tables_deleted_from);
@@ -1871,6 +1894,9 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 	context.list_inlined_tables = [&]() {
 		return metadata_manager->ListInlinedTables();
 	};
+	context.list_branch_files = [&](const vector<idx_t> &branch_ids) {
+		return metadata_manager->ListBranchFiles(branch_ids);
+	};
 	context.get_snapshot = [&]() {
 		return GetSnapshot();
 	};
@@ -1931,8 +1957,10 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		}
 		return result;
 	};
+	// what the chain check finds is final, the rules for errors of the metadata catalog do not apply to its text
+	bool chain_check_failed = false;
 	context.is_retryable_metadata_error = [&](const string &message) {
-		return option_lock_failed || metadata_manager->IsRetryableCommitError(message);
+		return !chain_check_failed && (option_lock_failed || metadata_manager->IsRetryableCommitError(message));
 	};
 	context.is_catalog_rejection = [&](const string &message) {
 		return metadata_manager->IsCatalogRejection(message);
@@ -1950,7 +1978,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 			              "statements of this transaction wrote to the metadata, such as expired snapshots. Run the "
 			              "transaction again.\n");
 		}
-		return metadata_manager->CommitErrorHint(message);
+		return chain_check_failed ? string() : metadata_manager->CommitErrorHint(message);
 	};
 	context.flush_cache_if_pending = [&]() {
 		if (metadata_manager->TakePendingCacheClear()) {
@@ -2157,6 +2185,23 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 	context.publishes_with_batch = metadata_manager->CommitsEachStatement();
 	context.catalog_version = ducklake_catalog.GetDuckLakeVersion();
 	context.commit_chain = ducklake_catalog.AttachedChain();
+	if (ducklake_catalog.OnBranch()) {
+		context.verify_branch_writes = [&]() {
+			// the metadata catalog can be detached or attached again under the attach of the branch
+			if (!SupportsBranchWrites()) {
+				ThrowUnsupportedBranchWrites();
+			}
+		};
+		context.verify_commit_chain = [&]() {
+			auto branches = metadata_manager->LoadBranches();
+			try {
+				ducklake_catalog.VerifyAttachedChain(branches);
+			} catch (...) {
+				chain_check_failed = true;
+				throw;
+			}
+		};
+	}
 	context.snapshot_and_stats_query =
 	    metadata_manager->GetSnapshotAndStatsAndChangesQuery(transaction_snapshot, context.SupportsV1_1Metadata());
 	state->Commit(transaction_changes, retry_config, context);
@@ -2169,7 +2214,16 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 	}
 }
 
+//! The rows of an option name no branch
+static void VerifyCanChangeOptions(const DuckLakeCatalog &catalog) {
+	if (catalog.OnBranch()) {
+		catalog.ThrowUnsupportedOnBranch("changing options",
+		                                 "options are shared by every branch, change them on an attach of main");
+	}
+}
+
 void DuckLakeTransaction::SetConfigOption(const DuckLakeConfigOption &option) {
+	VerifyCanChangeOptions(ducklake_catalog);
 	// write the config option to the metadata
 	auto metadata_rows = metadata_manager->SetConfigOption(option);
 	// the catalog copy is not transactional - remember the previous value so a rollback can restore it
@@ -2178,6 +2232,7 @@ void DuckLakeTransaction::SetConfigOption(const DuckLakeConfigOption &option) {
 }
 
 void DuckLakeTransaction::ResetConfigOption(const DuckLakeConfigOption &option) {
+	VerifyCanChangeOptions(ducklake_catalog);
 	if (metadata_manager->ResetConfigOption(option)) {
 		config_option_undo.push_back(ducklake_catalog.ResetConfigOption(option));
 	}
@@ -3103,6 +3158,9 @@ DuckLakeTransaction &DuckLakeTransaction::Get(ClientContext &context, Catalog &c
 }
 
 void DuckLakeTransaction::CreateEntry(unique_ptr<CatalogEntry> entry) {
+	if (ducklake_catalog.OnBranch()) {
+		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes");
+	}
 	catalog_version = ducklake_catalog.GetNewUncommittedCatalogVersion();
 	auto &set = GetOrCreateTransactionLocalEntries(*entry);
 	if (entry->type == CatalogType::SCHEMA_ENTRY) {
@@ -3235,6 +3293,9 @@ bool DuckLakeTransaction::FileIsDropped(const string &path) const {
 }
 
 void DuckLakeTransaction::DropEntry(CatalogEntry &entry) {
+	if (ducklake_catalog.OnBranch()) {
+		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes");
+	}
 	catalog_version = ducklake_catalog.GetNewUncommittedCatalogVersion();
 	metadata_manager->OnDropEntry(entry);
 	switch (entry.type) {
@@ -3315,6 +3376,9 @@ bool DuckLakeTransaction::IsRenamed(CatalogEntry &entry) {
 }
 
 void DuckLakeTransaction::AlterEntry(CatalogEntry &entry, unique_ptr<CatalogEntry> new_entry) {
+	if (ducklake_catalog.OnBranch()) {
+		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes");
+	}
 	catalog_version = ducklake_catalog.GetNewUncommittedCatalogVersion();
 	if (!new_entry) {
 		return;

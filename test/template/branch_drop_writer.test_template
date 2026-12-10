@@ -1,0 +1,564 @@
+# A drop of a branch against writers of that branch, each order leaves nothing of the branch but its changes rows
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_writer
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_drop
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the names of the files a branch added, recorded in front of its drop
+statement ok
+CREATE TEMP TABLE committed_files (name VARCHAR, path VARCHAR)
+
+# order A, the drop lands while a commit of the branch is open, the function gives the branch the id 1
+statement ok
+CALL ducklake_create_branch('dl', 'a')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'a', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO a.t VALUES (10)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO a.t VALUES (11)
+
+statement ok
+INSERT INTO committed_files
+SELECT 'a', f.path FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+JOIN meta.ducklake_branch b USING (branch_id) WHERE b.branch_name = 'a' AND NOT v.is_delete::BOOLEAN
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'a')
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "a" that DuckLake "a" is attached at was dropped.*
+
+# the refused commit removed its file
+query I
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+1
+
+# no snapshot and no event of the branch, its changes rows with the key of the drop, no file row without an event
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1)
+       + (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_data_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_file_visibility v WHERE v.data_file_id = f.data_file_id))
+       + (SELECT count(*) FROM meta.ducklake_delete_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_delete_file_visibility v WHERE v.delete_file_id = f.delete_file_id))
+----
+0	0	2	0
+
+# the files the branch committed are scheduled
+query II
+SELECT count(*), count(*) FILTER (WHERE NOT EXISTS (
+    SELECT 1 FROM meta.ducklake_files_scheduled_for_deletion s WHERE ends_with(s.path, f.path)))
+FROM committed_files f WHERE f.name = 'a'
+----
+1	0
+
+# the next statement on the attach ends at its head read
+statement error
+INSERT INTO a.t VALUES (12)
+----
+The branch "a" that DuckLake "a" is attached at was dropped
+
+statement ok
+DETACH a
+
+# order B, a commit of the branch lands while the drop is open, the branch has the id 2
+statement ok
+CALL ducklake_create_branch('dl', 'b')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'b', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO b.t VALUES (20)
+
+statement ok con_drop
+BEGIN
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'b')
+
+statement ok
+INSERT INTO b.t VALUES (21)
+
+statement ok
+INSERT INTO committed_files
+SELECT 'b', f.path FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+JOIN meta.ducklake_branch b USING (branch_id) WHERE b.branch_name = 'b' AND NOT v.is_delete::BOOLEAN
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con_drop
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one snapshot the first attempt fails on the key the commit took, both attempts list
+skipif catalog=quack
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	4
+
+# where reads show concurrent commits the one attempt of the drop reads the head behind that commit and lists once
+onlyif catalog=quack
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	2
+
+endloop
+
+# no snapshot and no event of the branch, its changes rows with the key of the drop, no file row without an event
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 2),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 2)
+       + (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 2),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 2),
+       (SELECT count(*) FROM meta.ducklake_data_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_file_visibility v WHERE v.data_file_id = f.data_file_id))
+       + (SELECT count(*) FROM meta.ducklake_delete_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_delete_file_visibility v WHERE v.delete_file_id = f.delete_file_id))
+----
+0	0	3	0
+
+# the files the branch committed are scheduled
+query II
+SELECT count(*), count(*) FILTER (WHERE NOT EXISTS (
+    SELECT 1 FROM meta.ducklake_files_scheduled_for_deletion s WHERE ends_with(s.path, f.path)))
+FROM committed_files f WHERE f.name = 'b'
+----
+2	0
+
+statement error
+INSERT INTO b.t VALUES (22)
+----
+The branch "b" that DuckLake "b" is attached at was dropped
+
+statement ok
+DETACH b
+
+# order B for a branch without a snapshot, its first commit lands while the drop is open, the id is 3
+statement ok
+CALL ducklake_create_branch('dl', 'first')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS first (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'first', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con_drop
+BEGIN
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'first')
+
+statement ok
+INSERT INTO first.t VALUES (30)
+
+statement ok
+INSERT INTO committed_files
+SELECT 'first', f.path FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+JOIN meta.ducklake_branch b USING (branch_id) WHERE b.branch_name = 'first' AND NOT v.is_delete::BOOLEAN
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con_drop
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+foreach catalog <variable:catalog_type>
+
+# the attempt that read no snapshot of the branch listed no file and failed on the key, the next one lists
+skipif catalog=quack
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	2
+
+# where reads show concurrent commits the one attempt reads the snapshot of that commit and lists
+onlyif catalog=quack
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	2
+
+endloop
+
+# no snapshot and no event of the branch, its changes rows with the key of the drop, no file row without an event
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 3),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 3)
+       + (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 3),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 3),
+       (SELECT count(*) FROM meta.ducklake_data_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_file_visibility v WHERE v.data_file_id = f.data_file_id))
+       + (SELECT count(*) FROM meta.ducklake_delete_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_delete_file_visibility v WHERE v.delete_file_id = f.delete_file_id))
+----
+0	0	2	0
+
+# the files the branch committed are scheduled
+query II
+SELECT count(*), count(*) FILTER (WHERE NOT EXISTS (
+    SELECT 1 FROM meta.ducklake_files_scheduled_for_deletion s WHERE ends_with(s.path, f.path)))
+FROM committed_files f WHERE f.name = 'first'
+----
+1	0
+
+statement error
+INSERT INTO first.t VALUES (31)
+----
+The branch "first" that DuckLake "first" is attached at was dropped
+
+statement ok
+DETACH first
+
+# order C, a writer read its head, a commit of the branch lands, the drop lands, the writer commits, the id is 4
+statement ok
+CALL ducklake_create_branch('dl', 'c')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS c (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'c', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO c.t VALUES (40)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO c.t VALUES (41)
+
+statement ok
+INSERT INTO c.t VALUES (42)
+
+statement ok
+INSERT INTO committed_files
+SELECT 'c', f.path FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+JOIN meta.ducklake_branch b USING (branch_id) WHERE b.branch_name = 'c' AND NOT v.is_delete::BOOLEAN
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'c')
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# two inserts do not conflict, the writer with the older head learns that the branch was dropped
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "c" that DuckLake "c" is attached at was dropped.*
+
+query I
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+1
+
+# no snapshot and no event of the branch, its changes rows with the key of the drop, no file row without an event
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 4),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 4)
+       + (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 4),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 4),
+       (SELECT count(*) FROM meta.ducklake_data_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_file_visibility v WHERE v.data_file_id = f.data_file_id))
+       + (SELECT count(*) FROM meta.ducklake_delete_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_delete_file_visibility v WHERE v.delete_file_id = f.delete_file_id))
+----
+0	0	3	0
+
+# the files the branch committed are scheduled
+query II
+SELECT count(*), count(*) FILTER (WHERE NOT EXISTS (
+    SELECT 1 FROM meta.ducklake_files_scheduled_for_deletion s WHERE ends_with(s.path, f.path)))
+FROM committed_files f WHERE f.name = 'c'
+----
+2	0
+
+statement error
+INSERT INTO c.t VALUES (43)
+----
+The branch "c" that DuckLake "c" is attached at was dropped
+
+statement ok
+DETACH c
+
+# order C with a writer that deletes behind the insert that landed, the id is 5
+statement ok
+CALL ducklake_create_branch('dl', 'd')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS d (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'd', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO d.t VALUES (50)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+DELETE FROM d.t WHERE i = 1
+
+statement ok
+INSERT INTO d.t VALUES (51)
+
+statement ok
+INSERT INTO committed_files
+SELECT 'd', f.path FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+JOIN meta.ducklake_branch b USING (branch_id) WHERE b.branch_name = 'd' AND NOT v.is_delete::BOOLEAN
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'd')
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one snapshot its retry reads the kept changes row of the insert, a conflict of its lineage
+skipif catalog=quack
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "\d+" - but another transaction has inserted into it.*
+
+# on Quack its first attempt lists the branches and finds the row gone
+onlyif catalog=quack
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "d" that DuckLake "d" is attached at was dropped.*
+
+endloop
+
+query I
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+1
+
+# no snapshot and no event of the branch, its changes rows with the key of the drop, no file row without an event
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 5),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 5)
+       + (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 5),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 5),
+       (SELECT count(*) FROM meta.ducklake_data_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_file_visibility v WHERE v.data_file_id = f.data_file_id))
+       + (SELECT count(*) FROM meta.ducklake_delete_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_delete_file_visibility v WHERE v.delete_file_id = f.delete_file_id))
+----
+0	0	3	0
+
+# the files the branch committed are scheduled
+query II
+SELECT count(*), count(*) FILTER (WHERE NOT EXISTS (
+    SELECT 1 FROM meta.ducklake_files_scheduled_for_deletion s WHERE ends_with(s.path, f.path)))
+FROM committed_files f WHERE f.name = 'd'
+----
+2	0
+
+statement error
+INSERT INTO d.t VALUES (52)
+----
+The branch "d" that DuckLake "d" is attached at was dropped
+
+statement ok
+DETACH d
+
+# a transaction that read through the attach of a branch stays open across the drop of that branch
+statement ok
+CALL ducklake_create_branch('dl', 'r')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS r (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'r', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO r.t VALUES (60)
+
+statement ok
+DELETE FROM r.t WHERE i = 1
+
+statement ok con_reader
+BEGIN
+
+query I con_reader
+SELECT list(i ORDER BY i) FROM r.t
+----
+[2, 3, 60]
+
+statement ok con_reader
+SET VARIABLE reader_snapshot = (SELECT id FROM r.current_snapshot())
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'r')
+
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one snapshot it reads the rows it read before
+skipif catalog=quack
+query I con_reader
+SELECT list(i ORDER BY i) FROM r.t
+----
+[2, 3, 60]
+
+# where reads show concurrent commits it reads the snapshot of main the branch continued from, with no error
+onlyif catalog=quack
+query I con_reader
+SELECT list(i ORDER BY i) FROM r.t
+----
+[1, 2, 3]
+
+endloop
+
+# its snapshot is the head of the dropped branch as before
+query T con_reader
+SELECT id = getvariable('reader_snapshot') FROM r.current_snapshot()
+----
+true
+
+statement ok con_reader
+COMMIT
+
+# its next transaction ends at its head read
+statement error con_reader
+SELECT list(i ORDER BY i) FROM r.t
+----
+The branch "r" that DuckLake "r" is attached at was dropped
+
+statement ok
+DETACH r
+
+# order A for a writer with no retry left on a branch without a snapshot, the id is 7
+statement ok
+CALL ducklake_create_branch('dl', 'once')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS once (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'once', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con_writer
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO once.t VALUES (70)
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'once')
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# its one attempt ends as a commit with retries left does, with the drop alone and no advice to raise the count
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "once" that DuckLake "once" is attached at was dropped\s*
+
+# the refused commit removed its file
+query I
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+1
+
+# no snapshot and no event of the branch, the changes row of the drop, no file row without an event
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 7),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 7)
+       + (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 7),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 7),
+       (SELECT count(*) FROM meta.ducklake_data_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_file_visibility v WHERE v.data_file_id = f.data_file_id))
+       + (SELECT count(*) FROM meta.ducklake_delete_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_delete_file_visibility v WHERE v.delete_file_id = f.delete_file_id))
+----
+0	0	1	0
+
+statement error
+INSERT INTO once.t VALUES (71)
+----
+The branch "once" that DuckLake "once" is attached at was dropped
+
+statement ok
+DETACH once
+
+# main reads its rows, every file a dropped branch committed is scheduled and no branch is left
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_branch WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_data_file),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+0	1	10
+
+# no snapshot and no event of a branch is left
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0)
+       + (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id <> 0)
+----
+0	0
