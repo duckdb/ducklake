@@ -1,0 +1,94 @@
+# name: test/sql/branches/branch_merge_stats_expired_inlined.test
+# description: a merge keeps the record count of main above its rows behind an expiry, so MAX stays off a stale bound
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (c INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (100)
+
+statement ok
+DELETE FROM dl.t WHERE c = 100
+
+# one branch forks in front of the expiry and one behind it
+statement ok
+CALL ducklake_create_branch('dl', 'early')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+# the expiry removed the deleted row, its count and its bound stay
+query IIII
+SELECT record_count, (SELECT count(*) FROM dl.t), min_value, max_value
+FROM meta.ducklake_table_stats JOIN meta.ducklake_table_column_stats USING (table_id)
+----
+3	2	1	100
+
+foreach name early late
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}')
+
+endloop
+
+statement ok
+INSERT INTO early.t VALUES (11), (12)
+
+statement ok
+INSERT INTO late.t VALUES (21)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'early')
+
+query I
+SELECT max(c) FROM dl.t
+----
+12
+
+query I
+SELECT c FROM dl.t ORDER BY c DESC LIMIT 1
+----
+12
+
+# the two rows of the branch join the count, which stays above the four rows of main
+query IIII
+SELECT record_count, (SELECT count(*) FROM dl.t), min_value, max_value
+FROM meta.ducklake_table_stats JOIN meta.ducklake_table_column_stats USING (table_id)
+----
+5	4	1	100
+
+statement ok
+CALL ducklake_merge_branch('dl', 'late')
+
+query I
+SELECT max(c) FROM dl.t
+----
+21
+
+query I
+SELECT c FROM dl.t ORDER BY c DESC LIMIT 1
+----
+21
+
+query IIII
+SELECT record_count, (SELECT count(*) FROM dl.t), min_value, max_value
+FROM meta.ducklake_table_stats JOIN meta.ducklake_table_column_stats USING (table_id)
+----
+6	5	1	100
