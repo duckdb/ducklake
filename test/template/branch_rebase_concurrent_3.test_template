@@ -1,4 +1,4 @@
-# A branch row that continues from the branch arrives behind the call of a rebase, needs parts 1 and 2, {writer_catalog}
+# Hand changes of the branch rows arrive behind the call of a rebase, needs parts 1 and 2 and {writer_catalog}
 
 # the creation is snapshot 16 of main, the branch takes the id 9, continues from 15 and commits its snapshot 16
 statement ok
@@ -18,6 +18,15 @@ statement ok rebase
 BEGIN
 
 query II rebase
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'parent')
+----
+16	17
+
+# a second transaction plans the same rebase, the commit of main below shows the rows to its commit as well
+statement ok second
+BEGIN
+
+query II second
 SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'parent')
 ----
 16	17
@@ -53,9 +62,32 @@ SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
 ----
 17	9	0	[16]	[16]
 
-# without the row the call again lands above the commit of main
+# without that row the fork of the branch raised by hand above the head of main ends the second commit at its plan
 statement ok
 DELETE FROM meta.ducklake_branch WHERE branch_id = 60
+
+statement ok
+UPDATE meta.ducklake_branch SET parent_branch_snapshot = 99 WHERE branch_id = 9
+
+statement error second
+COMMIT
+----
+<REGEX>:.*transaction\.\nCorrupt DuckLake - branch "parent" continues from snapshot 99, which main does not hold\n
+
+# that commit wrote nothing either
+query IIIITT
+SELECT (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id = 9),
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes),
+    (SELECT count(*) FROM meta.ducklake_snapshot_remap WHERE old_branch_id = 9),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 9),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 9)
+----
+99	17	9	0	[16]	[16]
+
+# with the fork back the call again lands above the commit of main
+statement ok
+UPDATE meta.ducklake_branch SET parent_branch_snapshot = 15 WHERE branch_id = 9
 
 query II
 SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'parent')
