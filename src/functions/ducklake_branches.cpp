@@ -14,11 +14,20 @@ struct DuckLakeBranchData : public TableFunctionData {
 	idx_t parent_branch_snapshot = DConstants::INVALID_INDEX;
 };
 
+//! Branches are created and dropped on an attach of main
+static void RefuseBranchAttach(const DuckLakeCatalog &catalog) {
+	if (catalog.OnBranch()) {
+		catalog.ThrowUnsupportedOnBranch("creating or dropping branches",
+		                                 "create and drop branches on an attach of main");
+	}
+}
+
 static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
 	                                                DatabaseModificationType::CREATE_CATALOG_ENTRY);
+	RefuseBranchAttach(catalog);
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(input.inputs[1], "branch");
@@ -39,6 +48,7 @@ static unique_ptr<FunctionData> DropBranchBind(ClientContext &context, TableFunc
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
 	                                                DatabaseModificationType::DROP_CATALOG_ENTRY);
+	RefuseBranchAttach(catalog);
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
