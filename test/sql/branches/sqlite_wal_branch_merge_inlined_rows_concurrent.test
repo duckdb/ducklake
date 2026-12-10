@@ -22,4 +22,6 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 DETACH dl
 
+set variable verb merge
+
 include test/template/branch_merge_inlined_rows_concurrent.test_template

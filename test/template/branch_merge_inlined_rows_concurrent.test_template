@@ -1,4 +1,4 @@
-# A branch inlines a row by hand between the call and the commit of its merge, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}
+# A branch inlines a row by hand behind the call of a merge or rebase, needs {verb}, {DUCKLAKE_CONNECTION}, {DATA_PATH}
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -19,12 +19,12 @@ SELECT branch_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_
 ----
 1	2
 
-# the call finds no inlined row of the branch and plans the merge of a branch without a commit
+# the call finds no inlined row of the branch and plans a branch without a commit
 statement ok con1
 BEGIN
 
 query I con1
-SELECT count(*) FROM ducklake_merge_branch('dl', 'own')
+SELECT count(*) FROM ducklake_{verb}_branch('dl', 'own')
 ----
 0
 
@@ -47,11 +47,11 @@ VALUES (100, 3, 100, 1)
 statement ok con2
 COMMIT
 
-# the commit of the merge reads the branch again and finds the row
+# the commit reads the branch again and finds the row
 statement error con1
 COMMIT
 ----
-Cannot merge branch "own" yet, it holds inlined rows
+Cannot {verb} branch "own" yet, it holds inlined rows
 
 # the refused commit wrote no snapshot and no changes row, the branch keeps its commit
 query IIT
