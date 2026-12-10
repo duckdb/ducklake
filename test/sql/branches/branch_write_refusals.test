@@ -1,0 +1,489 @@
+# name: test/sql/branches/branch_write_refusals.test
+# description: what a branch attach does not support yet is refused before a metadata row or a file is written
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+CREATE VIEW dl.v AS SELECT 42 AS x
+
+statement ok
+CREATE MACRO dl.m() AS 42
+
+statement ok
+CALL ducklake_create_tag('dl', 'v1')
+
+# the row of this table is stored inlined
+statement ok
+CREATE TABLE dl.w (i INTEGER) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO dl.w VALUES (1)
+
+# dev forks from main at its head
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the state of the lake is recorded here and after every statement the attach refuses
+include test/template/branch_lake_state.test_template
+
+# schema changes
+statement error
+CREATE TABLE dev.u (i INTEGER)
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CREATE TABLE dev.u AS SELECT range AS i FROM range(1000)
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CREATE SCHEMA dev.s2
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CREATE VIEW dev.v2 AS SELECT 1 AS x
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CREATE MACRO dev.m2() AS 1
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+DROP TABLE dev.t
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+DROP SCHEMA dev.s
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+DROP VIEW dev.v
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+DROP MACRO dev.m
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+ALTER TABLE dev.t RENAME TO t2
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+ALTER TABLE dev.t ADD COLUMN k INTEGER
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+ALTER TABLE dev.t DROP COLUMN j
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+ALTER TABLE dev.t RENAME COLUMN j TO k
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+ALTER TABLE dev.t ALTER COLUMN i TYPE BIGINT
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+ALTER TABLE dev.t ALTER COLUMN j SET DEFAULT 'x'
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+ALTER TABLE dev.t ALTER COLUMN i SET NOT NULL
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+ALTER TABLE dev.t SET PARTITIONED BY (i)
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+ALTER TABLE dev.t SET SORTED BY (i)
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+ALTER VIEW dev.v RENAME TO v2
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+COMMENT ON TABLE dev.t IS 'c'
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+COMMENT ON COLUMN dev.t.i IS 'c'
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+# an ALTER that finds nothing to change is refused as well
+statement error
+ALTER TABLE dev.t ADD COLUMN IF NOT EXISTS i INTEGER
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+# options, the text ends in the way out
+statement error
+CALL dev.set_option('parquet_compression', 'zstd')
+----
+<REGEX>:.*does not support changing options yet: options are shared by every branch, change them on an attach of main.*
+
+include test/template/branch_lake_state.test_template
+
+statement error
+ALTER TABLE dev.t SET (parquet_compression = 'zstd')
+----
+<REGEX>:.*does not support changing options yet: options are shared by every branch, change them on an attach of main.*
+
+include test/template/branch_lake_state.test_template
+
+statement error
+ALTER TABLE dev.t RESET (parquet_compression)
+----
+<REGEX>:.*does not support changing options yet: options are shared by every branch, change them on an attach of main.*
+
+include test/template/branch_lake_state.test_template
+
+# snapshot tags
+statement error
+CALL ducklake_create_tag('dev', 'v2')
+----
+A DuckLake attached at a branch does not support snapshot tags yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_replace_tag('dev', 'v1')
+----
+A DuckLake attached at a branch does not support snapshot tags yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_drop_tag('dev', 'v1')
+----
+A DuckLake attached at a branch does not support snapshot tags yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_set_tag_expiry('dev', 'v1', NULL)
+----
+A DuckLake attached at a branch does not support snapshot tags yet
+
+include test/template/branch_lake_state.test_template
+
+# creating and dropping branches, the refusal answers ahead of the checks of the name and of the options
+statement error
+CALL ducklake_create_branch('dev', 'child')
+----
+A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_create_branch('dev', NULL, version => 1, timestamp => now())
+----
+A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_drop_branch('dev', 'dev')
+----
+A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_drop_branch('dev', NULL)
+----
+A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+
+include test/template/branch_lake_state.test_template
+
+# also in a transaction that cannot write
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_create_branch('dev', 'child')
+----
+A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+# the listing stays allowed and shows no branch a refused call named
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dev')
+----
+0	main	NULL	NULL
+1	dev	0	8
+
+# maintenance
+statement error
+CALL ducklake_flush_inlined_data('dev')
+----
+A DuckLake attached at a branch does not support flushing inlined data yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_merge_adjacent_files('dev')
+----
+A DuckLake attached at a branch does not support compacting files yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_rewrite_data_files('dev')
+----
+A DuckLake attached at a branch does not support compacting files yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_expire_snapshots('dev', older_than => now())
+----
+A DuckLake attached at a branch does not support expiring snapshots yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_cleanup_old_files('dev', cleanup_all => true)
+----
+A DuckLake attached at a branch does not support cleaning up files yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_delete_orphaned_files('dev', cleanup_all => true)
+----
+A DuckLake attached at a branch does not support deleting orphaned files yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
+----
+A DuckLake attached at a branch does not support adding data files yet
+
+# the refusal stands in front of the checks of the table
+statement error
+CALL ducklake_add_data_files('dev', NULL, '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
+----
+A DuckLake attached at a branch does not support adding data files yet
+
+statement error
+CALL ducklake_add_data_files('dev', 'no_such_table', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
+----
+A DuckLake attached at a branch does not support adding data files yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CHECKPOINT dev
+----
+A DuckLake attached at a branch does not support CHECKPOINT yet
+
+include test/template/branch_lake_state.test_template
+
+# a delete of a row main stored inlined, the text ends in the way out
+statement error
+DELETE FROM dev.w WHERE i = 1
+----
+<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+
+include test/template/branch_lake_state.test_template
+
+# a CREATE or a DROP that finds nothing to change writes nothing and stays allowed
+statement ok
+CREATE TABLE IF NOT EXISTS dev.t (i INTEGER)
+
+statement ok
+DROP TABLE IF EXISTS dev.u
+
+include test/template/branch_lake_state.test_template
+
+# the dry runs write nothing and stay allowed
+statement ok
+CALL ducklake_expire_snapshots('dev', older_than => now(), dry_run => true)
+
+statement ok
+CALL ducklake_cleanup_old_files('dev', cleanup_all => true, dry_run => true)
+
+statement ok
+CALL ducklake_delete_orphaned_files('dev', cleanup_all => true, dry_run => true)
+
+include test/template/branch_lake_state.test_template
+
+# the metadata catalog and the data path held the same after every statement above
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+46	1
+
+# a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'author', 'message')
+
+statement ok
+INSERT INTO dev.t VALUES (3, 'c')
+
+statement ok
+COMMIT
+
+query IIITT
+SELECT branch_id, snapshot_id, next_file_id, author, commit_message FROM meta.ducklake_snapshot
+JOIN meta.ducklake_snapshot_changes USING (branch_id, snapshot_id) WHERE branch_id = 1
+----
+1	9	3	author	message
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+query III
+SELECT count(*), count(DISTINCT rowid), max(i) FROM dev.t
+----
+3	3	3
+
+query II
+SELECT count(*), max(i) FROM dl.t
+----
+2	2
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+# a read only branch attach answers as any read only attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', READ_ONLY, DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+DELETE FROM dev.t WHERE i = 1
+----
+Cannot execute statement of type "DELETE" on database "dev" which is attached in read-only mode!
+
+statement error
+CREATE TABLE dev.u AS SELECT 1 AS i
+----
+Cannot execute statement of type "CREATE" on database "dev" which is attached in read-only mode!
+
+statement error
+CALL ducklake_merge_adjacent_files('dev')
+----
+Cannot write to "dev", which is attached in read-only mode
+
+statement error
+CHECKPOINT dev
+----
+Failed to perform CHECKPOINT; in DuckLake:  Cannot write to "dev", which is attached in read-only mode
+
+statement error
+CALL ducklake_create_branch('dev', 'child')
+----
+Cannot write to "dev", which is attached in read-only mode
+
+# for adding data files the read only refusal stands in front of the refusal of a branch attach
+statement error
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
+----
+Cannot write to "dev", which is attached in read-only mode

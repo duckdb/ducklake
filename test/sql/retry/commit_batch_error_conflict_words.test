@@ -1,0 +1,155 @@
+# name: test/sql/retry/commit_batch_error_conflict_words.test
+# description: an error of the commit batch keeps its text unless it holds the conflict text of a guard in quotes or on a line of its own
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# a trigger of SQLite fails the batch of a commit in front of its guards, with a text that holds the conflict words
+statement ok
+SELECT * FROM sqlite_query('meta', 'CREATE TRIGGER fail_snapshot BEFORE INSERT ON ducklake_snapshot
+    BEGIN SELECT RAISE(ABORT, ''unrelated diagnostic: Transaction conflict - another commit moved x''); END')
+
+statement ok
+SET ducklake_max_retry_count = 0
+
+# the error of the trigger is reported as it came
+statement error
+INSERT INTO dl.t VALUES (2)
+----
+unrelated diagnostic: Transaction conflict - another commit moved x
+
+statement ok
+SELECT * FROM sqlite_query('meta', 'DROP TRIGGER fail_snapshot')
+
+# the same with the words in quotes, which name no counter
+statement ok
+SELECT * FROM sqlite_query('meta', 'CREATE TRIGGER fail_snapshot BEFORE INSERT ON ducklake_snapshot
+    BEGIN SELECT RAISE(ABORT, ''unrelated diagnostic: "Transaction conflict - another commit moved x"''); END')
+
+statement error
+INSERT INTO dl.t VALUES (2)
+----
+unrelated diagnostic: "Transaction conflict - another commit moved x"
+
+statement ok
+SELECT * FROM sqlite_query('meta', 'DROP TRIGGER fail_snapshot')
+
+# the same with a counter whose table id no guard prints
+statement ok
+SELECT * FROM sqlite_query('meta', 'CREATE TRIGGER fail_snapshot BEFORE INSERT ON ducklake_snapshot
+    BEGIN SELECT RAISE(ABORT, ''unrelated diagnostic: "Transaction conflict - another commit moved the row id counter of table 01"''); END')
+
+statement error
+INSERT INTO dl.t VALUES (2)
+----
+unrelated diagnostic: "Transaction conflict - another commit moved the row id counter of table 01"
+
+statement ok
+SELECT * FROM sqlite_query('meta', 'DROP TRIGGER fail_snapshot')
+
+# the same with the text of the id counter, which stands in no quotes and on no line of its own
+statement ok
+SELECT * FROM sqlite_query('meta', 'CREATE TRIGGER fail_snapshot BEFORE INSERT ON ducklake_snapshot
+    BEGIN SELECT RAISE(ABORT, ''unrelated diagnostic: Transaction conflict - another commit moved the id counter''); END')
+
+statement error
+INSERT INTO dl.t VALUES (2)
+----
+unrelated diagnostic: Transaction conflict - another commit moved the id counter
+
+statement ok
+SELECT * FROM sqlite_query('meta', 'DROP TRIGGER fail_snapshot')
+
+# the same with a quote behind the text and none in front of it
+statement ok
+SELECT * FROM sqlite_query('meta', 'CREATE TRIGGER fail_snapshot BEFORE INSERT ON ducklake_snapshot
+    BEGIN SELECT RAISE(ABORT, ''unrelated diagnostic: Transaction conflict - another commit moved the id counter" and more''); END')
+
+statement error
+INSERT INTO dl.t VALUES (2)
+----
+unrelated diagnostic: Transaction conflict - another commit moved the id counter" and more
+
+statement ok
+SELECT * FROM sqlite_query('meta', 'DROP TRIGGER fail_snapshot')
+
+# the same with a table id that holds a letter
+statement ok
+SELECT * FROM sqlite_query('meta', 'CREATE TRIGGER fail_snapshot BEFORE INSERT ON ducklake_snapshot
+    BEGIN SELECT RAISE(ABORT, ''unrelated diagnostic: "Transaction conflict - another commit moved the row id counter of table 5x"''); END')
+
+statement error
+INSERT INTO dl.t VALUES (2)
+----
+unrelated diagnostic: "Transaction conflict - another commit moved the row id counter of table 5x"
+
+statement ok
+SELECT * FROM sqlite_query('meta', 'DROP TRIGGER fail_snapshot')
+
+# the same with a table id above the largest id
+statement ok
+SELECT * FROM sqlite_query('meta', 'CREATE TRIGGER fail_snapshot BEFORE INSERT ON ducklake_snapshot
+    BEGIN SELECT RAISE(ABORT, ''unrelated diagnostic: "Transaction conflict - another commit moved the row id counter of table 18446744073709551616"''); END')
+
+statement error
+INSERT INTO dl.t VALUES (2)
+----
+unrelated diagnostic: "Transaction conflict - another commit moved the row id counter of table 18446744073709551616"
+
+statement ok
+SELECT * FROM sqlite_query('meta', 'DROP TRIGGER fail_snapshot')
+
+# the text of the id counter on a line of its own is the conflict of the commit
+statement ok
+SELECT * FROM sqlite_query('meta', 'CREATE TRIGGER fail_snapshot BEFORE INSERT ON ducklake_snapshot
+    BEGIN SELECT RAISE(ABORT, ''unrelated diagnostic:
+Transaction conflict - another commit moved the id counter''); END')
+
+statement error
+INSERT INTO dl.t VALUES (2)
+----
+<REGEX>:.*ducklake_max_retry_count = 10;"\nTransaction conflict - another commit moved the id counter\s*
+
+statement ok
+SELECT * FROM sqlite_query('meta', 'DROP TRIGGER fail_snapshot')
+
+# so is the quoted text of the id counter behind words that name no counter
+statement ok
+SELECT * FROM sqlite_query('meta', 'CREATE TRIGGER fail_snapshot BEFORE INSERT ON ducklake_snapshot
+    BEGIN SELECT RAISE(ABORT, ''unrelated diagnostic: Transaction conflict - another commit moved x / "Transaction conflict - another commit moved the id counter"''); END')
+
+statement error
+INSERT INTO dl.t VALUES (2)
+----
+<REGEX>:.*ducklake_max_retry_count = 10;"\nTransaction conflict - another commit moved the id counter\s*
+
+statement ok
+SELECT * FROM sqlite_query('meta', 'DROP TRIGGER fail_snapshot')
+
+# nothing of the nine commits stayed
+query TI
+SELECT list(i ORDER BY i), (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/**')) FROM dl.t
+----
+[1]	1
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 3]

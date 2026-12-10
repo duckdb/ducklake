@@ -1,0 +1,61 @@
+# name: test/sql/branches/branch_drop_own_file.test
+# description: a file that only a dropped branch added is released by the maintenance of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the file a writer on dev adds at its snapshot 3, written by hand like the files of test/sql/branches
+statement ok
+COPY (SELECT 30::INTEGER AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/dev_3.parquet'
+    (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1000, 1, 'dev_3.parquet', true, 'parquet', 1, file_size_bytes, 100
+FROM parquet_file_metadata('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/dev_3.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 3, now(), schema_version, next_catalog_id, 1001, 1
+FROM meta.ducklake_snapshot WHERE snapshot_id = 2 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1000, 3, false)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+statement ok
+CALL ducklake_delete_orphaned_files('dl', cleanup_all => true)
+
+# no branch and no snapshot reads the file any more, an object store lists only for a pattern with a wildcard
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_data_file WHERE data_file_id = 1000),
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/dev_3*.parquet'))
+----
+0	0
