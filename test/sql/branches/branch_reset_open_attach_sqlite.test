@@ -1,0 +1,43 @@
+# name: test/sql/branches/branch_reset_open_attach_sqlite.test
+# description: on SQLite in WAL mode an attach of a branch ends at its next transaction once a reset moved its name
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+# the catalog runs in the WAL journal mode
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal')
+
+query I
+SELECT * FROM sqlite_query('meta', 'PRAGMA journal_mode')
+----
+wal
+
+# the templates attach the branches at this catalog
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the catalog keeps the snapshot of an open transaction, its dry run of an expiry lists by the rows before the reset
+statement ok
+SET VARIABLE open_dry_run = '[3, 4, 6]'
+
+set variable open_dry_run <variable:open_dry_run>
+
+include test/template/branch_reset_open_attach_own_snapshot.test_template
+
+# the catalog keeps the snapshot of the open transaction, it reads the dropped commit on to its end, also by the name
+query IIII con1
+SELECT (SELECT id FROM at_new.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_new.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_new.snapshots()),
+    (SELECT list(i ORDER BY i) FROM at_new.t AT (VERSION => 'dev'))
+----
+5	[1, 2, 3, 4, 30, 40, 55]	[0, 1, 2, 3, 4, 5]	[1, 2, 3, 4, 30, 40, 55]
+
+include test/template/branch_reset_open_attach_fork.test_template
