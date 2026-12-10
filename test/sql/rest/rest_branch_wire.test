@@ -78,11 +78,6 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/transactions/
 ----
 200	true
 
-# dev continues from the snapshot of the second file
-onlyif snapshot_id=8
-statement ok rest_db:rest_server_con
-INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (1, 'dev', 0, 8)
-
 endloop
 
 # behind the fork main also ends an inlined row at its 10 and adds two files of p at its 11
@@ -95,6 +90,10 @@ INSERT INTO rest_lake.p VALUES (2, 'd'), (3, 'e')
 # at its 12 main merges the first into the file of two rows, the merged file dates its rows and begins ahead of the fork
 statement ok rest_db:rest_server_con
 CALL ducklake_merge_adjacent_files('rest_lake', 'p')
+
+# dev continues from the snapshot of the second file of t, it is created behind the merge of main
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (1, 'dev', 0, 8)
 
 # dev holds three snapshots of its own, its 9 ends the inlined row of 3 and its 10 ends the first file
 statement ok rest_db:rest_server_con

@@ -46,10 +46,6 @@ INSERT INTO rest_lake.partial VALUES (3)
 statement ok rest_db:rest_server_con
 INSERT INTO rest_lake.partial VALUES (4)
 
-# dev continues from the second inlined row
-statement ok rest_db:rest_server_con
-INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (1, 'dev', 0, 11)
-
 # behind the fork main deletes a row of undated at its 12 and a row of dated at its 13, with dated delete files
 statement ok rest_db:rest_server_con
 DELETE FROM rest_lake.undated WHERE i = 3
@@ -63,6 +59,10 @@ INSERT INTO rest_lake.capped VALUES (20)
 
 statement ok rest_db:rest_server_con
 CALL ducklake_merge_adjacent_files('rest_lake', 'capped')
+
+# dev continues from the second inlined row, it is created behind the merge of main
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (1, 'dev', 0, 11)
 
 # it flushes the rows of partial with a row of its 16, the flushed file dates its rows and begins ahead of the fork
 statement ok rest_db:rest_server_con
