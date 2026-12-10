@@ -1,0 +1,43 @@
+# name: test/sql/branches/postgres_branch_reset_open_attach_read_committed.test
+# description: under READ COMMITTED an attach of a branch ends at its next transaction once a reset moved its name
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, META_ISOLATION_LEVEL 'READ COMMITTED')
+
+# a statement through meta runs under the level of the attach
+query I
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+# a statement reads the branch rows that stand when it runs, the dry run of an open transaction lists by the reset rows
+statement ok
+SET VARIABLE open_dry_run = '[3, 6]'
+
+set variable open_dry_run <variable:open_dry_run>
+
+include test/template/branch_reset_open_attach_own_snapshot.test_template
+
+# a statement reads what is committed when it runs, the dropped commit is gone and the name reads snapshot 2 of main
+query IIII con1
+SELECT (SELECT id FROM at_new.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_new.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_new.snapshots()),
+    (SELECT list(i ORDER BY i) FROM at_new.t AT (VERSION => 'dev'))
+----
+5	[1, 2, 3, 4, 30, 40]	[0, 1, 2, 3, 4]	[1, 2, 3, 4]
+
+include test/template/branch_reset_open_attach_fork.test_template

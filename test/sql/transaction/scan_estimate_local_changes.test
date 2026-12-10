@@ -1,0 +1,138 @@
+# name: test/sql/transaction/scan_estimate_local_changes.test
+# description: The estimate of a scan holds the committed rows of the table and the rows of its transaction
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/scan_estimate_local_changes',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id BIGINT, s VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT range, 'v' FROM range(20000)
+
+query II
+EXPLAIN SELECT * FROM lake.t
+----
+physical_plan	<REGEX>:.*~20,000 rows.*
+
+# a row in a file of the transaction
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (-1, 'x')
+
+query II
+EXPLAIN SELECT * FROM lake.t
+----
+physical_plan	<REGEX>:.*~20,001 rows.*
+
+statement ok
+ROLLBACK
+
+# inlined rows of the transaction
+statement ok
+BEGIN
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+INSERT INTO lake.t VALUES (-1, 'x'), (-2, 'y')
+
+query II
+EXPLAIN SELECT * FROM lake.t
+----
+physical_plan	<REGEX>:.*~20,002 rows.*
+
+# together with a file of the transaction
+statement ok
+INSERT INTO lake.t SELECT range, 'w' FROM range(40)
+
+query II
+EXPLAIN SELECT * FROM lake.t
+----
+physical_plan	<REGEX>:.*~20,042 rows.*
+
+statement ok
+ROLLBACK
+
+# a change of the table entry keeps the committed rows
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN z INTEGER
+
+query II
+EXPLAIN SELECT * FROM lake.t
+----
+physical_plan	<REGEX>:.*~20,000 rows.*
+
+statement ok
+INSERT INTO lake.t SELECT range, 'w', 1 FROM range(30)
+
+query II
+EXPLAIN SELECT * FROM lake.t
+----
+physical_plan	<REGEX>:.*~20,030 rows.*
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON TABLE lake.t IS 'c'
+
+query II
+EXPLAIN SELECT * FROM lake.t
+----
+physical_plan	<REGEX>:.*~20,000 rows.*
+
+statement ok
+ROLLBACK
+
+# a table of the transaction has its own rows only
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.n AS SELECT range AS id FROM range(5000)
+
+query II
+EXPLAIN SELECT * FROM lake.n
+----
+physical_plan	<REGEX>:.*~5,000 rows.*
+
+statement ok
+ROLLBACK
+
+# a committed table without rows has the rows of the transaction
+statement ok
+CREATE TABLE lake.e (id BIGINT)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.e SELECT range FROM range(7000)
+
+query II
+EXPLAIN SELECT * FROM lake.e
+----
+physical_plan	<REGEX>:.*~7,000 rows.*
+
+statement ok
+ROLLBACK
