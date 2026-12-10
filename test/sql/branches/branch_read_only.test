@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_read_only.test
-# description: an attach at a branch that the function created is read only, the attach of main creates branches
+# description: a read only attach at a branch the function created writes nothing, the attach of main creates branches
 # group: [branches]
 
 require ducklake
@@ -23,16 +23,17 @@ CALL ducklake_create_branch('dl', 'dev')
 statement ok
 DETACH dl
 
-statement error
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', READ_WRITE)
-----
-BRANCH can only be used in read-only mode
-
-# an attach at a branch without a mode is read only
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', READ_WRITE)
+
+statement ok
+DETACH dev
+
+# an attach at a branch that names READ_ONLY is read only
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
 
 query I
 SELECT i FROM dev.t

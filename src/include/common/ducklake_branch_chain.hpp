@@ -22,6 +22,10 @@ struct DuckLakeBranchInfo;
 struct DuckLakeBranchSegment {
 	idx_t branch_id;
 	optional_idx last_snapshot;
+
+	bool operator==(const DuckLakeBranchSegment &other) const {
+		return branch_id == other.branch_id && last_snapshot == other.last_snapshot;
+	}
 };
 
 //! The branches a branch reads through, from the root to the branch itself
@@ -41,10 +45,17 @@ public:
 	static optional_ptr<const DuckLakeBranchInfo> FindBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                         const string &name,
 	                                                         const vector<DuckLakeBranchInfo> &ignored);
+	//! The first branch outside the ignored ones that continues from the branch
+	static optional_ptr<const DuckLakeBranchInfo> FindChild(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id,
+	                                                        const vector<DuckLakeBranchInfo> &ignored);
+	//! The highest snapshot a child forks main at, unset when no branch forks from main
+	static optional_idx YoungestFork(const vector<DuckLakeBranchInfo> &branches);
 
 	//! The attached branch
 	idx_t BranchId() const;
 	bool OnBranch() const;
+	//! The snapshot of its parent the attached branch forks at, unset for a chain of one segment
+	optional_idx ForkSnapshot() const;
 	//! The segments from the root to the attached branch
 	const vector<DuckLakeBranchSegment> &Segments() const;
 	//! The cap of the segment at the position, unset for the attached branch

@@ -402,6 +402,9 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
                                                         TableIndex bind_index, vector<Identifier> &return_names) {
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	ducklake_catalog.VerifyWritable();
+	if (ducklake_catalog.OnBranch()) {
+		ducklake_catalog.ThrowUnsupportedOnBranch("flushing inlined data");
+	}
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
 	// a flush and a cherry pick share no statement, also where the flush finds no inlined table
 	transaction.BindWithoutPick(context, "ducklake_flush_inlined_data");

@@ -36,6 +36,10 @@ enum class DeleteFileSource : uint8_t {
 struct DuckLakeOverwrittenDeleteFile {
 	DataFileIndex delete_file_id;
 	string path;
+	//! The branch that wrote the file, main where a listing names no branch
+	idx_t branch_id = 0;
+	//! The snapshot of the add event of the file, only set by the scan of a branch
+	optional_idx begin_snapshot;
 };
 
 struct DuckLakeDeleteFile {

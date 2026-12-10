@@ -327,6 +327,10 @@ public:
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
 
 	bool ChangesMade() const;
+	//! Whether an attach at a branch can write, a catalog that shows concurrent commits must commit each statement
+	bool SupportsBranchWrites() const;
+	//! Refuses the writes of an attach at a branch that cannot write
+	[[noreturn]] void ThrowUnsupportedBranchWrites() const;
 	//! The files of the transaction were written by a client of a REST server, which cleans them up itself
 	void SetFilesOwnedByClient();
 	bool FilesOwnedByClient() const;

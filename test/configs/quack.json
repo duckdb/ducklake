@@ -60,6 +60,7 @@
         "test/sql/branches/branch_reset_drop_concurrent_sqlite.test",
         "test/sql/branches/branch_reset_drop_concurrent_sqlite_journal.test",
         "test/sql/branches/branch_reset_open_attach_sqlite.test",
+        "test/sql/retry/commit_batch_error_conflict_words.test",
         "test/sql/branches/column_id_counter_hand_commit_read_sqlite.test",
         "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
         "test/sql/branches/branch_cherry_pick_sqlite.test",
@@ -136,7 +137,14 @@
         "test/sql/branches/postgres_branch_cherry_pick_concurrent_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_held_read.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
-        "test/sql/concurrent/id_counter_concurrent_postgres.test"
+        "test/sql/concurrent/id_counter_concurrent_postgres.test",
+        "test/sql/branches/branch_create_beside_merge_read_committed_postgres.test",
+        "test/sql/branches/branch_drop_writer_read_committed_postgres.test",
+        "test/sql/branches/branch_write_read_committed_postgres.test",
+        "test/sql/branches/branch_write_read_committed_retry_postgres.test",
+        "test/sql/branches/branch_write_read_committed_type_swap_postgres.test",
+        "test/sql/branches/branch_write_statements_postgres.test",
+        "test/sql/branches/branch_write_beside_main_read_committed_postgres.test"
       ]
     },
     {
@@ -248,13 +256,24 @@
       "paths": [
         "test/sql/general/default_path.test",
         "test/sql/general/metadata_parameters.test",
-        "test/sql/remove_orphans/metadata_in_data_path.test"
+        "test/sql/remove_orphans/metadata_in_data_path.test",
+        "test/sql/transaction/commit_unknown_publication_fatal_error.test",
+        "test/sql/transaction/commit_unknown_publication_files.test",
+        "test/sql/transaction/commit_unknown_publication_conflict_words.test",
+        "test/sql/transaction/commit_unknown_publication_initial_database.test",
+        "test/sql/branches/branch_write_unknown_publication_files.test"
       ]
     },
     {
       "reason": "Test requires the parquet extension to NOT be loaded.",
       "paths": [
         "test/sql/general/missing_parquet.test"
+      ]
+    },
+    {
+      "reason": "A Quack client stages the commit of the statement and the server commits it without the debug setting, so the statement succeeds.",
+      "paths": [
+        "test/sql/transaction/commit_unknown_publication_internal_error.test"
       ]
     },
     {
@@ -311,6 +330,7 @@
     {
       "reason": "The commit batch of a quack catalog is sent through quack_query_by_name, so the client log holds no delete file event insert to count",
       "paths": [
+        "test/sql/branches/branchless_file_event_list_texts.test",
         "test/sql/delete/delete_replacement_commit_statements.test",
         "test/sql/deletion_inlining/inlined_delete_ends_without_probe.test"
       ]
@@ -404,6 +424,13 @@
       "paths": [
         "test/sql/concurrent/column_id_counter_concurrent.test",
         "test/sql/concurrent/id_counter_concurrent.test"
+      ]
+    },
+    {
+      "reason": "FIXME: two DuckLake attaches on one quack metadata catalog share a server session, whose server aborts the statement in flight when the next request arrives",
+      "paths": [
+        "test/sql/branches/branch_write_concurrent_main.test",
+        "test/sql/branches/branch_write_concurrent_branches.test"
       ]
     },
     {

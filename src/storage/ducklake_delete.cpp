@@ -366,7 +366,16 @@ SinkResultType DuckLakeDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 				if (!file_name.IsValid()) {
 					throw InternalException("Filename cannot be NULL!");
 				}
-				local_state.filenames.emplace(file_index, file_name.GetValue().GetString());
+				auto file_path = file_name.GetValue().GetString();
+				auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
+				// a branch cannot end an inlined row yet, the statement fails before it writes a delete file
+				if (catalog.OnBranch() &&
+				    delete_map->GetExtendedFileInfo(file_path).data_type == DuckLakeDataType::INLINED_DATA) {
+					catalog.ThrowUnsupportedOnBranch(
+					    "deleting or updating inlined rows",
+					    "flush them with ducklake_flush_inlined_data on an attach of main while main has the table");
+				}
+				local_state.filenames.emplace(file_index, std::move(file_path));
 			}
 		}
 		local_state.file_row_numbers.push_back(file_row_numbers.GetValueUnsafe(i));
@@ -419,19 +428,38 @@ static DuckLakeDeleteFile WriteTableDeleteFile(const DuckLakeDelete &op, ClientC
 void DuckLakeDelete::FlushDeleteWithSnapshots(DuckLakeTransaction &transaction, ClientContext &context,
                                               DuckLakeDeleteGlobalState &global_state, const string &filename,
                                               const DuckLakeFileListExtendedEntry &data_file_info,
-                                              DuckLakeDeleteData &existing_delete_data,
+                                              optional_ptr<DuckLakeDeleteData> existing_delete_data,
+                                              const DuckLakeScannedDeletes &scanned_deletes,
                                               const set<idx_t> &sorted_deletes, DuckLakeDeleteFile &delete_file) const {
 	// new deletes are dated to the expected commit snapshot, the commit rewrites the file if it differs
 	const auto current_snapshot = transaction.GetSnapshot();
 	const idx_t new_delete_snapshot = current_snapshot.snapshot_id + 1;
+	auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
+	auto &committed_delete_file = scanned_deletes.delete_file;
 
 	set<PositionWithSnapshot> sorted_deletes_with_snapshots;
-	// add existing deletes with their snapshot IDs
-	idx_t fallback_snapshot = 0;
-	if (!existing_delete_data.HasEmbeddedSnapshots()) {
-		fallback_snapshot = data_file_info.delete_file_begin_snapshot.GetIndex();
+	if (existing_delete_data) {
+		// add existing deletes with their snapshot IDs
+		idx_t fallback_snapshot = 0;
+		if (!existing_delete_data->HasEmbeddedSnapshots()) {
+			if (!catalog.OnBranch()) {
+				fallback_snapshot = data_file_info.delete_file_begin_snapshot.GetIndex();
+			} else if (committed_delete_file.delete_file_id.IsValid()) {
+				fallback_snapshot = committed_delete_file.begin_snapshot.GetIndex();
+			} else {
+				// the undated delete file of the transaction holds deletes of the transaction alone
+				fallback_snapshot = new_delete_snapshot;
+			}
+		}
+		MergeDeletesWithSnapshots(*existing_delete_data, fallback_snapshot, sorted_deletes_with_snapshots);
 	}
-	MergeDeletesWithSnapshots(existing_delete_data, fallback_snapshot, sorted_deletes_with_snapshots);
+	// the delete file of a branch also names what its ancestors deleted inlined, a flush removes those rows
+	for (auto &inlined_deletion : scanned_deletes.inherited_inlined_deletions) {
+		PositionWithSnapshot pos_with_snap;
+		pos_with_snap.position = static_cast<int64_t>(inlined_deletion.first);
+		pos_with_snap.snapshot_id = static_cast<int64_t>(inlined_deletion.second);
+		sorted_deletes_with_snapshots.insert(pos_with_snap);
+	}
 
 	// add new deletes with the commit snapshot
 	for (auto &pos : sorted_deletes) {
@@ -454,8 +482,13 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(DuckLakeTransaction &transaction, 
 	auto written_file =
 	    WriteTableDeleteFile(*this, context, transaction, filename, sorted_deletes_with_snapshots, delete_file);
 	// track the old delete file for deletion from metadata
-	written_file.overwritten_delete_file.delete_file_id = data_file_info.delete_file_id;
-	written_file.overwritten_delete_file.path = data_file_info.delete_file.path;
+	if (!catalog.OnBranch()) {
+		written_file.overwritten_delete_file.delete_file_id = data_file_info.delete_file_id;
+		written_file.overwritten_delete_file.path = data_file_info.delete_file.path;
+	} else if (committed_delete_file.branch_id == catalog.AttachedBranchId()) {
+		// a branch replaces a delete file of its own alone, the file of an ancestor stays as it is
+		written_file.overwritten_delete_file = committed_delete_file;
+	}
 
 	written_file.max_snapshot = MaxSnapshotId(sorted_deletes_with_snapshots);
 
@@ -500,15 +533,22 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 	delete_file.data_file_id = data_file_info.file_id;
 	// check if the file already has deletes
 	auto existing_delete_data = delete_map->GetDeleteData(filename);
+	auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
+	// a branch takes the committed delete file and the inlined deletions of its ancestors from what the scan read
+	DuckLakeScannedDeletes scanned_deletes;
+	if (catalog.OnBranch()) {
+		scanned_deletes = delete_map->GetScannedDeletes(filename);
+	}
+	bool copies_committed_deletes =
+	    scanned_deletes.delete_file.delete_file_id.IsValid() || !scanned_deletes.inherited_inlined_deletions.empty();
 
-	if (!existing_delete_data &&
+	if (!existing_delete_data && !copies_committed_deletes &&
 	    TryDropFullyDeletedFile(transaction, delete_file, data_file_info, sorted_deletes.size())) {
 		return;
 	}
 
 	// check if we should use inlined file deletions instead of creating a delete file
 	if (data_file_info.file_id.IsValid()) {
-		auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
 		auto threshold = catalog.DataInliningRowLimit(context, table);
 		if (threshold > 0 && sorted_deletes.size() <= threshold) {
 			// use inlined file deletions
@@ -523,21 +563,22 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 		}
 	}
 
+	bool write_with_snapshots = existing_delete_data && existing_delete_data->HasEmbeddedSnapshots();
+	if (catalog.OnBranch()) {
+		// the entry of the data file is of an earlier listing than the scan the deletes were copied from
+		write_with_snapshots = write_with_snapshots || copies_committed_deletes;
+	} else if (existing_delete_data) {
+		write_with_snapshots = write_with_snapshots || data_file_info.delete_file_id.IsValid() ||
+		                       data_file_info.delete_file_begin_snapshot.IsValid();
+	}
+	if (write_with_snapshots) {
+		FlushDeleteWithSnapshots(transaction, context, global_state, filename, data_file_info, existing_delete_data,
+		                         scanned_deletes, sorted_deletes, delete_file);
+		return;
+	}
 	if (existing_delete_data) {
-		// deletes already exist for this file
-		auto &existing_deletes = existing_delete_data->deleted_rows;
-
-		bool write_with_snapshots = existing_delete_data->HasEmbeddedSnapshots() ||
-		                            data_file_info.delete_file_id.IsValid() ||
-		                            data_file_info.delete_file_begin_snapshot.IsValid();
-
-		if (write_with_snapshots) {
-			FlushDeleteWithSnapshots(transaction, context, global_state, filename, data_file_info,
-			                         *existing_delete_data, sorted_deletes, delete_file);
-			return;
-		}
-
 		// transaction-local deletes without metadata
+		auto &existing_deletes = existing_delete_data->deleted_rows;
 		sorted_deletes.insert(existing_deletes.begin(), existing_deletes.end());
 
 		// clear the deletes
