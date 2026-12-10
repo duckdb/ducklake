@@ -119,12 +119,25 @@ DETACH last
 statement ok
 UPDATE meta.ducklake_branch SET branch_name = NULL WHERE branch_name = 'dev'
 
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 # the commit of the merge removes the two rows with their three files and no file of the branch it merges
 query IITT
 SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'last') ORDER BY source_snapshot
 ----
 9	10	{tables_inserted_into=[1]}	NULL
 10	11	{tables_deleted_from=[1]}	NULL
+
+statement ok
+CALL disable_logging()
+
+# its two file listings name the swept rows 1 and 2 and not the merged branch 4
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%v.branch_id IN (1, 2))%v.branch_id NOT IN (1, 2))%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%v.branch_id NOT IN (%'
+----
+2	2
 
 query II
 SELECT (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch),
@@ -137,20 +150,31 @@ SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM d
 ----
 12	[1, 60, 70]
 
-# the delete file of last stands in for the one other gave main, so one delete file is live
-query IIII
-SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file), count(*),
-       count(*) FILTER (WHERE path IN (SELECT path FROM meta.ducklake_data_file UNION ALL
-                                       SELECT path FROM meta.ducklake_delete_file))
-FROM meta.ducklake_files_scheduled_for_deletion
+# the remap rows of both merges are rows of main, they stay when the merged branches end
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
 ----
-3	1	5	0
+0	8	3	5	6
+0	8	3	6	7
+0	12	4	9	10
+0	12	4	10	11
+
+# the delete file of last stands in for the one other gave main, so one delete file is live
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file)
+----
+3	1
+
+include test/template/branch_merge_scheduled_live.test_template
 
 statement ok
 CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
 
+# the cleanup leaves the four files of main and no other file
 query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t),
-       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet'))
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 ----
 [1, 60, 70]	4
+
+include test/template/branch_merge_named_files.test_template

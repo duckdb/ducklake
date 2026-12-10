@@ -576,6 +576,7 @@
         "test/sql/branches/branch_write_rewrite_lookup_statements.test",
         "test/sql/branches/branch_merge_reset.test",
         "test/sql/branches/branch_merge_reset_concurrent.test",
+        "test/sql/branches/branch_merge_reset_nested.test",
         "test/sql/branches/branch_merge_reset_sweep.test"
       ]
     }

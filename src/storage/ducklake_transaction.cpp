@@ -2427,9 +2427,9 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 	}
 	auto parent = DuckLakeBranchChain::FindBranch(branches, committed.parent_id.GetIndex());
 	if (parent && parent->branch_id != 0 && parent->name.empty()) {
-		// a reset to a snapshot of the branch left its older commits on a row without a name
-		throw NotImplementedException("Cannot merge branch \"%s\" yet, it was reset to one of its own snapshots and "
-		                              "continues from the commits that reset kept",
+		// a row without a name holds the commits a reset kept for the branches that continue from it
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, it continues from the commits a reset kept "
+		                              "and not from main",
 		                              committed.name);
 	}
 	if (ducklake_catalog.AttachedChain().OnBranch() || committed.parent_id.GetIndex() != 0) {

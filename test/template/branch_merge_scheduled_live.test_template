@@ -1,0 +1,16 @@
+# Counts the files scheduled for deletion that a row of a data file or a delete file still names
+
+# a path resolves as the cleanup resolves it: a relative path stands under the path of its table, schema and lake
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion d, (SELECT value AS root FROM meta.ducklake_metadata
+    WHERE key = 'data_path' AND scope IS NULL) lake
+WHERE CASE WHEN d.path_is_relative THEN lake.root || d.path ELSE d.path END IN (
+    SELECT CASE WHEN NOT f.path_is_relative THEN f.path
+                WHEN NOT t.path_is_relative THEN t.path || f.path
+                WHEN NOT s.path_is_relative THEN s.path || t.path || f.path
+                ELSE lake.root || s.path || t.path || f.path END
+    FROM (SELECT path, path_is_relative, table_id FROM meta.ducklake_data_file
+          UNION ALL SELECT path, path_is_relative, table_id FROM meta.ducklake_delete_file) f
+    JOIN meta.ducklake_table t USING (table_id) JOIN meta.ducklake_schema s USING (schema_id))
+----
+0
