@@ -1,0 +1,93 @@
+# name: test/sql/rest/rest_branch_serve_sqlite.test
+# description: Main and a branch of a DuckLake on a SQLite catalog are served under two prefixes, a client reads each
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+require json
+
+# t holds two files of main, dev continues from the second and ends the first at a snapshot of its own
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake.t AS SELECT 42 AS i
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake.t VALUES (43)
+
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 3, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 2 AND branch_id = 0
+
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, NULL, NULL, NULL, NULL, 1)
+
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 0, 3, true)
+
+# main adds a file behind the fork
+statement ok rest_db:rest_server_con
+INSERT INTO lake.t VALUES (44)
+
+# the branch is attached with the metadata catalog of main and served on the port of main, under a prefix of its own
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE uri_dev = (SELECT listen_uri FROM ducklake_rest_serve('lake_dev',
+    port := regexp_extract(getvariable('uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable rest_server <variable:rest_server_con:uri>
+
+set variable rest_server_dev <variable:rest_server_con:uri_dev>
+
+# a client of each prefix reads what the attachment of the server reads
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS main_client
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT list(i ORDER BY i) FROM lake_dev.t)
+----
+[42, 43, 44]	[43]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM main_client.t), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[42, 43, 44]	[43]
+
+# the prefix of the branch refuses a commit and a client that names no branch
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST',
+    '/v1/lake_dev/transactions/commit', '{"requests": []}')
+----
+501	Committing to a branch through a DuckLake REST server is not supported yet
+
+statement error
+ATTACH 'ducklake:rest:{rest_server_dev}' AS nameless
+----
+The DuckLake REST server serves branch "dev" under "lake_dev", not main: attach it with BRANCH 'dev'
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH main_client
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('uri'), '^(.*://[^/]+)', 1))
