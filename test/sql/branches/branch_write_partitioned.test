@@ -1,0 +1,163 @@
+# name: test/sql/branches/branch_write_partitioned.test
+# description: a branch writes an inherited partitioned and sorted table, its files carry the partition values
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, p VARCHAR)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (i)
+
+statement ok
+INSERT INTO dl.t VALUES (2, 'a'), (1, 'a'), (4, 'b'), (3, 'b')
+
+# dev forks from main at 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_lake_state.test_template
+
+# an insert of dev writes one sorted file per partition, with the partition of the table
+statement ok
+INSERT INTO dev.t VALUES (12, 'a'), (11, 'a'), (14, 'b'), (9, 'c'), (7, 'c'), (8, 'c')
+
+query TT
+SELECT p, list(i ORDER BY rowid) FROM dev.t WHERE i > 4 GROUP BY ALL ORDER BY ALL
+----
+a	[11, 12]
+b	[14]
+c	[7, 8, 9]
+
+query TII
+SELECT partition_value, count(*), sum(record_count) FROM meta.ducklake_file_partition_value
+JOIN meta.ducklake_data_file USING (data_file_id) JOIN meta.ducklake_file_visibility USING (data_file_id)
+WHERE branch_id = 1 AND NOT is_delete GROUP BY ALL ORDER BY ALL
+----
+a	1	2
+b	1	1
+c	1	3
+
+query I
+SELECT count(DISTINCT partition_id) FROM meta.ducklake_data_file
+----
+1
+
+# a delete of an inherited row, a delete of a whole partition and an update that moves a row to another partition
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DELETE FROM dev.t WHERE p = 'b'
+
+statement ok
+SET VARIABLE moved_rowid = (SELECT rowid FROM dev.t WHERE i = 2)
+
+statement ok
+UPDATE dev.t SET p = 'c' WHERE i = 2
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+# the files of the partition b end, the inherited file of a ends with the row the update moved
+query TTI
+SELECT partition_value, a.branch_id = 1, e.snapshot_id FROM meta.ducklake_file_visibility e
+JOIN meta.ducklake_file_visibility a ON a.data_file_id = e.data_file_id AND NOT a.is_delete
+JOIN meta.ducklake_file_partition_value p ON p.data_file_id = e.data_file_id
+WHERE e.branch_id = 1 AND e.is_delete ORDER BY ALL
+----
+a	false	8
+b	false	7
+b	true	7
+
+query TII
+SELECT partition_value, count(*), sum(record_count) FROM meta.ducklake_file_partition_value
+JOIN meta.ducklake_data_file USING (data_file_id) JOIN meta.ducklake_file_visibility USING (data_file_id)
+WHERE branch_id = 1 AND NOT is_delete GROUP BY ALL ORDER BY ALL
+----
+a	1	2
+b	1	1
+c	2	4
+
+query TT
+SELECT p, list(i ORDER BY i) FROM dev.t GROUP BY ALL ORDER BY ALL
+----
+a	[11, 12]
+c	[2, 7, 8, 9]
+
+query TT
+SELECT p, list(i ORDER BY i) FROM dl.t GROUP BY ALL ORDER BY ALL
+----
+a	[1, 2]
+b	[3, 4]
+
+# the moved row keeps its row id
+query III
+SELECT (SELECT rowid FROM dev.t WHERE i = 2) = getvariable('moved_rowid'), count(*), count(DISTINCT rowid) FROM dev.t
+----
+true	6	6
+
+query TT
+SELECT p, list(i ORDER BY i) FROM dev.t AT (VERSION => 7) GROUP BY ALL ORDER BY ALL
+----
+a	[2, 11, 12]
+c	[7, 8, 9]
+
+query TT
+SELECT p, list(i ORDER BY i) FROM dev.t AT (VERSION => 5) GROUP BY ALL ORDER BY ALL
+----
+a	[1, 2, 11, 12]
+b	[3, 4, 14]
+c	[7, 8, 9]
+
+query ITIT
+SELECT snapshot_id, change_type, i, p FROM dev.table_changes('t', 6, 8) ORDER BY ALL
+----
+6	delete	1	a
+7	delete	3	b
+7	delete	4	b
+7	delete	14	b
+8	update_postimage	2	c
+8	update_preimage	2	a
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)),
+       (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 4, 8)),
+       (SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 4, 8)),
+       (SELECT file_count FROM ducklake_table_info('dev'))
+----
+[1, 2, 3, 4]	[1, 2, 3, 4, 14]	11	3
+
+query I
+SELECT count(*) FROM ducklake_list_files('dev', 't')
+----
+3
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+2
+
+include test/template/branch_write_invariants.test_template

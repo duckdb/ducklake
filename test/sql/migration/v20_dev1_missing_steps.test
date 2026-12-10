@@ -83,6 +83,32 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 ----
 read-only mode
 
+# an attach at a branch completes no step, with the migration option it says so unless it is read only
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+----
+catalog version is 2.0-dev1, but the catalog lacks the branch key of the snapshot tables
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
+----
+A BRANCH attach does not create or migrate a DuckLake - attach the catalog without BRANCH first
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', READ_ONLY, AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
+----
+read-only mode
+
+# the layout is still incomplete
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+----
+catalog version is 2.0-dev1, but the catalog lacks the branch key of the snapshot tables
+
 # the writable attach rebuilds the tables
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage = 'memory')

@@ -59,6 +59,22 @@ struct TransactionChangeInformation {
 		       !dropped_branches.empty();
 	}
 
+	//! Whether the commit changes no schema, table, view, macro or catalog-wide name
+	bool IsDataOnly() const {
+		return created_schemas.empty() && dropped_schemas.empty() && created_tables.empty() &&
+		       created_scalar_macros.empty() && created_table_macros.empty() && altered_tables.empty() &&
+		       altered_tables_with_schema_version_changes.empty() && altered_views.empty() && dropped_tables.empty() &&
+		       dropped_views.empty() && dropped_scalar_macros.empty() && dropped_table_macros.empty() &&
+		       !HasRefChanges();
+	}
+
+	//! Whether the commit only adds data files, deletes their rows or ends them
+	bool OnlyWritesFiles() const {
+		return IsDataOnly() && tables_set_not_null.empty() && tables_inserted_inlined.empty() &&
+		       tables_deleted_inlined.empty() && tables_flushed_inlined.empty() && tables_merge_adjacent.empty() &&
+		       tables_rewrite_delete.empty() && expired_snapshots.empty();
+	}
+
 	//! The tables whose data or schema the transaction changes
 	vector<TableIndex> GetChangedTables() const {
 		set<TableIndex> result;

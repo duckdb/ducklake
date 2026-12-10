@@ -1,0 +1,165 @@
+# name: test/sql/branches/branch_write_rewrite_same_id.test
+# description: a rewrite marker or a snapshot one lineage holds at an id of the other hides no change and keeps no file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+# dev is branch 1 and forks at the insert of main
+query II
+SELECT getvariable('dev'), getvariable('fork')
+----
+1	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# above the fork main writes a delete file at 4 and rewrites its data file at 5
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+# dev commits at 3 to 6, at the id of the rewrite snapshot and above the head of main
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+INSERT INTO dev.t VALUES (21)
+
+statement ok
+INSERT INTO dev.t VALUES (22)
+
+statement ok
+INSERT INTO dev.t VALUES (23)
+
+# dev reads no rewrite marker of main above its fork, its feed from the fork on holds its insert at 5
+query ITI
+SELECT snapshot_id, change_type, i FROM dev.table_changes('t', getvariable('fork'), 6) ORDER BY ALL
+----
+2	insert	1
+2	insert	2
+2	insert	3
+3	insert	20
+4	insert	21
+5	insert	22
+6	insert	23
+
+# main writes a data file at 6 and ends it at 7, dev commits at 7
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+DELETE FROM dl.t WHERE i = 4
+
+statement ok
+INSERT INTO dev.t VALUES (24)
+
+# by hand the changes row of dev at 7 holds a rewrite marker
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'rewrite_delete:1'
+WHERE branch_id = getvariable('dev') AND snapshot_id = 7
+
+# both lineages hold 3 to 7, the rewrite of main left the same marker at 5 that the changes row of dev holds at 7
+query ITT
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id),
+       list(snapshot_id ORDER BY snapshot_id) FILTER (WHERE changes_made = 'rewrite_delete:1')
+FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes USING (branch_id, snapshot_id)
+GROUP BY ALL ORDER BY ALL
+----
+0	[0, 1, 2, 3, 4, 5, 6, 7]	[5]
+1	[3, 4, 5, 6, 7]	[7]
+
+# the rewrite ended a data file and a delete file of main at 5, a delete of main ended a data file at 7
+query TII
+SELECT 'data file', min(snapshot_id) FILTER (WHERE NOT is_delete), max(snapshot_id) FILTER (WHERE is_delete)
+FROM meta.ducklake_file_visibility WHERE branch_id = 0 GROUP BY data_file_id
+UNION ALL
+SELECT 'delete file', min(snapshot_id) FILTER (WHERE NOT is_delete), max(snapshot_id) FILTER (WHERE is_delete)
+FROM meta.ducklake_delete_file_visibility WHERE branch_id = 0 GROUP BY delete_file_id
+ORDER BY ALL
+----
+data file	2	5
+data file	5	NULL
+data file	6	7
+delete file	4	5
+
+# the marker of dev at 7 hides nothing from the feed of main, which holds the delete of main at 7
+query ITI
+SELECT snapshot_id, change_type, i FROM dl.table_changes('t', 1, 7) ORDER BY ALL
+----
+2	insert	1
+2	insert	2
+2	insert	3
+4	delete	1
+6	insert	4
+7	delete	4
+
+# main expires 4 to 6, its rewrite snapshot among them, dev holds a snapshot at each of the ids
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4, 5, 6]) ORDER BY ALL
+----
+4
+5
+6
+
+# the expiry took snapshots of main alone, its rewrite snapshot among them
+query ITT
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id),
+       list(snapshot_id ORDER BY snapshot_id) FILTER (WHERE changes_made = 'rewrite_delete:1')
+FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes USING (branch_id, snapshot_id)
+GROUP BY ALL ORDER BY ALL
+----
+0	[0, 1, 2, 3, 7, 8]	NULL
+1	[3, 4, 5, 6, 7]	[7]
+
+# the snapshot 5 of dev keeps no delete file the rewrite ended, its marker at 7 no data file main ended there
+query TII
+SELECT 'data file', min(snapshot_id) FILTER (WHERE NOT is_delete), max(snapshot_id) FILTER (WHERE is_delete)
+FROM meta.ducklake_file_visibility WHERE branch_id = 0 GROUP BY data_file_id
+UNION ALL
+SELECT 'delete file', min(snapshot_id) FILTER (WHERE NOT is_delete), max(snapshot_id) FILTER (WHERE is_delete)
+FROM meta.ducklake_delete_file_visibility WHERE branch_id = 0 GROUP BY delete_file_id
+ORDER BY ALL
+----
+data file	2	5
+data file	5	NULL
+
+# the snapshot 5 of dev hides no rewrite, the feed of main reports the rewrite at 5 by the two data files left
+query ITI
+SELECT snapshot_id, change_type, i FROM dl.table_changes('t', 1, 7) ORDER BY ALL
+----
+2	insert	1
+2	insert	2
+2	insert	3
+5	delete	1
+5	update_postimage	2
+5	update_postimage	3
+5	update_preimage	2
+5	update_preimage	3
