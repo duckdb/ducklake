@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_concurrent.test
-# description: a rebase is refused at its commit when its branch row ended or a branch continues from it meanwhile
+# description: a rebase beside commits of main, of its branch and of branch functions, in both orders of the two
 # group: [branches]
 
 require ducklake
@@ -10,4 +10,24 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}
 
-include test/template/branch_rebase_concurrent.test_template
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a transaction of main keeps the snapshot of its first read, so does one of a branch attach on the same catalog
+statement ok
+SET VARIABLE main_reads = ['snapshot']
+
+statement ok
+SET VARIABLE branch_reads = ['snapshot']
+
+set variable writer_catalog meta
+
+include test/template/branch_rebase_concurrent_1.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+DETACH dl

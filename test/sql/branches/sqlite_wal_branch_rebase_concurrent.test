@@ -1,5 +1,5 @@
 # name: test/sql/branches/sqlite_wal_branch_rebase_concurrent.test
-# description: on a SQLite catalog in WAL mode a rebase is refused at its commit when its branch row ended meanwhile
+# description: on a SQLite catalog in WAL mode a rebase beside commits of main, of its branch and of branch functions
 # group: [branches]
 
 require ducklake
@@ -10,16 +10,30 @@ require sqlite_scanner
 
 test-env DATA_PATH {TEST_DIR}
 
-# the SQLite config skips errors about locks, which none of these statements may raise
+# the SQLite config skips errors about locks, the commits here that make one attempt end with one
 set ignore_error_messages
 
 set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
 
 # the catalog file keeps the journal mode of the attach that creates it
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', META_JOURNAL_MODE 'wal')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
+
+# a transaction of main keeps the snapshot of its first read, so does one of a branch attach on the same catalog
+statement ok
+SET VARIABLE main_reads = ['snapshot']
+
+statement ok
+SET VARIABLE branch_reads = ['snapshot']
+
+set variable writer_catalog meta
+
+include test/template/branch_rebase_concurrent_1.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
 
 statement ok
 DETACH dl
-
-include test/template/branch_rebase_concurrent.test_template

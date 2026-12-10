@@ -126,6 +126,7 @@
         "test/sql/branches/branch_write_read_committed_type_swap_postgres.test",
         "test/sql/branches/branch_write_statements_postgres.test",
         "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_concurrent_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_stale_transaction_read_committed_postgres.test"
       ]
     },
@@ -367,6 +368,12 @@
       "reason": "A call of a Quack client reads what is committed when it runs, so the first attempt of a commit of main reads the column id counter row a commit of a branch moved behind its ALTER and sends no batch, test/sql/quack/column_id_counter_commits.test covers the catalog",
       "paths": [
         "test/sql/retry/column_id_counter_conflict.test"
+      ]
+    },
+    {
+      "reason": "A call of a Quack client reads what is committed when it runs, so the one attempt of a rebase plans above a commit that landed behind its call and an open transaction of a branch attach reads main at the old fork, test/sql/quack/branch_rebase_concurrent.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_rebase_concurrent.test"
       ]
     },
     {
