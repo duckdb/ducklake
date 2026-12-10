@@ -377,7 +377,8 @@
         "test/sql/branches/branch_merge_replay_data_files_retried.test",
         "test/sql/branches/branch_merge_replay_delete_files_concurrent.test",
         "test/sql/branches/branch_merge_replay_delete_files_retried.test",
-        "test/sql/branches/branch_merge_written_concurrent.test"
+        "test/sql/branches/branch_merge_written_concurrent.test",
+        "test/sql/branches/branch_merge_reset_concurrent.test"
       ]
     },
     {

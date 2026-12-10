@@ -646,6 +646,10 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 		if (!committed) {
 			ThrowNameConflict(branch.name, "merge branch", "dropped or merged it already");
 		}
+		if (!StringUtil::CIEquals(committed->name, branch.name)) {
+			// a reset retired the row, the name stands on a branch that continues from it
+			ThrowNameConflict(branch.name, "merge branch", "reset it already");
+		}
 		if (continuing.find(branch.branch_id) != continuing.end()) {
 			ThrowNameConflict(branch.name, "merge branch", "created a branch that continues from it");
 		}

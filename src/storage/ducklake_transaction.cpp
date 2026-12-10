@@ -2410,6 +2410,9 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 	auto newest_snapshot_id = GetNewestVisibleSnapshotId();
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	if (DuckLakeBranchChain::FindBranch(state->new_branches, name)) {
+		if (state->ResetsBranch(name)) {
+			throw InvalidInputException("Cannot merge branch \"%s\", this transaction reset it", name);
+		}
 		throw InvalidInputException("Cannot merge branch \"%s\", this transaction created it", name);
 	}
 	vector<DuckLakeBranchInfo> branches;
@@ -2421,6 +2424,13 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 	if (child) {
 		throw InvalidInputException("Cannot merge branch \"%s\", branch \"%s\" continues from it", committed.name,
 		                            child->name);
+	}
+	auto parent = DuckLakeBranchChain::FindBranch(branches, committed.parent_id.GetIndex());
+	if (parent && parent->branch_id != 0 && parent->name.empty()) {
+		// a reset to a snapshot of the branch left its older commits on a row without a name
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, it was reset to one of its own snapshots and "
+		                              "continues from the commits that reset kept",
+		                              committed.name);
 	}
 	if (ducklake_catalog.AttachedChain().OnBranch() || committed.parent_id.GetIndex() != 0) {
 		throw NotImplementedException("Cannot merge branch \"%s\" yet, a branch is merged into main, on a DuckLake "

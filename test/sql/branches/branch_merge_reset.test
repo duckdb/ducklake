@@ -1,0 +1,287 @@
+# name: test/sql/branches/branch_merge_reset.test
+# description: a branch that was reset merges when it continues from main and is refused when it continues from a reset
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# low commits, is reset below its fork to snapshot 1 of main and commits again
+statement ok
+CALL ducklake_create_branch('dl', 'low')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low')
+
+statement ok
+INSERT INTO low.t VALUES (30)
+
+statement ok
+DETACH low
+
+statement ok
+CALL ducklake_reset_branch('dl', 'low', version => 1)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	low	0	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low')
+
+statement ok
+INSERT INTO low.t VALUES (31)
+
+statement ok
+DETACH low
+
+# the new branch continues from main, so it merges as a branch that was never reset does
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'low')
+----
+2	5	{tables_inserted_into=[1]}	NULL
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+6	[1, 2, 3, 31]
+
+# a branch without a commit behind its reset merges without a snapshot to give
+statement ok
+CALL ducklake_create_branch('dl', 'idle')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'idle', version => 2)
+
+query II
+SELECT (SELECT count(*) FROM ducklake_merge_branch('dl', 'idle', dry_run => true)),
+       (SELECT count(*) FROM ducklake_merge_branch('dl', 'idle'))
+----
+0	0
+
+query IT
+SELECT (SELECT id FROM dl.current_snapshot()),
+       (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl'))
+----
+9	[main]
+
+# dev commits its snapshots 10 and 11 and is reset to 10: the new branch continues from the row the reset retired
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 10)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+5	(empty)	0	9
+6	dev	5	10
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Cannot merge branch "dev" yet, it was reset to one of its own snapshots and continues from the commits that reset kept
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev" yet, it was reset to one of its own snapshots and continues from the commits that reset kept
+
+# a commit behind the reset and a second reset to the kept snapshot change nothing of it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+DETACH dev
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev" yet, it was reset to one of its own snapshots and continues from the commits that reset kept
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 10)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+5	(empty)	0	9
+7	dev	5	10
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev" yet, it was reset to one of its own snapshots and continues from the commits that reset kept
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+12	[1, 2, 3, 31]
+
+# a reset to the fork leaves no row without a name, the branch continues from main and merges
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 9)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+8	dev	0	9
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DETACH dev
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+10	14	{tables_inserted_into=[1]}	NULL
+11	15	{tables_deleted_from=[1]}	NULL
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+16	[1, 3, 20, 31]
+
+# the files the resets removed are scheduled, the files of the merged commits are files of main
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file), count(*),
+       count(*) FILTER (WHERE path IN (SELECT path FROM meta.ducklake_data_file UNION ALL
+                                       SELECT path FROM meta.ducklake_delete_file))
+FROM meta.ducklake_files_scheduled_for_deletion
+----
+3	1	4	0
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 12 ORDER BY snapshot_id
+----
+13	{branches_created=[dev], branches_dropped=[dev]}
+14	{tables_inserted_into=[1]}
+15	{tables_deleted_from=[1]}
+16	{branches_merged=[dev]}
+
+# a merge stays the only change of its transaction beside a reset, in either order
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'other')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", this transaction reset it
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'other', version => 2)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+statement error
+COMMIT
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'other', version => 2)
+
+statement error
+COMMIT
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+9	dev	0	16
+10	other	0	17
+
+# the name of a merged branch is gone for a reset
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+----
+A branch with the name "dev" does not exist
