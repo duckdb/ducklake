@@ -73,12 +73,36 @@ DuckLakeBranchChain DuckLakeBranchChain::Resolve(const vector<DuckLakeBranchInfo
 	return DuckLakeBranchChain(std::move(segments));
 }
 
+optional_idx DuckLakeBranchChain::YoungestFork(const vector<DuckLakeBranchInfo> &branches) {
+	optional_idx youngest_fork;
+	for (auto &branch : branches) {
+		// a row without a fork snapshot forks nothing
+		if (!branch.parent_id.IsValid() || branch.parent_id.GetIndex() != 0 ||
+		    !branch.parent_branch_snapshot.IsValid()) {
+			continue;
+		}
+		auto fork = branch.parent_branch_snapshot.GetIndex();
+		if (!youngest_fork.IsValid() || fork > youngest_fork.GetIndex()) {
+			youngest_fork = fork;
+		}
+	}
+	return youngest_fork;
+}
+
 idx_t DuckLakeBranchChain::BranchId() const {
 	return segments.back().branch_id;
 }
 
 bool DuckLakeBranchChain::OnBranch() const {
 	return BranchId() != 0;
+}
+
+optional_idx DuckLakeBranchChain::ForkSnapshot() const {
+	if (segments.size() < 2) {
+		return optional_idx();
+	}
+	// the fork of the attached branch alone caps the segment of its parent
+	return segments[segments.size() - 2].last_snapshot;
 }
 
 const vector<DuckLakeBranchSegment> &DuckLakeBranchChain::Segments() const {

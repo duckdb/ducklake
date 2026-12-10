@@ -283,12 +283,12 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
 statement ok
 CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
 
-# the cleanup removes the file of snapshot 2, the rows of the files the swept row wrote stay as behind a drop
+# the cleanup removes the file of snapshot 2, the files of the swept row leave with its rows as behind a drop
 query II
 SELECT (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_data_file),
     (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0 OR data_file_id = 0)
 ----
-[1, 2, 1003, 1004, 1005, 1006, 1007]	0
+[1, 2]	0
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t

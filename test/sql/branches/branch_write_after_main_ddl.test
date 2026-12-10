@@ -1,0 +1,285 @@
+# name: test/sql/branches/branch_write_after_main_ddl.test
+# description: a branch keeps writing the tables of its fork after main altered one and dropped the other
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b'), (3, 'c')
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2), (3)
+
+# dev forks from main at 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the statements of the commit batches dev logged that name a stats table, a batch can be a literal with doubled quotes
+statement ok
+CREATE MACRO stats_statements() AS TABLE
+SELECT regexp_replace(statement, '\S*(ducklake_table_(column_)?stats)', '\1', 'g') AS statement
+FROM (SELECT trim(unnest(string_split(regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g'), ';'))) AS statement
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+          AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+WHERE statement LIKE '%ducklake_table_stats%' OR statement LIKE '%ducklake_table_column_stats%'
+
+# main adds a column, inserts, drops a column, deletes from the inherited file and drops the other table
+statement ok
+ALTER TABLE dl.t ADD COLUMN k INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (4, 'd', 40)
+
+statement ok
+ALTER TABLE dl.t DROP COLUMN j
+
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+statement ok
+DROP TABLE dl.u
+
+include test/template/branch_lake_state.test_template
+
+# dev inserts into, deletes from and updates the table as it was at the fork
+statement ok
+INSERT INTO dev.t VALUES (10, 'x')
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+UPDATE dev.t SET j = 'B' WHERE i = 2
+
+# and the table main dropped, whose stats row is still there, so the commit moves its row counter under the guard
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+INSERT INTO dev.u VALUES (10)
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*), count(*) FILTER (WHERE statement LIKE 'UPDATE ducklake_table_stats SET next_row_id=CAST(CASE WHEN %'
+                                  AND statement LIKE '%CASE WHEN next_row_id = 3 THEN ''4'' ELSE %'
+                                  AND statement LIKE '% END AS BIGINT) WHERE table_id=2')
+FROM stats_statements()
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DELETE FROM dev.u WHERE i = 1
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+# the one file scheduled for deletion is the delete file the update of dev replaced
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
+
+query ITI
+SELECT i, j, rowid FROM dev.t ORDER BY i
+----
+2	B	1
+3	c	2
+10	x	4
+
+query II
+SELECT i, rowid FROM dev.u ORDER BY i
+----
+2	1
+3	2
+10	3
+
+query II
+SELECT i, k FROM dl.t ORDER BY i
+----
+1	NULL
+2	NULL
+4	40
+
+statement error
+SELECT * FROM dl.u
+----
+<REGEX>:.*Table with name u does not exist.*
+
+# the snapshots of dev keep the schema version of the fork, those of main moved on
+query II
+SELECT (SELECT list(DISTINCT schema_version) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT max(schema_version) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+----
+[2]	5
+
+# the feeds of dev report the changes of its tables
+query IIITT
+FROM dev.table_changes('t', 5, 7) ORDER BY ALL
+----
+5	4	insert	10	x
+6	0	delete	1	a
+7	1	update_postimage	2	B
+7	1	update_preimage	2	b
+
+query IIII
+FROM dev.table_changes('u', 4, 9) ORDER BY ALL
+----
+4	0	insert	1
+4	1	insert	2
+4	2	insert	3
+8	3	insert	10
+9	0	delete	1
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 2)),
+       (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 2, 7)),
+       (SELECT list(i ORDER BY i) FROM ducklake_table_insertions('dev', 'main', 't', 2, 7)),
+       (SELECT count(delete_file) FROM ducklake_list_files('dev', 't'))
+----
+[1, 2, 3]	[1, 2]	[1, 2, 2, 3, 10]	1
+
+query TII
+SELECT table_name, file_count, delete_file_count FROM ducklake_table_info('dev') ORDER BY ALL
+----
+t	3	1
+u	2	1
+
+# main expires its snapshots and cleans up, the files of the table it dropped stay for dev
+statement ok
+CREATE TEMP TABLE counters_before AS
+SELECT (SELECT next_file_id FROM meta.ducklake_id_counter) AS next_file_id,
+       (SELECT list(next_row_id ORDER BY table_id) FROM meta.ducklake_table_stats) AS row_counters
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+statement ok
+CALL disable_logging()
+
+# neither names the id counter and neither moves it or a row counter, the stats row of the dropped table stays
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_id_counter%'
+----
+0
+
+statement ok
+CREATE TEMP TABLE counters_after AS
+SELECT (SELECT next_file_id FROM meta.ducklake_id_counter) AS next_file_id,
+       (SELECT list(next_row_id ORDER BY table_id) FROM meta.ducklake_table_stats) AS row_counters
+
+query II
+SELECT (SELECT count(*) FROM (FROM counters_before UNION FROM counters_after)), row_counters FROM counters_after
+----
+1	[6, 4]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.u), (SELECT list(i ORDER BY i) FROM dev.u AT (VERSION => 4)),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4))
+----
+[2, 3, 10]	[1, 2, 3]	[1, 2, 3]
+
+# a new attach of dev loads the tables of its lineage and writes them again
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(column_name) FROM (DESCRIBE dev.t)
+----
+[i, j]
+
+query I
+SELECT list(column_name) FROM (DESCRIBE dl.t)
+----
+[i, k]
+
+# behind the expiry and the cleanup of main the stats row of u is still there for the next row of dev
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+INSERT INTO dev.u VALUES (11)
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*), count(*) FILTER (WHERE statement LIKE 'UPDATE ducklake_table_stats SET next_row_id=CAST(CASE WHEN %'
+                                  AND statement LIKE '%CASE WHEN next_row_id = 4 THEN ''5'' ELSE %'
+                                  AND statement LIKE '% END AS BIGINT) WHERE table_id=2')
+FROM stats_statements()
+----
+1	1
+
+query II
+SELECT i, rowid FROM dev.u ORDER BY i
+----
+2	1
+3	2
+10	3
+11	4
+
+statement ok
+TRUNCATE dev.u
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(*) FROM dev.u),
+       (SELECT list(i ORDER BY i) FROM dev.u AT (VERSION => 9))
+----
+[2, 10]	0	[2, 3, 10]
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM dev.t
+----
+true
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 4]
+
+include test/template/branch_write_invariants.test_template
