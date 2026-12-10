@@ -1,4 +1,4 @@
-# A conflict with main arrives between the call and the commit of a rebase, needs the setup and {writer_catalog}
+# A conflict with main arrives behind the call of a rebase, needs the setup, main_reads and {writer_catalog}
 
 # the creation is snapshot 14 of main, the branch takes the id 8, continues from 13 and removes a file of o
 statement ok
@@ -23,11 +23,45 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 're
 statement ok
 INSERT INTO dl.o VALUES (4)
 
-# the commit names the commit of main its plan meets, a conflict ends it without the text of a spent retry
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the commit names the commit of main its plan meets
 statement error rebase
 COMMIT
 ----
 <REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch "refused" - but its snapshot 14 meets snapshot 15 of main - attempting to delete from table with index "2" - but another transaction has inserted into it\n
+
+statement ok
+CALL disable_logging()
+
+# the attempt that finds the conflict is the last, the log holds the batches, the branch listings and the head reads
+foreach reads <variable:main_reads>
+
+# a transaction that holds one snapshot sends one batch, which meets the key of main, and plans once more
+onlyif reads=snapshot
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot %VALUES%'),
+    count(*) FILTER (WHERE query LIKE '%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE query LIKE '%MAX(snapshot_id), MAX(schema_version)%WHERE branch_id = 8;%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	2	2
+
+# a commit that reads what is committed plans above the insert at once and sends no batch
+onlyif reads=committed
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot %VALUES%'),
+    count(*) FILTER (WHERE query LIKE '%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE query LIKE '%MAX(snapshot_id), MAX(schema_version)%WHERE branch_id = 8;%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0	1	1
+
+endloop
 
 # the refused commit wrote nothing, the branch stands under its id with its one commit
 query ITII
