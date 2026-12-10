@@ -194,9 +194,10 @@ SELECT (SELECT count(*) FROM new_files()),
 statement ok
 DETACH dl
 
+# the attach is made again on the metadata as the disk holds it, under the name the templates read it by
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'unique_meta', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
 # the rebase is in the metadata, the name stands under a new id and continues from 6
 query ITII
@@ -209,10 +210,24 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 query III
 SELECT (SELECT count(*) FROM new_files()),
     (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)),
-    (SELECT count(*) FROM unique_meta.ducklake_delete_file
+    (SELECT count(*) FROM meta.ducklake_delete_file
         WHERE regexp_extract(path, '[^/\\]+$') IN (SELECT name FROM new_files()))
 ----
 1	0	1
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH dl
+
+# the next commit fails under the name that holds the word again
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'unique_meta', DATA_INLINING_ROW_LIMIT 0)
 
 # main commits its snapshot 8 on the other table
 statement ok
