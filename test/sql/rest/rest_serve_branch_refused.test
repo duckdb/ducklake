@@ -273,7 +273,7 @@ query II
 SELECT status, response->>'$.error.message'
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '')
 ----
-400	The branch "dev" that DuckLake "dev" is attached at was dropped
+400	The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
 
 statement ok rest_db:rest_server_con
 DETACH dev
