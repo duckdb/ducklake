@@ -257,17 +257,30 @@ public:
 	//! The pairs of branch and snapshot that still exist among the given ones
 	static set<pair<idx_t, idx_t>> ExistingSnapshots(const DuckLakeCommitContext &context,
 	                                                 const vector<pair<idx_t, idx_t>> &targets);
-	//! Validates the branch changes against the committed branches, takes the ids of new and the keys of dropped ones
+	//! Validates the branch changes against the committed branches, takes new ids, old keys, retired and deleted rows
 	void PrepareBranchChanges(const DuckLakeCommitContext &context);
-	//! Fails when a committed branch conflicts with a branch this commit creates or drops
-	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches) const;
-	//! Fails when a new branch continues from a snapshot that was expired meanwhile
+	//! Whether this transaction resets the branch of the id
+	bool ResetsBranch(idx_t branch_id) const;
+	//! Whether this transaction resets the branch of the name
+	bool ResetsBranch(const string &name) const;
+	//! The first named branch that continues from each branch behind this commit, also through rows without a name
+	map<idx_t, optional_ptr<const DuckLakeBranchInfo>>
+	ContinuingBranches(const vector<DuckLakeBranchInfo> &branches) const;
+	//! The first named branch that continues from the branch behind this commit, if any
+	optional_ptr<const DuckLakeBranchInfo> FindContinuingBranch(const vector<DuckLakeBranchInfo> &branches,
+	                                                            idx_t branch_id) const;
+	//! Fails when the row of a branch that a reset names is gone or holds another name
+	static void CheckResetBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
+	//! Fails when a drop, a reset or a creation of this commit conflicts with a committed branch or one it creates
+	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches,
+	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;
+	//! Fails when a new branch continues from a snapshot that was expired, or dropped with its branch, meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
 	//! The statements that remove the files only the dropped branches name, for a drop of a branch that committed
 	string WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const;
-	//! The next snapshot key of every branch this commit drops, by the id of the branch, and whether one committed
+	//! The next snapshot key of every branch this commit drops, fails when a reset finds a commit its call did not read
 	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,
 	                                    const vector<DuckLakeBranchInfo> &branches, bool &holds_snapshot) const;
 	//! The ids of the snapshots the tags point at, as a SQL list
@@ -417,12 +430,18 @@ public:
 	case_insensitive_map_t<DuckLakeSnapshotTagInfo> expired_snapshot_tags;
 	//! The branches this transaction creates in the order of their creation, each without an id until the commit
 	vector<DuckLakeBranchInfo> new_branches;
-	//! The committed branches this transaction drops
+	//! The committed branches this transaction drops or resets
 	vector<DuckLakeBranchInfo> dropped_branches;
+	//! The head a reset read for the branch it resets, by the id of the branch
+	map<idx_t, idx_t> reset_branch_heads;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;
-	//! The snapshot key that the commit attempt takes for every branch it drops, by the id of the branch
+	//! The snapshot key that the commit attempt takes for every branch it drops or retires, by the id of the branch
 	map<idx_t, idx_t> dropped_branch_keys;
+	//! The reset branches that the commit attempt retires, each keeps its rows and loses its name
+	set<idx_t> retired_branches;
+	//! The branches whose rows the commit attempt deletes, dropped ones, reset ones it does not retire and swept ones
+	set<idx_t> deleted_branches;
 	//! Whether the commit attempt read a snapshot of its own for a branch it drops
 	bool dropped_branch_holds_snapshot = false;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id

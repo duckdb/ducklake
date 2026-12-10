@@ -1,0 +1,782 @@
+# name: test/sql/branches/branch_reset_reads.test
+# description: behind a reset the name reads what its branch read at the snapshot it was reset to, also inside files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/hand_batch.test_template
+
+# f and v hold a file of four rows each, a delete on v writes a deletion vector under every configuration
+statement ok
+CREATE TABLE dl.f (i INTEGER)
+
+statement ok
+INSERT INTO dl.f VALUES (1), (2), (3), (4)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+CALL dl.set_option('write_deletion_vectors', true, table_name => 'v')
+
+statement ok
+INSERT INTO dl.v VALUES (1), (2), (3), (4)
+
+# a time at which snapshot 4 was the head of main
+statement ok
+SET VARIABLE time_behind_4 = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 4)
+
+# n and g inline their rows, n holds four inlined rows of main
+statement ok
+CREATE TABLE dl.n (i INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'n')
+
+statement ok
+INSERT INTO dl.n VALUES (1), (2), (3), (4)
+
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+SET VARIABLE time_behind_7 = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 7)
+
+statement ok
+CREATE TABLE dl.g (i INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'g')
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+8
+
+# nothing commits on a branch yet, the commits 9 to 27 of main become the commits of dev below, which forks main at 8
+statement ok
+INSERT INTO dl.f VALUES (10), (11)
+
+statement ok
+DELETE FROM dl.f WHERE i = 1
+
+# a time at which the commit 10 was the head
+statement ok
+SET VARIABLE time_behind_10 = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 10)
+
+statement ok
+DELETE FROM dl.v WHERE i = 1
+
+statement ok
+DELETE FROM dl.n WHERE i = 1
+
+statement ok
+INSERT INTO dl.n VALUES (5)
+
+statement ok
+INSERT INTO dl.g VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.c VALUES (1), (2)
+
+statement ok
+DELETE FROM dl.g WHERE i = 1
+
+# what the lineage reads at snapshot 16, the snapshot dev is reset to
+query IIIIII
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.f),
+    (SELECT list(i ORDER BY i) FROM dl.v), (SELECT list(i ORDER BY i) FROM dl.n),
+    (SELECT list(i ORDER BY i) FROM dl.g), (SELECT list(i ORDER BY i) FROM dl.c)
+----
+16	[2, 3, 4, 10, 11]	[2, 3, 4]	[2, 3, 4, 5]	[2, 3]	[1, 2]
+
+statement ok
+SET VARIABLE time_behind_16 = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 16)
+
+# the commits 17 to 27, a second position in the delete file of f and in the deletion vector of v
+statement ok
+DELETE FROM dl.f WHERE i = 2
+
+statement ok
+DELETE FROM dl.v WHERE i = 2
+
+# an end and a row among the inlined rows of n
+statement ok
+DELETE FROM dl.n WHERE i = 3
+
+statement ok
+INSERT INTO dl.n VALUES (6)
+
+statement ok
+INSERT INTO dl.g VALUES (4), (5)
+
+statement ok
+DELETE FROM dl.g WHERE i = 2
+
+statement ok
+INSERT INTO dl.c VALUES (3), (4)
+
+# the files of c are compacted into one, the inlined rows and ends of g are flushed into a file and its delete file
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'c')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'g')
+
+# a column and a row that holds it
+statement ok
+ALTER TABLE dl.f ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.f VALUES (30, 300)
+
+query IIIIII
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.f),
+    (SELECT list(i ORDER BY i) FROM dl.v), (SELECT list(i ORDER BY i) FROM dl.n),
+    (SELECT list(i ORDER BY i) FROM dl.g), (SELECT list(i ORDER BY i) FROM dl.c)
+----
+27	[3, 4, 10, 11, 30]	[3, 4]	[2, 4, 5, 6]	[3, 4, 5]	[1, 2, 3, 4]
+
+# the files that hold snapshot ids inside, each with positions or rows on both sides of snapshot 16
+query IIII
+SELECT t.table_name, d.format IN ('parquet', 'puffin'), d.delete_count, e.snapshot_id
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility e USING (delete_file_id)
+    JOIN meta.ducklake_table t ON t.table_id = e.table_id ORDER BY t.table_name
+----
+f	true	2	10
+g	true	2	16
+v	true	2	11
+
+query I
+SELECT format FROM meta.ducklake_delete_file WHERE data_file_id = 1
+----
+puffin
+
+query IIII
+SELECT t.table_name, d.record_count, d.partial_max, e.snapshot_id
+FROM meta.ducklake_data_file d JOIN meta.ducklake_file_visibility e USING (data_file_id)
+    JOIN meta.ducklake_table t ON t.table_id = d.table_id WHERE d.partial_max IS NOT NULL ORDER BY t.table_name
+----
+c	4	23	15
+g	5	21	14
+
+# the time at which snapshot 20 was the head and the changes of the commits up to 16
+statement ok
+SET VARIABLE time_of_20 = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 20)
+
+statement ok
+CREATE TABLE feed_before AS
+SELECT 'f' AS t, snapshot_id, rowid AS row_id, change_type, i FROM dl.table_changes('f', 9, 16)
+UNION ALL SELECT 'v', snapshot_id, rowid, change_type, i FROM dl.table_changes('v', 9, 16)
+UNION ALL SELECT 'n', snapshot_id, rowid, change_type, i FROM dl.table_changes('n', 9, 16)
+UNION ALL SELECT 'g', snapshot_id, rowid, change_type, i FROM dl.table_changes('g', 9, 16)
+UNION ALL SELECT 'c', snapshot_id, rowid, change_type, i FROM dl.table_changes('c', 9, 16)
+
+query IIIII
+SELECT * FROM feed_before ORDER BY t, snapshot_id, row_id
+----
+c	15	0	insert	1
+c	15	1	insert	2
+f	9	4	insert	10
+f	9	5	insert	11
+f	10	0	delete	1
+g	14	0	insert	1
+g	14	1	insert	2
+g	14	2	insert	3
+g	16	0	delete	1
+n	12	0	delete	1
+n	13	4	insert	5
+v	11	0	delete	1
+
+# the commits 9 to 27 are relabelled, each row they wrote stands under the id 1 of dev, which continues from snapshot 8
+statement ok
+{batch_begin}
+UPDATE {batch_tables}ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 8;
+UPDATE {batch_tables}ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 8;
+UPDATE {batch_tables}ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 8;
+UPDATE {batch_tables}ducklake_delete_file_visibility SET branch_id = 1 WHERE snapshot_id > 8;
+UPDATE {batch_tables}ducklake_inlined_data_3_4 SET _ducklake_branch_id = 1 WHERE _ducklake_begin_snapshot > 8;
+UPDATE {batch_tables}ducklake_inlined_data_visibility SET branch_id = 1 WHERE end_snapshot > 8;
+UPDATE {batch_tables}ducklake_column SET branch_id = 1 WHERE begin_snapshot > 8;
+UPDATE {batch_tables}ducklake_schema_versions SET branch_id = 1 WHERE begin_snapshot > 8;
+UPDATE {batch_tables}ducklake_table_stats SET record_count = 4 WHERE table_id IN (1, 2, 3);
+UPDATE {batch_tables}ducklake_table_stats SET record_count = 0 WHERE table_id IN (4, 5);
+INSERT INTO {batch_tables}ducklake_branch (branch_id, branch_name, parent_id, parent_branch_snapshot)
+    VALUES (1, 'dev', 0, 8);
+{batch_end}
+
+# a new attach of main holds nothing the first one kept of those commits
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main stands at snapshot 8 and reads none of the commits of dev
+query IIIIII
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.f),
+    (SELECT list(i ORDER BY i) FROM dl.v), (SELECT list(i ORDER BY i) FROM dl.n),
+    (SELECT count(*) FROM dl.g), (SELECT count(*) FROM dl.c)
+----
+8	[1, 2, 3, 4]	[1, 2, 3, 4]	[1, 2, 3, 4]	0	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query IIIIII
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.f),
+    (SELECT list(i ORDER BY i) FROM at_dev.v), (SELECT list(i ORDER BY i) FROM at_dev.n),
+    (SELECT list(i ORDER BY i) FROM at_dev.g), (SELECT list(i ORDER BY i) FROM at_dev.c)
+----
+27	[3, 4, 10, 11, 30]	[3, 4]	[2, 4, 5, 6]	[3, 4, 5]	[1, 2, 3, 4]
+
+statement ok
+DETACH at_dev
+
+# an attach of dev at a time at which snapshot 16 was its head reads that snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_time (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_TIME getvariable('time_behind_16'))
+
+query II
+SELECT (SELECT id FROM at_time.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_time.f)
+----
+16	[2, 3, 4, 10, 11]
+
+statement ok
+DETACH at_time
+
+# a reset by that time reads the same snapshot over the chain of dev, the new row would continue from it
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_16'), expected_snapshot => 27)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+NULL	dev	1	16
+
+statement ok
+ROLLBACK
+
+# the files under the data path are counted and the file system is logged around the reset
+statement ok
+SET VARIABLE lake_files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('FileSystem', storage => 'memory')
+
+# the reset of dev to its snapshot 16
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 16)
+
+statement ok
+CALL disable_logging()
+
+# the reset wrote no file under the data path and opened none of them
+query III
+SELECT getvariable('lake_files') > 0,
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) = getvariable('lake_files'),
+    (SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE contains(path, '{BASE_TEST_NAME}_files'))
+----
+true	true	0
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	8
+2	dev	1	16
+
+# no row and no file of the id 1 is gone, the cap of its segment hides what it dated above 16
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1),
+    (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1)
+----
+19	4	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+CALL enable_logging('FileSystem', storage => 'memory')
+
+# the head and every table read what the lineage read at snapshot 16
+query IIIIII
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.f),
+    (SELECT list(i ORDER BY i) FROM at_dev.v), (SELECT list(i ORDER BY i) FROM at_dev.n),
+    (SELECT list(i ORDER BY i) FROM at_dev.g), (SELECT list(i ORDER BY i) FROM at_dev.c)
+----
+16	[2, 3, 4, 10, 11]	[2, 3, 4]	[2, 3, 4, 5]	[2, 3]	[1, 2]
+
+statement ok
+CALL disable_logging()
+
+# a read of the branch opens files of the data path, the log that was empty behind the reset holds them
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('FileSystem') WHERE contains(path, '{BASE_TEST_NAME}_files')
+----
+true
+
+# the second position of the delete file and of the deletion vector, the second end and the later rows do not apply
+query IIIII
+SELECT (SELECT count(*) FROM at_dev.f WHERE i = 2), (SELECT count(*) FROM at_dev.v WHERE i = 2),
+    (SELECT count(*) FROM at_dev.n WHERE i IN (3, 6)), (SELECT count(*) FROM at_dev.g WHERE i IN (2, 4, 5)),
+    (SELECT count(*) FROM at_dev.c WHERE i IN (3, 4))
+----
+1	1	1	1	0
+
+# the column of the removed commit 26 is no column of the name
+query II
+SELECT column_name, column_type FROM (DESCRIBE at_dev.f)
+----
+i	INTEGER
+
+# the listing ends at 16, a version below it reads what it read and one above it is no snapshot of the name
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_dev.snapshots()
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+
+query IIIII
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.f AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM at_dev.v AT (VERSION => 10)),
+    (SELECT list(i ORDER BY i) FROM at_dev.n AT (VERSION => 12)),
+    (SELECT list(i ORDER BY i) FROM at_dev.g AT (VERSION => 14)),
+    (SELECT list(i ORDER BY i) FROM at_dev.c AT (VERSION => 15))
+----
+[1, 2, 3, 4, 10, 11]	[1, 2, 3, 4]	[2, 3, 4]	[1, 2, 3]	[1, 2]
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.f AT (VERSION => 17)
+----
+No snapshot found at version 17
+
+# a time at which the removed snapshot 20 was the head answers snapshot 16
+query IIIII
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.f AT (TIMESTAMP => getvariable('time_of_20'))),
+    (SELECT list(i ORDER BY i) FROM at_dev.v AT (TIMESTAMP => getvariable('time_of_20'))),
+    (SELECT list(i ORDER BY i) FROM at_dev.n AT (TIMESTAMP => getvariable('time_of_20'))),
+    (SELECT list(i ORDER BY i) FROM at_dev.g AT (TIMESTAMP => getvariable('time_of_20'))),
+    (SELECT list(i ORDER BY i) FROM at_dev.c AT (TIMESTAMP => getvariable('time_of_20')))
+----
+[2, 3, 4, 10, 11]	[2, 3, 4]	[2, 3, 4, 5]	[2, 3]	[1, 2]
+
+# a reset by that time reads snapshot 16 as well, which is the head of dev by now
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_of_20'))
+----
+Branch "dev" is at snapshot 16 already
+
+# the changes of the kept commits are those main fed before the relabel
+statement ok
+CREATE TABLE feed_behind AS
+SELECT 'f' AS t, snapshot_id, rowid AS row_id, change_type, i FROM at_dev.table_changes('f', 9, 16)
+UNION ALL SELECT 'v', snapshot_id, rowid, change_type, i FROM at_dev.table_changes('v', 9, 16)
+UNION ALL SELECT 'n', snapshot_id, rowid, change_type, i FROM at_dev.table_changes('n', 9, 16)
+UNION ALL SELECT 'g', snapshot_id, rowid, change_type, i FROM at_dev.table_changes('g', 9, 16)
+UNION ALL SELECT 'c', snapshot_id, rowid, change_type, i FROM at_dev.table_changes('c', 9, 16)
+
+query II
+SELECT (SELECT count(*) FROM feed_behind), (SELECT count(*) FROM (FROM feed_behind EXCEPT FROM feed_before))
+----
+12	0
+
+# a flush of main moves its four inlined rows of n into a file, the ends the id 1 dated at 12 and at 19 follow them
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'n')
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_3 ORDER BY row_id
+----
+0	12	1
+2	19	1
+
+# the end below the cap applies and the one above it does not, on the open attach and on a new one
+query II
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.n)
+----
+16	[2, 3, 4, 5]
+
+statement ok
+DETACH at_dev
+
+# nothing commits on a branch yet, the id 2 holds the snapshots 17 to 19 by hand and its 17 adds a file with 55 to f
+statement ok
+COPY (SELECT 55::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_new_17.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+# its 18 changes the schema of f, the snapshots from there on stand under the next schema version
+loop k 17 20
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version + CASE WHEN {k} > 17 THEN 1 ELSE 0 END,
+    next_catalog_id, next_file_id, 2 FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 16
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (17, 'inserted_into_table:1', NULL, NULL, NULL, 2),
+    (18, 'altered_table:1', NULL, NULL, NULL, 2), (19, 'deleted_from_table:1', NULL, NULL, NULL, 2)
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1000, 1, '{TEST_DIR}/{BASE_TEST_NAME}_new_17.parquet', false,
+    'parquet', 1, file_size_bytes, 1000 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_new_17.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (2, 1, 1000, 17, false)
+
+# its 18 adds the column k to f, under the next column id of f and the next schema version
+statement ok
+INSERT INTO meta.ducklake_column VALUES (3, 18, 1, 2, 'k', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 2)
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions SELECT 18, schema_version + 1, 1, 2 FROM meta.ducklake_snapshot
+    WHERE branch_id = 1 AND snapshot_id = 16
+
+statement ok
+UPDATE meta.ducklake_column_id_counter SET next_column_id = 4 WHERE table_id = 1
+
+# one schema version number names the column j on the id 1 and the column k on the id 2
+query IIII
+SELECT c.column_name, c.begin_snapshot, c.branch_id, s.schema_version FROM meta.ducklake_column c
+    JOIN meta.ducklake_schema_versions s USING (table_id, begin_snapshot, branch_id) WHERE c.branch_id <> 0
+ORDER BY c.branch_id
+----
+j	26	1	8
+k	18	2	8
+
+# its 19 deletes the row 3 of f, its delete file holds the position the id 1 dated at 10 and not the one it dated at 17
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, pos::BIGINT AS pos, snapshot::BIGINT AS _ducklake_internal_snapshot_id
+    FROM (VALUES (0, 10), (2, 19)) dated(pos, snapshot)) TO '{TEST_DIR}/{BASE_TEST_NAME}_new_19.parquet'
+    (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes, partial_max) SELECT 1001, 1, 0, '{TEST_DIR}/{BASE_TEST_NAME}_new_19.parquet', false,
+    'parquet', 2, file_size_bytes, 19 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_new_19.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility VALUES (2, 1, 1001, 19, false)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the numbers 17 to 19 name the commits of the id 2, what the id 1 dated at them does not come back
+query IIIIII
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.f),
+    (SELECT list(i ORDER BY i) FROM at_dev.v), (SELECT list(i ORDER BY i) FROM at_dev.n),
+    (SELECT list(i ORDER BY i) FROM at_dev.g), (SELECT list(i ORDER BY i) FROM at_dev.c)
+----
+19	[2, 4, 10, 11, 55]	[2, 3, 4]	[2, 3, 4, 5]	[2, 3]	[1, 2]
+
+# the name reads the column of the id 2 and not the one the id 1 holds under the same schema version
+query II
+SELECT column_name, column_type FROM (DESCRIBE at_dev.f)
+----
+i	INTEGER
+k	INTEGER
+
+# the delete file of the id 2 is read from its snapshot 19 on, below it the one of the id 1 up to its position of 10
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.f AT (VERSION => 18)),
+    (SELECT list(i ORDER BY i) FROM at_dev.f AT (VERSION => 17)),
+    (SELECT list(i ORDER BY i) FROM at_dev.f AT (VERSION => 16))
+----
+[2, 3, 4, 10, 11, 55]	[2, 3, 4, 10, 11, 55]	[2, 3, 4, 10, 11]
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT * FROM at_dev.f AT (VERSION => 17))
+----
+i
+
+# the changes of f run across the reset into the commits of the id 2
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM at_dev.table_changes('f', 9, 19) ORDER BY snapshot_id, rowid
+----
+9	4	insert	10
+9	5	insert	11
+10	0	delete	1
+17	1000	insert	55
+19	2	delete	3
+
+statement ok
+DETACH at_dev
+
+# a second reset on top of the first, to the snapshot 18 of the id 2
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 18)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	8
+2	NULL	1	16
+3	dev	2	18
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the chain of the name reads main up to 8, the id 1 up to 16, the id 2 up to 18 and the id 3
+query IIIIII
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.f),
+    (SELECT list(i ORDER BY i) FROM at_dev.v), (SELECT list(i ORDER BY i) FROM at_dev.n),
+    (SELECT list(i ORDER BY i) FROM at_dev.g), (SELECT list(i ORDER BY i) FROM at_dev.c)
+----
+18	[2, 3, 4, 10, 11, 55]	[2, 3, 4]	[2, 3, 4, 5]	[2, 3]	[1, 2]
+
+# the name holds the column the id 2 added at its 18 and reads the row the id 2 deleted at its 19
+query I
+SELECT column_name FROM (DESCRIBE at_dev.f)
+----
+i
+k
+
+statement ok
+DETACH at_dev
+
+statement ok
+SET VARIABLE lake_files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('FileSystem', storage => 'memory')
+
+# a third reset to snapshot 12, which the id 1 holds, the name continues from that id and its chain gets shorter
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 12)
+
+statement ok
+CALL disable_logging()
+
+# a reset that deletes the rows of branch ids writes and opens no file either, the files of those ids stay
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) = getvariable('lake_files'),
+    (SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE contains(path, '{BASE_TEST_NAME}_files'))
+----
+true	0
+
+# the row of the id 3 is dropped and the row of the id 2 swept, no named branch continues from either any more
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	8
+4	dev	1	12
+
+# the snapshots, the events, the column and the schema version of the id 2 went with its row, its changes rows stay
+query IIIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 2),
+    (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 2) +
+        (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 2),
+    (SELECT count(*) FROM meta.ducklake_column WHERE branch_id = 2),
+    (SELECT count(*) FROM meta.ducklake_schema_versions WHERE branch_id = 2),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 2)
+----
+0	0	0	0	[17, 18, 19, 20]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query IIIIII
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.f),
+    (SELECT list(i ORDER BY i) FROM at_dev.v), (SELECT list(i ORDER BY i) FROM at_dev.n),
+    (SELECT count(*) FROM at_dev.g), (SELECT count(*) FROM at_dev.c)
+----
+12	[2, 3, 4, 10, 11]	[2, 3, 4]	[2, 3, 4]	0	0
+
+# neither the column of the id 1 nor the one of the id 2 is a column of the name
+query I
+SELECT column_name FROM (DESCRIBE at_dev.f)
+----
+i
+
+statement ok
+DETACH at_dev
+
+# main read nothing of dev throughout, its flush is its one commit behind the resets
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.f), (SELECT list(i ORDER BY i) FROM dl.v),
+    (SELECT list(i ORDER BY i) FROM dl.n), (SELECT count(*) FROM dl.g)
+----
+[1, 2, 3, 4]	[1, 2, 3, 4]	[1, 2, 3, 4]	0
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 8 ORDER BY snapshot_id
+----
+9	{branches_created=[dev], branches_dropped=[dev]}
+10	{flushed_inlined=[3]}
+11	{branches_created=[dev], branches_dropped=[dev]}
+12	{branches_created=[dev], branches_dropped=[dev]}
+
+# the name stands at snapshot 12 of the id 1, main holds a snapshot 12 of its own and does not read the name
+statement error
+SELECT list(i ORDER BY i) FROM dl.f AT (VERSION => 'dev')
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
+# k holds three inlined rows of main, side continues from them and ends one row in each of its snapshots 15 and 16
+statement ok
+CREATE TABLE dl.k (i INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'k')
+
+statement ok
+INSERT INTO dl.k VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+loop k 15 17
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 5
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 14
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, 'inlined_delete:6', NULL, NULL, NULL, 5)
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility VALUES (6, 0, 0, 14, 5, 15), (6, 1, 0, 14, 5, 16)
+
+# one transaction resets side to its snapshot 15 and flushes k, the ends of the row it leaves without a name follow
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'side', version => 15)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'k')
+
+statement ok
+COMMIT
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_6 ORDER BY row_id
+----
+0	15	5
+1	16	5
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id >= 5
+ORDER BY branch_id
+----
+5	NULL	0	14
+6	side	5	15
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'side')
+
+# the end dated at 15 applies behind the reset and the one dated at 16 does not
+query II
+SELECT (SELECT id FROM at_side.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_side.k)
+----
+15	[2, 3]
+
+statement ok
+DETACH at_side
+
+# main expires its snapshot 5, which the lineage of dev holds below the snapshot the row of the id 1 continues from
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [5])
+----
+5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# a time ahead of that gap names no snapshot, an attach of dev and a reset of dev refuse it with one text
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.f AT (TIMESTAMP => getvariable('time_behind_4'))
+----
+<REGEX>:.*snapshot 5 was expired and its commit time is not kept.*reaches snapshot 6 .*snapshot 4 or an older.*
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_4'))
+----
+<REGEX>:.*snapshot 5 was expired and its commit time is not kept.*reaches snapshot 6 .*snapshot 4 or an older.*
+
+# a time behind the gap names its snapshot for both
+query I
+SELECT list(i ORDER BY i) FROM at_dev.v AT (TIMESTAMP => getvariable('time_behind_7'))
+----
+[1, 2, 3, 4]
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_7'))
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name = 'dev'
+----
+NULL	dev	0	7
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH at_dev
+
+# a reset by a time at which the commit 10 was the head goes back to that snapshot of the row of the id 1
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_10'), expected_snapshot => 12)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch
+WHERE branch_id IN (1, 4, 7) ORDER BY branch_id
+----
+1	NULL	0	8
+7	dev	1	10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the name reads what the lineage read behind its commit 10, the deletes of the commits 11 and 12 do not apply
+query IIII
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.f),
+    (SELECT list(i ORDER BY i) FROM at_dev.v), (SELECT list(i ORDER BY i) FROM at_dev.n)
+----
+10	[2, 3, 4, 10, 11]	[1, 2, 3, 4]	[1, 2, 3, 4]
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH dl
