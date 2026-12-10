@@ -1,0 +1,28 @@
+# name: test/sql/retry/id_counter_conflict_sqlite.test
+# description: on a SQLite catalog in WAL mode a commit of main behind a commit of a branch meets the lock and retries
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which this test expects
+set ignore_error_messages
+
+# the WAL journal mode lets a commit run while another transaction is open
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal',
+    META_BUSY_TIMEOUT 100)
+
+# the first write of a transaction that read before another commit meets the lock, whatever it writes
+statement ok
+SET VARIABLE conflict_text = 'database is locked'
+
+set variable conflict_text <variable:conflict_text>
+
+set variable file_conflict_text <variable:conflict_text>
+
+include test/template/id_counter_conflict.test_template

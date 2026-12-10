@@ -1,0 +1,88 @@
+# name: test/sql/branches/branch_version_gate.test
+# description: attaching at a branch needs a 2.0 catalog
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_version_gate_files',
+    DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_version_gate_files', BRANCH 'dev')
+----
+DuckLake 1.1 does not support branches
+
+# the branch functions are gated the same way, a catalog before 2.0 has no branch table and its listing is empty
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_version_gate_files',
+    DUCKLAKE_VERSION '1.1')
+
+statement error
+CALL ducklake_create_branch('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 1)
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+# the gate answers ahead of the check of the options of a reset
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 1, timestamp => now(), expected_snapshot => 1)
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+query I
+SELECT COUNT(*) FROM ducklake_branches('dl')
+----
+0
+
+# a catalog before 2.0 has no branch to read by name, not main either
+statement error
+SELECT * FROM dl.t AT (VERSION => 'main')
+----
+No snapshot found at version main
+
+statement ok
+DETACH dl
+
+# the version answers ahead of the mode of the attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_version_gate_files', READ_ONLY)
+
+statement error
+CALL ducklake_create_branch('dl', 'dev')
+----
+DuckLake 1.1 does not support branches
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+DuckLake 1.1 does not support branches
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 1)
+----
+DuckLake 1.1 does not support branches
+
+statement ok
+DETACH dl

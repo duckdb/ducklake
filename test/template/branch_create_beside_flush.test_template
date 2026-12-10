@@ -1,0 +1,179 @@
+# A flush and an expiry of main commit beside a branch that is created and writes while their transaction is open
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_main
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+# f holds a data file, five inlined rows, an inlined deletion of a file row and a deleted inlined row
+statement ok
+CREATE TABLE dl.f (i INTEGER) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO dl.f SELECT range FROM range(1, 21)
+
+statement ok
+INSERT INTO dl.f VALUES (101), (102), (103)
+
+statement ok
+INSERT INTO dl.f VALUES (201), (202)
+
+statement ok
+DELETE FROM dl.f WHERE i = 1
+
+statement ok
+DELETE FROM dl.f WHERE i = 101
+
+# the flush of main runs in an open transaction
+statement ok con_main
+BEGIN
+
+query TTI con_main
+SELECT schema_name, table_name, rows_flushed FROM ducklake_flush_inlined_data('dl')
+----
+main	f	5
+
+# a branch is created behind it and writes on the data file, a delete, an insert and an update
+statement ok
+CALL ducklake_create_branch('dl', 'dev_f')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_f (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_f', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev_f.f WHERE i = 2
+
+statement ok
+INSERT INTO dev_f.f VALUES (301)
+
+statement ok
+UPDATE dev_f.f SET i = i + 1000 WHERE i = 3
+
+query I
+SELECT list(i ORDER BY i) FROM dev_f.f
+----
+[4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 102, 103, 201, 202, 301, 1003]
+
+# the flush commits behind the creation, the branch reads what it read
+statement ok con_main
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dev_f.f
+----
+[4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 102, 103, 201, 202, 301, 1003]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.f
+----
+[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 102, 103, 201, 202]
+
+# x holds three files, an expiry of main takes the snapshot behind its third insert
+statement ok
+CREATE TABLE dl.x (i INTEGER)
+
+loop k 0 3
+
+statement ok
+INSERT INTO dl.x SELECT range FROM range({k} * 10 + 1, {k} * 10 + 4)
+
+endloop
+
+# a variable belongs to its connection, both connections keep that snapshot
+statement ok
+SET VARIABLE taken = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+statement ok con_main
+SET VARIABLE taken = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+statement ok
+DELETE FROM dl.x WHERE i BETWEEN 1 AND 3
+
+statement ok
+DELETE FROM dl.x WHERE i = 12
+
+# a SQLite catalog cannot commit a creation while the transaction of an expiry is open
+foreach catalog <variable:catalog_type>
+
+skipif catalog=sqlite
+statement ok con_main
+BEGIN
+
+skipif catalog=sqlite
+query I con_main
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [getvariable('taken')])
+----
+1
+
+# a branch is created at that snapshot behind the expiry and writes
+skipif catalog=sqlite
+statement ok
+CALL ducklake_create_branch('dl', 'dev_x', version => getvariable('taken'))
+
+skipif catalog=sqlite
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_x (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_x', DATA_INLINING_ROW_LIMIT 0)
+
+skipif catalog=sqlite
+statement ok
+DELETE FROM dev_x.x WHERE i = 2
+
+skipif catalog=sqlite
+statement ok
+DELETE FROM dev_x.x WHERE i = 13
+
+# the commit of the expiry selects again and keeps the snapshot the branch continues from
+skipif catalog=sqlite
+statement ok con_main
+COMMIT
+
+skipif catalog=sqlite
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = getvariable('taken')
+----
+1
+
+skipif catalog=sqlite
+query I
+SELECT list(i ORDER BY i) FROM dev_x.x
+----
+[1, 3, 11, 12, 21, 22, 23]
+
+skipif catalog=sqlite
+query I
+SELECT list(i ORDER BY i) FROM dev_x.x AT (VERSION => getvariable('taken'))
+----
+[1, 2, 3, 11, 12, 13, 21, 22, 23]
+
+# a cleanup of main removes no file the branch reads
+skipif catalog=sqlite
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+skipif catalog=sqlite
+query I
+SELECT list(i ORDER BY i) FROM dev_x.x
+----
+[1, 3, 11, 12, 21, 22, 23]
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM dl.x
+----
+[11, 13, 21, 22, 23]
+
+query I
+SELECT list(i ORDER BY i) FROM dev_f.f
+----
+[4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 102, 103, 201, 202, 301, 1003]

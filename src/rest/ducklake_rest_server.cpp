@@ -8,11 +8,17 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/statement/attach_statement.hpp"
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression_binder/table_function_binder.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "ducklake_extension.hpp"
 #include "functions/ducklake_table_functions.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
+#include "storage/ducklake_transaction_state.hpp"
 
 #include "rest/ducklake_rest_client.hpp"
 
@@ -21,16 +27,114 @@
 
 namespace duckdb {
 
+//! The protocol carries no branch bounds, so a served DuckLake has to be on main
+static void RefuseServedBranch(Catalog &catalog) {
+	if (catalog.GetCatalogType() == "ducklake" && catalog.Cast<DuckLakeCatalog>().OnBranch()) {
+		throw NotImplementedException("Serving a branch of a DuckLake through REST is not supported yet");
+	}
+}
+
+//! The number of commits that share a snapshot at most
+static constexpr idx_t MAX_COMMIT_GROUP = 256;
+//! How long a test holds its commits back at most, so that a hold that is never met fails the test instead of
+//! hanging it
+static constexpr int64_t MAX_COMMIT_HOLD_SECONDS = 60;
+
+bool DuckLakeRESTPendingCommit::CanShareSnapshotWith(const DuckLakeRESTPendingCommit &other) const {
+	return shares_snapshot && other.shares_snapshot && server == other.server && prefix == other.prefix &&
+	       accepts_arrow == other.accepts_arrow;
+}
+
+vector<reference<DuckLakeRESTPendingCommit>> DuckLakeRESTCommitQueue::TakeNext() {
+	vector<reference<DuckLakeRESTPendingCommit>> result;
+	// the commits are taken off the queue after the only allocation, so that a failure loses none of them
+	result.reserve(MinValue<idx_t>(pending.size(), MAX_COMMIT_GROUP));
+	result.push_back(pending.front());
+	pending.pop_front();
+	auto &first = result[0].get();
+	// the commits that cannot share the snapshot keep their place in the queue
+	for (auto entry = pending.begin(); entry != pending.end() && result.size() < MAX_COMMIT_GROUP;) {
+		if (first.CanShareSnapshotWith(entry->get())) {
+			result.push_back(*entry);
+			entry = pending.erase(entry);
+		} else {
+			entry++;
+		}
+	}
+	return result;
+}
+
+void DuckLakeRESTCommitQueue::Submit(DuckLakeRESTPendingCommit &commit, idx_t hold, const run_commits_t &run_commits) {
+	unique_lock<mutex> guard(lock);
+	pending.push_back(commit);
+	if (hold > 0) {
+		// a test holds its commits back until they all wait, so that they form the groups it expects
+		released = released || pending.size() >= hold;
+		ready.notify_all();
+		bool met = ready.wait_for(guard, std::chrono::seconds(MAX_COMMIT_HOLD_SECONDS),
+		                          [&] { return released || commit.done; });
+		released = released || !met;
+		ready.notify_all();
+	}
+	ready.wait(guard, [&] { return commit.done || !running; });
+	if (commit.done) {
+		return;
+	}
+	running = true;
+	vector<reference<DuckLakeRESTPendingCommit>> commits;
+	try {
+		while (!commit.done) {
+			commits = TakeNext();
+			guard.unlock();
+			run_commits(commits);
+			guard.lock();
+			for (auto &entry : commits) {
+				entry.get().done = true;
+			}
+			commits.clear();
+			ready.notify_all();
+		}
+	} catch (...) {
+		// LCOV_EXCL_START: the commits catch their errors, only a failure outside of them gets here
+		// the queue must not stay blocked, and it must not keep the commit of a request that leaves
+		if (!guard.owns_lock()) {
+			guard.lock();
+		}
+		for (auto &entry : commits) {
+			auto &taken = entry.get();
+			// a commit that has its response or its error ran to its end
+			taken.interrupted = taken.response.empty() && !taken.error.HasError();
+			taken.done = true;
+		}
+		if (!commit.done) {
+			for (auto entry = pending.begin(); entry != pending.end(); entry++) {
+				if (&entry->get() == &commit) {
+					pending.erase(entry);
+					break;
+				}
+			}
+			commit.interrupted = true;
+			commit.done = true;
+		}
+	} // LCOV_EXCL_STOP
+	running = false;
+	released = released && !pending.empty();
+	ready.notify_all();
+}
+
 //===--------------------------------------------------------------------===//
 // Request
 //===--------------------------------------------------------------------===//
-DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, const string &catalog_name) : connection(db) {
+DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, const string &catalog_name,
+                                         DuckLakeRESTRequestContext request_context)
+    : DuckLakeRESTRequestContext(std::move(request_context)), connection(db) {
 	connection.BeginTransaction();
 	auto &context = *connection.context;
 	auto &entry = Catalog::GetCatalog(context, Identifier(catalog_name));
 	if (entry.GetCatalogType() != "ducklake") {
 		throw InvalidInputException("Catalog \"%s\" is not a DuckLake catalog", catalog_name);
 	}
+	RefuseServedBranch(entry);
 	catalog = &entry.Cast<DuckLakeCatalog>();
 	transaction = &DuckLakeTransaction::Get(context, *catalog);
 	GetMetadataManager();
@@ -72,8 +176,9 @@ void DuckLakeRESTServer::AddCatalog(const string &prefix, shared_ptr<DatabaseIns
 	if (prefix.empty() || prefix.find('/') != string::npos) {
 		throw InvalidInputException("The prefix of a catalog has to be a name without slashes, not \"%s\"", prefix);
 	}
+	auto commit_queue = DuckLakeRESTServerRegistry::Get().GetCommitQueue(*db, catalog_name);
 	lock_guard<mutex> guard(catalog_lock);
-	catalogs[prefix] = ServedCatalog {prefix, std::move(db), std::move(catalog_name)};
+	catalogs[prefix] = ServedCatalog {prefix, std::move(db), std::move(catalog_name), std::move(commit_queue)};
 }
 
 //! Plans expire after this many seconds
@@ -191,6 +296,13 @@ static string ErrorBody(ExceptionType type, const string &message, int32_t statu
 	return DuckLakeRESTSerializer::ToJSON(response);
 }
 
+//! The number of commits that a test holds back until they all wait in the queue
+static idx_t CommitHold(DatabaseInstance &db) {
+	Value hold;
+	db.TryGetCurrentSetting(Identifier("ducklake_debug_rest_commit_hold"), hold);
+	return hold.IsNull() ? 0 : hold.GetValue<idx_t>();
+}
+
 int32_t DuckLakeRESTServer::HandleRequest(const RESTRoute &route, optional_ptr<const string> prefix,
                                           const vector<string> &path_values, const vector<pair<string, string>> &query,
                                           const string &body, const string &request_content_type, const string &accept,
@@ -213,39 +325,128 @@ int32_t DuckLakeRESTServer::HandleRequest(const RESTRoute &route, optional_ptr<c
 		if (entry == endpoints.end()) {
 			throw InternalException("DuckLake REST: the endpoint \"%s\" has no handler", route.endpoint);
 		}
-		DuckLakeRESTRequest request(*served.db, served.catalog_name);
 		string json_body = body;
+		DuckLakeRESTRequestContext context;
+		context.server = this;
+		context.prefix = served.prefix;
 		if (RESTMultipart::IsMultipart(request_content_type)) {
 			// the JSON document is a part of the request, the other parts are tables
-			request.request_data = make_shared_ptr<const string>(body);
-			request.request_parts = RESTMultipart::Parse(*request.request_data, request_content_type);
-			auto &json_part = RESTMultipart::Find(request.request_parts, "request");
-			json_body = request.request_data->substr(json_part.offset, json_part.size);
+			context.request_data = make_shared_ptr<const string>(body);
+			context.request_parts = RESTMultipart::Parse(*context.request_data, request_content_type);
+			auto &json_part = RESTMultipart::Find(context.request_parts, "request");
+			json_body = context.request_data->substr(json_part.offset, json_part.size);
 		}
 		auto request_json = route.ServerRequest(path_values, query, json_body);
-		request.server = this;
-		request.prefix = served.prefix;
 		// lists are Arrow, unless the request asks for JSON only
-		request.accepts_arrow =
+		context.accepts_arrow =
 		    accept.empty() || accept.find("multipart/mixed") != string::npos || accept.find("*/*") != string::npos;
-		try {
-			response = entry->second(request, request_json);
-			content_type = request.content_type;
-			if (request.connection.HasActiveTransaction()) {
-				request.connection.Commit();
+		bool group_commit = route.endpoint == "group_commit_transaction";
+		if (group_commit || route.endpoint == "commit_transaction") {
+			// the commit runs after the queued ones, so that its metadata transaction sees what they published
+			DuckLakeRESTPendingCommit commit(std::move(context));
+			commit.endpoint = entry->second;
+			commit.shares_snapshot = group_commit && DuckLakeRESTCommitGroup::IsAppendOnly(request_json);
+			commit.request_json = std::move(request_json);
+			served.commit_queue->Submit(
+			    commit, CommitHold(*served.db),
+			    [&](vector<reference<DuckLakeRESTPendingCommit>> &commits) { RunCommits(served, commits); });
+			if (commit.interrupted) {
+				// LCOV_EXCL_START: only the failure of the queue itself interrupts a commit
+				// an IO error, as for a lost response: the client must not remove the files of the transaction
+				throw IOException("The commit did not run to its end, it is unknown whether it was published");
+			} // LCOV_EXCL_STOP
+			if (commit.error.HasError()) {
+				auto status = StatusCodeForError(commit.error.Type());
+				response = ErrorBody(commit.error.Type(), commit.error.RawMessage(), status);
+				return status;
 			}
-		} catch (...) {
-			if (request.connection.HasActiveTransaction()) {
-				request.connection.Rollback();
-			}
-			throw;
+			response = std::move(commit.response);
+			content_type = commit.content_type;
+			return 200;
 		}
+		auto outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
+		RunRequest(
+		    served, context, [&](DuckLakeRESTRequest &request) { return entry->second(request, request_json); },
+		    response, content_type, outcome);
 		return 200;
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
 		auto status = StatusCodeForError(error.Type());
 		response = ErrorBody(error.Type(), error.RawMessage(), status);
 		return status;
+	}
+}
+
+void DuckLakeRESTServer::RunRequest(const ServedCatalog &served, const DuckLakeRESTRequestContext &context,
+                                    const std::function<string(DuckLakeRESTRequest &)> &endpoint, string &response,
+                                    string &content_type, DuckLakeCommitOutcome &outcome) {
+	DuckLakeRESTRequest request(*served.db, served.catalog_name, context);
+	try {
+		response = endpoint(request);
+		content_type = request.content_type;
+		// the endpoint of a commit commits the transaction of the request itself
+		if (request.connection.HasActiveTransaction()) {
+			request.connection.Commit();
+		}
+	} catch (...) {
+		outcome = request.commit_outcome;
+		if (request.connection.HasActiveTransaction()) {
+			request.connection.Rollback();
+		}
+		throw;
+	}
+}
+
+void DuckLakeRESTServer::RunCommit(const ServedCatalog &served, DuckLakeRESTPendingCommit &commit) {
+	auto outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
+	try {
+		RunRequest(
+		    served, commit, [&](DuckLakeRESTRequest &request) { return commit.endpoint(request, commit.request_json); },
+		    commit.response, commit.content_type, outcome);
+	} catch (std::exception &ex) {
+		// as for a group: a commit that is published, or that can be, fails with an IO error
+		commit.error = ErrorOfCommitOutcome(outcome, ErrorData(ex));
+	}
+}
+
+bool DuckLakeRESTServer::RunCommitGroup(const ServedCatalog &served,
+                                        vector<reference<DuckLakeRESTPendingCommit>> &group) {
+	auto outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
+	string response;
+	string content_type;
+	ErrorData error;
+	try {
+		RunRequest(
+		    served, group[0].get(),
+		    [&](DuckLakeRESTRequest &request) { return DuckLakeRESTCommitGroup::Commit(request, group); }, response,
+		    content_type, outcome);
+	} catch (std::exception &ex) {
+		if (outcome == DuckLakeCommitOutcome::NOT_PUBLISHED) {
+			return false;
+		}
+		// the commits of a group that is published, or that can be, never run again
+		error = ErrorOfCommitOutcome(outcome, ErrorData(ex));
+	}
+	// a failure here does not reach the fallback either: the queue answers the commits that have no result
+	for (auto &entry : group) {
+		auto &commit = entry.get();
+		if (error.HasError()) {
+			commit.error = error;
+			continue;
+		}
+		commit.response = response;
+		commit.content_type = content_type;
+	}
+	return true;
+}
+
+void DuckLakeRESTServer::RunCommits(const ServedCatalog &served,
+                                    vector<reference<DuckLakeRESTPendingCommit>> &commits) {
+	if (commits.size() > 1 && RunCommitGroup(served, commits)) {
+		return;
+	}
+	for (auto &commit : commits) {
+		RunCommit(served, commit.get());
 	}
 }
 
@@ -336,9 +537,53 @@ void DuckLakeRESTServer::Wait() {
 //===--------------------------------------------------------------------===//
 // Registry
 //===--------------------------------------------------------------------===//
+//! The BRANCH option of an ATTACH, an expression is resolved by the caller and replaced by its value
+static Value ResolveAttachBranchOption(ClientContext &context, AttachInfo &info) {
+	auto expression = info.parsed_options.find("branch");
+	if (expression != info.parsed_options.end()) {
+		auto binder = Binder::CreateBinder(context);
+		TableFunctionBinder option_binder(*binder, context, "Attach", "Attach parameter");
+		auto bound_expression = option_binder.Bind(expression->second);
+		auto branch = ExpressionExecutor::EvaluateScalar(context, *bound_expression, true);
+		if (branch.IsNull()) {
+			throw BinderException("ducklake_rest_serve: BRANCH cannot be NULL");
+		}
+		info.options[expression->first] = std::move(branch);
+		info.parsed_options.erase(expression);
+	}
+	for (auto &option : info.options) {
+		if (StringUtil::CIEquals(option.first, "branch")) {
+			return option.second;
+		}
+	}
+	return Value();
+}
+
+//! The ATTACH of an isolated DuckLake, a BRANCH other than main is refused before the served DuckLake is released
+static string IsolatedAttachQuery(ClientContext &context, const string &path, const string &attach_options,
+                                  const string &catalog_name) {
+	auto query = StringUtil::Format("ATTACH %s AS %s", SQLString(path), SQLIdentifier(catalog_name));
+	if (attach_options.empty()) {
+		return query;
+	}
+	query += " (" + attach_options + ")";
+	Parser parser(context);
+	parser.ParseQuery(query);
+	if (parser.statements.size() != 1 || parser.statements[0]->type != StatementType::ATTACH_STATEMENT) {
+		throw BinderException("ducklake_rest_serve: attach_options has to hold the options of one ATTACH");
+	}
+	auto &statement = parser.statements[0]->Cast<AttachStatement>();
+	auto branch = ResolveAttachBranchOption(context, *statement.info);
+	if (!branch.IsNull() && !StringUtil::CIEquals(branch.ToString(), "main")) {
+		throw NotImplementedException("Serving a branch of a DuckLake through REST is not supported yet");
+	}
+	// rendered with the resolved branch, the isolated connection would resolve the expression on its own state
+	return statement.ToString();
+}
+
 //! Attaches the DuckLake in a database of its own, so the served catalog is isolated from the caller
-static shared_ptr<DatabaseInstance> OpenIsolatedDuckLake(ClientContext &context, const string &path,
-                                                         const string &attach_options, const string &catalog_name) {
+static shared_ptr<DatabaseInstance> OpenIsolatedDuckLake(ClientContext &context, const string &query,
+                                                         const string &catalog_name) {
 	// the database of the server uses as many threads as the database that starts it
 	DBConfig config;
 	config.SetOptionByName("threads",
@@ -346,12 +591,9 @@ static shared_ptr<DatabaseInstance> OpenIsolatedDuckLake(ClientContext &context,
 	DuckDB db(nullptr, &config);
 	db.LoadStaticExtension<DucklakeExtension>();
 	Connection con(db);
-	auto query = StringUtil::Format("ATTACH %s AS %s", SQLString(path), SQLIdentifier(catalog_name));
-	if (!attach_options.empty()) {
-		query += " (" + attach_options + ")";
-	}
 	auto result = con.Query(query);
 	result->ThrowIfError("Failed to attach the DuckLake served over REST: ");
+	RefuseServedBranch(DatabaseManager::Get(*db.instance).GetDatabase(Identifier(catalog_name))->GetCatalog());
 	return db.instance;
 }
 
@@ -361,16 +603,9 @@ DuckLakeRESTServerRegistry &DuckLakeRESTServerRegistry::Get() {
 	return *registry;
 }
 
-//! The address of a URI of a server or of one of its catalogs: the scheme, host and port
-static string ServerAddress(const string &uri) {
-	auto scheme_end = uri.find("://");
-	auto path_start = uri.find('/', scheme_end == string::npos ? 0 : scheme_end + 3);
-	return path_start == string::npos ? uri : uri.substr(0, path_start);
-}
-
 //! The prefix of the catalog in a URI, empty if it has none
 static string UriPrefix(const string &uri) {
-	auto address = ServerAddress(uri);
+	auto address = DuckLakeRESTClient::ServerAddress(uri);
 	auto prefix = uri.substr(address.size());
 	while (StringUtil::StartsWith(prefix, "/")) {
 		prefix.erase(0, 1);
@@ -399,7 +634,7 @@ bool DuckLakeRESTServerRegistry::Stop(const string &uri) {
 	unique_ptr<DuckLakeRESTServer> server;
 	{
 		lock_guard<mutex> guard(lock);
-		auto entry = servers.find(ServerAddress(uri));
+		auto entry = servers.find(DuckLakeRESTClient::ServerAddress(uri));
 		if (entry == servers.end()) {
 			return false;
 		}
@@ -410,9 +645,28 @@ bool DuckLakeRESTServerRegistry::Stop(const string &uri) {
 	return true;
 }
 
+shared_ptr<DuckLakeRESTCommitQueue> DuckLakeRESTServerRegistry::GetCommitQueue(DatabaseInstance &db,
+                                                                               const string &catalog_name) {
+	lock_guard<mutex> guard(lock);
+	for (auto entry = commit_queues.begin(); entry != commit_queues.end();) {
+		if (entry->second.expired()) {
+			entry = commit_queues.erase(entry);
+		} else {
+			entry++;
+		}
+	}
+	auto &entry = commit_queues[make_pair(&db, StringUtil::Lower(catalog_name))];
+	auto queue = entry.lock();
+	if (!queue) {
+		queue = make_shared_ptr<DuckLakeRESTCommitQueue>();
+		entry = queue;
+	}
+	return queue;
+}
+
 optional_ptr<DuckLakeRESTServer> DuckLakeRESTServerRegistry::GetServer(const string &uri) {
 	lock_guard<mutex> guard(lock);
-	auto entry = servers.find(ServerAddress(uri));
+	auto entry = servers.find(DuckLakeRESTClient::ServerAddress(uri));
 	if (entry == servers.end()) {
 		return nullptr;
 	}
@@ -486,18 +740,25 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 	bool isolated = StringUtil::StartsWith(target_str, "ducklake:");
 	const string catalog_name = isolated ? "ducklake_rest" : target_str;
 	string prefix = prefix_val.IsNull() ? catalog_name : StringValue::Get(prefix_val);
+	// a refused catalog leaves the one served under the prefix in place
+	string isolated_query;
+	if (isolated) {
+		isolated_query = IsolatedAttachQuery(context, target_str, attach_options, catalog_name);
+	} else {
+		auto &catalog = Catalog::GetCatalog(context, Identifier(target_str));
+		if (catalog.GetCatalogType() != "ducklake") {
+			throw BinderException("ducklake_rest_serve: catalog \"%s\" is not a DuckLake catalog", target_str);
+		}
+		RefuseServedBranch(catalog);
+	}
 	if (server) {
 		// a catalog that is served under the prefix has to release its DuckLake first
 		server->RemoveCatalog(prefix);
 	}
 	shared_ptr<DatabaseInstance> db;
 	if (isolated) {
-		db = OpenIsolatedDuckLake(context, target_str, attach_options, catalog_name);
+		db = OpenIsolatedDuckLake(context, isolated_query, catalog_name);
 	} else {
-		auto &catalog = Catalog::GetCatalog(context, Identifier(target_str));
-		if (catalog.GetCatalogType() != "ducklake") {
-			throw BinderException("ducklake_rest_serve: catalog \"%s\" is not a DuckLake catalog", target_str);
-		}
 		db = context.db;
 	}
 	if (!server) {
@@ -577,24 +838,31 @@ static void ValidateResponse(const string &method, const string &path, int32_t s
 	}
 }
 
-static unique_ptr<FunctionData> DuckLakeRESTRequestBind(ClientContext &context, TableFunctionBindInput &input,
-                                                        vector<LogicalType> &return_types, vector<Identifier> &names) {
+//! Sends the request of the arguments of a function: the listen URI, method, path and body. Returns the status code
+static int32_t SendRawRequest(ClientContext &context, TableFunctionBindInput &input, const char *function_name,
+                              const string &accept, string &response, string &content_type) {
 	for (auto &value : input.inputs) {
 		if (value.IsNull()) {
-			throw BinderException("ducklake_rest_request: the arguments cannot be NULL");
+			throw BinderException("%s: the arguments cannot be NULL", function_name);
 		}
 	}
 	auto token = GetNamedParameter(input, "token");
 	DuckLakeRESTClient client(*context.db, StringValue::Get(input.inputs[0]),
 	                          token.IsNull() ? string() : StringValue::Get(token));
+	return client.SendRaw(StringUtil::Upper(StringValue::Get(input.inputs[1])), StringValue::Get(input.inputs[2]),
+	                      StringValue::Get(input.inputs[3]), response, content_type, accept);
+}
+
+static unique_ptr<FunctionData> DuckLakeRESTRequestBind(ClientContext &context, TableFunctionBindInput &input,
+                                                        vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto accept = GetNamedParameter(input, "accept");
 	string response;
 	string content_type;
-	auto method = StringUtil::Upper(StringValue::Get(input.inputs[1]));
-	auto &path = StringValue::Get(input.inputs[2]);
-	auto status = client.SendRaw(method, path, StringValue::Get(input.inputs[3]), response, content_type,
-	                             accept.IsNull() ? "application/json" : StringValue::Get(accept));
-	ValidateResponse(method, path, status, content_type, response);
+	auto status =
+	    SendRawRequest(context, input, "ducklake_rest_request",
+	                   accept.IsNull() ? "application/json" : StringValue::Get(accept), response, content_type);
+	ValidateResponse(StringUtil::Upper(StringValue::Get(input.inputs[1])), StringValue::Get(input.inputs[2]), status,
+	                 content_type, response);
 	names.emplace_back("status");
 	return_types.emplace_back(LogicalType::INTEGER);
 	names.emplace_back("response");
@@ -647,20 +915,10 @@ DuckLakeRESTRequestFunction::DuckLakeRESTRequestFunction()
 
 static unique_ptr<FunctionData> DuckLakeRESTRowsBind(ClientContext &context, TableFunctionBindInput &input,
                                                      vector<LogicalType> &return_types, vector<Identifier> &names) {
-	for (auto &value : input.inputs) {
-		if (value.IsNull()) {
-			throw BinderException("ducklake_rest_rows: the arguments cannot be NULL");
-		}
-	}
-	auto token = GetNamedParameter(input, "token");
 	auto part_name = GetNamedParameter(input, "part");
-	DuckLakeRESTClient client(*context.db, StringValue::Get(input.inputs[0]),
-	                          token.IsNull() ? string() : StringValue::Get(token));
 	string response;
 	string content_type;
-	auto status =
-	    client.SendRaw(StringUtil::Upper(StringValue::Get(input.inputs[1])), StringValue::Get(input.inputs[2]),
-	                   StringValue::Get(input.inputs[3]), response, content_type, "multipart/mixed");
+	auto status = SendRawRequest(context, input, "ducklake_rest_rows", "multipart/mixed", response, content_type);
 	if (!RESTMultipart::IsMultipart(content_type)) {
 		throw InvalidInputException("ducklake_rest_rows: the response (status %d) has no tables: %s", status,
 		                            response.substr(0, 200));

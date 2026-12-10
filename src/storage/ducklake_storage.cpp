@@ -43,6 +43,11 @@ static void HandleDuckLakeOption(ClientContext &context, DuckLakeOptions &option
 		}
 	} else if (lcase == "data_inlining_row_limit") {
 		options.config_options["data_inlining_row_limit"] = value.DefaultCastAs(LogicalType::UBIGINT).ToString();
+	} else if (lcase == "branch") {
+		if (value.IsNull() || value.ToString().empty()) {
+			throw InvalidInputException("BRANCH cannot be NULL or empty");
+		}
+		options.branch_name = value.ToString();
 	} else if (lcase == "snapshot_version") {
 		if (options.at_clause) {
 			throw InvalidInputException("Cannot specify both VERSION and TIMESTAMP");
@@ -124,6 +129,13 @@ static unique_ptr<Catalog> DuckLakeAttach(optional_ptr<StorageExtensionInfo> sto
 		}
 	}
 	options.access_mode = attach_options.access_mode;
+	// the spellings of the access mode are one setting
+	auto access_mode_setting = AttachOptions::OptionSetting("read_write");
+	for (auto &entry : info.options) {
+		if (AttachOptions::OptionSetting(entry.first) == access_mode_setting) {
+			options.names_access_mode = true;
+		}
+	}
 	options.on_conflict = info.on_conflict;
 	bool is_create_if_not_exists_set = false;
 	for (auto &entry : attach_options.options) {

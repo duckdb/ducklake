@@ -1,0 +1,383 @@
+# Commits of a branch by hand beside resets of the branch on dl and meta, needs {reset_batches}
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+# dev has the id 1 and continues from snapshot 2 of main, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the text with which the catalog refuses a second row under the key of a snapshot or of a changes row
+statement ok
+CREATE MACRO key_text(key_table, branch, snapshot) AS (SELECT CASE type
+    WHEN 'postgres' THEN 'duplicate key value violates unique constraint "' || key_table || '_pkey"'
+    WHEN 'sqlite' THEN 'UNIQUE constraint failed: ' || key_table || '.branch_id, ' || key_table || '.snapshot_id'
+    ELSE 'Duplicate key "branch_id: ' || branch || ', snapshot_id: ' || snapshot || '" violates primary key constraint'
+    END FROM duckdb_databases() WHERE database_name = 'meta')
+
+# a SQLite catalog answers the first write of a transaction that read before another commit with its lock
+statement ok
+CREATE MACRO stale_key_text(key_table, branch, snapshot) AS (SELECT CASE type WHEN 'sqlite' THEN 'database is locked'
+    ELSE key_text(key_table, branch, snapshot) END FROM duckdb_databases() WHERE database_name = 'meta')
+
+# nothing commits on a branch yet, a commit of dev by hand is a snapshot row and a changes row above the head it read
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 3, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, NULL, NULL, NULL, NULL, 1)
+
+# a writer reads the head 3 of dev in a transaction that stays open
+statement ok con3
+BEGIN
+
+query I con3
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+3
+
+loop k 4 6
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 1)
+
+endloop
+
+# a second writer reads the head 5
+statement ok con2
+BEGIN
+
+query I con2
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+5
+
+loop k 6 8
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 1)
+
+endloop
+
+# a third writer reads the head 7
+statement ok con1
+BEGIN
+
+query I con1
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+7
+
+# the reset of dev to its snapshot 4 lands, it takes the key above the head 7 and removes no row of the id 1
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	dev	1	4
+
+# the writer that read the head 7 writes its snapshot 8, the changes row of its commit meets the key of the reset
+statement ok
+SET VARIABLE refused = stale_key_text('ducklake_snapshot_changes', 1, 8)
+
+set variable refused <variable:refused>
+
+statement error con1
+INSERT INTO meta.ducklake_snapshot SELECT 8, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2;
+INSERT INTO meta.ducklake_snapshot_changes VALUES (8, NULL, 'old head', NULL, NULL, 1)
+----
+{refused}
+
+statement ok con1
+ROLLBACK
+
+# the writer that read the head 5 inside the removed range meets the snapshot 6 the row without a name keeps
+statement ok
+SET VARIABLE refused = stale_key_text('ducklake_snapshot', 1, 6)
+
+set variable refused <variable:refused>
+
+statement error con2
+INSERT INTO meta.ducklake_snapshot SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+----
+{refused}
+
+statement ok con2
+ROLLBACK
+
+# the writer that read the head 3 below the target meets the snapshot 4 the name still reads
+statement ok
+SET VARIABLE refused = stale_key_text('ducklake_snapshot', 1, 4)
+
+set variable refused <variable:refused>
+
+statement error con3
+INSERT INTO meta.ducklake_snapshot SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+----
+{refused}
+
+statement ok con3
+ROLLBACK
+
+# the retry of the first writer is a new transaction, it reads the head 7 again and its row without the name
+statement ok con1
+BEGIN
+
+query II con1
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT branch_name IS NULL FROM meta.ducklake_branch WHERE branch_id = 1)
+----
+7	true
+
+# its snapshot row goes in and its changes row meets the key again, the id 1 takes no commit
+statement ok con1
+INSERT INTO meta.ducklake_snapshot SELECT 8, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+SET VARIABLE refused = key_text('ducklake_snapshot_changes', 1, 8)
+
+set variable refused <variable:refused>
+
+statement error con1
+INSERT INTO meta.ducklake_snapshot_changes VALUES (8, NULL, 'old head again', NULL, NULL, 1)
+----
+{refused}
+
+statement ok con1
+ROLLBACK
+
+# the retries of the other two meet the snapshot rows again
+statement ok
+SET VARIABLE refused = key_text('ducklake_snapshot', 1, 6)
+
+set variable refused <variable:refused>
+
+statement error con2
+INSERT INTO meta.ducklake_snapshot SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+----
+{refused}
+
+statement ok
+SET VARIABLE refused = key_text('ducklake_snapshot', 1, 4)
+
+set variable refused <variable:refused>
+
+statement error con3
+INSERT INTO meta.ducklake_snapshot SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+----
+{refused}
+
+# nothing of a writer stays, the id 1 holds its five snapshots and the key of the reset above them
+query III
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1),
+    (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND author IS NOT NULL)
+----
+[3, 4, 5, 6, 7]	[3, 4, 5, 6, 7, 8]	0
+
+# dev goes on under the id 2, it holds the snapshots 5 to 7 by hand
+loop k 5 8
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 2
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 2)
+
+endloop
+
+# a reset of dev to its snapshot 5 reads the head 7 in a transaction that stays open
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+# a commit of dev lands as its snapshot 8 meanwhile
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 8, NOW(), schema_version, next_catalog_id, next_file_id, 2
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (8, NULL, 'late', NULL, NULL, 2)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the reset removes the commits its call read and not the one that landed behind them, it ends
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to reset branch with name dev - but another transaction has committed snapshot 8 on it
+
+statement ok
+CALL disable_logging()
+
+# an attempt that read before that commit sends its batch, which meets the key above the head 7, the next one ends
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'UPDATE \S+ducklake_branch SET branch_name = NULL')
+----
+{reset_batches}
+
+# a reset to the snapshot dev continues from ends the same way behind the next commit of dev
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 9, NOW(), schema_version, next_catalog_id, next_file_id, 2
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (9, NULL, 'later', NULL, NULL, 2)
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to reset branch with name dev - but another transaction has committed snapshot 9 on it
+
+# nothing of either reset is left, the row of the id 2 holds the name and the commits that landed, main stands at 4
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	dev	1	4
+
+query III
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 2),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 2),
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+----
+[5, 6, 7, 8, 9]	[5, 6, 7, 8, 9]	4
+
+# a caller that saw the head 7 names it, behind the two commits its call ends and queues nothing
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 5, expected_snapshot => 7)
+----
+Branch "dev" is at snapshot 9, not the expected snapshot 7
+
+# a reset that expects and reads the head 9 lands in its first attempt
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5, expected_snapshot => 9)
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'UPDATE \S+ducklake_branch SET branch_name = NULL')
+----
+1
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	NULL	1	4
+3	dev	2	5
+
+# the key of the id 2 stands above the last commit that landed on it
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
+----
+[5, 6, 7, 8, 9, 10]
+
+# the id 3 holds no snapshot of its own, a reset of dev to snapshot 4 expects the head 5, from which the id 3 continues
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'dev', version => 4, expected_snapshot => 5)
+
+# the first commit of the id 3 lands by hand as its snapshot 6, the head the call found is checked again at the commit
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 3
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, NULL, 'first', NULL, NULL, 3)
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to reset branch with name dev - but another transaction has committed snapshot 6 on it
+
+# raw never committed, a reset of raw to snapshot 4 of main reads the head 5, from which raw continues
+statement ok
+CALL ducklake_create_branch('dl', 'raw')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'raw', version => 4)
+
+# the first commit of raw lands by hand as its snapshot 6, the reset ends behind it as well
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 4
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, NULL, 'first', NULL, NULL, 4)
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to reset branch with name raw - but another transaction has committed snapshot 6 on it
+
+# nothing of either reset is left, both first commits stand and the creation of raw is the last snapshot of main
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	NULL	1	4
+3	dev	2	5
+4	raw	0	5
+
+query IIII
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id IN (3, 4)),
+    (SELECT list(author ORDER BY branch_id) FROM meta.ducklake_snapshot_changes WHERE branch_id IN (3, 4)),
+    (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id IN (3, 4)),
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+----
+[6, 6]	[first, first]	2	6
+
+statement ok
+DETACH dl

@@ -54,7 +54,12 @@
         "test/sql/issues/corrupted_catalog_fault_isolation.test",
         "test/sql/metadata/ducklake_settings.test",
         "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test",
-        "test/sql/remove_orphans/metadata_in_data_path.test"
+        "test/sql/remove_orphans/metadata_in_data_path.test",
+        "test/sql/transaction/commit_unknown_publication_fatal_error.test",
+        "test/sql/transaction/commit_unknown_publication_files.test",
+        "test/sql/transaction/commit_unknown_publication_conflict_words.test",
+        "test/sql/transaction/commit_unknown_publication_initial_database.test",
+        "test/sql/branches/branch_write_unknown_publication_files.test"
       ]
     },
     {
@@ -72,10 +77,17 @@
       ]
     },
     {
+      "reason": "A restart runs on_init again, which drops the schemas of the shared database that hold the lake",
+      "paths": [
+        "test/sql/transaction/commit_unknown_publication_internal_error.test"
+      ]
+    },
+    {
       "reason": "on_init ends with USE memory, which a DuckLake opened as the main database does not have",
       "paths": [
         "test/sql/attach/ducklake_main_database.test",
-        "test/sql/attach/ducklake_main_database_reopen.test"
+        "test/sql/attach/ducklake_main_database_reopen.test",
+        "test/sql/functions/ducklake_commit_unknown_publication.test"
       ]
     },
     {
@@ -88,7 +100,25 @@
         "test/sql/issues/issue_1309.test",
         "test/sql/retry/sqlite_lock_retry_errors_as_json.test",
         "test/sql/issues/issue_sqlite_snapshot_time.test",
-        "test/sql/data_inlining/data_inlining_variant_sql_rollback.test"
+        "test/sql/data_inlining/data_inlining_variant_sql_rollback.test",
+        "test/sql/catalog/snapshot_branch_key_statements_sqlite.test",
+        "test/sql/branches/branchless_commit_texts_sqlite.test",
+        "test/sql/retry/retry_conflict_read_branch_events_sqlite.test",
+        "test/sql/retry/branch_shared_ids_recompute_row_counter_sqlite.test",
+        "test/sql/retry/id_counter_conflict_sqlite.test",
+        "test/sql/retry/id_counter_conflict_branch_functions_sqlite.test",
+        "test/sql/retry/column_id_counter_conflict_sqlite.test",
+        "test/sql/retry/id_counter_row_ids_sqlite.test",
+        "test/sql/retry/id_counter_sqlite_native_cast.test",
+        "test/sql/branches/branch_reset_commit_concurrent_sqlite.test",
+        "test/sql/branches/branch_reset_drop_concurrent_sqlite.test",
+        "test/sql/branches/branch_reset_drop_concurrent_sqlite_journal.test",
+        "test/sql/branches/branch_reset_open_attach_sqlite.test",
+        "test/sql/retry/commit_batch_error_conflict_words.test",
+        "test/sql/branches/column_id_counter_hand_commit_read_sqlite.test",
+        "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
+        "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
+        "test/sql/concurrent/id_counter_concurrent_sqlite.test"
       ]
     },
     {
@@ -113,6 +143,12 @@
       "reason": "Metadata reads run under REPEATABLE READ, so an open transaction never observes a later merge or flush; the partial-file count guard is unreachable and count(*) legitimately folds from metadata",
       "paths": [
         "test/sql/quack/partial_file_count.test"
+      ]
+    },
+    {
+      "reason": "duckdb_columns lists every schema of the PostgreSQL database, also the catalogs of other tests",
+      "paths": [
+        "test/sql/branches/branch_keyed_tables.test"
       ]
     }
   ]

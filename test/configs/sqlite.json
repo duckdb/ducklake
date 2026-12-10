@@ -82,7 +82,12 @@
         "test/sql/secrets/ducklake_secrets.test",
         "test/sql/secrets/ducklake_secret_storages.test",
         "test/sql/remove_orphans/metadata_in_data_path.test",
-        "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test"
+        "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test",
+        "test/sql/transaction/commit_unknown_publication_fatal_error.test",
+        "test/sql/transaction/commit_unknown_publication_files.test",
+        "test/sql/transaction/commit_unknown_publication_conflict_words.test",
+        "test/sql/transaction/commit_unknown_publication_initial_database.test",
+        "test/sql/branches/branch_write_unknown_publication_files.test"
       ]
     },
     {
@@ -120,7 +125,10 @@
         "test/sql/metadata/postgres_cache_clear_scope.test",
         "test/sql/concurrent/postgres_concurrent_attach_new_migrate.test",
         "test/sql/migration/postgres_dev_migration_failure.test",
+        "test/sql/migration/postgres_id_counter_retried_attach.test",
+        "test/sql/migration/postgres_column_id_counter_retried_attach.test",
         "test/sql/migration/postgres_dev1_migration_skips_present_ddl.test",
+        "test/sql/migration/postgres_row_companions_index_names.test",
         "test/sql/data_inlining/postgres_identifier_limit.test",
         "test/sql/data_inlining/postgres_system_column_names.test",
         "test/sql/metadata/postgres_text_protocol.test",
@@ -136,11 +144,42 @@
         "test/sql/settings/set_option_concurrent_insert_expiry.test",
         "test/sql/settings/set_option_read_committed_reset_race.test",
         "test/sql/tags/postgres_tags_read_committed.test",
+        "test/sql/stats/table_stats_statements_postgres.test",
         "test/sql/general/postgres_nul_byte_text.test",
         "test/sql/data_inlining/postgres_new_inlined_table_keeps_cache.test",
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/metadata/postgres_attach_cache_clear.test",
-        "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test"
+        "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
+        "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
+        "test/sql/branches/postgres_branch_create_beside_expiry_read_committed.test",
+        "test/sql/branches/postgres_branch_drop_read_committed.test",
+        "test/sql/branches/postgres_branch_name_create_read_committed.test",
+        "test/sql/branches/postgres_branch_name_drop_read_committed.test",
+        "test/sql/branches/postgres_branch_name_reset_read_committed.test",
+        "test/sql/branches/postgres_branch_read_committed.test",
+        "test/sql/branches/postgres_branch_reset_held_listing.test",
+        "test/sql/branches/postgres_branch_reset_open_attach_read_committed.test",
+        "test/sql/branches/postgres_branch_reset_read_committed.test",
+        "test/sql/branches/postgres_branch_reset_wait.test",
+        "test/sql/branches/branchless_commit_texts_postgres.test",
+        "test/sql/retry/branch_shared_ids_recompute_row_counter_postgres.test",
+        "test/sql/retry/id_counter_conflict_postgres.test",
+        "test/sql/retry/column_id_counter_conflict_postgres.test",
+        "test/sql/retry/id_counter_row_ids_postgres.test",
+        "test/sql/retry/id_counter_batch_order_postgres.test",
+        "test/sql/retry/column_id_counter_batch_order_postgres.test",
+        "test/sql/retry/branch_drop_batch_order_postgres.test",
+        "test/sql/branches/column_id_counter_hand_commit_read_postgres.test",
+        "test/sql/branches/id_counter_hand_commit_read_postgres.test",
+        "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
+        "test/sql/concurrent/id_counter_concurrent_postgres.test",
+        "test/sql/branches/branch_create_beside_merge_read_committed_postgres.test",
+        "test/sql/branches/branch_drop_writer_read_committed_postgres.test",
+        "test/sql/branches/branch_write_read_committed_postgres.test",
+        "test/sql/branches/branch_write_read_committed_retry_postgres.test",
+        "test/sql/branches/branch_write_read_committed_type_swap_postgres.test",
+        "test/sql/branches/branch_write_statements_postgres.test",
+        "test/sql/branches/branch_write_beside_main_read_committed_postgres.test"
       ]
     },
     {
@@ -149,6 +188,21 @@
         "test/sql/autoloading/autoload_data_path.test",
         "test/sql/general/metadata_parameters.test",
         "test/sql/metadata/ducklake_settings.test"
+      ]
+    },
+    {
+      "reason": "In its rollback journal mode a SQLite catalog cannot commit while another transaction is open on it, which these tests need, their _sqlite twins run in WAL mode",
+      "paths": [
+        "test/sql/branches/branch_reset_commit_concurrent.test",
+        "test/sql/branches/branch_reset_drop_concurrent.test",
+        "test/sql/branches/branch_reset_open_attach.test",
+        "test/sql/concurrent/column_id_counter_concurrent.test",
+        "test/sql/retry/branch_shared_ids_recompute_row_counter.test",
+        "test/sql/retry/column_id_counter_conflict.test",
+        "test/sql/retry/id_counter_conflict.test",
+        "test/sql/retry/id_counter_conflict_branch_functions.test",
+        "test/sql/retry/id_counter_row_ids.test",
+        "test/sql/retry/retry_conflict_read_branch_events.test"
       ]
     },
     {
@@ -161,6 +215,36 @@
       "reason": "The concurrent INSERT commit fails with \"database is locked\" while the reader transaction is open, which skip_error_messages turns into a silent skip; the partial-file scenario needs a catalog that does not pin reads (quack)",
       "paths": [
         "test/sql/quack/partial_file_count.test"
+      ]
+    },
+    {
+      "reason": "SQLite cannot commit the creation of a branch while the transaction of an expiry or a cleanup is open",
+      "paths": [
+        "test/sql/branches/branch_create_beside_cleanup.test",
+        "test/sql/branches/branch_create_beside_expiry.test",
+        "test/sql/branches/branch_create_beside_refused_cleanup.test"
+      ]
+    },
+    {
+      "reason": "Holds two transactions open on one catalog, which a SQLite catalog in rollback journal mode rejects after its busy timeout and skip_error_messages turns into a silent skip",
+      "paths": [
+        "test/sql/branches/branch_create_beside_flush.test",
+        "test/sql/branches/branch_create_beside_merge.test",
+        "test/sql/branches/branch_drop_writer.test",
+        "test/sql/branches/branch_drop_writer_expired_fork.test",
+        "test/sql/branches/branch_write_beside_checkpoint.test",
+        "test/sql/branches/branch_write_beside_expiry.test",
+        "test/sql/branches/branch_write_beside_flush.test",
+        "test/sql/branches/branch_write_beside_merge.test",
+        "test/sql/branches/branch_write_beside_rewrite.test",
+        "test/sql/branches/branch_write_delete_conflict.test",
+        "test/sql/branches/branch_write_merge_in_flight.test",
+        "test/sql/branches/branch_write_stats_open_reader.test",
+        "test/sql/branches/branch_write_stats_retried_drops.test",
+        "test/sql/branches/branch_write_stats_retry.test",
+        "test/sql/retry/retry_main_beside_branch_delete_files.test",
+        "test/sql/branches/branch_write_two_branches.test",
+        "test/sql/branches/branch_write_main_maintenance_frame.test"
       ]
     }
   ]

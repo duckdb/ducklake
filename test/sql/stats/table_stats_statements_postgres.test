@@ -1,0 +1,175 @@
+# name: test/sql/stats/table_stats_statements_postgres.test
+# description: a Postgres server receives the table stats writes of main with the texts a DuckDB catalog runs
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+2.0-dev1
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the statements the server received that write a stats table, without the schema and with the file sizes masked
+statement ok
+CREATE MACRO server_stats_writes() AS TABLE
+SELECT regexp_replace(regexp_replace(regexp_replace(statement, '"[^"]+"\.ducklake_', 'ducklake_', 'g'),
+    'file_size_bytes=\d+', 'file_size_bytes=N'), '( END AS BIGINT\), )\d+\)$', '\1N)') AS statement
+FROM (SELECT timestamp, trim(regexp_replace(unnest(string_split(query, ';')), '\s+', ' ', 'g')) AS statement,
+        generate_subscripts(string_split(query, ';'), 1) AS position
+    FROM duckdb_logs_parsed('PostgresQueryLog'))
+WHERE (statement LIKE '%ducklake_table_stats%' OR statement LIKE '%ducklake_table_column_stats%')
+    AND statement NOT LIKE 'COPY %'
+ORDER BY timestamp, position
+
+statement ok
+CALL enable_logging('PostgresQueryLog', storage => 'memory')
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the first insert writes the rows of its table, the stats row fails beside one another commit wrote
+query I
+SELECT statement FROM server_stats_writes()
+----
+INSERT INTO ducklake_table_stats VALUES (1, 3, CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM ducklake_table_stats WHERE table_id = 1) THEN '3' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT), N)
+INSERT INTO ducklake_table_column_stats VALUES (1, 1, false, NULL, '1', '3', NULL, true, true)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+INSERT INTO dl.t VALUES (4), (5)
+
+# the second insert updates them and moves the row counter on condition that the row holds what it read
+query I
+SELECT statement FROM server_stats_writes()
+----
+UPDATE ducklake_table_stats SET record_count=5, file_size_bytes=N, next_row_id=CAST(CASE WHEN next_row_id = 3 THEN '5' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1
+WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '1', '5', NULL, CAST(true AS BOOLEAN), CAST(true AS BOOLEAN))) UPDATE ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=1 AND column_id=cid
+
+# the server receives the read of the id counter row and the read of the row counter as one statement each
+query I
+SELECT regexp_replace(regexp_replace(query, '"[^"]+"\."ducklake_', '"ducklake_', 'g'), '\s+', ' ', 'g')
+FROM duckdb_logs_parsed('PostgresQueryLog')
+WHERE query LIKE 'COPY %ducklake^_id^_counter%' ESCAPE '^' OR query LIKE 'COPY (SELECT "table^_id", "next^_row^_id" FROM %' ESCAPE '^'
+ORDER BY timestamp
+----
+COPY (SELECT "next_catalog_id", "next_file_id" FROM "ducklake_id_counter" ) TO STDOUT (FORMAT "binary");
+COPY (SELECT "table_id", "next_row_id" FROM "ducklake_table_stats" WHERE "table_id" = 1) TO STDOUT (FORMAT "binary");
+
+statement ok
+DELETE FROM dl.t WHERE i = 4
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the first file goes while the second one holds a deleted row, which deletes the column rows
+statement ok
+DELETE FROM dl.t WHERE i < 4
+
+# the statement numbers no row and leaves the row counter out
+query I
+SELECT statement FROM server_stats_writes()
+----
+UPDATE ducklake_table_stats SET record_count=2, file_size_bytes=N WHERE table_id=1
+DELETE FROM ducklake_table_column_stats WHERE table_id=1
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	2	5
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats
+----
+0
+
+# one transaction creates a in a schema of its own and then b in main, the commit numbers the table of main first
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.s.a (i INTEGER)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+COMMIT
+
+query III
+SELECT table_id, schema_id, table_name FROM meta.ducklake_table ORDER BY table_id
+----
+1	0	t
+3	0	b
+4	2	a
+
+# a gets a stats row, b has none
+statement ok
+INSERT INTO dl.s.a VALUES (1)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('PostgresQueryLog', storage => 'memory')
+
+# a transaction inserts into a, t and b, an order that is neither that of their ids nor its reverse
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.s.a VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (6)
+
+statement ok
+INSERT INTO dl.b VALUES (3)
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the server receives one read of the three row counters
+query I
+SELECT regexp_replace(regexp_replace(query, '"[^"]+"\."ducklake_', '"ducklake_', 'g'), '\s+', ' ', 'g')
+FROM duckdb_logs_parsed('PostgresQueryLog')
+WHERE query LIKE 'COPY (SELECT "table^_id", "next^_row^_id" FROM %' ESCAPE '^'
+ORDER BY timestamp
+----
+COPY (SELECT "table_id", "next_row_id" FROM "ducklake_table_stats" WHERE "table_id" IN (1, 3, 4)) TO STDOUT (FORMAT "binary");
+
+# and the stats rows in ascending table id, the row of t, the first row of b and the row of a
+query I
+SELECT statement FROM server_stats_writes()
+----
+UPDATE ducklake_table_stats SET record_count=3, file_size_bytes=N, next_row_id=CAST(CASE WHEN next_row_id = 5 THEN '6' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1
+WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '6', '6', NULL, CAST(true AS BOOLEAN), CAST(true AS BOOLEAN))) UPDATE ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=1 AND column_id=cid
+INSERT INTO ducklake_table_stats VALUES (3, 1, CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM ducklake_table_stats WHERE table_id = 3) THEN '1' ELSE 'Transaction conflict - another commit moved the row id counter of table 3' END AS BIGINT), N)
+INSERT INTO ducklake_table_column_stats VALUES (3, 1, false, NULL, '3', '3', NULL, true, true)
+UPDATE ducklake_table_stats SET record_count=2, file_size_bytes=N, next_row_id=CAST(CASE WHEN next_row_id = 1 THEN '2' ELSE 'Transaction conflict - another commit moved the row id counter of table 4' END AS BIGINT) WHERE table_id=4
+WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '1', '2', NULL, CAST(true AS BOOLEAN), CAST(true AS BOOLEAN))) UPDATE ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=4 AND column_id=cid
