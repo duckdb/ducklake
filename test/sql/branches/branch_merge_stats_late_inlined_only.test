@@ -96,8 +96,12 @@ DELETE FROM dl.t
 statement ok
 INSERT INTO dl.t VALUES (7)
 
-query III
-SELECT (SELECT list(c ORDER BY c) FROM dl.t), record_count, (SELECT count(*) FROM dl.t)
-FROM meta.ducklake_table_stats
+query I
+SELECT list(c ORDER BY c) FROM dl.t
 ----
-[7]	1	1
+[7]
+
+query II
+SELECT record_count, (SELECT count(*) FROM dl.t) FROM meta.ducklake_table_stats
+----
+1	1
