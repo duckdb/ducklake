@@ -1,0 +1,72 @@
+# A conflict with main arrives between the call and the commit of a rebase, needs the setup and {writer_catalog}
+
+# the creation is snapshot 14 of main, the branch takes the id 8, continues from 13 and removes a file of o
+statement ok
+CALL ducklake_create_branch('dl', 'refused')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS refused (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'refused')
+
+statement ok
+DELETE FROM refused.o WHERE i = 1
+
+statement ok rebase
+BEGIN
+
+query IIT rebase
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'refused')
+----
+14	15	NULL
+
+# main inserts into o behind the call
+statement ok
+INSERT INTO dl.o VALUES (4)
+
+# the commit names the commit of main its plan meets, a conflict ends it without the text of a spent retry
+statement error rebase
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch "refused" - but its snapshot 14 meets snapshot 15 of main - attempting to delete from table with index "2" - but another transaction has inserted into it\n
+
+# the refused commit wrote nothing, the branch stands under its id with its one commit
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+7	retried	0	12
+8	refused	0	13
+
+query IIITT
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes),
+    (SELECT count(*) FROM meta.ducklake_snapshot_remap WHERE old_branch_id = 8),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 8),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 8)
+----
+15	8	0	[14]	[14]
+
+# the attach that stayed open commits on
+statement ok
+INSERT INTO refused.t VALUES (20)
+
+# the call again is refused in front of its commit, a dry run names the commit of main beside each commit it meets
+statement error
+CALL ducklake_rebase_branch('dl', 'refused')
+----
+Transaction conflict - attempting to rebase branch "refused" - but its snapshot 14 meets snapshot 15 of main - attempting to delete from table with index "2" - but another transaction has inserted into it
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_rebase_branch('dl', 'refused', dry_run => true)
+----
+14	snapshot 15 of main - attempting to delete from table with index "2" - but another transaction has inserted into it
+15	NULL
+
+query ITT
+SELECT (SELECT id FROM refused.current_snapshot()), (SELECT list(i ORDER BY i) FROM refused.t),
+    (SELECT list(i ORDER BY i) FROM refused.o)
+----
+15	[1, 20]	[2, 3]
+
+statement ok
+DETACH refused
