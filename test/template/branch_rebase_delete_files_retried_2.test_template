@@ -31,17 +31,29 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# the first attempt wrote the delete file of the call again, its batch lost to the delete of the branch
 statement ok
 CREATE OR REPLACE TEMP TABLE attempts AS SELECT written_file(query) AS name FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
 
+foreach reads <variable:main_reads>
+
+# a transaction that holds one snapshot writes the file of the call again first, that batch loses to the late delete
+onlyif reads=snapshot
 query II
 SELECT count(*), count(DISTINCT name) FROM attempts
 ----
 2	2
 
-# the second attempt moved the three commits of the branch
+# a commit that reads what is committed holds the late delete in the plan of its one attempt
+onlyif reads=committed
+query II
+SELECT count(*), count(DISTINCT name) FROM attempts
+----
+1	1
+
+endloop
+
+# the attempt that landed moved the three commits of the branch
 query IIIITT
 SELECT b.branch_id, b.parent_branch_snapshot, r.merge_snapshot_id, r.old_branch_id,
     list(r.old_snapshot_id ORDER BY r.old_snapshot_id), list(r.new_snapshot_id ORDER BY r.old_snapshot_id)
@@ -49,7 +61,7 @@ FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot_remap r USING (branch_id
 ----
 3	7	8	2	[7, 8, 9]	[8, 9, 10]
 
-# the file of the first attempt is gone, the one new file is the delete file of the late delete written again
+# no file of an attempt that lost is left, the one new file is the delete file of the late delete written again
 query III
 SELECT (SELECT count(*) FROM attempts WHERE name IN (
         SELECT regexp_extract(file, '[^/\\]+$') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))),
@@ -74,7 +86,7 @@ FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USI
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query IT
 SELECT snapshot_id, list(i ORDER BY i) FROM dev.table_changes('t', 4, 10) WHERE change_type = 'delete'

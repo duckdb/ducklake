@@ -23,7 +23,7 @@ CALL truncate_duckdb_logs()
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# the second attempt plans above the delete of main and is refused
+# the attempt that plans above the delete of main is refused
 statement error con1
 COMMIT
 ----
@@ -32,17 +32,29 @@ Transaction conflict - attempting to rebase branch "dev" - but its snapshot 8 me
 statement ok
 CALL disable_logging()
 
-# the first attempt alone wrote a delete file and sent its batch
 statement ok
 CREATE OR REPLACE TEMP TABLE attempts AS SELECT written_file(query) AS name FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
 
+foreach reads <variable:main_reads>
+
+# a transaction that holds one snapshot plans below the delete of main first, that attempt wrote a file and sent a batch
+onlyif reads=snapshot
 query II
 SELECT count(*), count(DISTINCT name) FROM attempts
 ----
 1	1
 
-# the file the first attempt wrote is gone and no row of the branch moved
+# a commit that reads what is committed is refused in its one attempt, ahead of a file and of a batch
+onlyif reads=committed
+query II
+SELECT count(*), count(DISTINCT name) FROM attempts
+----
+0	0
+
+endloop
+
+# no file of an attempt is left and no row of the branch moved
 query III
 SELECT (SELECT count(*) FROM attempts WHERE name IN (
         SELECT regexp_extract(file, '[^/\\]+$') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))),

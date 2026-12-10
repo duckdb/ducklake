@@ -14,6 +14,12 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
+# a transaction of main keeps the snapshot of its first read, a branch attach writes through the same catalog
+statement ok
+SET VARIABLE main_reads = ['snapshot']
+
+set variable writer_catalog meta
+
 include test/template/branch_rebase_delete_files_retried_1.test_template
 
 include test/template/branch_stored_files.test_template

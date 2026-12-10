@@ -1,4 +1,10 @@
-# Setup on dl and meta with limit 0, then a commit of main behind the call of a rebase that writes a delete file again
+# Setup on dl and meta with limit 0, then a commit of main behind a rebase, needs main_reads and {writer_catalog}
+
+# the including file says whether a transaction of main holds one snapshot or reads what is committed
+query T
+SELECT getvariable('main_reads') IN (['snapshot'], ['committed'])
+----
+true
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -15,7 +21,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # 4 and 5 of the branch, the second writes a delete file that holds the deletion before it
 statement ok
@@ -64,17 +70,30 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# each of the two attempts wrote a delete file of its own, the batch of the first lost to the commit of main
+# the delete file each attempt wrote, by the batch it sent
 statement ok
 CREATE OR REPLACE TEMP TABLE attempts AS SELECT written_file(query) AS name FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
 
+foreach reads <variable:main_reads>
+
+# a transaction that holds one snapshot plans below the commit of main first and loses that batch to it
+onlyif reads=snapshot
 query II
 SELECT count(*), count(DISTINCT name) FROM attempts
 ----
 2	2
 
-# the second attempt gave the branch to a row that continues from that commit of main
+# a commit that reads what is committed plans above the commit of main in its one attempt
+onlyif reads=committed
+query II
+SELECT count(*), count(DISTINCT name) FROM attempts
+----
+1	1
+
+endloop
+
+# the attempt that landed gave the branch to a row that continues from that commit of main
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
@@ -88,7 +107,7 @@ ORDER BY ALL
 2	7	1	4	7
 2	7	1	5	8
 
-# the file of the first attempt is gone, the file of the second is the one new file under the data path
+# no file of an attempt that lost is left, the file of the one that landed is the one new file under the data path
 query III
 SELECT (SELECT count(*) FROM attempts WHERE name IN (
         SELECT regexp_extract(file, '[^/\\]+$') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))),
@@ -114,7 +133,7 @@ FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USI
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch reads each deletion from that file at the snapshot its commit has now
 query IT
