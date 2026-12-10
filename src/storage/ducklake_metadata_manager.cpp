@@ -1445,6 +1445,30 @@ vector<DuckLakeBranchInfo> DuckLakeMetadataManager::LoadBranches() {
 	return ReadBranches(*result);
 }
 
+void DuckLakeMetadataManager::VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches,
+                                                   bool allow_missing) const {
+	auto &catalog = transaction.GetCatalog();
+	if (!catalog.OnBranch()) {
+		return;
+	}
+	auto &branch_name = catalog.AttachedBranchName();
+	auto branch = DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId());
+	if (branch && StringUtil::CIEquals(branch->name, branch_name)) {
+		return;
+	}
+	// a reset leaves the name under another id, a drop leaves no row of the name
+	if (DuckLakeBranchChain::FindBranch(branches, branch_name)) {
+		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was reset: detach "
+		                            "and attach it again",
+		                            branch_name, catalog.GetName().GetIdentifierName());
+	}
+	// a branch whose row is gone holds no snapshot, the listing of an expiry passes it
+	if (branch || !allow_missing) {
+		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped", branch_name,
+		                            catalog.GetName().GetIdentifierName());
+	}
+}
+
 string DuckLakeMetadataManager::NewestOwnSnapshotQuery(idx_t branch_id) {
 	return StringUtil::Format(
 	    "SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu;", branch_id);
@@ -1473,14 +1497,19 @@ vector<DuckLakeMetadataManager::BranchKeyedTable> DuckLakeMetadataManager::Branc
 }
 
 string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchInfo> &created, idx_t first_branch_id,
-                                                   const map<idx_t, idx_t> &dropped_keys,
+                                                   const set<idx_t> &deleted, const set<idx_t> &retired,
                                                    const DuckLakeInlinedTables &inlined_tables) {
 	string result;
-	if (!dropped_keys.empty()) {
+	for (auto &branch_id : retired) {
+		// a retired branch keeps its rows and loses its name, a named branch continues from it
+		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_branch SET branch_name = NULL "
+		                             "WHERE branch_id = %llu;\n",
+		                             branch_id);
+	}
+	if (!deleted.empty()) {
 		// every catalog that reaches 2.0 carries the prefixed names of 1.1
 		DuckLakeInlinedColNames col_names(true);
-		for (auto &dropped : dropped_keys) {
-			auto branch_id = dropped.first;
+		for (auto &branch_id : deleted) {
 			for (auto &table : inlined_tables.payloads) {
 				result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s = %llu;\n", table,
 				                             col_names.branch_id, branch_id);
@@ -1502,7 +1531,7 @@ string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchIn
 				                             StringUtil::Join(filters, " OR "));
 			}
 		}
-		// the ends of the tags of other branches that named a snapshot of a dropped branch
+		// the ends of the tags of other branches that named a snapshot of a deleted branch
 		result += DeleteOrphanRowEndsSql(RowKind("snapshot_tag")) + "\n";
 	}
 	for (idx_t i = 0; i < created.size(); i++) {
@@ -1544,6 +1573,10 @@ bool DuckLakeMetadataManager::HasBranches() {
 vector<DuckLakeBranchChain> DuckLakeMetadataManager::LoadBranchChains() {
 	// the clamp of a chain decides how far the branch reads each of its parents
 	auto branches = LoadBranches();
+	if (!transaction.HasLatestSnapshot()) {
+		// a transaction that has read its head goes on to its end, one that lists the chains first is checked here
+		VerifyAttachedBranch(branches, true);
+	}
 	vector<DuckLakeBranchChain> chains;
 	for (auto &branch : branches) {
 		if (branch.branch_id != 0) {
@@ -3387,7 +3420,7 @@ SELECT schema_id, ducklake_macro.macro_id, macro_name, (
 FROM {METADATA_CATALOG}.ducklake_macro
 WHERE  %s
 )",
-	                                                ListAggregation(MACRO_IMPL_FIELDS),
+	                                                ListAggregation(MACRO_IMPL_FIELDS, "impl_id ASC"),
 	                                                LiveRowFilter(row_visibility, chain, "ducklake_macro", "macro")));
 	result->ThrowIfError("Failed to get macro information from DuckLake: ");
 	auto &macros = catalog.macros;
@@ -3396,8 +3429,11 @@ WHERE  %s
 		macro_info.schema_id = SchemaIndex(row.GetValue<uint64_t>(0));
 		macro_info.macro_id = MacroIndex(row.GetValue<uint64_t>(1));
 		macro_info.macro_name = row.GetValue<Identifier>(2);
-		auto macro_implementations = row.GetValue<Value>(3);
-		macro_info.implementations = LoadMacroImplementations(macro_implementations);
+		// a macro without a row in ducklake_macro_impl has no list
+		if (!row.IsNull(3)) {
+			auto macro_implementations = row.GetValue<Value>(3);
+			macro_info.implementations = LoadMacroImplementations(macro_implementations);
+		}
 		macros.push_back(std::move(macro_info));
 	}
 
@@ -8161,6 +8197,13 @@ string DuckLakeMetadataManager::BranchLineageFilter(const string &prefix) const 
 	return " AND (" + catalog.AttachedChain().Predicate(prefix) + ")";
 }
 
+string DuckLakeMetadataManager::BranchLineageFilter(const DuckLakeBranchChain &chain) const {
+	if (!transaction.GetCatalog().SupportsBranching()) {
+		return string();
+	}
+	return " AND (" + chain.Predicate("") + ")";
+}
+
 string DuckLakeMetadataManager::SchemaVersionsLineageFilter(const string &prefix) const {
 	auto &catalog = transaction.GetCatalog();
 	if (!catalog.SupportsBranching()) {
@@ -8196,6 +8239,12 @@ string DuckLakeMetadataManager::OwnSegmentFilter(const string &begin_segment) co
 	return StringUtil::Format(" AND %s = %llu", begin_segment, chain.Segments().size() - 1);
 }
 
+unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetHeadSnapshot(const DuckLakeBranchChain &chain) {
+	auto result = Query(HeadSnapshotQuery(chain.Predicate("")));
+	result->ThrowIfError("Failed to query the head snapshot of a branch for DuckLake: ");
+	return ParseSnapshot(*result);
+}
+
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	auto result = Query(GetLatestSnapshotQuery());
 	result->ThrowIfError("Failed to query most recent snapshot for DuckLake: ");
@@ -8204,8 +8253,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	auto &catalog = transaction.GetCatalog();
 	if (catalog.OnBranch()) {
 		// the branches are listed behind the head read, a row found now was there when the head was read
-		auto branches = LoadBranches();
-		catalog.AttachedBranch(branches);
+		VerifyAttachedBranch(LoadBranches());
 	}
 	if (!snapshot) {
 		throw InvalidInputException("No snapshot found in DuckLake");
@@ -8219,8 +8267,9 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	return snapshot;
 }
 
-unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
-                                                                  idx_t newest_snapshot_id) {
+unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::FindSnapshot(const BoundAtClause &at_clause, SnapshotBound bound,
+                                                                   idx_t newest_snapshot_id,
+                                                                   const DuckLakeBranchChain &chain) {
 	auto &unit = at_clause.Unit();
 	auto &val = at_clause.GetValue();
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(val);
@@ -8228,7 +8277,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot(BoundAtClause 
 	const string timestamp_order = bound == SnapshotBound::LOWER_BOUND ? "ASC" : "DESC";
 	const string timestamp_condition = bound == SnapshotBound::LOWER_BOUND ? ">" : "<";
 	const string visible_condition = StringUtil::Format(" AND snapshot_id <= %llu", newest_snapshot_id);
-	auto lineage_condition = BranchLineageFilter();
+	auto lineage_condition = BranchLineageFilter(chain);
 	// the version column of the head query is not read here, the branch follows it
 	string snapshot_columns = "snapshot_id, schema_version, next_catalog_id, next_file_id";
 	if (transaction.GetCatalog().SupportsBranching()) {
@@ -8264,18 +8313,27 @@ WHERE snapshot_id = (
 	}
 	result->ThrowIfError(StringUtil::Format("Failed to query snapshot at %s %s for DuckLake: ",
 	                                        StringUtil::Lower(unit.GetIdentifierName()), val.ToString()));
-	auto snapshot = ParseSnapshot(*result);
-	if (!snapshot && bound == SnapshotBound::LOWER_BOUND && unit == "timestamp") {
+	return ParseSnapshot(*result);
+}
+
+unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
+                                                                  idx_t newest_snapshot_id) {
+	auto snapshot = FindSnapshot(at_clause, bound, newest_snapshot_id, transaction.GetCatalog().AttachedChain());
+	if (!snapshot && bound == SnapshotBound::LOWER_BOUND && at_clause.Unit() == "timestamp") {
 		// nothing was committed since the timestamp, so changes from it start after the newest snapshot
 		BoundAtClause newest_clause(Identifier("version"), Value::UBIGINT(newest_snapshot_id));
 		snapshot = GetSnapshot(newest_clause, bound, newest_snapshot_id);
 		snapshot->snapshot_id++;
 	}
 	if (!snapshot) {
-		throw InvalidInputException("No snapshot found at %s %s", StringUtil::Lower(unit.GetIdentifierName()),
-		                            val.ToString());
+		ThrowSnapshotNotFound(at_clause);
 	}
 	return snapshot;
+}
+
+void DuckLakeMetadataManager::ThrowSnapshotNotFound(const BoundAtClause &at_clause) {
+	throw InvalidInputException("No snapshot found at %s %s", StringUtil::Lower(at_clause.Unit().GetIdentifierName()),
+	                            at_clause.GetValue().ToString());
 }
 
 bool DuckLakeMetadataManager::GetTablesWithRemovedValues(idx_t after_snapshot, idx_t last_snapshot,
@@ -8306,15 +8364,22 @@ WHERE snapshot_id > %llu AND snapshot_id <= %llu%s;)",
 	return read_count == snapshot_count;
 }
 
-//! An expiry deletes the rows of snapshots and their commit times, and lists their ids in its own snapshot changes
 void DuckLakeMetadataManager::CheckSnapshotAfterExpiredGap(const DuckLakeSnapshot &snapshot, const Value &timestamp,
                                                            idx_t newest_snapshot_id,
                                                            const set<idx_t> &expired_in_transaction) {
+	CheckSnapshotAfterExpiredGap(snapshot, timestamp, newest_snapshot_id, expired_in_transaction,
+	                             transaction.GetCatalog().AttachedChain());
+}
+
+//! An expiry deletes the rows of snapshots and their commit times, and lists their ids in its own snapshot changes
+void DuckLakeMetadataManager::CheckSnapshotAfterExpiredGap(const DuckLakeSnapshot &snapshot, const Value &timestamp,
+                                                           idx_t newest_snapshot_id,
+                                                           const set<idx_t> &expired_in_transaction,
+                                                           const DuckLakeBranchChain &chain) {
 	// the expiries after the snapshot, a concurrent one may have expired snapshots above the transaction's newest
 	// a parent records its expiries above the cap, each branch contributes the expired ids of its own segment
 	auto &catalog = transaction.GetCatalog();
 	bool branch_aware = catalog.SupportsBranching();
-	auto &chain = catalog.AttachedChain();
 	string branch_filter;
 	if (branch_aware) {
 		vector<string> branch_ids;
@@ -8323,15 +8388,20 @@ void DuckLakeMetadataManager::CheckSnapshotAfterExpiredGap(const DuckLakeSnapsho
 		}
 		branch_filter = " AND branch_id IN (" + StringUtil::Join(branch_ids, ", ") + ")";
 	}
-	auto lineage_condition = BranchLineageFilter();
+	auto lineage_condition = BranchLineageFilter(chain);
 	auto result = Query(StringUtil::Format(R"(
 SELECT changes_made%s
 FROM {METADATA_CATALOG}.ducklake_snapshot_changes
 WHERE snapshot_id > %llu AND changes_made LIKE '%%expired_snapshot:%%'%s;)",
 	                                       branch_aware ? ", branch_id" : "", snapshot.snapshot_id, branch_filter));
 	result->ThrowIfError("Failed to query the expired snapshots of DuckLake: ");
-	// the transaction's own expiries are recorded by its commit
-	set<idx_t> expired_ids(expired_in_transaction);
+	// the transaction's own expiries are recorded by its commit, they are snapshots of the attached branch
+	set<idx_t> expired_ids;
+	for (auto &expired_id : expired_in_transaction) {
+		if (chain.OwnerOf(expired_id) == catalog.AttachedBranchId()) {
+			expired_ids.insert(expired_id);
+		}
+	}
 	for (auto &row : *result) {
 		auto changes = SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(0));
 		idx_t branch_id = branch_aware ? row.GetValue<idx_t>(1) : 0;
@@ -9447,10 +9517,15 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 	if (!StringUtil::CIEquals(name, "main")) {
 		branches = LoadBranches();
 		auto branch = DuckLakeBranchChain::FindBranch(branches, name);
-		if (!branch) {
+		if (catalog.OnBranch() && StringUtil::CIEquals(name, catalog.AttachedBranchName()) &&
+		    DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId())) {
+			// the name of the attach reads its head while the row of its id stands
+			branch_id = catalog.AttachedBranchId();
+		} else if (!branch) {
 			return optional_idx();
+		} else {
+			branch_id = branch->branch_id;
 		}
-		branch_id = branch->branch_id;
 	}
 	auto &attached_chain = catalog.AttachedChain();
 	if (branch_id == attached_chain.BranchId()) {
@@ -9466,10 +9541,7 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 		}
 	} else {
 		// another branch answers its head when the attached chain reads that snapshot
-		auto chain = DuckLakeBranchChain::Resolve(branches, branch_id);
-		auto result = Query(HeadSnapshotQuery(chain.Predicate("")));
-		result->ThrowIfError("Failed to query the head snapshot of a branch for DuckLake: ");
-		auto head = ParseSnapshot(*result);
+		auto head = GetHeadSnapshot(DuckLakeBranchChain::Resolve(branches, branch_id));
 		if (ask_tags_again) {
 			// a live tag listed between the two branch listings answers ahead of the branch
 			auto tagged = ResolveSnapshotTagName(name);
@@ -9480,8 +9552,9 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 		// the branches are listed again behind the head read, a row found now was there when the head was read
 		branches = LoadBranches();
 		auto branch = DuckLakeBranchChain::FindBranch(branches, branch_id);
-		if (!branch) {
-			return optional_idx();
+		if (!branch || !StringUtil::CIEquals(branch->name, name)) {
+			// the name left its row behind the first listing, the rows of now answer it
+			return ResolveBranchName(name, newest_snapshot_id, ask_tags_again);
 		}
 		if (!head) {
 			throw InvalidInputException("Branch \"%s\" holds no snapshot", name);
@@ -9494,6 +9567,10 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 			return head->snapshot_id;
 		}
 	}
+	ThrowBranchNotAttached(name);
+}
+
+void DuckLakeMetadataManager::ThrowBranchNotAttached(const string &name) {
 	throw NotImplementedException("Reading branch \"%s\" requires attaching it with the BRANCH option", name);
 }
 
