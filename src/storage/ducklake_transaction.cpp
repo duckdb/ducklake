@@ -872,13 +872,18 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 DuckLakeTransaction::~DuckLakeTransaction() {
 }
 
-void DuckLakeTransaction::PinSchemaCacheEntry(shared_ptr<DuckLakeSchemaCacheEntry> entry) {
+shared_ptr<DuckLakeSchemaCacheEntry>
+DuckLakeTransaction::PinSchemaCacheEntry(idx_t schema_version, shared_ptr<DuckLakeSchemaCacheEntry> entry) {
 	if (!entry) {
 		// LCOV_EXCL_START
-		return;
+		return entry;
 		// LCOV_EXCL_STOP
 	}
-	schema_pins->Pin(std::move(entry));
+	return schema_pins->Pin(active_query, schema_version, std::move(entry));
+}
+
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeTransaction::GetQuerySchemaCacheEntry(idx_t schema_version) {
+	return schema_pins->GetQueryEntry(active_query, schema_version);
 }
 
 void DuckLakeTransaction::ClearSchemaCachePins() {
@@ -3508,7 +3513,8 @@ idx_t DuckLakeTransaction::GetCatalogVersion() {
 	if (catalog_version > 0) {
 		return catalog_version;
 	}
-	return GetSnapshot().schema_version;
+	// a statement that was prepared in an earlier transaction runs with the entries of this set
+	return ducklake_catalog.GetSchemaCatalogVersion(*this, GetSnapshot());
 }
 
 } // namespace duckdb

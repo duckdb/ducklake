@@ -116,11 +116,13 @@ struct DuckLakeTableRecordCountCacheEntry : public ObjectCacheEntry {
 
 //! Cache entry for a DuckLake schema version
 struct DuckLakeSchemaCacheEntry : public ObjectCacheEntry {
-	explicit DuckLakeSchemaCacheEntry(unique_ptr<DuckLakeCatalogSet> catalog_set_p)
-	    : catalog_set(std::move(*catalog_set_p)) {
+	DuckLakeSchemaCacheEntry(unique_ptr<DuckLakeCatalogSet> catalog_set_p, idx_t catalog_version_p)
+	    : catalog_set(std::move(*catalog_set_p)), catalog_version(catalog_version_p) {
 	}
 
 	DuckLakeCatalogSet catalog_set;
+	//! Differs for every loaded set, also for a set of the same schema version that was loaded again
+	idx_t catalog_version;
 
 	static string ObjectType() {
 		return "ducklake_schema";
@@ -150,14 +152,26 @@ struct DuckLakeAttachedCatalogs : public ObjectCacheEntry {
 //! Holds pins on DuckLake schema cache entries, keeping them alive while they are still referenced.
 class DuckLakeSchemaPinState {
 public:
-	void Pin(shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	//! The entry that the query reads for the schema version, if it has pinned one
+	shared_ptr<DuckLakeSchemaCacheEntry> GetQueryEntry(transaction_t query, idx_t schema_version);
+	//! Pins the entry and returns the entry that the query reads for the schema version, the first it pinned
+	shared_ptr<DuckLakeSchemaCacheEntry> Pin(transaction_t query, idx_t schema_version,
+	                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
 	//! Clear all pinned schema cache entries for this pin state.
 	void Clear();
+
+private:
+	//! Forgets the entries of another query, their pins stay
+	void SetQuery(transaction_t query);
 
 private:
 	mutex lock;
 	// Maps from address of the schema cache entry to the schema cache entry.
 	unordered_map<DuckLakeSchemaCacheEntry *, shared_ptr<DuckLakeSchemaCacheEntry>> pins;
+	//! The query of query_entries
+	transaction_t entries_query = MAXIMUM_QUERY_ID;
+	//! One entry per schema version, so that the catalog entries and the catalog version of a query are of one set
+	unordered_map<idx_t, shared_ptr<DuckLakeSchemaCacheEntry>> query_entries;
 };
 
 enum class InlinedDeletionCacheResult { EXISTS, DOES_NOT_EXIST, UNKNOWN };
@@ -418,6 +432,7 @@ public:
 
 	optional_idx GetCatalogVersion(ClientContext &context) override;
 
+	//! A catalog version that no other transaction and no loaded schema set has
 	idx_t GetNewUncommittedCatalogVersion() {
 		return ++last_uncommitted_catalog_version;
 	}
@@ -478,6 +493,8 @@ public:
 	                                                   DuckLakeCatalogSet &schema);
 	//! Return the schema for the given snapshot - loading it if it is not yet loaded
 	DuckLakeCatalogSet &GetSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
+	//! The catalog version of the set that GetSchemaForSnapshot returns
+	idx_t GetSchemaCatalogVersion(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
 
 	//! Callback type for instrumenting metadata queries
 	using QueryCallback = std::function<void(const string &query, std::chrono::steady_clock::duration elapsed)>;
@@ -532,7 +549,7 @@ private:
 	//! The inlining limit of the options and the setting
 	idx_t ConfiguredInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	unique_ptr<DuckLakeCatalogSet> LoadSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
-	//! Look up (or load) the ObjectCache entry for a given snapshot.
+	//! Look up (or load) the ObjectCache entry for a given snapshot and pin it for the transaction.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
 	                                                         DuckLakeSnapshot snapshot);
 	void LoadNameMaps(DuckLakeTransaction &transaction);
