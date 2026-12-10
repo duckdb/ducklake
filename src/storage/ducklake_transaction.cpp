@@ -2387,31 +2387,18 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 	if (GetMetadataManager().BranchHoldsInlinedRows(committed->branch_id)) {
 		throw NotImplementedException("Cannot %s branch \"%s\" yet, it holds inlined rows", verb, committed->name);
 	}
-	if (rebase && target_head.snapshot_id != newest_snapshot_id) {
-		// the file reads of the plan have no bound at an older snapshot
-		throw InvalidInputException("Cannot rebase branch \"%s\" on a DuckLake attached at snapshot %d, a rebase is "
-		                            "planned at the head of main, snapshot %d",
-		                            committed->name, target_head.snapshot_id, newest_snapshot_id);
-	}
-	auto fork = committed->parent_branch_snapshot.GetIndex();
-	if (rebase && target_head.snapshot_id < fork && GetMetadataManager().GetSnapshot()->snapshot_id >= fork) {
-		// main holds the fork, so the transaction reads main at a snapshot below it
-		throw TransactionException("Transaction conflict - attempting to rebase branch with name %s - but another "
-		                           "transaction has created or rebased it, it continues from snapshot %d of main and "
-		                           "this transaction reads main at snapshot %d",
-		                           committed->name, fork, target_head.snapshot_id);
-	}
 	if (target_head.snapshot_id != newest_snapshot_id) {
 		// the file reads of the plan have no bound at an older snapshot
-		throw InvalidInputException("Cannot merge branch \"%s\" on a DuckLake attached at snapshot %d, a merge is "
+		throw InvalidInputException("Cannot %s branch \"%s\" on a DuckLake attached at snapshot %d, a %s is "
 		                            "planned at the head of main, snapshot %d",
-		                            committed->name, target_head.snapshot_id, newest_snapshot_id);
+		                            verb, committed->name, target_head.snapshot_id, verb, newest_snapshot_id);
 	}
-	if (!rebase && target_head.snapshot_id < fork) {
+	auto fork = committed->parent_branch_snapshot.GetIndex();
+	if (target_head.snapshot_id < fork) {
 		// a catalog that shows later commits can show a branch newer than what the transaction read of main
-		throw TransactionException("Transaction conflict - attempting to merge branch \"%s\" - but it continues from "
+		throw TransactionException("Transaction conflict - attempting to %s branch \"%s\" - but it continues from "
 		                           "snapshot %d of main and this transaction reads main at snapshot %d",
-		                           committed->name, fork, target_head.snapshot_id);
+		                           verb, committed->name, fork, target_head.snapshot_id);
 	}
 	DuckLakeTransactionState::PlanBranchMerge(
 	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables(); },
