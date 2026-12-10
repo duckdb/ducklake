@@ -7912,18 +7912,20 @@ string DuckLakeMetadataManager::DropBranchFiles(const DuckLakeBranchFiles &files
 		throw InternalException("DropBranchFiles: resolved_paths size mismatch");
 	}
 	string batch_query;
-	vector<string> scheduled_deletions;
 	auto delete_rows = [&](const vector<DuckLakeBranchFile> &listed, const vector<DuckLakePath> &paths,
 	                       const string &id_column, const vector<string> &tables) {
 		if (listed.empty()) {
 			return;
 		}
 		vector<DataFileIndex> file_ids;
+		vector<string> scheduled_deletions;
 		for (idx_t i = 0; i < listed.size(); i++) {
 			file_ids.push_back(listed[i].id);
 			scheduled_deletions.push_back(ScheduledDeletionTuple(listed[i].id.index, paths[i]));
 		}
 		auto id_list = GenerateIDList(file_ids);
+		// a catalog with branches always has the size column, and the size comes from the rows we delete below
+		batch_query += ScheduleFilesSql(scheduled_deletions, true, tables[0].c_str(), id_column.c_str(), id_list);
 		for (auto &table : tables) {
 			batch_query +=
 			    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s IN (%s);\n", table, id_column, id_list);
@@ -7932,7 +7934,7 @@ string DuckLakeMetadataManager::DropBranchFiles(const DuckLakeBranchFiles &files
 	// the events of these files are of dropped branches, the deletes of the drop by branch took them
 	delete_rows(files.data_files, data_file_paths, "data_file_id", DataFileTables());
 	delete_rows(files.delete_files, delete_file_paths, "delete_file_id", {"ducklake_delete_file"});
-	return batch_query + InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions);
+	return batch_query;
 }
 
 string DuckLakeMetadataManager::WriteNewDeleteFiles(const vector<DuckLakeDeleteFileInfo> &new_files,
