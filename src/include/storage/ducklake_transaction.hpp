@@ -224,10 +224,7 @@ public:
 	//! Releases the metadata transaction until the next metadata access
 	void ReleaseMetadataTransaction();
 
-	//! Keep a schema cache entry alive for as long as this transaction lives. Transaction-local catalog entries hold
-	//! bare references into the cached catalog set, and those references are read again at commit time, so the entry
-	//! must not be evicted from the ObjectCache in between. Returns the entry that the running query reads for the
-	//! schema version, which is the first one it pinned.
+	//! Pins the entry until the transaction ends and returns the entry the running query reads for the schema version
 	shared_ptr<DuckLakeSchemaCacheEntry> PinSchemaCacheEntry(idx_t schema_version,
 	                                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
 	//! The entry that the running query reads for the schema version, if it has pinned one
