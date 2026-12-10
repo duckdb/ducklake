@@ -270,6 +270,8 @@
         "test/sql/data_inlining/inlined_shared_visibility_layout.test",
         "test/sql/data_inlining/inlined_flush_keeps_own_deletes.test",
         "test/sql/data_inlining/inlined_ends_expire.test",
+        "test/sql/data_inlining/inlined_end_sweep_table_groups.test",
+        "test/sql/data_inlining/inlined_expire_payload_groups.test_slow",
         "test/sql/data_inlining/inlining_branch_column_v11.test",
         "test/sql/deletion_inlining/inlined_deletion_table_branch.test",
         "test/sql/add_files/add_file_epoch_partitioned.test",
@@ -855,7 +857,9 @@
         "test/sql/quack/branch_write_ended_commit_files.test",
         "test/sql/quack/quack_branch_commit_client_loop.test",
         "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
-        "test/sql/quack/branch_write_delete_fallback_date.test"
+        "test/sql/quack/branch_write_delete_fallback_date.test",
+        "test/sql/data_inlining/postgres_inlined_end_stays_beside_version.test",
+        "test/sql/data_inlining/postgres_inlined_end_waits_for_late_payload.test"
       ]
     },
     {

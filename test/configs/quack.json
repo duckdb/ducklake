@@ -135,7 +135,9 @@
         "test/sql/branches/branch_write_read_committed_retry_postgres.test",
         "test/sql/branches/branch_write_read_committed_type_swap_postgres.test",
         "test/sql/branches/branch_write_statements_postgres.test",
-        "test/sql/branches/branch_write_beside_main_read_committed_postgres.test"
+        "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
+        "test/sql/data_inlining/postgres_inlined_end_stays_beside_version.test",
+        "test/sql/data_inlining/postgres_inlined_end_waits_for_late_payload.test"
       ]
     },
     {
