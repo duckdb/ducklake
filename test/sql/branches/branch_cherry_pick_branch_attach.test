@@ -108,6 +108,34 @@ ROLLBACK
 
 include test/template/branch_lake_state.test_template
 
+# a call prepared with its arguments is refused when it is prepared, one with parameters when it is executed
+statement error
+PREPARE pick_fixed AS SELECT * FROM ducklake_cherry_pick('dev', 'main', 5)
+----
+A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+
+statement ok
+PREPARE pick_bound AS SELECT * FROM ducklake_cherry_pick(?, ?, ?)
+
+statement error
+EXECUTE pick_bound('dev', 'main', 5)
+----
+A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+
+# the same prepared call picks on the attach of main, its transaction is rolled back
+statement ok
+BEGIN
+
+query TTIII
+EXECUTE pick_bound('lake', 'sib', 3)
+----
+main	t	1	0	0
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
 # a statement that joins a call on main with a call on dev is refused for the call on dev, main picks nothing
 statement error
 SELECT * FROM ducklake_cherry_pick('lake', 'sib', 3), ducklake_cherry_pick('dev', 'sib', 3)
@@ -126,7 +154,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-5	1
+6	1
 
 # a refused call ends its transaction, as every error does
 statement ok
