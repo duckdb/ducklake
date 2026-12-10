@@ -872,13 +872,18 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 DuckLakeTransaction::~DuckLakeTransaction() {
 }
 
-void DuckLakeTransaction::PinSchemaCacheEntry(shared_ptr<DuckLakeSchemaCacheEntry> entry) {
+shared_ptr<DuckLakeSchemaCacheEntry>
+DuckLakeTransaction::PinSchemaCacheEntry(idx_t schema_version, shared_ptr<DuckLakeSchemaCacheEntry> entry) {
 	if (!entry) {
 		// LCOV_EXCL_START
-		return;
+		return entry;
 		// LCOV_EXCL_STOP
 	}
-	schema_pins->Pin(std::move(entry));
+	return schema_pins->Pin(active_query, schema_version, std::move(entry));
+}
+
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeTransaction::GetQuerySchemaCacheEntry(idx_t schema_version) {
+	return schema_pins->GetQueryEntry(active_query, schema_version);
 }
 
 void DuckLakeTransaction::ClearSchemaCachePins() {
@@ -937,6 +942,9 @@ void DuckLakeTransaction::Commit() {
 		}
 		ClearMaintenanceChanges();
 		throw;
+	}
+	if (ExpiredSnapshotsInMetadataTransaction() && !ExpiresSnapshotsOnCommit()) {
+		DeleteUnreachableInlinedRowsAfterCommit();
 	}
 	ClearMaintenanceChanges();
 	if (rewrote_config_options) {
@@ -1665,6 +1673,33 @@ void DuckLakeTransaction::DropEmptySupersededInlinedTablesClientSide() {
 	}
 }
 
+void DuckLakeTransaction::RunPostCommitCleanup(const std::function<void()> &cleanup) {
+	try {
+		connection->BeginTransaction();
+		// the catalog must still have the attached version
+		metadata_manager->GetSnapshot();
+		cleanup();
+		connection->Commit();
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		try {
+			if (connection->HasActiveTransaction()) {
+				connection->Rollback();
+			}
+		} catch (std::exception &) { // NOLINT
+		}
+		ReportPostCommitError(error.Message());
+	}
+}
+
+void DuckLakeTransaction::DeleteUnreachableInlinedRowsAfterCommit() {
+	RunPostCommitCleanup([&]() { metadata_manager->DeleteUnreachableInlinedRows(); });
+	if (metadata_manager->HasExpiredFileTables()) {
+		// a transaction of its own, so that a failed delete of inlined rows does not keep these rows
+		RunPostCommitCleanup([&]() { metadata_manager->DeleteExpiredFileDeletions(); });
+	}
+}
+
 void DuckLakeTransaction::ReportPostCommitError(const string &message) {
 	DUCKDB_LOG_WARNING(db, StringUtil::Format("DuckLake post-commit cleanup failed: %s", message));
 }
@@ -1702,6 +1737,8 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		};
 		context.cleanup_expired_snapshots = [&](const vector<DuckLakeSnapshotInfo> &expired) {
 			if (expired_by_statements) {
+				metadata_manager->DeleteUnreachableInlinedRows();
+				metadata_manager->DeleteExpiredFileDeletions();
 				return;
 			}
 			for (auto &snapshot : expired) {
@@ -2561,7 +2598,8 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 			lock_guard<mutex> guard(maintenance_lock);
 			expired_in_metadata_transaction = true;
 		}
-		metadata_manager.DeleteSnapshots(expired);
+		// the commit deletes the inlined rows, after its snapshot or after it committed
+		metadata_manager.DeleteSnapshots(expired, !metadata_manager.CommitsEachStatement());
 		if (!metadata_manager.CommitsEachStatement()) {
 			snapshots_expired = true;
 			if (!ExpiresSnapshotsOnCommit()) {
@@ -3508,7 +3546,8 @@ idx_t DuckLakeTransaction::GetCatalogVersion() {
 	if (catalog_version > 0) {
 		return catalog_version;
 	}
-	return GetSnapshot().schema_version;
+	// a statement that was prepared in an earlier transaction runs with the entries of this set
+	return ducklake_catalog.GetSchemaCatalogVersion(*this, GetSnapshot());
 }
 
 } // namespace duckdb

@@ -147,6 +147,10 @@
         "test/sql/stats/table_stats_statements_postgres.test",
         "test/sql/general/postgres_nul_byte_text.test",
         "test/sql/data_inlining/postgres_new_inlined_table_keeps_cache.test",
+        "test/sql/data_inlining/postgres_expire_transaction_overlaps_flush.test",
+        "test/sql/deletion_inlining/postgres_expire_file_deletions_overlaps_flush.test",
+        "test/sql/deletion_inlining/postgres_expire_file_deletions_after_failed_cleanup.test",
+        "test/sql/data_inlining/postgres_expire_after_flush_without_tags.test",
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/metadata/postgres_attach_cache_clear.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
@@ -223,6 +227,12 @@
         "test/sql/branches/branch_create_beside_cleanup.test",
         "test/sql/branches/branch_create_beside_expiry.test",
         "test/sql/branches/branch_create_beside_refused_cleanup.test"
+      ]
+    },
+    {
+      "reason": "The CREATE TABLE of the other connection fails with \"database is locked\" while the metadata transaction of the running INSERT is open, which skip_error_messages turns into a silent skip after the INSERT waited 20 seconds for it",
+      "paths": [
+        "test/sql/transaction/prepared_insert_concurrent_commit.test"
       ]
     },
     {

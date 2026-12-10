@@ -9586,12 +9586,12 @@ string DuckLakeMetadataManager::DeleteSnapshotsSql(const vector<DuckLakeSnapshot
 	                          snapshot_ids, branch_aware ? " AND branch_id = " + branch_id : "");
 }
 
-void DuckLakeMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots) {
+void DuckLakeMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) {
 	auto &catalog = transaction.GetCatalog();
 	auto result =
 	    Execute(DeleteSnapshotsSql(snapshots, catalog.SupportsBranching(), to_string(catalog.AttachedBranchId())));
 	result->ThrowIfError("Failed to delete snapshots in DuckLake: ");
-	CleanupExpiredSnapshots(snapshots);
+	CleanupExpiredSnapshots(snapshots, keep_inlined_rows);
 }
 
 //! The version rows of main ended on main with no snapshot of main left between birth and end
@@ -9637,6 +9637,74 @@ static optional_ptr<const DuckLakeMetadataManager::RowVisibilityKind> V2_0RowCom
 	return nullptr;
 }
 
+void DuckLakeMetadataManager::DeleteUnreachableInlinedRows() {
+	bool row_visibility = transaction.GetCatalog().SupportsRowVisibility();
+	auto main_filter = MainSnapshotFilter();
+	auto inlined = Query(InlinedDataTablesQuery());
+	inlined->ThrowIfError("Failed to list inlined-data tables for cleanup in DuckLake: ");
+	auto col_names = InlinedColNames();
+	for (auto &row : *inlined) {
+		auto inlined_table_name = row.GetValue<Identifier>(1);
+		if (row_visibility) {
+			VerifyInlinedTableName(inlined_table_name, TableIndex(row.GetValue<idx_t>(0)));
+		}
+		unique_ptr<QueryResult> result;
+		if (row_visibility) {
+			// the versions of main no snapshot of main reads any more
+			result = Execute(StringUtil::Format(
+			    "DELETE FROM {METADATA_CATALOG}.%s AS r WHERE %s;", inlined_table_name,
+			    UnreachableRowFilter(InlinedRowKind(inlined_table_name, col_names), "r", main_filter)));
+		} else {
+			result = Execute(StringUtil::Format(R"(
+DELETE FROM {METADATA_CATALOG}.%s
+WHERE %s IS NOT NULL AND NOT EXISTS(
+    SELECT snapshot_id
+    FROM {METADATA_CATALOG}.ducklake_snapshot
+    WHERE snapshot_id >= %s AND snapshot_id < %s
+);)",
+			                                    inlined_table_name, col_names.end_snapshot, col_names.begin_snapshot,
+			                                    col_names.end_snapshot));
+		}
+		result->ThrowIfError(StringUtil::Format("Failed to delete from %s in DuckLake: ", inlined_table_name));
+	}
+	if (row_visibility) {
+		// the ends of those versions, the end row alone spans the snapshots that could read its version
+		auto ends = Execute(StringUtil::Format(R"(
+DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility AS e
+WHERE e.branch_id = 0 AND e.row_branch_id = 0 AND NOT EXISTS (
+    SELECT 1
+    FROM {METADATA_CATALOG}.ducklake_snapshot
+    WHERE snapshot_id >= e.row_snapshot AND snapshot_id < e.end_snapshot%s
+);)",
+		                                       main_filter));
+		ends->ThrowIfError("Failed to delete from ducklake_inlined_data_visibility in DuckLake: ");
+	}
+}
+
+void DuckLakeMetadataManager::DeleteExpiredFileDeletions() {
+	if (expired_file_tables.empty()) {
+		return;
+	}
+	// the inlined deletions of data files that left the catalog, from the deletion tables that exist now
+	auto deletion_tables = ListInlinedDeletionTables();
+	// in the order of the table ids, as the commit of a flush deletes from these tables
+	string delete_file_deletions;
+	for (auto &table_id : expired_file_tables) {
+		auto deletion_table = InlinedFileDeletionTableName(table_id);
+		if (deletion_tables.count(deletion_table.GetIdentifierName())) {
+			delete_file_deletions +=
+			    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s AS d WHERE NOT EXISTS (SELECT 1 FROM "
+			                       "{METADATA_CATALOG}.ducklake_data_file f WHERE f.data_file_id = d.file_id);\n",
+			                       deletion_table);
+		}
+	}
+	expired_file_tables.clear();
+	if (!delete_file_deletions.empty()) {
+		auto result = Execute(transaction.GetSnapshot(), delete_file_deletions);
+		result->ThrowIfError("Failed to delete old inlined file deletions in DuckLake: ");
+	}
+}
+
 string DuckLakeMetadataManager::RewrittenFilesFilter() {
 	// the quoted names of the changes are parsed, so a table name cannot spoof the rewrite marker
 	auto result = Query(R"(
@@ -9658,7 +9726,8 @@ WHERE changes.changes_made LIKE '%rewrite_delete:%')" +
 	return filter;
 }
 
-void DuckLakeMetadataManager::CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots) {
+void DuckLakeMetadataManager::CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots,
+                                                      bool keep_inlined_rows) {
 	unique_ptr<QueryResult> result;
 	bool row_visibility = transaction.GetCatalog().SupportsRowVisibility();
 	auto main_filter = MainSnapshotFilter();
@@ -9701,9 +9770,8 @@ AND NOT EXISTS (
 	}
 	auto deleted_table_ids = GenerateIDList(cleanup_tables);
 
-	auto read_cleanup_files = [&](QueryResult &files) {
+	auto read_cleanup_files = [&](QueryResult &files, vector<TableIndex> &file_tables) {
 		vector<DuckLakeFileForCleanup> cleanup_files;
-		vector<TableIndex> file_tables;
 		vector<DuckLakePath> file_paths;
 		for (auto &row : files) {
 			DuckLakeFileForCleanup info;
@@ -9737,7 +9805,9 @@ AND NOT EXISTS (
 	auto file_events = WritesFileVisibilityEvents();
 	result = Query(UnusedFilesQuery(DataFiles(), "data_file_id", table_id_filter, rewritten_files_filter,
 	                                FileVisibilityGuard("ducklake_file_visibility", "data_file_id"), main_filter));
-	auto cleanup_files = read_cleanup_files(*result);
+	vector<TableIndex> data_file_tables;
+	auto cleanup_files = read_cleanup_files(*result, data_file_tables);
+	expired_file_tables.insert(data_file_tables.begin(), data_file_tables.end());
 	auto deleted_file_ids = GenerateIDList(cleanup_files);
 	vector<string> tables_to_delete_from;
 	if (!cleanup_files.empty()) {
@@ -9766,7 +9836,8 @@ WHERE data_file_id IN (%s);
 	result = Query(
 	    UnusedFilesQuery(DeleteFiles(), "delete_file_id", table_id_filter + file_id_filter, rewritten_files_filter,
 	                     FileVisibilityGuard("ducklake_delete_file_visibility", "delete_file_id"), main_filter));
-	auto cleanup_deletes = read_cleanup_files(*result);
+	vector<TableIndex> delete_file_tables;
+	auto cleanup_deletes = read_cleanup_files(*result, delete_file_tables);
 	if (!cleanup_deletes.empty()) {
 		result = Execute(DeleteDeleteFilesSql(GenerateIDList(cleanup_deletes), file_events));
 		result->ThrowIfError("Failed to delete old delete file information in DuckLake: ");
@@ -9893,49 +9964,10 @@ WHERE scope = 'schema' AND NOT EXISTS(
 		options_result->ThrowIfError("Failed to delete schema options in DuckLake: ");
 	}
 
-	// A v1.1 catalog prefixes the bound column names, so inlined tables cannot share the statement
-	// above. Runs after the drop block, so dropped tables are already unregistered and this needs
-	// no table_id filter.
-	{
-		auto inlined = Query(InlinedDataTablesQuery());
-		inlined->ThrowIfError("Failed to list inlined-data tables for cleanup in DuckLake: ");
-		auto col_names = InlinedColNames();
-		for (auto &row : *inlined) {
-			auto inlined_table_name = row.GetValue<Identifier>(1);
-			if (row_visibility) {
-				VerifyInlinedTableName(inlined_table_name, TableIndex(row.GetValue<idx_t>(0)));
-			}
-			unique_ptr<QueryResult> result;
-			if (row_visibility) {
-				// the versions of main no snapshot of main reads any more
-				result = Execute(StringUtil::Format(
-				    "DELETE FROM {METADATA_CATALOG}.%s AS r WHERE %s;", inlined_table_name,
-				    UnreachableRowFilter(InlinedRowKind(inlined_table_name, col_names), "r", main_filter)));
-			} else {
-				result = Execute(StringUtil::Format(R"(
-DELETE FROM {METADATA_CATALOG}.%s
-WHERE %s IS NOT NULL AND NOT EXISTS(
-    SELECT snapshot_id
-    FROM {METADATA_CATALOG}.ducklake_snapshot
-    WHERE snapshot_id >= %s AND snapshot_id < %s
-);)",
-				                                    inlined_table_name, col_names.end_snapshot,
-				                                    col_names.begin_snapshot, col_names.end_snapshot));
-			}
-			result->ThrowIfError(StringUtil::Format("Failed to delete from %s in DuckLake: ", inlined_table_name));
-		}
-		if (row_visibility) {
-			// the ends of those versions, the end row alone spans the snapshots that could read its version
-			auto ends = Execute(StringUtil::Format(R"(
-DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility AS e
-WHERE e.branch_id = 0 AND e.row_branch_id = 0 AND NOT EXISTS (
-    SELECT 1
-    FROM {METADATA_CATALOG}.ducklake_snapshot
-    WHERE snapshot_id >= e.row_snapshot AND snapshot_id < e.end_snapshot%s
-);)",
-			                                       main_filter));
-			ends->ThrowIfError("Failed to delete from ducklake_inlined_data_visibility in DuckLake: ");
-		}
+	// after the drop block, so the inlined tables of dropped tables are unregistered and need no table_id filter
+	if (!keep_inlined_rows) {
+		DeleteUnreachableInlinedRows();
+		DeleteExpiredFileDeletions();
 	}
 
 	// clean up macro implementation and parameters for deleted macros

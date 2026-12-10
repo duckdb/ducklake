@@ -224,10 +224,11 @@ public:
 	//! Releases the metadata transaction until the next metadata access
 	void ReleaseMetadataTransaction();
 
-	//! Keep a schema cache entry alive for as long as this transaction lives. Transaction-local catalog entries hold
-	//! bare references into the cached catalog set, and those references are read again at commit time, so the entry
-	//! must not be evicted from the ObjectCache in between.
-	void PinSchemaCacheEntry(shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	//! Pins the entry until the transaction ends and returns the entry the running query reads for the schema version
+	shared_ptr<DuckLakeSchemaCacheEntry> PinSchemaCacheEntry(idx_t schema_version,
+	                                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	//! The entry that the running query reads for the schema version, if it has pinned one
+	shared_ptr<DuckLakeSchemaCacheEntry> GetQuerySchemaCacheEntry(idx_t schema_version);
 
 	DuckLakeSnapshot GetSnapshot();
 	//! Pins the snapshot that the transaction operates on
@@ -409,7 +410,7 @@ public:
 
 	const LocalTableChanges &GetLocalChanges() const;
 	//! Returns the current version of the catalog:
-	//! If there are no uncommitted changes, this is the schema version of the snapshot.
+	//! If there are no uncommitted changes, this is the catalog version of the loaded schema set of the snapshot.
 	//! Otherwise, it is an id that is incremented whenever the schema changes (not stored between restarts)
 	idx_t GetCatalogVersion();
 	//! The committed view, or a copy of it with its own binding once this transaction changed the schema
@@ -423,6 +424,8 @@ public:
 	void CleanupFiles();
 	//! Post-commit cleanup of empty inlined-data tables superseded by later schema versions.
 	void DropEmptySupersededInlinedTablesClientSide();
+	//! Uses a fresh transaction to observe committed flushes
+	void DeleteUnreachableInlinedRowsAfterCommit();
 	void ReportPostCommitError(const string &message);
 
 	static DuckLakeGlobalStatsInfo ConvertNewGlobalStats(TableIndex table_id,
@@ -451,6 +454,8 @@ private:
 	bool ConfigOptionsWrittenByOthers();
 	//! Writes the options of the transaction again, after a failed commit attempt rolled them back
 	void RewriteConfigOptions();
+	//! Runs a cleanup in a fresh transaction after the commit, a failure is logged and the commit stays
+	void RunPostCommitCleanup(const std::function<void()> &cleanup);
 	void ClearMaintenanceChanges();
 	static DuckLakePartitionInfo GetNewPartitionKey(DuckLakeCommitState &commit_state, DuckLakeTableEntry &table);
 	static DuckLakeSortInfo GetNewSortKey(DuckLakeCommitState &commit_state, DuckLakeTableEntry &table);
