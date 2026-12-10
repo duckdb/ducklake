@@ -1,0 +1,496 @@
+# name: test/sql/branches/branch_write_read_committed_postgres.test
+# description: an attach of a branch is read only where its metadata catalog reads at READ COMMITTED
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+# t holds a data file and two inlined rows
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.t SELECT range, 'a' FROM range(100)
+
+statement ok
+INSERT INTO dl.t VALUES (-1, 'a'), (-2, 'a')
+
+# dev forks from main behind the inlined insert
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+# dev names the level, dev_shared names none and reads at the level main opened the metadata catalog at
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_shared (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev_repeatable opens a metadata catalog of its own at the default level
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_repeatable (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_repeatable', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev_first opens a metadata catalog at the default level, main and dev_late name READ COMMITTED on it afterwards
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_first (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_first', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_first (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_first', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_first', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the attach that opens a metadata catalog decides the level of every attach that names it
+query TTT
+SELECT (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_repeatable', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_first', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read	repeatable read
+
+# an attach of dev without an access mode is read only where its metadata catalog reads at READ COMMITTED
+query TT
+SELECT database_name, readonly FROM duckdb_databases() WHERE database_name SIMILAR TO 'd(ev|l).*' ORDER BY ALL
+----
+dev	true
+dev_first	false
+dev_late	false
+dev_repeatable	false
+dev_shared	true
+dl	false
+dl_first	false
+
+# an attach that names READ_WRITE is refused there, one text on the catalog main opened and on a catalog of its own
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_write (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', READ_WRITE)
+----
+<REGEX>:.*A DuckLake attached at a branch does not support writes while its metadata catalog reads at READ COMMITTED.*
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_write (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_write', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev', READ_WRITE)
+----
+<REGEX>:.*COMMITTED yet: attach the branch with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to write it\n
+
+# the refused attach leaves neither itself nor the metadata catalog it opened
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name IN ('dev_write', 'meta_write')
+----
+0
+
+# the same attach without an access mode is read only
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_write (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_write', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev_write'
+----
+true
+
+statement ok
+DETACH dev_write
+
+# READ_WRITE is taken where the metadata catalog reads at the default level
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_write (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_write', BRANCH 'dev', READ_WRITE, DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev_write'
+----
+false
+
+statement ok
+DETACH dev_write
+
+# the path of the lake without the prefix that names its type
+statement ok
+SET VARIABLE lake = replace('{DUCKLAKE_CONNECTION}', 'postgres:', '')
+
+# the manager of a type is found by its exact name, an attach of dev that spells the type otherwise is refused
+statement error
+ATTACH 'ducklake:' || getvariable('lake') AS dev_type (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_type', META_TYPE 'POSTGRES', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev')
+----
+A DuckLake attached at a branch does not support the metadata type "POSTGRES" yet: spell it "postgres"
+
+statement error
+ATTACH 'ducklake:' || getvariable('lake') AS dev_type (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_type', META_TYPE 'Postgres', BRANCH 'dev', READ_ONLY)
+----
+A DuckLake attached at a branch does not support the metadata type "Postgres" yet: spell it "postgres"
+
+statement error
+ATTACH 'ducklake:' || getvariable('lake') AS dev_type (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_type', META_TYPE 'Postgres_Scanner', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev',
+    READ_WRITE)
+----
+A DuckLake attached at a branch does not support the metadata type "Postgres_Scanner" yet: spell it "postgres_scanner"
+
+statement error
+ATTACH 'ducklake:' || getvariable('lake') AS dev_type (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_type', METADATA_PARAMETERS MAP {'type': 'POSTGRES', 'isolation_level': 'READ COMMITTED'},
+    BRANCH 'dev')
+----
+A DuckLake attached at a branch does not support the metadata type "POSTGRES" yet: spell it "postgres"
+
+# so is one that names a metadata catalog attached by hand
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta_hand (ISOLATION_LEVEL 'READ COMMITTED')
+
+statement error
+ATTACH 'ducklake:' || getvariable('lake') AS dev_type (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_hand', META_TYPE 'POSTGRES', BRANCH 'dev')
+----
+A DuckLake attached at a branch does not support the metadata type "POSTGRES" yet: spell it "postgres"
+
+# the refused attaches left nothing but the catalog attached by hand
+query T
+SELECT list(database_name ORDER BY database_name) FROM duckdb_databases()
+WHERE database_name SIMILAR TO '(dev|meta)_(type|hand)'
+----
+[meta_hand]
+
+statement ok
+DETACH meta_hand
+
+# the type in lower case attaches, and so does the prefix of the path in upper case, which DuckDB lowers
+statement ok
+ATTACH 'ducklake:' || getvariable('lake') AS dev_type (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_type', META_TYPE 'postgres', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev')
+
+statement ok
+ATTACH 'ducklake:POSTGRES:' || getvariable('lake') AS dev_prefix (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_prefix', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev')
+
+query TT
+SELECT database_name, readonly FROM duckdb_databases() WHERE database_name IN ('dev_type', 'dev_prefix') ORDER BY ALL
+----
+dev_prefix	true
+dev_type	true
+
+statement ok
+DETACH dev_type
+
+statement ok
+DETACH dev_prefix
+
+statement ok
+CREATE MACRO dev_statements() AS TABLE
+SELECT catalog, timestamp, regexp_replace(query, '["'']meta[a-z_]*["'']', 'META', 'g') AS query
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog LIKE 'dev%'
+
+# warm the caches of every attach
+foreach branch dev dev_shared dev_repeatable dev_first dev_late
+
+statement ok
+SELECT count(*) FROM {branch}.t
+
+endloop
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+foreach branch dev dev_shared dev_repeatable dev_first dev_late
+
+query II
+SELECT count(*), sum(i) FROM {branch}.t
+----
+102	4947
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# every attach lists the files before it reads the inlined rows
+query TT
+SELECT catalog, min(timestamp) FILTER (WHERE query LIKE '%del.begin_segment%')
+                < min(timestamp) FILTER (WHERE query LIKE '%" inlined_data%')
+FROM dev_statements() GROUP BY ALL ORDER BY ALL
+----
+dev	true
+dev_first	true
+dev_late	true
+dev_repeatable	true
+dev_shared	true
+
+# the read only attaches issue the statements of the attaches at the default level, one by one
+query I
+SELECT count(DISTINCT statements)
+FROM (SELECT catalog, list(query ORDER BY timestamp) AS statements FROM dev_statements() GROUP BY ALL)
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# every attach plans a top N as two listings joined on the row numbers of the files, as main does
+foreach attach dl dev dev_shared dev_repeatable dev_first dev_late
+
+query II
+EXPLAIN SELECT * FROM {attach}.t ORDER BY s DESC LIMIT 3
+----
+physical_plan	<REGEX>:.*file_row_number = file_row_number.*
+
+endloop
+
+# a write through an attach that is read only answers the text of DuckDB
+statement error
+INSERT INTO dev.t VALUES (200, 'b')
+----
+Cannot execute statement of type "INSERT" on database "dev" which is attached in read-only mode!
+
+statement error
+DELETE FROM dev.t WHERE i = 5
+----
+Cannot execute statement of type "DELETE" on database "dev" which is attached in read-only mode!
+
+statement error
+UPDATE dev.t SET s = 'u' WHERE i = 6
+----
+Cannot execute statement of type "UPDATE" on database "dev" which is attached in read-only mode!
+
+statement error
+INSERT INTO dev_shared.t VALUES (200, 'b')
+----
+Cannot execute statement of type "INSERT" on database "dev_shared" which is attached in read-only mode!
+
+# dev writes through the metadata catalog of its own beside main under READ COMMITTED
+statement ok
+INSERT INTO dev_repeatable.t VALUES (200, 'b')
+
+statement ok
+INSERT INTO dl.t VALUES (-3, 'a')
+
+statement ok
+DELETE FROM dev_repeatable.t WHERE i = 5
+
+statement ok
+DELETE FROM dl.t WHERE i = 7
+
+statement ok
+UPDATE dev_repeatable.t SET s = 'u' WHERE i = 6
+
+statement ok
+UPDATE dl.t SET s = 'm' WHERE i = 8
+
+# and through the two attaches whose metadata catalog was opened at the default level
+statement ok
+INSERT INTO dev_first.t VALUES (201, 'b')
+
+statement ok
+INSERT INTO dev_late.t VALUES (202, 'b')
+
+# every attach of dev reads the rows of dev, the read only ones as well
+foreach branch dev dev_shared dev_repeatable dev_first dev_late
+
+query IIT
+SELECT count(*), sum(i), list((i, s) ORDER BY i) FILTER (WHERE i < 0 OR i BETWEEN 5 AND 8 OR i >= 100)::VARCHAR
+FROM {branch}.t
+----
+104	5545	[(-2, a), (-1, a), (6, u), (7, a), (8, a), (200, b), (201, b), (202, b)]
+
+endloop
+
+# main reads its own rows through both of its attaches
+foreach main dl dl_first
+
+query IIT
+SELECT count(*), sum(i), list((i, s) ORDER BY i) FILTER (WHERE i < 0 OR i BETWEEN 5 AND 8 OR i >= 100)::VARCHAR
+FROM {main}.t
+----
+102	4937	[(-3, a), (-2, a), (-1, a), (5, a), (6, a), (8, m)]
+
+endloop
+
+# the commits of dev stand in the lineage of dev, those of main in the lineage of main
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 3 ORDER BY ALL
+----
+0	4	inlined_insert:1
+0	5	inlined_delete:1
+0	6	inlined_insert:1,inlined_delete:1
+1	4	inserted_into_table:1
+1	5	deleted_from_table:1
+1	6	inserted_into_table:1,deleted_from_table:1
+1	7	inserted_into_table:1
+1	8	inserted_into_table:1
+
+statement ok
+SET VARIABLE fork_time = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 3)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a transaction of each attach reads the table twice at the time of the fork
+foreach branch dev dev_shared dev_repeatable dev_first dev_late
+
+statement ok
+BEGIN
+
+query II
+SELECT count(*), sum(i) FROM {branch}.t AT (TIMESTAMP => getvariable('fork_time'))
+----
+102	4947
+
+query II
+SELECT count(*), sum(i) FROM {branch}.t AT (TIMESTAMP => getvariable('fork_time'))
+----
+102	4947
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the second read checks the cached timestamp for an expiry again where its catalog reads READ COMMITTED
+query TT
+SELECT catalog, count(*) FILTER (WHERE query LIKE '%expired_snapshot:%') > 1
+FROM dev_statements() GROUP BY ALL ORDER BY ALL
+----
+dev	true
+dev_first	false
+dev_late	false
+dev_repeatable	false
+dev_shared	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the metadata catalog of dev_repeatable is attached again under READ COMMITTED, which leaves the attach writable
+statement ok
+DETACH meta_repeatable
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta_repeatable (ISOLATION_LEVEL 'READ COMMITTED')
+
+query TT
+SELECT (SELECT * FROM postgres_query('meta_repeatable', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev_repeatable')
+----
+read committed	false
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a commit of dev finds the level and is refused, the file its insert wrote is removed
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev_repeatable.t VALUES (203, 'b')
+
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
+
+statement error
+COMMIT
+----
+<REGEX>:.*A DuckLake attached at a branch does not support writes while its metadata catalog reads at READ COMMITTED.*
+
+statement error
+DELETE FROM dev_repeatable.t WHERE i = 9
+----
+<REGEX>:.*COMMITTED yet: attach the branch with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to write it\n
+
+statement error
+UPDATE dev_repeatable.t SET s = 'u' WHERE i = 10
+----
+<REGEX>:.*A DuckLake attached at a branch does not support writes while its metadata catalog reads at READ COMMITTED.*
+
+# the three refused commits left no file and no snapshot of dev behind its five
+query II
+SELECT (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+----
+0	5
+
+query II
+SELECT count(*), sum(i) FROM dev_repeatable.t
+----
+104	5545
+
+# a transaction that wrote under the level is bound to that catalog, its commit behind the swap back is refused
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev_repeatable.t VALUES (206, 'b')
+
+statement ok
+DETACH meta_repeatable
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta_repeatable
+
+statement error
+COMMIT
+----
+<REGEX>:.*A DuckLake attached at a branch does not support writes while its metadata catalog reads at READ COMMITTED.*
+
+query II
+SELECT (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+----
+0	5
+
+# a metadata catalog replaced in one statement is found as well, a commit of main on it is not refused
+statement ok
+ATTACH OR REPLACE '{DUCKLAKE_CONNECTION} application_name=replaced' AS meta_first (ISOLATION_LEVEL 'READ COMMITTED')
+
+statement error
+INSERT INTO dev_first.t VALUES (204, 'b')
+----
+<REGEX>:.*COMMITTED yet: attach the branch with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to write it\n
+
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+statement ok
+INSERT INTO dl_first.t VALUES (-4, 'a')
+
+# with its metadata catalog back at the default level dev_repeatable commits again
+statement ok
+ATTACH OR REPLACE '{DUCKLAKE_CONNECTION}' AS meta_repeatable
+
+statement ok
+INSERT INTO dev_repeatable.t VALUES (205, 'b')
+
+query III
+SELECT count(*), sum(i), list(i ORDER BY i) FILTER (WHERE i >= 100) FROM dev.t
+----
+105	5750	[200, 201, 202, 205]
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+103	4933

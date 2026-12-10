@@ -1,0 +1,17 @@
+# name: test/sql/branches/branch_write_beside_checkpoint.test
+# description: deletes of a branch stay open across a CHECKPOINT of main and commit behind it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_write_beside_checkpoint.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

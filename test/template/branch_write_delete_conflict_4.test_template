@@ -1,0 +1,158 @@
+# Writers of dev meet on a replaced delete file and on an ended file, needs parts 1 and 2 and two rows of lake_state
+
+# the failed commit left no snapshot and no file, the delete file of the first writer is the one file added
+query II
+SELECT max(files) - min(files), (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1	7
+
+# two writers delete from file 0, the first replaces the delete file of dev in place and the second finds its id
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM dev.t WHERE i = 2
+
+statement ok con2
+DELETE FROM dev.t WHERE i = 3
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "0" - but another transaction has deleted from it.*
+
+query III
+SELECT delete_count, partial_max, (SELECT snapshot_id FROM meta.ducklake_delete_file_visibility
+                                   WHERE delete_file_id = d.delete_file_id)
+FROM meta.ducklake_delete_file d WHERE data_file_id = 0
+----
+2	8	5
+
+# kid forks from dev at 8 and reads the delete file of dev on file 0
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 8)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 10) FROM kid.t
+----
+[3, 4, 5, 6]
+
+# the next delete of dev replaces that file in place too, the second writer finds the id of the successor
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM dev.t WHERE i = 3
+
+statement ok con2
+DELETE FROM dev.t WHERE i = 4
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "0" - but another transaction has deleted from it.*
+
+query IIT
+SELECT delete_count, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE data_file_id = 0 ORDER BY ALL
+----
+3	5	false
+
+# kid reads the successor up to its fork
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 10) FROM kid.t
+----
+[3, 4, 5, 6]
+
+# a writer that ends file 2 conflicts with a writer that deletes from it
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM dev.t WHERE i > 20
+
+statement ok con2
+DELETE FROM dev.t WHERE i = 23
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "2" - but another transaction has deleted from it.*
+
+# every conflict read of dev named its branch
+query I
+SELECT other_reads FROM branch_conflict_reads()
+----
+0
+
+# writers of two files commit again, the retried delete file dates its new position at the snapshot it committed at
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM dev.t WHERE i = 12
+
+statement ok con2
+DELETE FROM dev.t WHERE i = 4
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+[5, 6, 7, 8, 9, 10, 11, 12]
+
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM dev.table_changes('t', 5, 12) GROUP BY ALL ORDER BY ALL
+----
+5	[1]
+6	[11]
+7	[21]
+8	[2]
+9	[3]
+10	[22, 23, 24, 25, 26]
+11	[12]
+12	[4]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(DISTINCT rowid) = count(*) FROM dev.t)
+----
+[5, 6, 13, 14, 15, 16]	true
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 20) FROM dl.t
+----
+[1, 2, 3, 4, 5, 6, 11, 12, 13, 14, 15]

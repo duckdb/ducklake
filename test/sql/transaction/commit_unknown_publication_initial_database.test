@@ -1,0 +1,71 @@
+# name: test/sql/transaction/commit_unknown_publication_initial_database.test
+# description: a commit whose checkpoint of the initial database failed keeps its file although a rule rejects its error
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+load {TEST_DIR}/commit_unknown_publication_initial_database.db
+
+# a rule of the metadata profile takes the error of the checkpoint for a rejection of the catalog
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"commit_errors": [
+    {"pattern": "Checkpoint aborted", "retryable": false}]}')
+
+# the metadata of the lake is the initial database of the client
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/commit_unknown_publication_initial_database.db' AS dl (
+    DATA_PATH '{TEST_DIR}/commit_unknown_publication_initial_database_files',
+    METADATA_CATALOG 'commit_unknown_publication_initial_database', DATA_INLINING_ROW_LIMIT 0)
+
+# a table named without its schema reads the initial database, beside that read a commit makes no checkpoint
+statement ok
+CREATE TABLE dl.main.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.main.t VALUES (1), (2), (3)
+
+# the commit skips the WAL, the checkpoint that carries it writes its header and fails behind it
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 0
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_truncate'
+
+# the fatal error of the failed checkpoint keeps its type and stands behind the prefix of a failed commit
+statement error
+INSERT INTO dl.main.t VALUES (11)
+----
+FATAL Error: Failed to commit DuckLake transaction.
+Failed to create checkpoint because of error: Checkpoint aborted before truncate
+
+# the failed checkpoint invalidated the database, it is opened again
+restart
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/commit_unknown_publication_initial_database.db' AS dl (
+    DATA_PATH '{TEST_DIR}/commit_unknown_publication_initial_database_files',
+    METADATA_CATALOG 'commit_unknown_publication_initial_database', DATA_INLINING_ROW_LIMIT 0)
+
+# the commit is in the metadata, the table lists the file of the statement
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+2
+
+# the table scans and reads the row of the statement from its file
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+[1, 2, 3, 11]	true
+
+# the file of the statement is in the data path and the metadata names it, the lake has no orphan
+query II
+SELECT (SELECT count(*) FROM glob('{TEST_DIR}/commit_unknown_publication_initial_database_files/**')),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+----
+2	0
