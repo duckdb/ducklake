@@ -203,15 +203,18 @@ transaction is launched in read-only mode
 statement ok
 ROLLBACK
 
-# nothing commits on a branch yet, second holds its snapshot 3 by hand
+# second commits its snapshot 3 through an attach of its own
 statement ok
-INSERT INTO meta.ducklake_snapshot SELECT 3, NOW(), schema_version, next_catalog_id, next_file_id, 2
-    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS second (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'second')
 
 statement ok
-INSERT INTO meta.ducklake_snapshot_changes VALUES (3, 'inserted_into_table:1', NULL, NULL, NULL, 2)
+INSERT INTO second.t VALUES (2)
 
-# and picks no commit
+statement ok
+DETACH second
+
+# a read only transaction on the attach of main picks no commit
 statement ok
 BEGIN TRANSACTION READ ONLY
 
