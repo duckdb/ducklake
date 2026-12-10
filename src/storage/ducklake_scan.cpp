@@ -1,5 +1,6 @@
 #include "storage/ducklake_scan.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/main/database.hpp"
 #include "storage/ducklake_catalog.hpp"
@@ -39,6 +40,9 @@ static InsertionOrderPreservingMap<string> DuckLakeFunctionToString(TableFunctio
 	return result;
 }
 
+//! The get_metrics of the parquet scan that ducklake_scan is built on
+static atomic<table_function_get_metrics_t> parquet_get_metrics {nullptr};
+
 static void DuckLakeGetMetrics(TableFunctionGetMetricsInput &input) {
 	if (!input.global_state) {
 		// LCOV_EXCL_START
@@ -47,15 +51,36 @@ static void DuckLakeGetMetrics(TableFunctionGetMetricsInput &input) {
 	}
 	auto &gstate = input.global_state->Cast<MultiFileGlobalState>();
 	auto &file_list = gstate.file_list.Cast<DuckLakeMultiFileList>();
+	auto &files = file_list.GetFiles();
 
-	// This replaces the multi-file scan's own get_metrics, so it also has to report the rows scanned that one would
-	if (input.local_state) {
-		input.operator_metrics.rows_scanned = input.local_state->Cast<MultiFileLocalState>().rows_scanned;
+	// the parquet get_metrics takes every open reader for one of its own, so a scan with inlined data skips it
+	bool reads_inlined_data = false;
+	for (auto &file : files) {
+		if (file.data_type != DuckLakeDataType::DATA_FILE) {
+			reads_inlined_data = true;
+			break;
+		}
+	}
+
+	// take the counters from the parquet scan, the file info below replaces its own
+	auto get_parquet_metrics = parquet_get_metrics.load();
+	if (!get_parquet_metrics || reads_inlined_data) {
+		// report the rows scanned as the multi-file scan's own get_metrics would
+		if (input.local_state) {
+			input.operator_metrics.rows_scanned = input.local_state->Cast<MultiFileLocalState>().rows_scanned;
+		}
+	} else {
+		OperatorMetrics parquet_metrics;
+		TableFunctionGetMetricsInput parquet_input(input.context, input.bind_data, input.local_state,
+		                                           input.global_state, parquet_metrics);
+		get_parquet_metrics(parquet_input);
+		input.operator_metrics.rows_scanned = parquet_metrics.rows_scanned;
+		input.operator_metrics.row_groups_scanned += parquet_metrics.row_groups_scanned;
+		input.operator_metrics.total_row_groups_to_scan = parquet_metrics.total_row_groups_to_scan;
 	}
 
 	// Count different types of files
 	auto files_loaded = gstate.file_index.load();
-	auto &files = file_list.GetFiles();
 	idx_t data_files_read = 0;
 	idx_t data_files_skipped = 0;
 	idx_t inlined_tables_read = 0;
@@ -247,6 +272,7 @@ TableFunction DuckLakeFunctions::GetDuckLakeScanFunction(DatabaseInstance &insta
 		auto &parquet_scan = parquet_entry->Cast<TableFunctionCatalogEntry>();
 		function = *parquet_scan.functions.GetFunctionByOffset(0);
 		function.get_multi_file_reader = DuckLakeMultiFileReader::CreateInstance;
+		parquet_get_metrics.store(function.get_metrics);
 	}
 
 	function.statistics = DuckLakeStatistics;
