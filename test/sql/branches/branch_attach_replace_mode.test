@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_attach_replace_mode.test
-# description: an alias moved by ATTACH OR REPLACE is read only at a branch and writable at main
+# description: an alias moved by ATTACH OR REPLACE is writable at a branch and at main
 # group: [branches]
 
 require ducklake
@@ -30,33 +30,31 @@ SELECT readonly FROM duckdb_databases() WHERE database_name = 'lake'
 ----
 false
 
-# the statement names no mode, at the branch the alias is read only
+# the statement names no mode, at the branch the alias is writable
 statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
 
 query II
 SELECT readonly, (SELECT list(i ORDER BY i) FROM lake.t) FROM duckdb_databases() WHERE database_name = 'lake'
 ----
-true	[1]
+false	[1]
 
-statement error
+statement ok
 INSERT INTO lake.t VALUES (3)
-----
-on database "lake" which is attached in read-only mode
 
 statement ok
 SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
 
 # a mode that is not the mode of the alias is refused ahead of the attach
 statement error
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (READ_WRITE)
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (READ_ONLY)
 ----
-Database "lake" is already attached in READ_ONLY mode, cannot re-attach in READ_WRITE mode
+Database "lake" is already attached in READ_WRITE mode, cannot re-attach in READ_ONLY mode
 
 query II
 SELECT database_oid = getvariable('oid'), readonly FROM duckdb_databases() WHERE database_name = 'lake'
 ----
-true	true
+true	false
 
 # without a mode and without a branch the alias is at main again, writable
 statement ok
@@ -83,16 +81,14 @@ ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev', READ_O
 ----
 Database "lake" is already attached in READ_WRITE mode, cannot re-attach in READ_ONLY mode
 
-# an attach at a branch other than main takes no READ_WRITE
-statement error
+# an attach at a branch other than main takes READ_WRITE
+statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev', READ_WRITE)
-----
-BRANCH can only be used in read-only mode
 
 query II
 SELECT database_oid = getvariable('oid'), readonly FROM duckdb_databases() WHERE database_name = 'lake'
 ----
-true	false
+false	false
 
 # an alias that is attached read only moves with READ_ONLY in every statement
 statement ok
@@ -111,7 +107,7 @@ query IIII
 SELECT database_oid <> getvariable('oid'), readonly, options['branch'], (SELECT list(i ORDER BY i) FROM lake.t)
 FROM duckdb_databases() WHERE database_name = 'lake'
 ----
-true	true	dev	[1]
+true	true	dev	[1, 3]
 
 statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (READ_ONLY)

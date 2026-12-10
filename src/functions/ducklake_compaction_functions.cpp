@@ -410,10 +410,6 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 				idx_t compaction_file_count = compaction_idx - start_idx;
 				if (type == CompactionType::MERGE_ADJACENT_TABLES && compaction_file_count == 1) {
 					// If we only have one file to merge, we have nothing to compact
-					compacted_files++;
-					if (compacted_files >= max_files) {
-						break;
-					}
 					continue;
 				}
 				vector<DuckLakeCompactionFileEntry> compaction_files;
@@ -929,6 +925,9 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	ducklake_catalog.VerifyWritable();
+	if (ducklake_catalog.OnBranch()) {
+		ducklake_catalog.ThrowUnsupportedOnBranch("compacting files");
+	}
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
 	if (ducklake_catalog.IsREST()) {
 		auto kind = type == CompactionType::MERGE_ADJACENT_TABLES ? RESTCompactionKind::MERGE_ADJACENT

@@ -1,0 +1,79 @@
+# name: test/sql/transaction/commit_unknown_publication_fatal_error.test
+# description: a fatal error of a commit that was sent keeps its files, also where a commit error rule matches it
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET ducklake_default_data_inlining_row_limit = 0
+
+statement ok
+SET debug_abort_on_wal_failure = false
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 9999999999
+
+# a rule of the profile takes the text of the fatal error for a rejection of the catalog
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"commit_errors": [{"pattern": "Simulated crash before WAL_FLUSH write", "retryable": false}]}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the commit of the metadata fails with a fatal error in front of its write to the WAL
+statement ok
+SET debug_checkpoint_abort = 'before_wal_flush'
+
+# let the FATAL error of the commit through the runner
+set always_fail_error_messages
+
+statement error
+INSERT INTO dl.t VALUES (11)
+----
+FATAL Error: Failed to commit DuckLake transaction.
+Simulated crash before WAL_FLUSH write
+
+# the fatal error invalidated the database, it is opened again
+restart
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET debug_abort_on_wal_failure = false
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+# the commit was not published, its file stays since the outcome of a fatal error is unknown
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet')),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+----
+2	1
