@@ -1,0 +1,108 @@
+# name: test/sql/branches/branch_merge_inlined_rows_many_tables.test
+# description: a merge looks for inlined rows of the branch in every inlined data table of a catalog with more than 200
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# 1 the fork: 201 tables with an inlined row each
+statement ok
+BEGIN
+
+loop n 0 201
+
+statement ok
+CREATE TABLE dl.t{n} (i INTEGER)
+
+statement ok
+INSERT INTO dl.t{n} VALUES ({n})
+
+endloop
+
+statement ok
+COMMIT
+
+query III
+SELECT count(*), min(table_id), max(table_id) FROM meta.ducklake_inlined_data_tables
+----
+201	1	201
+
+# three branches continue from the fork, each with one snapshot
+foreach branch 7 8 9
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 2, NOW(), schema_version, next_catalog_id, next_file_id, {branch} FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 1 AND branch_id = 0
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (7, 'first', 0, 1), (8, 'last', 0, 1), (9, 'none', 0, 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (2, 'inlined_insert:1', NULL, NULL, NULL, 7),
+    (2, 'inlined_insert:201', NULL, NULL, NULL, 8), (2, NULL, NULL, NULL, NULL, 9)
+
+# first holds an inlined row in the table with the lowest id, last in the one with the highest
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+VALUES (100, 2, 100, 7)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_201_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+VALUES (100, 2, 100, 8)
+
+statement error
+CALL ducklake_merge_branch('dl', 'first')
+----
+Cannot merge branch "first" yet, it holds inlined rows
+
+statement error
+CALL ducklake_merge_branch('dl', 'last')
+----
+Cannot merge branch "last" yet, it holds inlined rows
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'none', dry_run => true)
+----
+2	2
+
+statement ok
+CALL disable_logging()
+
+# a call asks the 201 tables in two statements, the first of them over 200 tables
+query II
+SELECT count(*), max(len(regexp_extract_all(query, 'EXISTS \(SELECT 1 FROM')))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, '^SELECT EXISTS \(SELECT 1 FROM')
+----
+2	200
+
+# a branch without an inlined row merges
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'none')
+----
+2	2
+
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+[main, first, last]
+
+statement ok
+DETACH dl
