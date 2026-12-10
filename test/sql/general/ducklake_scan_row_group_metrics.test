@@ -35,20 +35,23 @@ analyzed_plan	<REGEX>:.*Total Files Read: 2 .*Row Groups Scanned: 20 / 20 .*
 
 # a scan that also reads inlined data reports no row groups, the files are listed as before
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}_inlined' AS inlined (DATA_PATH '{DATA_PATH}/ducklake_scan_row_group_metrics_inlined', DATA_INLINING_ROW_LIMIT 10)
+DETACH ducklake
 
 statement ok
-CREATE TABLE inlined.tbl AS SELECT i AS k FROM range(20480) t(i)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/ducklake_scan_row_group_metrics', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-INSERT INTO inlined.tbl VALUES (1), (2), (3)
+CREATE TABLE ducklake.inlined AS SELECT i AS k FROM range(20480) t(i)
+
+statement ok
+INSERT INTO ducklake.inlined VALUES (1), (2), (3)
 
 query II
-EXPLAIN ANALYZE SELECT k FROM inlined.tbl WHERE k % 2048 = 7
+EXPLAIN ANALYZE SELECT k FROM ducklake.inlined WHERE k % 2048 = 7
 ----
 analyzed_plan	<!REGEX>:.*Row Groups Scanned.*
 
 query II
-EXPLAIN ANALYZE SELECT k FROM inlined.tbl WHERE k % 2048 = 7
+EXPLAIN ANALYZE SELECT k FROM ducklake.inlined WHERE k % 2048 = 7
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1 .*Inlined Tables Read: 1 .*

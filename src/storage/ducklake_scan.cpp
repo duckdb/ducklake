@@ -53,8 +53,7 @@ static void DuckLakeGetMetrics(TableFunctionGetMetricsInput &input) {
 	auto &file_list = gstate.file_list.Cast<DuckLakeMultiFileList>();
 	auto &files = file_list.GetFiles();
 
-	// the get_metrics of the parquet scan takes every open reader for one of its own, so it is only asked when the
-	// scan reads no inlined data - that is read by a DuckLakeInlinedDataReader
+	// the parquet get_metrics takes every open reader for one of its own, so a scan with inlined data skips it
 	bool reads_inlined_data = false;
 	for (auto &file : files) {
 		if (file.data_type != DuckLakeDataType::DATA_FILE) {
