@@ -67,6 +67,22 @@ CALL ducklake_drop_branch('dev', NULL)
 ----
 Cannot write to "dev", which is attached in read-only mode
 
+# nor does it reset one, the refusal answers ahead of the checks of the name and of the option
+statement error
+CALL ducklake_reset_branch('dev', 'dev', version => 0)
+----
+Cannot write to "dev", which is attached in read-only mode
+
+statement error
+CALL ducklake_reset_branch('dev', NULL)
+----
+Cannot write to "dev", which is attached in read-only mode
+
+statement error
+CALL ducklake_reset_branch('dev', 'dev', version => 0, timestamp => now(), expected_snapshot => 1)
+----
+Cannot write to "dev", which is attached in read-only mode
+
 # the listing shows every branch of the catalog
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dev')
@@ -92,6 +108,11 @@ CALL ducklake_drop_branch('ro', 'dev')
 ----
 Cannot write to "ro", which is attached in read-only mode
 
+statement error
+CALL ducklake_reset_branch('ro', 'dev', version => 0)
+----
+Cannot write to "ro", which is attached in read-only mode
+
 statement ok
 DETACH ro
 
@@ -106,6 +127,11 @@ Cannot write to "at_one", which is attached in read-only mode
 
 statement error
 CALL ducklake_drop_branch('at_one', 'dev')
+----
+Cannot write to "at_one", which is attached in read-only mode
+
+statement error
+CALL ducklake_reset_branch('at_one', 'dev', version => 0)
 ----
 Cannot write to "at_one", which is attached in read-only mode
 
@@ -144,6 +170,18 @@ transaction is launched in read-only mode
 statement ok
 ROLLBACK
 
+# and resets none
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_reset_branch('dl', 'second', version => 1)
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
 ----
@@ -160,3 +198,13 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 ----
 0	main	NULL	NULL
 2	second	0	2
+
+# and resets the other one
+statement ok
+CALL ducklake_reset_branch('dl', 'second', version => 1)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+3	second	0	1

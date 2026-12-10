@@ -1,0 +1,35 @@
+# name: test/sql/quack/branch_reset_open_attach.test
+# description: on Quack an attach of a branch ends at its next transaction once a reset moved the name of the branch
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a statement reads the branch rows that stand when it runs, the dry run of an open transaction lists by the reset rows
+statement ok
+SET VARIABLE open_dry_run = '[3, 6]'
+
+set variable open_dry_run <variable:open_dry_run>
+
+include test/template/branch_reset_open_attach_own_snapshot.test_template
+
+# a statement reads what is committed when it runs, the dropped commit is gone and the name reads snapshot 2 of main
+query IIII con1
+SELECT (SELECT id FROM at_new.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_new.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_new.snapshots()),
+    (SELECT list(i ORDER BY i) FROM at_new.t AT (VERSION => 'dev'))
+----
+5	[1, 2, 3, 4, 30, 40]	[0, 1, 2, 3, 4]	[1, 2, 3, 4]
+
+include test/template/branch_reset_open_attach_fork.test_template
