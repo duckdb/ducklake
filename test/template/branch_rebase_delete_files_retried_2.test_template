@@ -31,7 +31,7 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# the first attempt wrote the delete file of the call again and failed on the id counter the delete had moved
+# the first attempt wrote the delete file of the call again, its batch lost to the delete of the branch
 statement ok
 CREATE OR REPLACE TEMP TABLE attempts AS SELECT written_file(query) AS name FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')

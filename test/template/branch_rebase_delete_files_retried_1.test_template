@@ -64,7 +64,7 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# each of the two attempts wrote a delete file of its own, the first failed on the snapshot main had taken
+# each of the two attempts wrote a delete file of its own, the batch of the first lost to the commit of main
 statement ok
 CREATE OR REPLACE TEMP TABLE attempts AS SELECT written_file(query) AS name FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
