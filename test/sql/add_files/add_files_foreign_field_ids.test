@@ -86,6 +86,19 @@ SELECT count(*) FROM lake.r
 ----
 0
 
+# A lineage id identifies a file as foreign even if a regular id matches a dropped column.
+statement ok
+COPY (SELECT 4 AS a, 'iceberg' AS b, 100::BIGINT AS _row_id) TO '{DATA_PATH}/foreign_stale_id.parquet'
+(FIELD_IDS {a: 1, b: 2, _row_id: 2147483540})
+
+statement ok
+CALL ducklake_add_data_files('lake', 'r', '{DATA_PATH}/foreign_stale_id.parquet', ignore_extra_columns => true)
+
+query ITI
+SELECT a, b, rowid FROM lake.r
+----
+4	iceberg	0
+
 # also for a column added and dropped in the transaction
 statement ok
 CREATE TABLE lake.tx (a INTEGER)
@@ -116,17 +129,53 @@ field ID 2 is not a live field
 statement ok
 ROLLBACK
 
-# the field ids of the row lineage columns are refused also in a file of another writer
+# Iceberg lineage field ids are foreign even when the regular field ids match
 statement ok
-CREATE TABLE lake.ice (a BIGINT)
+CREATE TABLE lake.ice (a BIGINT, "METADATA$RL_ROW_ID" BIGINT, _last_updated_sequence_number BIGINT)
 
 statement ok
-COPY (SELECT 1::BIGINT AS a, 100::BIGINT AS _row_id) TO '{DATA_PATH}/foreign_row_id.parquet' (FIELD_IDS {a: 7, _row_id: 2147483540})
+COPY (SELECT a, a + 99 AS "METADATA$RL_ROW_ID", a + 199 AS _last_updated_sequence_number FROM range(1, 3) t(a))
+TO '{DATA_PATH}/foreign_row_lineage.parquet'
+(FIELD_IDS {a: 1, "METADATA$RL_ROW_ID": 2147483540, _last_updated_sequence_number: 2147483539})
 
-statement error
-CALL ducklake_add_data_files('lake', 'ice', '{DATA_PATH}/foreign_row_id.parquet', ignore_extra_columns => true)
+statement ok
+CALL ducklake_add_data_files('lake', 'ice', '{DATA_PATH}/foreign_row_lineage.parquet')
+
+query IIII
+SELECT a, "METADATA$RL_ROW_ID", _last_updated_sequence_number, rowid FROM lake.ice ORDER BY a
 ----
-field ID 2147483540 is not a live field
+1	100	200	0
+2	101	201	1
+
+statement ok
+SET VARIABLE import_snapshot = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+query TII
+SELECT change_type, rowid, snapshot_id = getvariable('import_snapshot')
+FROM lake.table_changes('ice', getvariable('import_snapshot'), getvariable('import_snapshot')) ORDER BY rowid
+----
+insert	0	true
+insert	1	true
+
+statement ok
+DELETE FROM lake.ice WHERE a = 1
+
+query II
+SELECT a, rowid FROM lake.ice
+----
+2	1
+
+statement ok
+CREATE TABLE lake.ice_without_lineage (a BIGINT)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'ice_without_lineage', '{DATA_PATH}/foreign_row_lineage.parquet', ignore_extra_columns => true)
+
+query II
+SELECT a, rowid FROM lake.ice_without_lineage ORDER BY a
+----
+1	0
+2	1
 
 # a file with DuckLake's internal columns was written by DuckLake, so its ids are checked
 statement ok
