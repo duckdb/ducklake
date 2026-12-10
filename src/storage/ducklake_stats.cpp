@@ -362,10 +362,8 @@ void DuckLakeTableStats::MergeStats(FieldIndex col_id, const DuckLakeColumnStats
 
 void DuckLakeTableStats::MergeFileStats(const DuckLakeDataFile &file,
                                         const map<FieldIndex, DuckLakeColumnStats> &column_stats) {
-	if (!file.max_partial_file_snapshot.IsValid()) {
-		record_count += file.row_count;
-		next_row_id += file.row_count;
-	}
+	record_count += file.AddedRowCount();
+	next_row_id += file.AddedRowCount();
 	table_size_bytes += file.file_size_bytes;
 	for (auto &entry : column_stats) {
 		MergeStats(entry.first, entry.second);
