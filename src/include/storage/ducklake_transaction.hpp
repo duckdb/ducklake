@@ -127,7 +127,7 @@ public:
 	void CleanupFiles(DatabaseInstance &db);
 	void CleanupFiles(ClientContext &context, TableIndex table_id);
 	//! The files the transaction created itself, without the files it registered
-	void GetCreatedFiles(idx_t commit_snapshot, vector<DuckLakeCreatedFile> &result) const;
+	void GetCreatedFiles(const DuckLakeSnapshot &commit_snapshot, vector<DuckLakeCreatedFile> &result) const;
 	//! Forgets the changes of a table, the files stay
 	void Forget(TableIndex table_id);
 	void GetWrittenFiles(vector<string> &result) const;

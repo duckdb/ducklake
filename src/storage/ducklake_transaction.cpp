@@ -109,31 +109,39 @@ bool LocalTableChanges::HasChanges() const {
 	return !changes.empty();
 }
 
-void LocalTableChanges::GetCreatedFiles(idx_t commit_snapshot, vector<DuckLakeCreatedFile> &result) const {
+void LocalTableChanges::GetCreatedFiles(const DuckLakeSnapshot &commit_snapshot,
+                                        vector<DuckLakeCreatedFile> &result) const {
 	lock_guard<mutex> guard(lock);
 	for (auto &entry : changes) {
 		auto &table_changes = entry.second;
-		auto add_file = [&](const string &path, idx_t begin_snapshot) {
+		// a file without a begin snapshot of its own gets the commit snapshot
+		auto add_file = [&](const string &path, optional_idx begin_snapshot) {
 			DuckLakeCreatedFile file;
 			file.table_id = entry.first;
 			file.path = path;
-			file.begin_snapshot = begin_snapshot;
+			file.begin_snapshot = begin_snapshot.IsValid() ? begin_snapshot.GetIndex() : commit_snapshot.snapshot_id;
 			result.push_back(std::move(file));
 		};
-		// a file without a begin snapshot of its own gets the commit snapshot
 		for (auto &file : table_changes.new_data_files) {
 			if (file.created_by_ducklake) {
-				add_file(file.file_name,
-				         file.begin_snapshot.IsValid() ? file.begin_snapshot.GetIndex() : commit_snapshot);
+				add_file(file.file_name, file.begin_snapshot);
 			}
 		}
-		ForEachDeleteFile(table_changes, [&](const DuckLakeDeleteFile &file) {
-			add_file(file.file_name, file.begin_snapshot.IsValid() ? file.begin_snapshot.GetIndex() : commit_snapshot);
-		});
+		for (auto &file_entry : table_changes.new_delete_files) {
+			for (auto &file : file_entry.second) {
+				add_file(file.file_name,
+				         DuckLakeTransactionState::DeleteFileBeginSnapshot(file, commit_snapshot.branch_id));
+			}
+		}
+		for (auto &data_file : table_changes.new_data_files) {
+			for (auto &file : data_file.delete_files) {
+				add_file(file.file_name, file.begin_snapshot);
+			}
+		}
 		for (auto &compaction : table_changes.compactions) {
 			for (auto &file : compaction.written_files) {
-				add_file(file.file_name,
-				         DuckLakeTransactionState::CompactionOutputBeginSnapshot(compaction, commit_snapshot));
+				add_file(file.file_name, DuckLakeTransactionState::CompactionOutputBeginSnapshot(
+				                             compaction, commit_snapshot.snapshot_id));
 			}
 		}
 	}
@@ -1791,7 +1799,7 @@ void DuckLakeTransaction::ReportCommitOutcome(DuckLakeCommitOutcome reported) {
 
 DuckLakeCommitOutcome DuckLakeTransaction::ReadCommitOutcome(const DuckLakeCommitState &commit_state) {
 	vector<DuckLakeCreatedFile> created_files;
-	state->local_changes.GetCreatedFiles(commit_state.commit_snapshot.snapshot_id, created_files);
+	state->local_changes.GetCreatedFiles(commit_state.commit_snapshot, created_files);
 	if (created_files.empty()) {
 		// without a file of its own the commit cannot be recognized, and there is no file to keep or to remove
 		return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
