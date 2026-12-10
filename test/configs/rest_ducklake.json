@@ -1093,6 +1093,7 @@
         "test/sql/branches/branch_rebase_concurrent.test",
         "test/sql/branches/branch_rebase_delete_file_dates.test",
         "test/sql/branches/branch_rebase_delete_files.test",
+        "test/sql/branches/branch_rebase_encrypted.test",
         "test/sql/branches/branch_rebase_inlined_rows_concurrent.test",
         "test/sql/branches/branch_rebase_pinned_attach.test",
         "test/sql/branches/branch_rebase_refusals.test",
