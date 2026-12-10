@@ -1106,11 +1106,8 @@ string StringConstantContent(const string &word) {
 		// a string in dollar quotes holds its text as written between two equal tags
 		return word.substr(tag_size, word.size() - 2 * tag_size);
 	}
-	auto first = word.find('\'');
-	if (first == string::npos) {
-		return string();
-	}
-	auto content = word.substr(first + 1);
+	// every other string holds a quote, a prefix can stand in front of the first
+	auto content = word.substr(word.find('\'') + 1);
 	if (!content.empty() && content.back() == '\'') {
 		content.pop_back();
 	}
