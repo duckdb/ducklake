@@ -944,6 +944,8 @@
         "test/sql/migration/v20_column_id_counter_migration.test",
         "test/sql/migration/v20_id_counter_migration.test",
         "test/sql/retry/retry_conflict_read_branch_events.test",
+        "test/sql/transaction/lost_commit_reply_branch_delete.test",
+        "test/sql/transaction/lost_commit_reply_branch_delete_copies.test",
         "test/sql/branches/branch_write_after_main_ddl.test",
         "test/sql/branches/branch_write_ahead.test",
         "test/sql/branches/branch_write_attach.test",
@@ -1021,6 +1023,29 @@
         "test/sql/list_files/list_files_encrypted.test",
         "test/sql/secrets/ducklake_secret_null_options.test",
         "test/sql/transaction/transaction_conflict_inlining.test"
+      ]
+    },
+    {
+      "reason": "Loses the reply of the metadata catalog to a COMMIT with a debug setting, but a REST client does not talk to the metadata catalog: the REST server commits",
+      "paths": [
+        "test/sql/transaction/lost_commit_reply_attach_option_reload.test",
+        "test/sql/transaction/lost_commit_reply_compaction_outcome.test",
+        "test/sql/transaction/lost_commit_reply_compaction_registration.test",
+        "test/sql/transaction/lost_commit_reply_created_table_option.test",
+        "test/sql/transaction/lost_commit_reply_fallback_other_writer.test",
+        "test/sql/transaction/lost_commit_reply_follows_open_writer.test",
+        "test/sql/transaction/lost_commit_reply_foreign_registration.test",
+        "test/sql/transaction/lost_commit_reply_id_counters.test",
+        "test/sql/transaction/lost_commit_reply_id_counters_retry.test",
+        "test/sql/transaction/lost_commit_reply_keeps_files.test",
+        "test/sql/transaction/lost_commit_reply_option_cache.test",
+        "test/sql/transaction/lost_commit_reply_option_retry.test",
+        "test/sql/transaction/lost_commit_reply_option_set_reset_concurrent.test",
+        "test/sql/transaction/lost_commit_reply_option_set_reset_retry.test",
+        "test/sql/transaction/lost_commit_reply_unreadable_catalog.test",
+        "test/sql/transaction/lost_commit_reply_unreadable_catalog_open_writer.test",
+        "test/sql/transaction/lost_commit_reply_unreadable_catalog_order.test",
+        "test/sql/transaction/lost_commit_reply_unreadable_catalog_two_options.test"
       ]
     },
     {

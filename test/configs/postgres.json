@@ -146,6 +146,12 @@
       ]
     },
     {
+      "reason": "A connection with an open option write cannot reload the Postgres catalog after the lost COMMIT of another connection cleared the scanner's cache: another command is already in progress",
+      "paths": [
+        "test/sql/transaction/lost_commit_reply_unreadable_catalog_order.test"
+      ]
+    },
+    {
       "reason": "duckdb_columns lists every schema of the PostgreSQL database, also the catalogs of other tests",
       "paths": [
         "test/sql/branches/branch_keyed_tables.test"

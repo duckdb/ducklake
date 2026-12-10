@@ -1,0 +1,70 @@
+# name: test/sql/transaction/lost_commit_reply_branch_delete_copies.test
+# description: A delete on a branch that copies inlined deletions or the delete file of its parent is found published
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1, 21)
+
+# main stores the deletion inlined
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev')
+
+statement ok
+SET ducklake_debug_lose_commit_reply = 'after'
+
+# the delete file of the commit holds the inlined deletion the branch inherits from main
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+RESET ducklake_debug_lose_commit_reply
+
+# kid forks from dev at its snapshot 4
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid')
+
+statement ok
+SET ducklake_debug_lose_commit_reply = 'after'
+
+# the delete file of the commit holds the deletions of the delete file of dev
+statement ok
+DELETE FROM kid.t WHERE i = 3
+
+statement ok
+RESET ducklake_debug_lose_commit_reply
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t WHERE i < 6
+----
+[3, 4, 5]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t WHERE i < 6
+----
+[4, 5]
