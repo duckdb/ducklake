@@ -83,9 +83,10 @@ A server serves the `main` branch of its DuckLake. A catalog that is attached at
 the served catalog is attached again at a branch while the server runs, every request fails with a `501` until it
 is attached at `main` again. A client cannot attach with a `BRANCH` other than `main`. A client of a catalog at
 `main` creates and drops branches with `ducklake_create_branch` and `ducklake_drop_branch`. They are changes of
-its transaction and travel in its commit (`create_branch`, `drop_branch`). A client lists them with
+its transaction and travel in its commit (`create_branch`, `drop_branch`). A client lists the branches with
 `ducklake_branches` (`GET /v1/branches`) and reads `main`, a snapshot tag or a branch by its name wherever it
-names a version; a branch that holds a snapshot of its own is not read through the server.
+names a version; a branch that holds a snapshot of its own is not read through the server. A client refuses a
+read by the name of a branch in the transaction that creates or drops the branch, until that transaction commits.
 
 ### Commit scheduling
 
