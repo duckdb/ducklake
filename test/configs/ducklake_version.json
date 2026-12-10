@@ -286,6 +286,7 @@
         "test/sql/branches/branch_snapshot_changes_key.test",
         "test/sql/branches/branch_snapshot_tag_rows.test",
         "test/sql/branches/branch_table_changes_across_fork.test",
+        "test/sql/branches/branch_table_info_ended_file.test",
         "test/sql/branches/branch_tag_above_fork.test",
         "test/sql/branches/branch_version_space.test",
         "test/sql/branches/column_id_counter_hand_commit_read.test",
@@ -431,8 +432,10 @@
         "test/sql/branches/branch_reset_parallel.test",
         "test/sql/branches/branch_reset_reads.test",
         "test/sql/branches/branch_reset_removed_range.test",
+        "test/sql/branches/branch_reset_rewrite_marker.test",
         "test/sql/branches/branch_reset_statement_texts.test",
         "test/sql/branches/branch_reset_sweep.test",
+        "test/sql/branches/branch_reset_table_info.test",
         "test/sql/branches/branch_reset_time_expired_in_transaction.test",
         "test/sql/branches/branch_spec_rows.test",
         "test/sql/branches/branch_stale_tag.test",
@@ -444,6 +447,7 @@
         "test/sql/rest/rest_branch_create_beside_expiry.test",
         "test/sql/rest/rest_branch_listing.test",
         "test/sql/rest/rest_branch_names.test",
+        "test/sql/rest/rest_branch_reset_listing.test",
         "test/sql/retry/id_counter_conflict_branch_functions.test"
       ]
     }
