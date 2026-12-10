@@ -373,12 +373,14 @@
       "reason": "Quack starts no commit batch beside the transaction a second connection holds open on its catalog",
       "paths": [
         "test/sql/branches/branch_drop_commit_concurrent.test",
-        "test/sql/branches/branch_merge_concurrent.test",
+        "test/sql/branches/branch_merge_concurrent.test"
+      ]
+    },
+    {
+      "reason": "Quack shows concurrent commits, a merge commits at once where the test counts a second attempt",
+      "paths": [
         "test/sql/branches/branch_merge_replay_data_files_retried.test",
-        "test/sql/branches/branch_merge_replay_delete_files_concurrent.test",
-        "test/sql/branches/branch_merge_replay_delete_files_retried.test",
-        "test/sql/branches/branch_merge_written_concurrent.test",
-        "test/sql/branches/branch_merge_reset_concurrent.test"
+        "test/sql/branches/branch_merge_replay_delete_files_retried.test"
       ]
     },
     {

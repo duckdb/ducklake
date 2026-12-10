@@ -103,11 +103,15 @@ ORDER BY snapshot_id
 6	deleted_from_table:1
 7	merged_branch:"dev"
 
-query III
-SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)),
-    (SELECT list(partial_max) FROM meta.ducklake_delete_file)
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6))
 ----
-[1, 2, 3, 4, 5, 6, 7, 8, 9]	[2, 3, 4, 5, 6, 7, 8, 9]	[6]
+[1, 2, 3, 4, 5, 6, 7, 8, 9]	[2, 3, 4, 5, 6, 7, 8, 9]
+
+query I
+SELECT list(partial_max) FROM meta.ducklake_delete_file
+----
+[6]
 
 query II
 SELECT snapshot_id, i FROM dl.table_changes('t', 4, 7) ORDER BY snapshot_id
