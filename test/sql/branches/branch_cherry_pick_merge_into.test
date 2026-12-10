@@ -1,0 +1,97 @@
+# name: test/sql/branches/branch_cherry_pick_merge_into.test
+# description: a MERGE behind a cherry pick in its transaction gives the rows the pick inserted new row ids of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the commit of dev is made as a commit of main through an attach of its own and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE seed.t (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO seed.t VALUES (1, 'a'), (2, 'b'), (3, 'c')
+
+statement ok
+SET VARIABLE fork_bytes = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 1)
+
+# snapshot 3 inserts two rows and updates the row with the id 2
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO seed.t VALUES (10, 'x'), (11, 'y')
+
+statement ok
+UPDATE seed.t SET s = 'B' WHERE id = 2
+
+statement ok
+COMMIT
+
+statement ok
+DETACH seed
+
+foreach rows ducklake_snapshot ducklake_snapshot_changes ducklake_file_visibility ducklake_delete_file_visibility
+
+statement ok
+UPDATE meta.{rows} SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+endloop
+
+# dev continues from snapshot 2 of main, which counts the rows and bytes of its own file again
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 3, file_size_bytes = getvariable('fork_bytes') WHERE table_id = 1
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	2	1	0
+
+# the MERGE updates a row the pick inserted, the row the pick updated and a row it did not touch
+statement ok
+MERGE INTO lake.t USING (VALUES (10), (2), (1)) v(id) ON t.id = v.id WHEN MATCHED THEN UPDATE SET s = t.s || '!'
+
+statement ok
+COMMIT
+
+# the rows the pick inserted take row ids of main at the commit, the other rows keep theirs
+query IIT
+SELECT rowid, id, s FROM lake.t ORDER BY id
+----
+0	1	a!
+1	2	B!
+2	3	c
+8	10	x!
+7	11	y
+
+# the feed of main reads the commit as two inserts and two updates
+query ITIT
+SELECT rowid, change_type, id, s FROM lake.table_changes('t', 3, 3) ORDER BY rowid, change_type DESC
+----
+0	update_preimage	1	a
+0	update_postimage	1	a!
+1	update_preimage	2	b
+1	update_postimage	2	B!
+7	insert	11	y
+8	insert	10	x!
+
+statement ok
+DETACH lake
