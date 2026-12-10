@@ -750,10 +750,17 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 void DuckLakeMultiFileList::GetFilesForTable() const {
 	auto transaction_ref = read_info.GetTransaction();
 	auto &transaction = *transaction_ref;
+	identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> inlined_rows;
+	// A remote catalog returns the inlined rows of the table along with its file list. Reading the files first
+	// answers whether the table has inlined rows from that response; asking first costs a request of its own,
+	// which the server answers with the complete file list of the table.
+	bool files_first = transaction.GetMetadataManager().IsRemote() && !IsTransactionLocal(read_info.table_id);
+	if (files_first) {
+		files = ReadCommittedFiles(transaction, inlined_rows);
+	}
 	inlined_data_tables =
 	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
-	identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> inlined_rows;
-	if (!IsTransactionLocal(read_info.table_id)) {
+	if (!files_first && !IsTransactionLocal(read_info.table_id)) {
 		files = ReadCommittedFiles(transaction, inlined_rows);
 	}
 	if (read_info.include_local_changes) {
