@@ -265,6 +265,12 @@
       ]
     },
     {
+      "reason": "A catalog that commits each statement publishes a rebase with its commit batch, so the internal error the test raises behind the batch leaves the rebase in the metadata.",
+      "paths": [
+        "test/sql/branches/branch_rebase_unknown_publication_internal_error.test"
+      ]
+    },
+    {
       "reason": "Memory-pressure test fails on commit.",
       "paths": [
         "test/sql/insert/insert_wide_table_low_memory.test_slow"
