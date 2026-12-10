@@ -46,6 +46,7 @@
         "test/sql/table_changes/version_bounds_one_lookup.test",
         "test/sql/stats/count_star_optimization_cache.test",
         "test/sql/general/ducklake_metadata_logging.test",
+        "test/sql/general/ducklake_metadata_logging_context.test",
         "test/sql/transaction/commit_skips_catalog_load.test",
         "test/sql/transaction/commit_retry_skips_catalog_load.test",
         "test/sql/transaction/commit_table_paths_from_catalog.test",
