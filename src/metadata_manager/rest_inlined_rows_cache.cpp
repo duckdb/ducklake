@@ -11,8 +11,7 @@ RESTInlinedField RESTInlinedField::From(optional_ptr<const vector<DuckLakeProjec
 	if (projection) {
 		result.all = false;
 		for (auto &column : *projection) {
-			// a scan finds its rows in the cache by column name, so every response has whole columns: two scans that
-			// read different fields of a struct would otherwise read each other's rows
+			// a scan finds its rows in the cache by column name, so every response holds whole columns
 			result.fields[column.field_index.index] = RESTInlinedField();
 		}
 	}

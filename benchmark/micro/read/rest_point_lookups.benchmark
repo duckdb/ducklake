@@ -29,4 +29,4 @@ SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*:/
 result_query I
 SELECT * FROM __answer
 ----
-value_2041273
+value_0

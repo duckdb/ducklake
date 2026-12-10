@@ -21,7 +21,7 @@ enum class RESTInlinedRowsKind : uint8_t { SCAN, INSERTIONS, DELETIONS };
 
 //! The inlined rows, a column of them or a field of a struct: all of it, or its columns or fields that are read
 struct RESTInlinedField {
-	//! The columns of a scan, each of them whole; all of them without a projection
+	//! The whole columns of a scan, or all columns without a projection
 	static RESTInlinedField From(optional_ptr<const vector<DuckLakeProjectedColumn>> projection);
 
 	bool Covers(const RESTInlinedField &other) const;
