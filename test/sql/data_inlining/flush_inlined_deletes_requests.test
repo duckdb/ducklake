@@ -1,0 +1,86 @@
+# name: test/sql/data_inlining/flush_inlined_deletes_requests.test
+# description: A flush into a data file that has a delete file reads that delete file by its recorded size
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+require-env S3_TEST_SERVER_AVAILABLE 1
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# a cached delete file is not opened again, so the cache is off and every flush opens its delete file
+statement ok
+SET enable_external_file_cache=false
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files/',
+    METADATA_CATALOG 'lake_meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t SELECT * FROM range(1000)
+
+# the first delete writes a delete file, the second one is inlined
+statement ok
+DELETE FROM lake.t WHERE i < 100
+
+statement ok
+DELETE FROM lake.t WHERE i IN (500, 501)
+
+statement ok
+SET VARIABLE delete_file = (SELECT path FROM lake_meta.ducklake_delete_file ORDER BY delete_file_id DESC LIMIT 1)
+
+statement ok
+CALL enable_logging('HTTP', storage => 'memory')
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+# the recorded size is passed on, so the flush neither asks for the size nor reads the whole file
+query II
+SELECT count(*) FILTER (WHERE request.type = 'HEAD'),
+       count(*) FILTER (WHERE request.type = 'GET' AND request.headers['Range'] IS NULL)
+FROM duckdb_logs_parsed('HTTP') WHERE contains(request.url, getvariable('delete_file'))
+----
+0	0
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+898	493549
+
+# a recorded size of 0 is looked up, the file is still read in ranges
+statement ok
+UPDATE lake_meta.ducklake_delete_file SET file_size_bytes = 0
+
+statement ok
+DELETE FROM lake.t WHERE i = 998
+
+statement ok
+SET VARIABLE delete_file = (SELECT path FROM lake_meta.ducklake_delete_file ORDER BY delete_file_id DESC LIMIT 1)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query II
+SELECT count(*) FILTER (WHERE request.type = 'HEAD'),
+       count(*) FILTER (WHERE request.type = 'GET' AND request.headers['Range'] IS NULL)
+FROM duckdb_logs_parsed('HTTP') WHERE contains(request.url, getvariable('delete_file'))
+----
+1	0
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+897	492551
