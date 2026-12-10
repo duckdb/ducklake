@@ -79,7 +79,7 @@ query II
 SELECT status, response->>'$.snapshot.snapshot_id'
 FROM ducklake_rest_request('{dev_server}', 'GET', '/v1/snapshots/latest', '')
 ----
-200	2
+200	3
 
 # a branch is not served from a path, the refusal leaves the catalog under the prefix in place
 statement error rest_db:rest_server_con
@@ -92,7 +92,7 @@ query II
 SELECT status, response->>'$.snapshot.snapshot_id'
 FROM ducklake_rest_request('{dev_server}', 'GET', '/v1/snapshots/latest', '')
 ----
-200	2
+200	3
 
 # a catalog that is a client of the branch on this server is not served by another server
 statement ok relay_db:relay_con
@@ -136,7 +136,7 @@ SELECT i FROM client.t
 ----
 1
 
-# main commits beside the branch, which stays at its fork
+# main commits beside the branch, which stays at its head
 statement ok
 INSERT INTO client.t VALUES (2)
 
@@ -148,13 +148,34 @@ SELECT (SELECT list(i ORDER BY i) FROM client.t), (SELECT max(snapshot_id) FROM 
 query II rest_db:rest_server_con
 SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT id FROM dev.current_snapshot())
 ----
-[1]	2
+[1, 10]	3
 
 query II
 SELECT status, response->>'$.snapshot.snapshot_id'
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '')
 ----
-200	2
+200	3
+
+# a commit and a compaction are requests like any other, the writable branch attach runs neither
+query II
+SELECT status, response::VARCHAR LIKE '%Committing to a branch through a DuckLake REST server is not supported yet%'
+    FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/dev/transactions/commit',
+    '{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "s"}}]}')
+----
+501	true
+
+query II
+SELECT status, response::VARCHAR LIKE '%Maintaining a branch through a DuckLake REST server is not supported yet%'
+    FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/dev/compactions',
+    '{"type": "merge_adjacent", "schema_name": "main", "table_name": "t"}')
+----
+501	true
+
+query II rest_db:rest_server_con
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_schema)
+----
+3	1
 
 # a served name attached again at another branch is refused by every request
 statement ok rest_db:rest_server_con
@@ -192,7 +213,7 @@ query II
 SELECT status, response->>'$.snapshot.snapshot_id'
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '')
 ----
-200	2
+200	3
 
 # attached as it was served the name answers again, the server is not started again
 statement ok rest_db:rest_server_con
@@ -232,7 +253,7 @@ query II
 SELECT status, response->>'$.snapshot.snapshot_id'
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '')
 ----
-200	2
+200	3
 
 # a dropped branch fails the requests that read its head
 statement ok rest_db:rest_server_con
@@ -371,27 +392,6 @@ query I rest_db:rest_server_con
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2, 11, 13, 15]
-
-# a commit and a compaction are requests like any other, the writable branch attach runs neither
-query II
-SELECT status, response::VARCHAR LIKE '%Serving a branch of a DuckLake through REST is not supported yet%'
-    FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-    '{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "s"}}]}')
-----
-501	true
-
-query II
-SELECT status, response::VARCHAR LIKE '%Serving a branch of a DuckLake through REST is not supported yet%'
-    FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/compactions',
-    '{"type": "merge_adjacent", "schema_name": "main", "table_name": "t"}')
-----
-501	true
-
-query II rest_db:rest_server_con
-SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
-       (SELECT count(*) FROM meta.ducklake_schema)
-----
-3	1
 
 statement ok
 DETACH client
