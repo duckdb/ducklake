@@ -1,0 +1,189 @@
+# name: test/sql/branches/branch_reset_drop_concurrent.test
+# description: a reset beside a drop, a second reset, an expiry and a commit of main, whichever of the two lands first
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a transaction keeps its snapshot, so the first attempt of a reset behind a commit of main sends a batch
+set variable reset_batches 1
+
+include test/template/branch_reset_drop_concurrent.test_template
+
+# a lake on a DuckDB file of its own, where the batch of a reset by hand stays open on a connection
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS own (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_file_files',
+    METADATA_CATALOG 'own_meta', DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE own.t (i INTEGER)
+
+statement ok
+INSERT INTO own.t VALUES (1), (2), (3), (4)
+
+# dev has the id 1 and continues from snapshot 2 of main, it holds the snapshots 3 to 5 by hand
+statement ok
+CALL ducklake_create_branch('own', 'dev')
+
+loop k 3 6
+
+statement ok
+INSERT INTO own_meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM own_meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO own_meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 1)
+
+endloop
+
+# the batch of a reset of dev to its snapshot 4 stays open, it holds snapshot 4 of main and the key 6 of the id 1
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO own_meta.ducklake_snapshot SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 0
+    FROM own_meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 3
+
+statement ok con2
+UPDATE own_meta.ducklake_branch SET branch_name = NULL WHERE branch_id = 1
+
+statement ok con2
+INSERT INTO own_meta.ducklake_branch VALUES (2, 'dev', 1, 4)
+
+statement ok con2
+INSERT INTO own_meta.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (6, 1)
+
+statement ok con2
+INSERT INTO own_meta.ducklake_snapshot_changes VALUES (4, 'created_branch:"dev",dropped_branch:"dev"', NULL, NULL,
+    NULL, 0)
+
+# a drop of dev lands beside it, the open update of the branch row does not stop the delete of the drop
+statement ok
+CALL ducklake_drop_branch('own', 'dev')
+
+# the drop took snapshot 4 of main and the key 6 of the id 1, the batch of the reset ends at its commit on either key
+statement error con2
+COMMIT
+----
+<REGEX>:.*Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "(1, 6|0, 4)".*
+
+# snapshot 4 of main records the drop and the id 1 holds the key 6 above its changes rows, both are of the drop
+query II
+SELECT (SELECT changes_made FROM own_meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 4),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM own_meta.ducklake_snapshot_changes WHERE branch_id = 1)
+----
+dropped_branch:"dev"	[3, 4, 5, 6]
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM own_meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+
+# dev stands under the id 2, continues from snapshot 4 of main and holds the snapshots 5 to 7
+statement ok
+CALL ducklake_create_branch('own', 'dev')
+
+loop k 5 8
+
+statement ok
+INSERT INTO own_meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 2
+    FROM own_meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO own_meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 2)
+
+endloop
+
+# the batch of a reset of dev to its snapshot 6 stays open, it holds snapshot 6 of main
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO own_meta.ducklake_snapshot SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 0
+    FROM own_meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 5
+
+statement ok con2
+UPDATE own_meta.ducklake_branch SET branch_name = NULL WHERE branch_id = 2
+
+statement ok con2
+INSERT INTO own_meta.ducklake_branch VALUES (3, 'dev', 2, 6)
+
+statement ok con2
+INSERT INTO own_meta.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (8, 2)
+
+statement ok con2
+INSERT INTO own_meta.ducklake_snapshot_changes VALUES (6, 'created_branch:"dev",dropped_branch:"dev"', NULL, NULL,
+    NULL, 0)
+
+# an insert of main lands beside it as snapshot 6 of main, the batch of the reset ends at its commit on that key
+statement ok
+INSERT INTO own.t VALUES (5)
+
+statement error con2
+COMMIT
+----
+Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "0, 6"
+
+# the batch of that reset stays open once more behind the insert, it holds snapshot 7 of main
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO own_meta.ducklake_snapshot SELECT 7, NOW(), schema_version, next_catalog_id, next_file_id, 0
+    FROM own_meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 6
+
+statement ok con2
+UPDATE own_meta.ducklake_branch SET branch_name = NULL WHERE branch_id = 2
+
+statement ok con2
+INSERT INTO own_meta.ducklake_branch VALUES (3, 'dev', 2, 6)
+
+statement ok con2
+INSERT INTO own_meta.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (8, 2)
+
+statement ok con2
+INSERT INTO own_meta.ducklake_snapshot_changes VALUES (7, 'created_branch:"dev",dropped_branch:"dev"', NULL, NULL,
+    NULL, 0)
+
+# a second reset of dev is answered at once, its batch ends on the update of the branch row
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement error
+CALL ducklake_reset_branch('own', 'dev', version => 5)
+----
+Exceeded the maximum retry count of 0 set by the ducklake_max_retry_count setting.
+Consider increasing the value with: e.g., "SET ducklake_max_retry_count = 10;"
+Failed to flush changes into DuckLake: Conflict on update!
+
+statement ok
+RESET ducklake_max_retry_count
+
+# the open batch commits, the reset by the function left nothing
+statement ok con2
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM own_meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	NULL	0	4
+3	dev	2	6
+
+query II
+SELECT (SELECT max(snapshot_id) FROM own_meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM own_meta.ducklake_snapshot_changes WHERE branch_id = 2)
+----
+7	[5, 6, 7, 8]
+
+statement ok
+DETACH own

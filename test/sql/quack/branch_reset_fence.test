@@ -1,0 +1,450 @@
+# name: test/sql/quack/branch_reset_fence.test
+# description: on Quack a batch of a branch id that a reset left without its name fails whole, a reset behind it ends
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+# dev has the id 1 and continues from snapshot 2 of main, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# nothing commits on a branch yet, a commit of dev by hand is one call of the server, a snapshot row and a changes row
+loop k 3 8
+
+statement ok
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 1 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2;
+INSERT INTO main.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 1);
+COMMIT;')
+
+endloop
+
+# the reset of dev to its snapshot 4 lands at the head 7 its caller saw and takes the key above that head
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4, expected_snapshot => 7)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	dev	1	4
+
+# a writer that read the head 7 sends its snapshot 8, the changes row of its batch meets the key of the reset
+statement error
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT 8, NOW(), schema_version, next_catalog_id, next_file_id, 1 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2;
+INSERT INTO main.ducklake_snapshot_changes VALUES (8, NULL, ''old head'', NULL, NULL, 1);
+COMMIT;')
+----
+Duplicate key "branch_id: 1, snapshot_id: 8" violates primary key constraint
+
+statement ok
+CALL quack_query_by_name('meta', 'ROLLBACK')
+
+# a writer that read the head 5 inside the removed range meets the snapshot 6 the row without a name keeps
+statement error
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 1 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2;
+INSERT INTO main.ducklake_snapshot_changes VALUES (6, NULL, ''inside'', NULL, NULL, 1);
+COMMIT;')
+----
+Duplicate key "branch_id: 1, snapshot_id: 6" violates primary key constraint
+
+statement ok
+CALL quack_query_by_name('meta', 'ROLLBACK')
+
+# a writer that read the head 3 below the target meets the snapshot 4 the name still reads
+statement error
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 1 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2;
+INSERT INTO main.ducklake_snapshot_changes VALUES (4, NULL, ''below'', NULL, NULL, 1);
+COMMIT;')
+----
+Duplicate key "branch_id: 1, snapshot_id: 4" violates primary key constraint
+
+statement ok
+CALL quack_query_by_name('meta', 'ROLLBACK')
+
+# each batch failed whole, the id 1 holds its five snapshots and the key of the reset above them
+query III
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1),
+    (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND author IS NOT NULL)
+----
+[3, 4, 5, 6, 7]	[3, 4, 5, 6, 7, 8]	0
+
+# dev goes on under the id 2, it holds the snapshots 5 to 7 by hand
+loop k 5 8
+
+statement ok
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 2 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2;
+INSERT INTO main.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 2);
+COMMIT;')
+
+endloop
+
+# a reset of dev to its snapshot 5 reads the head 7 in a transaction that stays open
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+# a commit of dev lands as its snapshot 8 meanwhile
+statement ok
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT 8, NOW(), schema_version, next_catalog_id, next_file_id, 2 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2;
+INSERT INTO main.ducklake_snapshot_changes VALUES (8, NULL, ''late'', NULL, NULL, 2);
+COMMIT;')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the reset removes the commits its call read and not the one that landed behind them, it ends
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to reset branch with name dev - but another transaction has committed snapshot 8 on it
+
+statement ok
+CALL disable_logging()
+
+# a call reads what is committed when it runs, the first attempt finds the head 8 and sends no batch
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE regexp_matches(query, 'UPDATE \S+ducklake_branch SET branch_name = NULL'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0
+
+# a second commit of dev lands as its snapshot 9, then the batch of a reset whose reads saw the head 8 goes out by hand
+statement ok
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT 9, NOW(), schema_version, next_catalog_id, next_file_id, 2 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2;
+INSERT INTO main.ducklake_snapshot_changes VALUES (9, NULL, ''later'', NULL, NULL, 2);
+COMMIT;')
+
+# it holds snapshot 5 of main, the row of the id 2 without the name, the new row and the key above the head 8
+statement error
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT 5, NOW(), schema_version, next_catalog_id, next_file_id, 0 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 4;
+UPDATE main.ducklake_branch SET branch_name = NULL WHERE branch_id = 2;
+INSERT INTO main.ducklake_branch VALUES (3, ''dev'', 2, 5);
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (9, 2);
+INSERT INTO main.ducklake_snapshot_changes VALUES (5, ''created_branch:"dev",dropped_branch:"dev"'', NULL, NULL, NULL, 0);
+COMMIT;')
+----
+Duplicate key "branch_id: 2, snapshot_id: 9" violates primary key constraint
+
+statement ok
+CALL quack_query_by_name('meta', 'ROLLBACK')
+
+# the batch failed whole on the key of that commit, the row of the id 2 holds the name and main stands at 4
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	dev	1	4
+
+query III
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 2),
+    (SELECT list(author ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 2 AND author IS NOT NULL)
+----
+4	[5, 6, 7, 8, 9]	[late, later]
+
+# a caller that saw the head 8 is told the head 9, the reset that expects the head 9 lands
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 5, expected_snapshot => 8)
+----
+Branch "dev" is at snapshot 9, not the expected snapshot 8
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5, expected_snapshot => 9)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	NULL	1	4
+3	dev	2	5
+
+# the batch of a second reset whose reads ran before that one names snapshot 5 of main, which is taken
+statement error
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT 5, NOW(), schema_version, next_catalog_id, next_file_id, 0 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 4;
+UPDATE main.ducklake_branch SET branch_name = NULL WHERE branch_id = 2;
+INSERT INTO main.ducklake_branch VALUES (3, ''dev'', 2, 6);
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (10, 2);
+INSERT INTO main.ducklake_snapshot_changes VALUES (5, ''created_branch:"dev",dropped_branch:"dev"'', NULL, NULL, NULL, 0);
+COMMIT;')
+----
+Duplicate key "branch_id: 0, snapshot_id: 5" violates primary key constraint
+
+statement ok
+CALL quack_query_by_name('meta', 'ROLLBACK')
+
+# the key of the id 2 stands above the last commit that landed on it and nothing of the second batch stays
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 2),
+    (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch WHERE branch_name = 'dev')
+----
+[5, 6, 7, 8, 9, 10]	[3]
+
+# a batch stays open in a session of the server of its own, beside the calls of the attach
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS srv1
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS srv2
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS srv3
+
+# dev holds the snapshots 6 and 7 under the id 3
+loop k 6 8
+
+statement ok
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 3 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2;
+INSERT INTO main.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 3);
+COMMIT;')
+
+endloop
+
+# a reset of dev to its snapshot 6 by hand stays open, its batch holds snapshot 6 of main and the key 8 of the id 3
+statement ok
+CALL quack_query_by_name('srv1', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 0 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 5;
+UPDATE main.ducklake_branch SET branch_name = NULL WHERE branch_id = 3;
+INSERT INTO main.ducklake_branch VALUES (4, ''dev'', 3, 6);
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (8, 3);
+INSERT INTO main.ducklake_snapshot_changes VALUES (6, ''created_branch:"dev",dropped_branch:"dev"'', NULL, NULL, NULL, 0);')
+
+# an insert of main lands beside it as snapshot 6 of main, the batch of the reset ends at its commit on that key
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+statement error
+CALL quack_query_by_name('srv1', 'COMMIT')
+----
+Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "0, 6"
+
+# the batch of that reset stays open once more behind the insert, it holds snapshot 7 of main
+statement ok
+CALL quack_query_by_name('srv1', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT 7, NOW(), schema_version, next_catalog_id, next_file_id, 0 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 6;
+UPDATE main.ducklake_branch SET branch_name = NULL WHERE branch_id = 3;
+INSERT INTO main.ducklake_branch VALUES (4, ''dev'', 3, 6);
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (8, 3);
+INSERT INTO main.ducklake_snapshot_changes VALUES (7, ''created_branch:"dev",dropped_branch:"dev"'', NULL, NULL, NULL, 0);')
+
+# a second reset of dev by the function is answered at once, its batch ends on the update of the branch row
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+----
+Exceeded the maximum retry count of 0 set by the ducklake_max_retry_count setting.
+Consider increasing the value with: e.g., "SET ducklake_max_retry_count = 10;"
+Failed to flush changes into DuckLake: Conflict on update!
+
+statement ok
+RESET ducklake_max_retry_count
+
+# the open batch commits, the reset by the function left nothing
+statement ok
+CALL quack_query_by_name('srv1', 'COMMIT')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	NULL	1	4
+3	NULL	2	5
+4	dev	3	6
+
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 3)
+----
+7	[6, 7, 8]
+
+# dev holds the snapshots 7 and 8 under the id 4
+loop k 7 9
+
+statement ok
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 4 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2;
+INSERT INTO main.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 4);
+COMMIT;')
+
+endloop
+
+# the batch of a reset of dev to its snapshot 7 and the batches of two writers that read the head 8 are open at once
+statement ok
+CALL quack_query_by_name('srv1', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT 8, NOW(), schema_version, next_catalog_id, next_file_id, 0 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 7;
+UPDATE main.ducklake_branch SET branch_name = NULL WHERE branch_id = 4;
+INSERT INTO main.ducklake_branch VALUES (5, ''dev'', 4, 7);
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (9, 4);
+INSERT INTO main.ducklake_snapshot_changes VALUES (8, ''created_branch:"dev",dropped_branch:"dev"'', NULL, NULL, NULL, 0);')
+
+statement ok
+CALL quack_query_by_name('srv2', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT 9, NOW(), schema_version, next_catalog_id, next_file_id, 4 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2;
+INSERT INTO main.ducklake_snapshot_changes VALUES (9, NULL, ''first'', NULL, NULL, 4);')
+
+statement ok
+CALL quack_query_by_name('srv3', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT 9, NOW(), schema_version, next_catalog_id, next_file_id, 4 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2;
+INSERT INTO main.ducklake_snapshot_changes VALUES (9, NULL, ''second'', NULL, NULL, 4);')
+
+# one writer commits, the reset and the other writer end at their commits on the key 9 of the id 4
+statement ok
+CALL quack_query_by_name('srv2', 'COMMIT')
+
+statement error
+CALL quack_query_by_name('srv1', 'COMMIT')
+----
+Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "4, 9"
+
+statement error
+CALL quack_query_by_name('srv3', 'COMMIT')
+----
+Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "4, 9"
+
+# the three batches are open once more above the head 9, now the reset commits and both writers end on its key 10
+statement ok
+CALL quack_query_by_name('srv1', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT 8, NOW(), schema_version, next_catalog_id, next_file_id, 0 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 7;
+UPDATE main.ducklake_branch SET branch_name = NULL WHERE branch_id = 4;
+INSERT INTO main.ducklake_branch VALUES (5, ''dev'', 4, 7);
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (10, 4);
+INSERT INTO main.ducklake_snapshot_changes VALUES (8, ''created_branch:"dev",dropped_branch:"dev"'', NULL, NULL, NULL, 0);')
+
+statement ok
+CALL quack_query_by_name('srv2', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT 10, NOW(), schema_version, next_catalog_id, next_file_id, 4 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2;
+INSERT INTO main.ducklake_snapshot_changes VALUES (10, NULL, ''third'', NULL, NULL, 4);')
+
+statement ok
+CALL quack_query_by_name('srv3', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT 10, NOW(), schema_version, next_catalog_id, next_file_id, 4 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2;
+INSERT INTO main.ducklake_snapshot_changes VALUES (10, NULL, ''fourth'', NULL, NULL, 4);')
+
+statement ok
+CALL quack_query_by_name('srv1', 'COMMIT')
+
+statement error
+CALL quack_query_by_name('srv2', 'COMMIT')
+----
+Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "4, 10"
+
+statement error
+CALL quack_query_by_name('srv3', 'COMMIT')
+----
+Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "4, 10"
+
+# the id 4 took the commit of the first writer alone and no commit behind the key of the reset
+query III
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 4),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 4),
+    (SELECT list(author ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 4 AND author IS NOT NULL)
+----
+[7, 8, 9]	[7, 8, 9, 10]	[first]
+
+# dev holds the snapshots 8 and 9 under the id 5
+loop k 8 10
+
+statement ok
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 5 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2;
+INSERT INTO main.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 5);
+COMMIT;')
+
+endloop
+
+# the batch of a reset of dev to its snapshot 8 stays open, it holds snapshot 9 of main and the key 10 of the id 5
+statement ok
+CALL quack_query_by_name('srv1', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot SELECT 9, NOW(), schema_version, next_catalog_id, next_file_id, 0 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 8;
+UPDATE main.ducklake_branch SET branch_name = NULL WHERE branch_id = 5;
+INSERT INTO main.ducklake_branch VALUES (6, ''dev'', 5, 8);
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (10, 5);
+INSERT INTO main.ducklake_snapshot_changes VALUES (9, ''created_branch:"dev",dropped_branch:"dev"'', NULL, NULL, NULL, 0);')
+
+# a drop of dev lands beside it, the open update of the branch row does not stop the delete of the drop
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+# the drop took snapshot 9 of main and the key 10 of the id 5, the batch of the reset ends at its commit on either key
+statement error
+CALL quack_query_by_name('srv1', 'COMMIT')
+----
+<REGEX>:.*Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "(5, 10|0, 9)".*
+
+# snapshot 9 of main records the drop and the id 5 holds the key 10 above its changes rows, both are of the drop
+query II
+SELECT (SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 9),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 5)
+----
+dropped_branch:"dev"	[8, 9, 10]
+
+# the drop took the rows without a name with it, no named branch continued from them
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+
+# every commit that ended left no snapshot of main
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 3 ORDER BY snapshot_id
+----
+3	{branches_created=[dev]}
+4	{branches_created=[dev], branches_dropped=[dev]}
+5	{branches_created=[dev], branches_dropped=[dev]}
+6	{tables_inserted_into=[1]}
+7	{branches_created=[dev], branches_dropped=[dev]}
+8	{branches_created=[dev], branches_dropped=[dev]}
+9	{branches_dropped=[dev]}
+
+statement ok
+DETACH srv1
+
+statement ok
+DETACH srv2
+
+statement ok
+DETACH srv3
+
+statement ok
+DETACH dl

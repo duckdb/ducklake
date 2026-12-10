@@ -53,6 +53,12 @@ public:
 	unique_ptr<DuckLakeViewEntry> CopyUnbound() const;
 
 	string GetQuerySQL() const;
+	const string &GetDialect() const {
+		return dialect;
+	}
+	void SetDialect(string dialect_p) {
+		dialect = std::move(dialect_p);
+	}
 	bool HasColumnComments() const {
 		return has_column_comments;
 	}
@@ -72,6 +78,7 @@ private:
 	TableIndex view_id;
 	string view_uuid;
 	string query_sql;
+	string dialect = "duckdb";
 	LocalChange local_change;
 	bool has_column_comments;
 };

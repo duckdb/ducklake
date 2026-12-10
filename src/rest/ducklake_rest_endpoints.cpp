@@ -1053,6 +1053,9 @@ void DuckLakeRESTCommit::CreateMacro(RESTCreateMacroRequest &parameters) {
 	CheckPlaceholderId(parameters.placeholder_id);
 	auto schema_path = GetSchemaPath(parameters.schema_id);
 	auto &schema = GetSchema(schema_path);
+	if (parameters.macro.implementations.empty()) {
+		throw InvalidInputException("create_macro requires an implementation");
+	}
 	auto info = CreateMacroInfoFromDucklake(context, parameters.macro, schema.name);
 	auto entry = schema.CreateFunction(catalog.GetCatalogTransaction(context), *info);
 	AddCreatedEntry(entry, parameters.placeholder_id);

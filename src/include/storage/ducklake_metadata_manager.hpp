@@ -885,7 +885,7 @@ public:
 	//! The chain predicate of the attached branch over the columns of the prefix, preceded by AND, empty before 2.0
 	string BranchLineageFilter(const string &prefix = "") const;
 	//! The same for the predicate of a given chain
-	string BranchLineageFilter(const DuckLakeBranchChain &chain, const string &prefix = "") const;
+	string BranchLineageFilter(const DuckLakeBranchChain &chain) const;
 	//! The chain predicate over the begin snapshots of the schema version rows, preceded by AND, empty before 2.0
 	string SchemaVersionsLineageFilter(const string &prefix) const;
 	//! The live snapshot tags, with the times of their snapshots if requested
@@ -896,7 +896,7 @@ public:
 	idx_t ResolveSnapshotVersion(const Value &version, idx_t newest_snapshot_id);
 	//! The snapshot a live snapshot tag of the name reads, unset when no live tag has the name
 	optional_idx ResolveSnapshotTagName(const string &name);
-	//! The snapshot a branch of the name reads, a live tag found when ask_tags_again is set answers first
+	//! The snapshot a branch or the attach of the name reads, a live tag found when ask_tags_again is set answers first
 	optional_idx ResolveBranchName(const string &name, idx_t newest_snapshot_id, bool ask_tags_again);
 	//! Fails for the name of a branch that reads a snapshot outside the attached chain
 	[[noreturn]] static void ThrowBranchNotAttached(const string &name);
@@ -980,6 +980,8 @@ public:
 	static vector<DuckLakeBranchInfo> ReadBranches(QueryResult &result);
 	//! Every branch of the catalog
 	virtual vector<DuckLakeBranchInfo> LoadBranches();
+	//! Fails for an attach whose branch was reset or dropped, allow_missing passes a dropped branch whose row is gone
+	void VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches, bool allow_missing = false) const;
 	//! The statement that reads the newest snapshot a branch holds itself, NULL when it holds none
 	static string NewestOwnSnapshotQuery(idx_t branch_id);
 	//! The statement that reads the newest snapshot row a branch holds itself, no row when it holds none
@@ -991,18 +993,18 @@ public:
 	};
 	//! The catalog tables with a branch column, the branch row last, a branch drop clears all but the snapshot changes
 	static vector<BranchKeyedTable> BranchKeyedTables();
-	//! The statements of the branches a commit drops and creates, but for the snapshot keys of the drops
+	//! The statements of the branches a commit deletes, retires and creates, but for the snapshot keys of the old rows
 	static string WriteBranchChanges(const vector<DuckLakeBranchInfo> &created, idx_t first_branch_id,
-	                                 const map<idx_t, idx_t> &dropped_keys,
+	                                 const set<idx_t> &deleted, const set<idx_t> &retired,
 	                                 const DuckLakeInlinedTables &inlined_tables);
-	//! The row a drop adds under the next snapshot key of its branch to the changes it keeps
+	//! The row a drop or a reset adds under the next snapshot key of its branch to the changes that stay
 	static string WriteDroppedBranchKeys(const map<idx_t, idx_t> &dropped_keys);
 	//! Deletes the rows of the files a branch drop listed and schedules the files under their resolved paths
 	static string DropBranchFiles(const DuckLakeBranchFiles &files, const vector<DuckLakePath> &data_file_paths,
 	                              const vector<DuckLakePath> &delete_file_paths);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
-	//! The resolved chain of every branch other than main
+	//! The resolved chain of every branch other than main, fails for a reset or dropped attach that read no head yet
 	vector<DuckLakeBranchChain> LoadBranchChains();
 	//! The snapshots of a branch that the chains of the other branches continue from, the root caps for main
 	set<idx_t> LoadBranchCaps(idx_t branch_id);

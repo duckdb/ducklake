@@ -42,21 +42,6 @@ optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindBranch(const vec
 	return result;
 }
 
-optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindChild(const vector<DuckLakeBranchInfo> &branches,
-                                                                      idx_t branch_id,
-                                                                      const vector<DuckLakeBranchInfo> &ignored) {
-	for (auto &branch : branches) {
-		// a row that names itself as its parent is no other branch
-		if (branch.branch_id == branch_id || !branch.parent_id.IsValid() || branch.parent_id.GetIndex() != branch_id) {
-			continue;
-		}
-		if (!FindBranch(ignored, branch.branch_id)) {
-			return &branch;
-		}
-	}
-	return nullptr;
-}
-
 DuckLakeBranchChain DuckLakeBranchChain::Resolve(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) {
 	vector<DuckLakeBranchSegment> segments;
 	// the cap of a parent is the fork snapshot of its child, clamped by the caps below it

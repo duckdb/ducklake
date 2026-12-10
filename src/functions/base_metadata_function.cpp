@@ -141,6 +141,14 @@ void DuckLakeTableFunctionUtil::SuccessReturnType(vector<LogicalType> &return_ty
 	names.push_back("Success");
 }
 
+optional_idx DuckLakeTableFunctionUtil::GetSnapshotIdOption(const TableFunctionBindInput &input, const string &name) {
+	Value result;
+	if (!TryGetNonNullOption(input, name, "integer", result)) {
+		return optional_idx();
+	}
+	return result.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
+}
+
 unique_ptr<BoundAtClause> DuckLakeTableFunctionUtil::AtClauseFromOptions(const TableFunctionBindInput &input,
                                                                          const string &function_name) {
 	Value version;
