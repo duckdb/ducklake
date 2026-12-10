@@ -44,6 +44,7 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "storage/ducklake_macro_entry.hpp"
 #include "duckdb/common/types/uuid.hpp"
+#include "duckdb/common/sql_identifier.hpp"
 #include "common/ducklake_util.hpp"
 
 namespace duckdb {
@@ -730,6 +731,57 @@ unique_ptr<CreateMacroInfo> CreateMacroInfoFromDucklake(ClientContext &context, 
 	return macro_info;
 }
 
+//! Keeps the implementations of DuckDB or installs an error placeholder
+static void KeepCallableImplementations(DuckLakeMacroInfo &macro) {
+	vector<DuckLakeMacroImplementation> callable;
+	set<string> uncallable;
+	// scalar for a macro of types that DuckDB does not have, its schema is not empty
+	string macro_type;
+	DuckLakeMacroImplementation failing;
+	identifier_set_t parameter_names;
+	for (auto &impl : macro.implementations) {
+		bool known_type = impl.type == "scalar" || impl.type == "table";
+		if (known_type && macro_type.empty()) {
+			macro_type = impl.type;
+		}
+		if (IsDuckDBDialect(impl.dialect) && known_type) {
+			// an entry has one kind, the first implementation that DuckDB can call decides it
+			if (callable.empty() || impl.type == callable.front().type) {
+				callable.push_back(std::move(impl));
+			}
+			continue;
+		}
+		uncallable.insert(known_type ? "one of the dialect " + impl.dialect : "one of the type " + impl.type);
+		// the parameters of every overload, each optional
+		for (auto &param : impl.parameters) {
+			if (!parameter_names.insert(param.parameter_name).second) {
+				continue;
+			}
+			DuckLakeMacroParameters optional_param;
+			optional_param.parameter_name = param.parameter_name;
+			optional_param.parameter_type = "unknown";
+			optional_param.default_value = Value("NULL");
+			optional_param.default_value_type = "expression";
+			failing.parameters.push_back(std::move(optional_param));
+		}
+	}
+	if (callable.empty()) {
+		auto message = StringUtil::Format("Macro %s has no implementation that DuckDB can call, the catalog has %s",
+		                                  SQLIdentifier::ToString(macro.macro_name.GetIdentifierName()),
+		                                  uncallable.empty() ? "none" : StringUtil::Join(uncallable, ", "));
+		failing.dialect = "duckdb";
+		// by its full name, a macro of the lake cannot stand in for the function
+		failing.sql = StringUtil::Format("\"system\".main.ducklake_uncallable_macro(%s)", SQLString::ToString(message));
+		failing.type = "scalar";
+		if (macro_type == "table") {
+			failing.sql = "SELECT " + failing.sql;
+			failing.type = macro_type;
+		}
+		callable.push_back(std::move(failing));
+	}
+	macro.implementations = std::move(callable);
+}
+
 static void SplitTags(const vector<DuckLakeTag> &tags, Value &comment,
                       InsertionOrderPreservingMap<string> &other_tags) {
 	for (auto &tag : tags) {
@@ -923,6 +975,9 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 		auto view_entry =
 		    make_uniq<DuckLakeViewEntry>(*this, schema_entry, *create_view_info, view.id, std::move(view.uuid),
 		                                 std::move(view.sql), LocalChangeType::NONE);
+		if (!IsDuckDBDialect(view.dialect)) {
+			view_entry->SetDialect(std::move(view.dialect));
+		}
 		AssignStableOid(*view_entry, view.id.index);
 		schema_set->AddEntry(schema_entry, view.id, std::move(view_entry));
 	}
@@ -933,6 +988,7 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 		if (!schema) {
 			continue;
 		}
+		KeepCallableImplementations(macro);
 		auto &schema_entry = *schema;
 		auto create_macro = CreateMacroInfoFromDucklake(*transaction.context.lock(), macro, schema_entry.name);
 		unique_ptr<CatalogEntry> macro_catalog_entry;
@@ -1382,7 +1438,7 @@ bool DuckLakeCatalog::TryGetConfigOption(const string &option, string &result, c
 	return true;
 }
 
-idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const {
+idx_t DuckLakeCatalog::ConfiguredInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const {
 	string value_str;
 	if (TryGetConfigOption("data_inlining_row_limit", value_str, scope)) {
 		return Value(value_str).GetValue<idx_t>();
@@ -1391,6 +1447,14 @@ idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, const DuckLa
 	idx_t row_limit = 10;
 	context.TryGetCurrentSetting("ducklake_default_data_inlining_row_limit", row_limit);
 	return row_limit;
+}
+
+idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const {
+	// an attach at a branch writes rows and deletions to files
+	if (OnBranch()) {
+		return 0;
+	}
+	return ConfiguredInliningRowLimit(context, scope);
 }
 
 idx_t DuckLakeCatalog::GetTargetFileSize(ClientContext &context, const DuckLakeOptionScope &scope) const {
@@ -1408,12 +1472,17 @@ idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, DuckLakeTableEnt
 
 idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, const Identifier &table_name,
                                         const DuckLakeOptionScope &scope, const ColumnList &columns) {
-	idx_t limit = DataInliningRowLimit(context, scope);
+	idx_t limit = ConfiguredInliningRowLimit(context, scope);
 	if (limit == 0) {
 		return 0;
 	}
-	auto &transaction = DuckLakeTransaction::Get(context, *this);
-	auto obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
+	string obstacle;
+	if (OnBranch()) {
+		obstacle = "the DuckLake is attached at a branch";
+	} else {
+		auto &transaction = DuckLakeTransaction::Get(context, *this);
+		obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
+	}
 	if (!obstacle.empty()) {
 		DUCKDB_LOG_WARNING(context,
 		                   "DuckLake writes the rows of table %s to files instead of inlining them, because %s",
@@ -1434,6 +1503,35 @@ bool DuckLakeCatalog::AutoCompactEnabled(const DuckLakeOptionScope &scope) const
 void DuckLakeCatalog::VerifyWritable() const {
 	if (GetAttached().IsReadOnly()) {
 		throw InvalidInputException("Cannot write to %s, which is attached in read-only mode", GetName());
+	}
+}
+
+void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string &hint) const {
+	auto message = StringUtil::Format("A DuckLake attached at a branch does not support %s yet", what);
+	if (!hint.empty()) {
+		message += ": " + hint;
+	}
+	throw NotImplementedException(message);
+}
+
+const DuckLakeBranchInfo &DuckLakeCatalog::AttachedBranch(const vector<DuckLakeBranchInfo> &branches) const {
+	auto branch = DuckLakeBranchChain::FindBranch(branches, AttachedBranchId());
+	if (!branch) {
+		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped",
+		                            AttachedBranchName(), GetName().GetIdentifierName());
+	}
+	return *branch;
+}
+
+void DuckLakeCatalog::VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const {
+	auto &branch = AttachedBranch(branches);
+	// a chain that no longer resolves fails as it does at an attach
+	bool unchanged = StringUtil::CIEquals(branch.name, options.branch_name) &&
+	                 DuckLakeBranchChain::Resolve(branches, branch.branch_id).Segments() == attached_chain.Segments();
+	if (!unchanged) {
+		throw InvalidInputException(
+		    "Branch \"%s\" was dropped or changed since it was attached: detach and attach it again",
+		    options.branch_name);
 	}
 }
 

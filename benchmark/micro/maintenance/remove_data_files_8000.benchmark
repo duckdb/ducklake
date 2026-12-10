@@ -1,0 +1,7 @@
+# name: benchmark/micro/maintenance/remove_data_files_8000.benchmark
+# description: Remove the 8000 data files of a table with one ducklake_remove_data_files call
+# group: [maintenance]
+
+template benchmark/micro/maintenance/remove_data_files.benchmark.in
+title=Remove 8000 Data Files
+files=8000

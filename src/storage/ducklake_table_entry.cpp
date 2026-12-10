@@ -340,6 +340,7 @@ TableFunction DuckLakeTableEntry::GetScanFunctionById(ClientContext &context, un
                                                       const EntryLookupInfo &lookup_info) {
 	auto function = DuckLakeFunctions::GetDuckLakeScanFunction(*context.db);
 	auto &transaction = DuckLakeTransaction::Get(context, ParentCatalog());
+	DuckLakeFunctions::RestrictLateMaterialization(function, transaction);
 	auto function_info =
 	    DuckLakeFunctionInfo::Create(*this, transaction, transaction.GetSnapshot(lookup_info.GetAtClause()));
 	function_info->include_local_changes = !lookup_info.GetAtClause();
@@ -425,6 +426,22 @@ shared_ptr<DuckLakeTableStats> DuckLakeTableEntry::GetTableStats(DuckLakeTransac
 	}
 	auto &dl_catalog = catalog.Cast<DuckLakeCatalog>();
 	return dl_catalog.GetTableStats(transaction, GetTableId());
+}
+
+optional_idx DuckLakeTableEntry::GetRecordCount(DuckLakeTransaction &transaction) {
+	if (DuckLakeTransaction::IsTransactionLocal(GetTableId().index)) {
+		return 0;
+	}
+	// uncommitted rows and changes of the table entry invalidate the bounds of the stats, not the record count
+	auto stats = catalog.Cast<DuckLakeCatalog>().GetTableStats(transaction, GetTableId());
+	if (!stats) {
+		// a table without data has no stats
+		return 0;
+	}
+	if (stats->record_count_unknown) {
+		return optional_idx();
+	}
+	return stats->record_count;
 }
 
 idx_t DuckLakeTableEntry::GetNetDataFileRowCount(DuckLakeTransaction &transaction) {
