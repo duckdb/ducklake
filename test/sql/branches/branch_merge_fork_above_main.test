@@ -91,9 +91,26 @@ SELECT count(*) FROM meta.ducklake_snapshot_remap
 ----
 0
 
-# with the row as it was the merge lands behind the commit of main
+# by hand the row is as it was and main no longer holds the snapshot dev continues from, a call and a dry run say so
 statement ok
 UPDATE meta.ducklake_branch SET parent_branch_snapshot = 2 WHERE branch_name = 'dev'
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 99 WHERE branch_id = 0 AND snapshot_id = 2
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Corrupt DuckLake - snapshot 2, which branch "dev" continues from, is gone
+
+statement error
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Corrupt DuckLake - snapshot 2, which branch "dev" continues from, is gone
+
+# with the snapshot back the merge lands behind the commit of main
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 0 WHERE branch_id = 99
 
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')

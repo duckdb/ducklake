@@ -345,5 +345,66 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 6	far	0	9
 9	near	0	16
 
+# host has the id 10, continues from snapshot 18 and commits its snapshot 19, its creation is snapshot 19 of main
+statement ok
+CALL ducklake_create_branch('dl', 'host')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS host (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'host')
+
+statement ok
+INSERT INTO host.t VALUES (80, NULL)
+
+statement ok
+DETACH host
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'host')
+
+# no function creates a branch on a branch yet, kid continues from snapshot 19 of host by hand
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (60, 'kid', 10, 19)
+
+statement ok con2
+INSERT INTO dl.t VALUES (90, NULL)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+attempting to merge branch with name host - but another transaction has created a branch that continues from it
+
+statement ok
+CALL disable_logging()
+
+# the first attempt lost to the snapshot of main, the second listed the branch that continues from host
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+20	[1, 20, 70, 90]
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id >= 10
+ORDER BY branch_id
+----
+10	host	0	18
+60	kid	10	19
+
 statement ok
 DETACH dl
