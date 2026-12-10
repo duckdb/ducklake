@@ -82,7 +82,12 @@
         "test/sql/secrets/ducklake_secrets.test",
         "test/sql/secrets/ducklake_secret_storages.test",
         "test/sql/remove_orphans/metadata_in_data_path.test",
-        "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test"
+        "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test",
+        "test/sql/transaction/commit_unknown_publication_fatal_error.test",
+        "test/sql/transaction/commit_unknown_publication_files.test",
+        "test/sql/transaction/commit_unknown_publication_conflict_words.test",
+        "test/sql/transaction/commit_unknown_publication_initial_database.test",
+        "test/sql/branches/branch_write_unknown_publication_files.test"
       ]
     },
     {
@@ -162,7 +167,14 @@
         "test/sql/branches/column_id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/id_counter_hand_commit_read_postgres.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
-        "test/sql/concurrent/id_counter_concurrent_postgres.test"
+        "test/sql/concurrent/id_counter_concurrent_postgres.test",
+        "test/sql/branches/branch_create_beside_merge_read_committed_postgres.test",
+        "test/sql/branches/branch_drop_writer_read_committed_postgres.test",
+        "test/sql/branches/branch_write_read_committed_postgres.test",
+        "test/sql/branches/branch_write_read_committed_retry_postgres.test",
+        "test/sql/branches/branch_write_read_committed_type_swap_postgres.test",
+        "test/sql/branches/branch_write_statements_postgres.test",
+        "test/sql/branches/branch_write_beside_main_read_committed_postgres.test"
       ]
     },
     {
@@ -206,16 +218,33 @@
       ]
     },
     {
-      "reason": "con2 cannot write while the transaction of con1 is open on the SQLite catalog (\"database is locked\"), which skip_error_messages turns into a silent skip",
+      "reason": "Holds two transactions open on one catalog, which a SQLite catalog in rollback journal mode rejects after its busy timeout and skip_error_messages turns into a silent skip",
       "paths": [
-        "test/sql/transaction/lost_commit_reply_foreign_registration.test",
-        "test/sql/transaction/lost_commit_reply_option_retry.test",
+        "test/sql/branches/branch_create_beside_flush.test",
+        "test/sql/branches/branch_create_beside_merge.test",
+        "test/sql/branches/branch_drop_writer.test",
+        "test/sql/branches/branch_drop_writer_expired_fork.test",
+        "test/sql/branches/branch_write_beside_checkpoint.test",
+        "test/sql/branches/branch_write_beside_expiry.test",
+        "test/sql/branches/branch_write_beside_flush.test",
+        "test/sql/branches/branch_write_beside_merge.test",
+        "test/sql/branches/branch_write_beside_rewrite.test",
+        "test/sql/branches/branch_write_delete_conflict.test",
+        "test/sql/branches/branch_write_merge_in_flight.test",
+        "test/sql/branches/branch_write_stats_open_reader.test",
+        "test/sql/branches/branch_write_stats_retried_drops.test",
+        "test/sql/branches/branch_write_stats_retry.test",
+        "test/sql/retry/retry_main_beside_branch_delete_files.test",
         "test/sql/transaction/lost_commit_reply_compaction_registration.test",
+        "test/sql/transaction/lost_commit_reply_fallback_other_writer.test",
+        "test/sql/transaction/lost_commit_reply_foreign_registration.test",
+        "test/sql/transaction/lost_commit_reply_id_counters_retry.test",
+        "test/sql/transaction/lost_commit_reply_option_retry.test",
+        "test/sql/transaction/lost_commit_reply_option_set_reset_concurrent.test",
         "test/sql/transaction/lost_commit_reply_option_set_reset_retry.test",
         "test/sql/transaction/lost_commit_reply_unreadable_catalog_order.test",
-        "test/sql/transaction/lost_commit_reply_option_set_reset_concurrent.test",
-        "test/sql/transaction/lost_commit_reply_fallback_other_writer.test",
-        "test/sql/transaction/lost_commit_reply_id_counters_retry.test"
+        "test/sql/branches/branch_write_two_branches.test",
+        "test/sql/branches/branch_write_main_maintenance_frame.test"
       ]
     }
   ]

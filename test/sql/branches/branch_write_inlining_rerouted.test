@@ -1,0 +1,336 @@
+# name: test/sql/branches/branch_write_inlining_rerouted.test
+# description: a branch attach writes small inserts and small deletes to files and refuses to delete an inlined row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# main inlines its small insert, the row is in the payload table
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_data_file)
+----
+1	0
+
+# dev forks from main at the insert
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+CALL enable_logging(level => 'warning')
+
+# a one row insert of the branch adds a data file and no payload row
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_data_file),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND NOT is_delete)
+----
+1	1	1
+
+# so does the insert action of a MERGE INTO and an insert above the limit, each plan logs the reason once
+statement ok
+MERGE INTO dev.t USING (SELECT 11 AS i) src ON t.i = src.i WHEN NOT MATCHED THEN INSERT VALUES (src.i)
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(100, 120)
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+3
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "t" to files instead of inlining them, because the DuckLake is attached at a branch
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL truncate_duckdb_logs()
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_data_file)
+----
+1	3
+
+# no row of main changed
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+# the branch reads the inlined row it inherits beside the rows of its files
+query III
+SELECT count(*), count(DISTINCT rowid), list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
+----
+23	23	[1, 10, 11]
+
+statement ok
+DETACH dev
+
+# an attach whose limit is 0 has nothing to reroute and logs nothing
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL enable_logging(level => 'warning')
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+0
+
+statement ok
+CALL disable_logging()
+
+# main keeps inlining
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_data_file)
+----
+2	4
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
+----
+[1, 10, 11, 12]
+
+# main adds a data file and inlines the deletion of one of its rows
+statement ok
+INSERT INTO dl.t SELECT range FROM range(50, 70)
+
+statement ok
+DELETE FROM dl.t WHERE i = 50
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+1
+
+# dev2 forks from main at 6, it inherits two inlined rows and the data file with its inlined deletion
+statement ok
+CALL ducklake_create_branch('dl', 'dev2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/branch_lake_state.test_template
+
+# a one row delete of the branch on the data file adds a delete file and no deletion row
+statement ok
+DELETE FROM dev2.t WHERE i = 51
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_delete_file JOIN meta.ducklake_delete_file_visibility USING (delete_file_id)
+        WHERE branch_id = 2 AND NOT is_delete),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 2)
+----
+0	1	0
+
+include test/template/branch_lake_state.test_template
+
+# no row of main changed
+query I
+SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# a delete that meets an inherited inlined row is refused with the way out, it leaves no row and no file
+statement error
+DELETE FROM dev2.t WHERE i IN (1, 52)
+----
+<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+
+include test/template/branch_lake_state.test_template
+
+statement error
+TRUNCATE dev2.t
+----
+<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+
+include test/template/branch_lake_state.test_template
+
+# so are an update and a merge that match inlined rows alone
+statement error
+UPDATE dev2.t SET i = 100 WHERE i = 2
+----
+<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+
+include test/template/branch_lake_state.test_template
+
+statement error
+MERGE INTO dev2.t USING (SELECT 1 AS i) src ON t.i = src.i WHEN MATCHED THEN DELETE
+----
+<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 5)
+----
+5	1
+
+# an update that matches a row of the data file and an inlined row leaves no metadata row and no file
+statement error
+UPDATE dev2.t SET i = i + 1000 WHERE i IN (1, 53)
+----
+<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(DISTINCT (meta, files)),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') WHERE file LIKE '%-delete.%')
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1	1
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 55) FROM dev2.t
+----
+[1, 2, 52, 53, 54]
+
+# after a flush of main the rows are rows of a data file, each statement succeeds
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+DELETE FROM dev2.t WHERE i IN (1, 52)
+
+statement ok
+UPDATE dev2.t SET i = 100 WHERE i = 2
+
+statement ok
+MERGE INTO dev2.t USING (SELECT 53 AS i) src ON t.i = src.i WHEN MATCHED THEN DELETE
+
+statement ok
+UPDATE dev2.t SET i = i + 1000 WHERE i IN (100, 54)
+
+query III
+SELECT list(i ORDER BY i) FILTER (WHERE i < 56 OR i > 69), count(*), count(DISTINCT rowid) FROM dev2.t
+----
+[55, 1054, 1100]	17	17
+
+statement ok
+TRUNCATE dev2.t
+
+query I
+SELECT count(*) FROM dev2.t
+----
+0
+
+include test/template/branch_lake_state.test_template
+
+# the deletes, the updates and the TRUNCATE of the branch changed no row of main
+query I
+SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# the three files scheduled for deletion are the delete files dev2 replaced
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+3
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 52) FROM dl.t
+----
+[1, 2, 51]
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
+----
+[1, 10, 11, 12]
+
+# main inlines the rows of a second table, dev3 forks from main at 10 and main drops the table past the fork
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+INSERT INTO dl.c VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev3')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev3 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev3', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DROP TABLE dl.c
+
+include test/template/branch_lake_state.test_template
+
+# a delete of dev3 that meets a row of the dropped table is refused, the text opens with what is not supported
+statement error
+DELETE FROM dev3.c WHERE i = 1
+----
+A DuckLake attached at a branch does not support deleting or updating inlined rows yet: flush them with
+
+include test/template/branch_lake_state.test_template
+
+# a flush of main does not reach the table main dropped, the delete stays refused
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement error
+DELETE FROM dev3.c WHERE i = 1
+----
+<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+
+include test/template/branch_lake_state.test_template
+
+# neither refusal and no flush left a row or a file, dev3 still reads the rows of the table
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 3)
+----
+3	1
+
+query I
+SELECT list(i ORDER BY i) FROM dev3.c
+----
+[1, 2, 3]
+
+include test/template/branch_write_invariants.test_template

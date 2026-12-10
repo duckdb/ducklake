@@ -1,0 +1,333 @@
+# Deletes of a branch on files with inlined deletions of main commit beside a flush of main, in both orders
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# two tables alike, one per order, each with two data files, two inlined rows and an inlined deletion on each file
+foreach tbl a b
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{tbl} SELECT range FROM range(1, 5)
+
+statement ok
+INSERT INTO dl.{tbl} SELECT range FROM range(11, 15)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (91), (92)
+
+statement ok
+DELETE FROM dl.{tbl} WHERE i = 1
+
+statement ok
+DELETE FROM dl.{tbl} WHERE i = 11
+
+endloop
+
+# dev forks from main at 12, kid forks from dev at the same snapshot
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 12)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# behind the fork main inlines two more rows, another deletion on each file and the end of an inlined row
+foreach tbl a b
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (93), (94)
+
+statement ok
+DELETE FROM dl.{tbl} WHERE i = 2
+
+statement ok
+DELETE FROM dl.{tbl} WHERE i = 12
+
+statement ok
+DELETE FROM dl.{tbl} WHERE i = 91
+
+endloop
+
+# the inlined deletions of main and its delete files on the table, those dated at or below the fork among them
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_1), count(*), count(*) FILTER (WHERE v.snapshot_id <= 12)
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id = 0 AND d.table_id = 1
+----
+4	0	0
+
+# dev cannot delete a row it inherits inlined
+statement error
+DELETE FROM dev.a WHERE i = 92
+----
+flush them with ducklake_flush_inlined_data on an attach of main
+
+# the transaction of main begins and reads, then dev and kid commit deletes on the two files of a
+statement ok con_main
+BEGIN
+
+query I con_main
+SELECT list(i ORDER BY i) FROM dl.a
+----
+[3, 4, 13, 14, 92, 93, 94]
+
+# a delete file of dev on the first file that folds the inlined deletion dev inherits
+statement ok
+DELETE FROM dev.a WHERE i = 3
+
+# with the inherited deletion the rows cover the second file, dev ends it
+statement ok
+DELETE FROM dev.a WHERE i BETWEEN 12 AND 14
+
+# a delete file of kid on the first file that folds the same deletion
+statement ok
+DELETE FROM kid.a WHERE i = 4
+
+# the flush of main moves its four inlined rows and its inlined deletions on the files dev and kid name
+query I con_main
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dl', table_name => 'a')
+----
+4
+
+statement ok con_main
+COMMIT
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_1), count(*), count(*) FILTER (WHERE v.snapshot_id <= 12)
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id = 0 AND d.table_id = 1
+----
+0	3	2
+
+# the delete files of dev and of kid, the rows they delete and the data files each of the two ended
+query IIII
+SELECT v.branch_id, count(*), sum(d.delete_count),
+       (SELECT count(*) FROM meta.ducklake_file_visibility e WHERE e.branch_id = v.branch_id AND e.is_delete)
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id <> 0 GROUP BY ALL ORDER BY ALL
+----
+1	1	2	1
+2	1	2	0
+
+query I
+SELECT list(i ORDER BY i) FROM dl.a
+----
+[3, 4, 13, 14, 92, 93, 94]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.a AT (VERSION => 12)
+----
+[2, 3, 4, 12, 13, 14, 91, 92]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.a
+----
+[2, 4, 91, 92]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.a AT (VERSION => 12)
+----
+[2, 3, 4, 12, 13, 14, 91, 92]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.a
+----
+[2, 3, 12, 13, 14, 91, 92]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.a AT (VERSION => 12)
+----
+[2, 3, 4, 12, 13, 14, 91, 92]
+
+# the feeds hold the rows dev and kid deleted and none main deleted
+query ITT
+SELECT snapshot_id, change_type, list(i ORDER BY i) FROM dev.table_changes('a', 13, 14) GROUP BY ALL ORDER BY ALL
+----
+13	delete	[3]
+14	delete	[12, 13, 14]
+
+query II
+SELECT snapshot_id, i FROM kid.table_changes('a', 13, 13) WHERE change_type = 'delete'
+----
+13	4
+
+# the row dev could not delete is a row of a file now
+statement ok
+DELETE FROM dev.a WHERE i = 92
+
+query I
+SELECT list(i ORDER BY i) FROM dev.a
+----
+[2, 4, 91]
+
+# b holds its four inlined deletions and no delete file of main before its flush
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_2), count(*), count(*) FILTER (WHERE v.snapshot_id <= 12)
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id = 0 AND d.table_id = 2
+----
+4	0	0
+
+# the transactions of dev and of kid delete on the two files of b and stay open, main flushes, they commit
+statement ok con_dev
+BEGIN
+
+statement ok con_dev
+DELETE FROM dev.b WHERE i = 3
+
+statement ok con_dev
+DELETE FROM dev.b WHERE i BETWEEN 12 AND 14
+
+statement ok con_kid
+BEGIN
+
+statement ok con_kid
+DELETE FROM kid.b WHERE i = 4
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dl', table_name => 'b')
+----
+4
+
+statement ok con_dev
+COMMIT
+
+statement ok con_kid
+COMMIT
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_2), count(*), count(*) FILTER (WHERE v.snapshot_id <= 12)
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id = 0 AND d.table_id = 2
+----
+0	3	2
+
+query IIII
+SELECT v.branch_id, count(*), sum(d.delete_count),
+       (SELECT count(*) FROM meta.ducklake_file_visibility e WHERE e.branch_id = v.branch_id AND e.is_delete)
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id <> 0 GROUP BY ALL ORDER BY ALL
+----
+1	3	5	2
+2	2	4	0
+
+query I
+SELECT list(i ORDER BY i) FROM dl.b
+----
+[3, 4, 13, 14, 92, 93, 94]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.b AT (VERSION => 12)
+----
+[2, 3, 4, 12, 13, 14, 91, 92]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.b
+----
+[2, 4, 91, 92]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.b AT (VERSION => 12)
+----
+[2, 3, 4, 12, 13, 14, 91, 92]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.b
+----
+[2, 3, 12, 13, 14, 91, 92]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.b AT (VERSION => 12)
+----
+[2, 3, 4, 12, 13, 14, 91, 92]
+
+query ITT
+SELECT snapshot_id, change_type, list(i ORDER BY i) FROM dev.table_changes('b', 16, 16) GROUP BY ALL ORDER BY ALL
+----
+16	delete	[3, 12, 13, 14]
+
+query II
+SELECT snapshot_id, i FROM kid.table_changes('b', 14, 14) WHERE change_type = 'delete'
+----
+14	4
+
+statement ok
+DELETE FROM dev.b WHERE i = 92
+
+query I
+SELECT list(i ORDER BY i) FROM dev.b
+----
+[2, 4, 91]
+
+# an expiry of main keeps every file dev and kid read and a cleanup finds none scheduled, both tables read alike
+query T
+SELECT count(*) > 0 FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+true
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+0
+
+foreach tbl a b
+
+query I
+SELECT list(i ORDER BY i) FROM dev.{tbl}
+----
+[2, 4, 91]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.{tbl} AT (VERSION => 12)
+----
+[2, 3, 4, 12, 13, 14, 91, 92]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.{tbl}
+----
+[2, 3, 12, 13, 14, 91, 92]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.{tbl} AT (VERSION => 12)
+----
+[2, 3, 4, 12, 13, 14, 91, 92]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.{tbl}
+----
+[3, 4, 13, 14, 92, 93, 94]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.{tbl} AT (VERSION => 12)
+----
+[2, 3, 4, 12, 13, 14, 91, 92]
+
+endloop
+
+foreach lake dl dev kid
+
+query T
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.a
+----
+true
+
+query T
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.b
+----
+true
+
+endloop

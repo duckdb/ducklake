@@ -1,0 +1,12 @@
+{
+  "description": "Run DuckLake tests using Postgres as a catalog DBMS in a database whose access mode is READ_WRITE.",
+  "extends": [
+    "postgres.json"
+  ],
+  "settings": [
+    {
+      "name": "access_mode",
+      "value": "READ_WRITE"
+    }
+  ]
+}
