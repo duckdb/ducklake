@@ -109,6 +109,12 @@ FROM duckdb_databases() WHERE database_name = 'lake'
 ----
 true	true	dev	[1, 3]
 
+# READ_WRITE over the read only alias is refused
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (READ_WRITE)
+----
+Database "lake" is already attached in READ_ONLY mode, cannot re-attach in READ_WRITE mode
+
 statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (READ_ONLY)
 
