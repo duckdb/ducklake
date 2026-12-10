@@ -170,7 +170,7 @@ WHERE c.branch_id IN (3, 4) GROUP BY ALL ORDER BY ALL
 3	[8, 9, 10, 11, 12]	4	0
 4	[9, 10, 11, 12]	4	4
 
-# the delete moved no id, the one file id above the insert is the one of the rebase
+# the delete moved no id, the counter moved by the one file id this rebase takes
 query II
 SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 ----
