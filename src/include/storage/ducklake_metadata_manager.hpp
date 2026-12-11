@@ -497,8 +497,13 @@ public:
 	//! Both used by the regular metadata-manager methods and by server-side commit, which runs the
 	//! SQL on a fresh Connection without going through the metadata-manager wrapper.
 	static string LatestSnapshotQuery();
-	//! With table ids only those tables' stats are read
-	static string GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids = {});
+	//! The stats of the tables with these ids, of which there is at least one
+	static string GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids);
+	//! The stats of the tables {SNAPSHOT_ID} holds on the chain
+	static string SnapshotTableStatsQuery(bool include_exactness, bool row_visibility,
+	                                      const DuckLakeBranchChain &chain);
+	//! Whether a stats query names these tables in few enough literals to cost less than the subquery of the snapshot
+	static bool FewTableIdLiterals(const vector<TableIndex> &table_ids);
 	//! The filter that selects the head of the snapshots the predicate matches
 	static string HeadSnapshotFilter(const string &head_predicate);
 	//! The head of the snapshots the predicate selects with the catalog version and its branch

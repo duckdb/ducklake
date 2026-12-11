@@ -159,7 +159,10 @@
         "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test",
         "test/sql/stats/nan_column_stats_missing_max.test",
         "test/sql/stats/nan_column_stats_missing_min.test",
-        "test/sql/stats/numeric_stats_one_bound.test"
+        "test/sql/stats/numeric_stats_one_bound.test",
+        "test/sql/stats/stats_of_dropped_tables.test",
+        "test/sql/stats/stats_of_fragmented_tables.test",
+        "test/sql/stats/stats_of_tables_in_a_range.test"
       ]
     },
     {
