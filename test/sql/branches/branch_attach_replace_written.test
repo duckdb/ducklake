@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_attach_replace_written.test
-# description: an alias moved by ATTACH OR REPLACE between main and branches that hold commits of their own
+# description: writes through an alias moved by ATTACH OR REPLACE land where it stands, where they began or nowhere
 # group: [branches]
 
 require ducklake
@@ -71,7 +71,7 @@ INSERT INTO lake.t VALUES (12)
 statement ok con1
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
 
-# the options name main, the transaction reads and writes the branch it began on
+# the options name no branch, the transaction reads and writes the branch it began on
 query II con2
 SELECT options['branch'], (SELECT list(i ORDER BY i) FROM lake.t) FROM duckdb_databases()
 WHERE database_name = 'lake'
@@ -271,7 +271,7 @@ statement ok con1
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
 
 statement ok con1
-CALL ducklake_create_branch('lake', 'sub', version => 4)
+CALL ducklake_create_branch('lake', 'sub', version => 2)
 
 statement ok con2
 SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
@@ -309,7 +309,7 @@ The branch "sub" that DuckLake "lake" is attached at was
 # so it is once the branch is dropped and created again under its name
 skipif catalog=sqlite
 statement ok con1
-CALL ducklake_create_branch('lake', 'sub', version => 4)
+CALL ducklake_create_branch('lake', 'sub', version => 2)
 
 skipif catalog=sqlite
 statement ok con1
@@ -333,7 +333,7 @@ CALL ducklake_drop_branch('lake', 'sub')
 
 skipif catalog=sqlite
 statement ok con1
-CALL ducklake_create_branch('lake', 'sub', version => 4)
+CALL ducklake_create_branch('lake', 'sub', version => 2)
 
 skipif catalog=sqlite
 statement error con2
@@ -351,7 +351,7 @@ query II con2
 SELECT (SELECT list(i ORDER BY i) FROM lake.t),
        getvariable('files') = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 ----
-[1, 2]	true
+[1]	true
 
 statement ok con1
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
