@@ -840,6 +840,16 @@ void DuckLakeUtil::ValidateConfigOptionScope(const string &option, bool has_sche
 	}
 }
 
+optional_ptr<const Value> DuckLakeUtil::FindAttachOption(const unordered_map<string, Value> &options,
+                                                         const string &name) {
+	for (auto &option : options) {
+		if (StringUtil::CIEquals(option.first, name)) {
+			return option.second;
+		}
+	}
+	return nullptr;
+}
+
 bool DuckLakeUtil::DependsOnTimeZone(const LogicalType &type) {
 	return TypeVisitor::Contains(type, [](const LogicalType &child) {
 		switch (child.id()) {

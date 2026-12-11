@@ -14,6 +14,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
+#include "common/ducklake_util.hpp"
 #include "ducklake_extension.hpp"
 #include "functions/ducklake_table_functions.hpp"
 #include "storage/ducklake_catalog.hpp"
@@ -551,12 +552,8 @@ static Value ResolveAttachBranchOption(ClientContext &context, AttachInfo &info)
 		info.options[expression->first] = std::move(branch);
 		info.parsed_options.erase(expression);
 	}
-	for (auto &option : info.options) {
-		if (StringUtil::CIEquals(option.first, "branch")) {
-			return option.second;
-		}
-	}
-	return Value();
+	auto branch = DuckLakeUtil::FindAttachOption(info.options, "branch");
+	return branch ? *branch : Value();
 }
 
 //! The ATTACH of an isolated DuckLake, a BRANCH other than main is refused before the served DuckLake is released
