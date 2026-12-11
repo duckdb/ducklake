@@ -187,6 +187,7 @@
         "test/sql/branches/branch_rebase_concurrent_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_delete_files_retried_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_reset_concurrent_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_reset_held_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_stale_transaction_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_transaction_at_fork_read_committed_postgres.test"
       ]
