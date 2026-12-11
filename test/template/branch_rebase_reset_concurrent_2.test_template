@@ -1,4 +1,4 @@
-# A rebase of a branch lands behind the call of its reset and beside a writer, needs part 1 and what it needs
+# A rebase of a branch lands behind the call of its reset and beside a writer, needs part 1 and {writer_catalog}
 
 # near takes the id 6, continues from snapshot 7 of main and commits its snapshots 8 and 9
 statement ok
@@ -6,7 +6,7 @@ CALL ducklake_create_branch('dl', 'near')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS near (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'near')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'near')
 
 statement ok
 INSERT INTO near.t VALUES (25)
@@ -47,7 +47,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS near (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'near')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'near')
 
 query II
 SELECT (SELECT id FROM near.current_snapshot()), (SELECT list(i ORDER BY i) FROM near.t)
@@ -94,7 +94,7 @@ ORDER BY ALL
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS near (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'near')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'near')
 
 query II
 SELECT (SELECT id FROM near.current_snapshot()), (SELECT list(i ORDER BY i) FROM near.t)
@@ -110,7 +110,7 @@ CALL ducklake_create_branch('dl', 'wip')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS wip (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'wip')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'wip')
 
 statement ok
 INSERT INTO wip.t VALUES (30)

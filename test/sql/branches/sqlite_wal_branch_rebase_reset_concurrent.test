@@ -20,6 +20,9 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
 
+# a branch attach writes through the catalog of main
+set variable writer_catalog meta
+
 include test/template/branch_rebase_reset_concurrent_1.test_template
 
 include test/template/branch_write_invariants.test_template

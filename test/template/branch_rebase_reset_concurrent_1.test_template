@@ -1,4 +1,4 @@
-# A reset of a branch lands behind the call of its rebase, needs {DUCKLAKE_CONNECTION}, {DATA_PATH} and the lake dl
+# A reset of a branch lands behind the call of its rebase, needs dl and meta with limit 0 and {writer_catalog}
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -12,7 +12,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev')
 
 statement ok
 INSERT INTO dev.t VALUES (10)
@@ -63,7 +63,7 @@ CALL ducklake_create_branch('dl', 'far')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS far (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'far')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'far')
 
 statement ok
 INSERT INTO far.t VALUES (20)
@@ -108,7 +108,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS far (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'far')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'far')
 
 query II
 SELECT (SELECT id FROM far.current_snapshot()), (SELECT list(i ORDER BY i) FROM far.t)
