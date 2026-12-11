@@ -24,6 +24,7 @@
       "paths": [
         "test/sql/commit_queue/commit_queue_mixed_ddl.test",
         "test/sql/commit_queue/commit_queue_no_retries.test",
+        "test/sql/commit_queue/group_commit_branches.test",
         "test/sql/commit_queue/group_commit_conflicts.test",
         "test/sql/commit_queue/group_commit_conflicts_files.test",
         "test/sql/commit_queue/group_commit_files.test",

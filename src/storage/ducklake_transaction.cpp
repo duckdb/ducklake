@@ -1693,9 +1693,9 @@ bool DuckLakeTransaction::IsAppendOnly() {
 	if (SchemaChangesMade() || !s.dropped_files.empty() || !s.tables_deleted_from.empty() ||
 	    !s.tables_delete_attempted.empty() || !s.flushed_inlined_tables.empty() ||
 	    !s.flushed_inlined_file_deletions.empty() || !s.new_snapshot_tags.empty() || !s.dropped_snapshot_tags.empty() ||
-	    !new_name_maps.name_maps.empty() || s.commit_info.is_commit_info_set || !expiry_filters.empty() ||
-	    metadata_written || !config_option_undo.empty() || !cleaned_up_files.empty() ||
-	    metadata_manager->HasPendingChanges()) {
+	    !s.new_branches.empty() || !s.dropped_branches.empty() || !new_name_maps.name_maps.empty() ||
+	    s.commit_info.is_commit_info_set || !expiry_filters.empty() || metadata_written ||
+	    !config_option_undo.empty() || !cleaned_up_files.empty() || metadata_manager->HasPendingChanges()) {
 		return false;
 	}
 	bool appends = false;

@@ -340,7 +340,6 @@ public:
 	//! Moves the outcome of the commit to what an attempt reports, never back: PUBLISHED is final
 	void ReportCommitOutcome(DuckLakeCommitOutcome reported);
 
-
 	//===--------------------------------------------------------------------===//
 	// Commit queue and group commit, see DuckLakeTransactionManager
 	//===--------------------------------------------------------------------===//
