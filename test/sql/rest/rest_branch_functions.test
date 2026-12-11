@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_functions.test
-# description: A REST client creates, lists and drops the branches of the served DuckLake with the branch functions
+# description: A REST client creates, lists and drops the branches of the served DuckLake and is refused a reset
 # group: [rest]
 
 include test/template/rest_setup.test_template
