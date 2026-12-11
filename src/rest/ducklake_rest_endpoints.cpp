@@ -1316,8 +1316,7 @@ void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 }
 
 string DuckLakeRESTCommit::VerifyBranchChange(const string &branch_name) {
-	// a relay holds the version of its attach, which a migration of the lake leaves stale
-	if (!transaction.GetMetadataManager().IsRemote() && !catalog.SupportsBranching()) {
+	if (!transaction.SupportsBranches()) {
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
 	}
 	catalog.VerifyWritable();

@@ -324,6 +324,8 @@ public:
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
 
 	bool ChangesMade() const;
+	//! Whether the DuckLake supports branches, a REST catalog can hold a stale version, so its server answers
+	bool SupportsBranches() const;
 	//! Whether an attach at a branch can write, a catalog that shows concurrent commits must commit each statement
 	bool SupportsBranchWrites() const;
 	//! Refuses the writes of an attach at a branch that cannot write

@@ -42,9 +42,7 @@ static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBi
 	if (!rest_commit_carries_change) {
 		RefuseRemoteCatalog(context, catalog);
 	}
-	// a REST catalog holds the version of its attach, its server checks the version of the DuckLake
-	bool remote = DuckLakeTransaction::Get(context, catalog).GetMetadataManager().IsRemote();
-	if (!remote && !catalog.SupportsBranching()) {
+	if (!DuckLakeTransaction::Get(context, catalog).SupportsBranches()) {
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
 	}
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog, modification);

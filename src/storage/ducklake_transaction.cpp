@@ -1060,6 +1060,10 @@ bool DuckLakeTransaction::ChangesMade() const {
 	return ChangesMadeBesidesExpiry() || ExpiresSnapshotsOnCommit();
 }
 
+bool DuckLakeTransaction::SupportsBranches() const {
+	return ducklake_catalog.SupportsBranching() || metadata_manager->IsRemote();
+}
+
 bool DuckLakeTransaction::SupportsBranchWrites() const {
 	// a transaction of several statements that shows concurrent commits runs one read at several states
 	return !metadata_manager->ShowsConcurrentCommits() || metadata_manager->CommitsEachStatement();
@@ -2388,8 +2392,7 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	vector<DuckLakeBranchInfo> result;
-	// the server may have migrated the DuckLake since a remote catalog attached
-	if (!ducklake_catalog.SupportsBranching() && !GetMetadataManager().IsRemote()) {
+	if (!SupportsBranches()) {
 		return result;
 	}
 	for (auto &branch : GetMetadataManager().LoadBranches()) {
