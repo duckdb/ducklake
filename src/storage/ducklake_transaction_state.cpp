@@ -662,8 +662,13 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 		}
 	}
 	for (auto &branch : rebased_branches) {
-		if (!DuckLakeBranchChain::FindBranch(branches, branch.branch_id)) {
+		auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
+		if (!committed) {
 			ThrowNameConflict(branch.name, "rebase branch", "dropped, merged or rebased it already");
+		}
+		if (!StringUtil::CIEquals(committed->name, branch.name)) {
+			// the row a reset left without its name holds no branch to rebase
+			ThrowNameConflict(branch.name, "rebase branch", "reset it already");
 		}
 		if (continuing.find(branch.branch_id) != continuing.end()) {
 			ThrowNameConflict(branch.name, "rebase branch", "created a branch that continues from it");
