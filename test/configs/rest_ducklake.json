@@ -1103,6 +1103,8 @@
         "test/sql/branches/branch_merge_stats_expired_inlined.test",
         "test/sql/branches/branch_merge_stats_late_inlined_only.test",
         "test/sql/branches/branch_merge_stats_late_inlined_table.test",
+        "test/sql/branches/branch_merge_stats_low_count.test",
+        "test/sql/branches/branch_merge_stats_low_count_files.test",
         "test/sql/branches/branch_merge_stats_rewritten.test",
         "test/sql/branches/branch_merge_stats_unknown.test",
         "test/sql/branches/branch_merge_table_and_file_conflict.test",

@@ -3013,7 +3013,10 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 				    clear_column_stats || (merges_bounds && files_with_stats[entry.first] != added.size());
 			}
 		}
-		if (!new_stats.record_count_unknown) {
+		if (!new_stats.record_count_unknown && ended_rows > new_stats.record_count) {
+			// a count of main below the rows of its ended files is read back from the rows stored behind the merge
+			refreshed_record_counts.insert(table_id);
+		} else if (!new_stats.record_count_unknown) {
 			new_stats.record_count = SubtractDroppedFileStat(new_stats.record_count, ended_rows) + added_rows;
 		}
 		result += WriteGlobalTableStatsSql(table_id, new_globals, clear_column_stats, context);
@@ -3987,7 +3990,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	added_field_stats.clear();
 	refreshed_table_sizes.clear();
 	merged_stats_tables.clear();
-	set<TableIndex> refreshed_record_counts;
+	refreshed_record_counts.clear();
 	auto &commit_snapshot = commit_state.commit_snapshot;
 
 	EnsureCommitInfoProvided(require_commit_message, commit_info);

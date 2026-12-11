@@ -485,6 +485,8 @@ public:
 	map<TableIndex, map<FieldIndex, DuckLakeColumnStats>> added_field_stats;
 	//! The tables whose stored size this commit reads back from their live data files
 	set<TableIndex> refreshed_table_sizes;
+	//! The tables whose record count this commit reads back from their live data files and inlined rows
+	set<TableIndex> refreshed_record_counts;
 	//! The tables other transactions changed after the snapshot of a retried commit
 	set<TableIndex> tables_changed_by_others;
 	//! The next column id the statements of the transaction read for a table that existed before it
