@@ -210,6 +210,11 @@ UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 8
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 8
 
+# by hand its snapshot 12 lists a snapshot main held before the fork and a snapshot of the branch as expired
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:4,expired_snapshot:5,expired_snapshot:10'
+WHERE branch_id = 1 AND snapshot_id = 12
+
 foreach kind file_visibility delete_file_visibility
 
 statement ok
@@ -541,11 +546,19 @@ CREATE TEMP TABLE got_changes AS SELECT snapshot_id, changes_made, branch_id FRO
 
 query III
 SELECT (SELECT count(*) FROM (SELECT snapshot_id + 3, changes_made, 2 FROM before_changes WHERE branch_id = 1
-        EXCEPT SELECT * FROM got_changes)),
+        AND snapshot_id <> 12 EXCEPT SELECT * FROM got_changes)),
     (SELECT count(*) FROM (SELECT * FROM before_changes EXCEPT SELECT * FROM got_changes)),
     (SELECT count(*) FROM got_changes) - (SELECT count(*) FROM before_changes)
 ----
 0	0	35
+
+# the copy names the expired snapshot of the branch by the number it has now, the one of main keeps its number
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM got_changes WHERE (branch_id = 1 AND snapshot_id = 12)
+    OR (branch_id = 2 AND snapshot_id = 15) ORDER BY ALL
+----
+1	12	inserted_into_table:4,expired_snapshot:5,expired_snapshot:10
+2	15	inserted_into_table:4,expired_snapshot:5,expired_snapshot:13
 
 query IIT
 SELECT branch_id, snapshot_id, changes_made FROM got_changes WHERE (branch_id = 0 AND snapshot_id > 8)
@@ -747,6 +760,12 @@ SELECT (SELECT comment FROM duckdb_tables() WHERE database_name = 'dl' AND table
     (SELECT comment FROM duckdb_columns() WHERE database_name = 'dl' AND table_name = 'v' AND column_name = 'a')
 ----
 the table again	the column again	the view column again
+
+# the copy of main names the expired snapshot of the branch one above again
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 16
+----
+16	inserted_into_table:4,expired_snapshot:5,expired_snapshot:14
 
 # the tag is a tag of main and names the commit it named, one above
 query TI
