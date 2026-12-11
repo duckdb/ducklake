@@ -1040,10 +1040,17 @@ SELECT author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
 me	ahead	NULL
 me	beside	NULL
 
-# a scan of inlined rows that starts behind a pause reads them while the pick of its statement sets its commit info
+# a pick and a scan of w stand in one plan, a count of the rows of w alone would leave no scan in it
+query II
+EXPLAIN SELECT (SELECT count(*) FROM ducklake_cherry_pick('lake', 'dev', 3)), rows_read
+FROM (SELECT count(DISTINCT id) AS rows_read FROM lake.w)
+----
+physical_plan	<REGEX>:.*Table: lake\.main\.w\s.*
+
+# the scan reads the five rows of w, inlined ones among them, and the commit holds the info of the picked commit
 query II
 SELECT (SELECT count(*) FROM ducklake_cherry_pick('lake', 'dev', 3)), rows_read
-FROM (SELECT count(*) AS rows_read FROM lake.w, (SELECT sleep_ms(100) FROM range(1)) pause)
+FROM (SELECT count(DISTINCT id) AS rows_read FROM lake.w)
 ----
 1	5
 
