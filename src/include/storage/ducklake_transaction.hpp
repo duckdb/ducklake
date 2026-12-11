@@ -378,7 +378,7 @@ public:
 	vector<DuckLakeBranchInfo> GetBranches();
 	//! The branches this transaction creates in the order of their creation
 	const vector<DuckLakeBranchInfo> &GetNewBranches() const;
-	//! The committed branches this transaction drops
+	//! The committed branches this transaction drops or resets
 	const vector<DuckLakeBranchInfo> &GetDroppedBranches() const;
 
 	//! The catalog of the attached metadata database
