@@ -156,7 +156,7 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '
 ----
 200	3
 
-# a commit and a compaction are requests like any other, the writable branch attach runs neither
+# the prefix of the branch refuses a commit and a compaction, the writable attachment runs neither
 query II
 SELECT status, response::VARCHAR LIKE '%Committing to a branch through a DuckLake REST server is not supported yet%'
     FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/dev/transactions/commit',

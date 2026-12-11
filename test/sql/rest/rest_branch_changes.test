@@ -74,7 +74,7 @@ CALL ducklake_merge_adjacent_files('rest_lake', 'capped')
 statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (1, 'dev', 0, 11)
 
-# it flushes the rows of partial with a row of its 16, the flushed file dates its rows and begins ahead of the fork
+# main flushes the rows of partial with a row of its 16, the flushed file dates its rows and begins ahead of the fork
 statement ok rest_db:rest_server_con
 INSERT INTO rest_lake.partial VALUES (6)
 
