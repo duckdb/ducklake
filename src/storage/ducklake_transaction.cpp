@@ -2495,7 +2495,7 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshotsInternal(con
 	set<idx_t> pending_forks;
 	for (auto &branch : state->new_branches) {
 		auto fork = branch.parent_branch_snapshot.GetIndex();
-		// the new row of a reset can continue from a branch the attached chain does not read
+		// a new branch row can continue from a snapshot the attached chain does not read
 		if (attached_chain.Contains(branch.parent_id.GetIndex(), fork)) {
 			pending_forks.insert(fork);
 		}
@@ -2832,7 +2832,7 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 		resolved = tag->second;
 	}
 	if (!resolved.IsValid() && pending) {
-		// the new row of a reset can continue from a snapshot the attached chain does not read
+		// a new branch row can continue from a snapshot the attached chain does not read
 		auto &attached_chain = ducklake_catalog.AttachedChain();
 		if (!attached_chain.Contains(pending->parent_id.GetIndex(), pending->parent_branch_snapshot.GetIndex())) {
 			DuckLakeMetadataManager::ThrowBranchNotAttached(name);
