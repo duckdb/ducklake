@@ -2255,10 +2255,12 @@ void DuckLakeTransaction::QueueNewBranch(const string &name, idx_t parent_id, id
 
 unique_ptr<DuckLakeSnapshot> DuckLakeTransaction::FindBranchSnapshot(const DuckLakeBranchChain &chain,
                                                                      const string &branch_name,
-                                                                     optional_ptr<const BoundAtClause> at_clause) {
+                                                                     optional_ptr<const BoundAtClause> at_clause,
+                                                                     const char *action,
+                                                                     unique_ptr<DuckLakeSnapshot> &head) {
 	auto &metadata_manager = GetMetadataManager();
 	// the snapshot cache answers for the attached chain, so the chain of the branch is read past it
-	auto head = metadata_manager.GetHeadSnapshot(chain);
+	head = metadata_manager.GetHeadSnapshot(chain);
 	unique_ptr<DuckLakeSnapshot> target;
 	if (!at_clause) {
 		if (!head) {
@@ -2281,7 +2283,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeTransaction::FindBranchSnapshot(const DuckL
 	auto snapshot_id = target ? target->snapshot_id : at_clause->GetValue().GetValue<idx_t>();
 	if (chain.OwnerOf(snapshot_id) == ducklake_catalog.AttachedBranchId()) {
 		// an expiry of this transaction removes snapshots of the attached branch alone, at once unless deferred
-		CheckNotExpiredInTransaction(snapshot_id, "branch from");
+		CheckNotExpiredInTransaction(snapshot_id, action);
 	}
 	if (!target) {
 		throw InvalidInputException("No snapshot found at version %d of branch \"%s\"", snapshot_id, branch_name);
@@ -2303,7 +2305,8 @@ void DuckLakeTransaction::CreateBranch(const string &name, const string &from_br
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", from_branch);
 	}
 	auto chain = DuckLakeBranchChain::Resolve(branches, named->branch_id);
-	auto fork = FindBranchSnapshot(chain, named->name, at_clause);
+	unique_ptr<DuckLakeSnapshot> head;
+	auto fork = FindBranchSnapshot(chain, named->name, at_clause, "branch from", head);
 	// the branches are listed again behind the lookups, a row found now was there when they ran
 	auto rows_now = GetMetadataManager().LoadBranches();
 	auto row_now = DuckLakeBranchChain::FindBranch(rows_now, named->branch_id);
@@ -2402,34 +2405,11 @@ void DuckLakeTransaction::ResetBranch(const string &name, const BoundAtClause &a
 void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
                                                const DuckLakeBranchInfo &committed, const BoundAtClause &at_clause,
                                                optional_idx expected_snapshot_id) {
-	auto &metadata_manager = GetMetadataManager();
-	// the snapshot cache answers for the attached chain, so the chain of the branch is read past it
 	auto chain = DuckLakeBranchChain::Resolve(branches, committed.branch_id);
-	auto head = metadata_manager.GetHeadSnapshot(chain);
-	unique_ptr<DuckLakeSnapshot> target;
-	if (head) {
-		target = metadata_manager.FindSnapshot(at_clause, SnapshotBound::TIME_TRAVEL, head->snapshot_id, chain);
-	}
-	if (at_clause.Unit() == "timestamp") {
-		if (!target) {
-			DuckLakeMetadataManager::ThrowSnapshotNotFound(at_clause);
-		}
-		// a time before a snapshot the lineage lost to an expiry is refused, as on an attach of the branch
-		lock_guard<mutex> snapshot_guard(snapshot_lock);
-		metadata_manager.CheckSnapshotAfterExpiredGap(*target, at_clause.GetValue(), head->snapshot_id,
-		                                              expired_snapshot_ids, chain);
-	}
-	// a version that names no snapshot is still checked against the expiry of this transaction
-	auto snapshot_id = target ? target->snapshot_id : at_clause.GetValue().GetValue<idx_t>();
-	if (chain.OwnerOf(snapshot_id) == ducklake_catalog.AttachedBranchId()) {
-		// an expiry of this transaction removes snapshots of the attached branch alone, at once unless deferred
-		CheckNotExpiredInTransaction(snapshot_id, "reset to");
-	}
-	if (!target) {
-		throw InvalidInputException("No snapshot found at version %d of branch \"%s\"", snapshot_id, committed.name);
-	}
+	unique_ptr<DuckLakeSnapshot> head;
+	auto target = FindBranchSnapshot(chain, committed.name, &at_clause, "reset to", head);
 	if (target->snapshot_id == head->snapshot_id) {
-		throw InvalidInputException("Branch \"%s\" is at snapshot %d already", committed.name, snapshot_id);
+		throw InvalidInputException("Branch \"%s\" is at snapshot %d already", committed.name, target->snapshot_id);
 	}
 	if (expected_snapshot_id.IsValid() && expected_snapshot_id.GetIndex() != head->snapshot_id) {
 		throw InvalidInputException("Branch \"%s\" is at snapshot %d, not the expected snapshot %d", committed.name,
