@@ -322,7 +322,7 @@ public:
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
 
 	bool ChangesMade() const;
-	//! Whether the transaction holds writes, also the options, expiries and cleanups that write no snapshot
+	//! Whether the transaction holds writes, also the options, expiries, cleanups and flushes that write no snapshot
 	bool HasPendingWrites();
 	//! Whether an attach at a branch can write, a catalog that shows concurrent commits must commit each statement
 	bool SupportsBranchWrites() const;

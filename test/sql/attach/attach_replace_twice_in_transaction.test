@@ -1,5 +1,5 @@
 # name: test/sql/attach/attach_replace_twice_in_transaction.test
-# description: A transaction does not replace a DuckLake it attached behind an expiry or a cleanup through it
+# description: A transaction does not replace a DuckLake it attached behind an expiry, a cleanup or a flush through it
 # group: [attach]
 
 require ducklake
@@ -55,6 +55,40 @@ ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_old.db' AS lake
 
 statement ok
 CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
+
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_other.db' AS lake
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+# the flush of an inlined row leaves its inlined table empty
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_inlined.db' AS lake (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_other.db' AS lake
+
+# a flush that finds only empty inlined tables holds the next replacement back as well
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_inlined.db' AS lake
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
 
 statement error
 ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_other.db' AS lake
