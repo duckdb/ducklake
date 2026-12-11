@@ -1,0 +1,299 @@
+# name: test/sql/branches/branch_reset_expiry.test
+# description: the expiry and the cleanup of main keep what a row without a name reads, also beside its reset
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+# dev has the id 1 and continues from snapshot 2 of main, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# nothing commits on a branch yet, dev holds the snapshots 3 to 7 by hand and each adds a file with ten times its id
+loop k 3 8
+
+statement ok
+COPY (SELECT ({k} * 10)::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_{k}.parquet'
+    (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, 1000, 1000 + {k}, 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, 'inserted_into_table:1', NULL, NULL, NULL, 1)
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1000 + {k}, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_{k}.parquet', false,
+    'parquet', 1, file_size_bytes, {k} * 100 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_{k}.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1000 + {k}, {k}, false)
+
+endloop
+
+# eve has the id 2, continues from snapshot 3 of main and holds the snapshots 4 to 8 by hand
+statement ok
+CALL ducklake_create_branch('dl', 'eve')
+
+loop k 4 9
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 2
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 2)
+
+endloop
+
+# no function tags on a branch yet, dm is a row of dev born at its snapshot 4 that dev ended at its snapshot 6
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
+    expires_at) VALUES ('dm', 1, 0, 1, 4, NULL)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag_visibility VALUES (1, 'dm', 1, 4, 6)
+
+# em is a row of eve born at its snapshot 5 and ended at its snapshot 7, both tags name snapshot 1 of main
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
+    expires_at) VALUES ('em', 1, 0, 2, 5, NULL)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag_visibility VALUES (2, 'em', 2, 5, 7)
+
+# at their heads neither branch reads its tag, nothing keeps snapshot 1 of main from an expiry
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', dry_run => true,
+    versions => [0, 1, 2, 3])
+----
+[0, 1]
+
+# the reset of eve to its snapshot 5 commits first, behind it the name reads the tag again
+statement ok
+CALL ducklake_reset_branch('dl', 'eve', version => 5)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	NULL	0	3
+3	eve	2	5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_eve (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'eve')
+
+query II
+SELECT tag_name, snapshot_id FROM ducklake_tags('at_eve')
+----
+em	1
+
+# the expiry of main keeps the snapshot the tag names and returns no row
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [1])
+----
+
+query II
+SELECT (SELECT id FROM at_eve.current_snapshot()), (SELECT count(*) FROM at_eve.t AT (VERSION => 'em'))
+----
+5	0
+
+# the drop of eve sweeps the row without a name, its tag goes with it and keeps nothing any more
+statement ok
+CALL ducklake_drop_branch('dl', 'eve')
+
+query II
+SELECT (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch),
+    (SELECT list(tag_name ORDER BY tag_name) FROM meta.ducklake_snapshot_tag)
+----
+[0, 1]	[dm]
+
+statement ok
+DETACH at_eve
+
+# one transaction resets dev to its snapshot 4 and expires snapshot 1 of main, the expiry reads the tag as ended
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [1])
+----
+1
+
+statement ok
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+4	dev	1	4
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+[0, 2, 3, 4, 5, 6, 7]
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 7
+----
+{branches_created=[dev], branches_dropped=[dev], snapshots_expired=[1]}
+
+# a new attach of the name lists the tag again, the snapshot it names is gone and a read by it ends
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT tag_name, snapshot_id FROM ducklake_tags('at_dev')
+----
+dm	1
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'dm')
+----
+Invalid Input Error: No snapshot found at version dm
+
+query II
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+4	[1, 2, 3, 4, 30, 40]
+
+statement ok
+DETACH at_dev
+
+# kid continues from snapshot 6 of the row without a name by hand, above the snapshot dev continues from
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'kid', 1, 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# main ends the file of snapshot 2, which both branches read through that row, and commits twice more
+statement ok
+DELETE FROM dl.t
+
+statement ok
+INSERT INTO dl.t VALUES (7)
+
+statement ok
+INSERT INTO dl.t VALUES (8)
+
+# the expiry of main takes every snapshot it may and keeps snapshot 2, from which the row without a name continues
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', dry_run => true,
+    older_than => now())
+----
+[0, 3, 4, 5, 6, 7, 8, 9]
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+[0, 3, 4, 5, 6, 7, 8, 9]
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+[2, 10, 11]
+
+# the cleanup keeps the file of snapshot 2 with both its events and every file the row without a name wrote
+query III
+SELECT (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_data_file),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_file_visibility WHERE data_file_id = 0),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+[0, 1, 2, 1003, 1004, 1005, 1006, 1007]	[2, 8]	0
+
+# the open attach of dev, a new attach of kid and main read what they read
+query II
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+4	[1, 2, 3, 4, 30, 40]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid')
+
+query II
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t)
+----
+6	[1, 2, 3, 4, 30, 40, 50, 60]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[7, 8]
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_kid
+
+# the drop of dev leaves the row without a name to kid, the expiry of main still keeps snapshot 2
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+
+# the drop of kid sweeps that row and its tag, nothing continues from snapshot 2 any more and the expiry takes it
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+query II
+SELECT (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch),
+    (SELECT count(*) FROM meta.ducklake_snapshot_tag)
+----
+[0]	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+# the cleanup removes the file of snapshot 2, the files of the swept row leave with its rows as behind a drop
+query II
+SELECT (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_data_file),
+    (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0 OR data_file_id = 0)
+----
+[1, 2]	0
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[7, 8]
+
+statement ok
+DETACH dl

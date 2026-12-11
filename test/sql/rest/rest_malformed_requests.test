@@ -136,6 +136,28 @@ SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_se
 ----
 400	DuckLake REST: missing required field "parameter_name"
 
+# a macro without an implementation
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "m", "implementations": []}}}]}')
+----
+400	create_macro requires an implementation
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "m"}}}]}')
+----
+400	create_macro requires an implementation
+
+# a macro with a scalar and a table implementation
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "mix", "implementations": [{"sql": "1", "type": "scalar"}, {"sql": "SELECT 1", "type": "table", "parameters": [{"parameter_name": "x", "parameter_type": "unknown", "default_value": "NULL", "default_value_type": "unknown"}]}]}}}]}')
+----
+400	Macro mix cannot mix scalar and table implementations
+
+query I
+SELECT count(*) FROM duckdb_functions() WHERE database_name = 'dl'
+----
+0
+
 query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"set_option": {"option": {}}}]}')
 ----
