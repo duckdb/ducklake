@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_serve_sqlite.test
-# description: Main and a branch of a DuckLake on a SQLite catalog are served under two prefixes, a client reads each
+# description: A branch of a DuckLake on a SQLite catalog is served beside main, clients read both and commit on main
 # group: [rest]
 
 require ducklake
@@ -44,15 +44,15 @@ statement ok rest_db:rest_server_con
 ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
 
 statement ok rest_db:rest_server_con
-SET VARIABLE uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
 
 statement ok rest_db:rest_server_con
-SET VARIABLE uri_dev = (SELECT listen_uri FROM ducklake_rest_serve('lake_dev',
-    port := regexp_extract(getvariable('uri'), ':([0-9]+)/', 1)::UBIGINT))
+SET VARIABLE rest_dev_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake_dev',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
 
-set variable rest_server <variable:rest_server_con:uri>
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
 
-set variable rest_server_dev <variable:rest_server_con:uri_dev>
+set variable rest_server_dev <variable:rest_server_con:rest_dev_listen_uri>
 
 # a client of each prefix reads what the attachment of the server reads
 statement ok
@@ -70,6 +70,23 @@ query II
 SELECT (SELECT list(i ORDER BY i) FROM main_client.t), (SELECT list(i ORDER BY i) FROM dev.t)
 ----
 [42, 43, 44]	[43]
+
+# the client of main inserts a row and deletes the row that the branch reads, the branch stays as it was
+statement ok
+INSERT INTO main_client.t VALUES (45)
+
+statement ok
+DELETE FROM main_client.t WHERE i = 43
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM main_client.t), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[42, 44, 45]	[43]
+
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT list(i ORDER BY i) FROM lake_dev.t)
+----
+[42, 44, 45]	[43]
 
 # the prefix of the branch refuses a commit and a client that names no branch
 query II
@@ -89,5 +106,4 @@ DETACH dev
 statement ok
 DETACH main_client
 
-statement ok rest_db:rest_server_con
-SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('uri'), '^(.*://[^/]+)', 1))
+include test/template/rest_teardown.test_template
