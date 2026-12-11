@@ -1,0 +1,144 @@
+# A creation under a branch beside a reset of that branch on dl, needs {writer_meta}, the catalog the branch commits on
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con1
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# dev continues from snapshot 2 of main and commits its snapshots 3 to 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_meta}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+loop i 3 6
+
+statement ok
+INSERT INTO at_dev.t VALUES ({i})
+
+endloop
+
+statement ok
+DETACH at_dev
+
+# a reset of dev to the snapshot it continues from lands while a creation under dev is open, the row of dev is gone
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'a', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*create branch with name a - but another transaction has removed the branch it continues from.*
+
+# dev commits its snapshots 3 to 5 under its new row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_meta}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+loop i 13 16
+
+statement ok
+INSERT INTO at_dev.t VALUES ({i})
+
+endloop
+
+statement ok
+DETACH at_dev
+
+# a creation under dev lands while a reset of dev is open, the reset ends at the snapshot the creation left on dev
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'b', from_branch => 'dev')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to reset branch with name dev - but another transaction has committed snapshot 6 on it
+
+# a reset of dev to its snapshot 4 lands while a creation under dev is open, the row stays for b and has no name
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'c', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*create branch with name c - but another transaction has removed the branch it continues from.*
+
+# dev commits its snapshots 5 and 6 under its new row, kid continues from its snapshot 6
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_meta}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+loop i 25 27
+
+statement ok
+INSERT INTO at_dev.t VALUES ({i})
+
+endloop
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+# a transaction resets kid to snapshot 5 of dev and creates d under dev, a reset of dev lands while it is open
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'kid', version => 5)
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'd', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+# the commit ends for d, the branch it creates, the new row of its reset is not asked for the branch it continues from
+statement error con1
+COMMIT
+----
+<REGEX>:.*create branch with name d - but another transaction has removed the branch it continues from.*
+
+# nothing of a commit that ended is left, each reset that landed left the row of dev for a branch that continues from it
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	(empty)	0	2
+3	b	2	5
+4	(empty)	2	4
+5	kid	4	6
+6	dev	4	5
+
+query I
+SELECT max(snapshot_id) FROM dl.snapshots()
+----
+8

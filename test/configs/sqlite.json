@@ -153,6 +153,7 @@
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
         "test/sql/branches/postgres_branch_create_beside_expiry_read_committed.test",
         "test/sql/branches/postgres_branch_create_from_branch_read_committed.test",
+        "test/sql/branches/postgres_branch_create_from_branch_reset_read_committed.test",
         "test/sql/branches/postgres_branch_drop_read_committed.test",
         "test/sql/branches/postgres_branch_name_create_read_committed.test",
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
@@ -232,6 +233,7 @@
       "paths": [
         "test/sql/branches/branch_create_beside_flush.test",
         "test/sql/branches/branch_create_beside_merge.test",
+        "test/sql/branches/branch_create_from_branch_beside_reset.test",
         "test/sql/branches/branch_create_from_branch_beside_writer.test",
         "test/sql/branches/branch_create_from_branch_conflict.test",
         "test/sql/branches/branch_drop_writer.test",
