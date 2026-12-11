@@ -1,0 +1,35 @@
+# name: test/sql/branches/postgres_branch_cherry_pick_beside_source_read_committed.test
+# description: under READ COMMITTED a cherry pick beside a commit, a drop and a reset of its source lands or ends whole
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, META_ISOLATION_LEVEL 'READ COMMITTED')
+
+# a statement through meta runs under the level of the attach
+query I
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+# the branches commit through a metadata catalog of their own, which reads at the default level
+set variable branch_meta meta_branches
+
+include test/template/branch_cherry_pick_beside_source.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

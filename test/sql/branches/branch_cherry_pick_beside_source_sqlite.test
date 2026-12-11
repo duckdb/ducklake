@@ -21,6 +21,9 @@ ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{DAT
 # the template attaches the branches at this catalog
 set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
 
+# the branches attach with the metadata catalog of lake
+set variable branch_meta meta
+
 include test/template/branch_cherry_pick_beside_source.test_template
 
 include test/template/branch_write_invariants.test_template

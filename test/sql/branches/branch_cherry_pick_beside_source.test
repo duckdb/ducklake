@@ -14,6 +14,9 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
+# the branches attach with the metadata catalog of lake
+set variable branch_meta meta
+
 include test/template/branch_cherry_pick_beside_source.test_template
 
 include test/template/branch_write_invariants.test_template

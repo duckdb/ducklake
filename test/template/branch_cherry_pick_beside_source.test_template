@@ -1,4 +1,4 @@
-# Picks on main beside a commit, a drop and a reset of their source, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, lake
+# Picks beside a commit, a drop and a reset of the source, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, lake
 
 statement ok
 CREATE TABLE lake.t (id INTEGER, a INTEGER)
@@ -14,7 +14,7 @@ CALL ducklake_create_branch('lake', '{name}', version => 2)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG '{branch_meta}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
 
 endloop
 
