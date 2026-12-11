@@ -88,8 +88,9 @@ CALL disable_logging()
 
 # a call asks the 201 tables in two statements, the first of them over 200 tables
 query II
-SELECT count(*), max(len(regexp_extract_all(query, 'EXISTS \(SELECT 1 FROM')))
-FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, '^SELECT EXISTS \(SELECT 1 FROM')
+SELECT count(*), max(len(regexp_extract_all(query, 'EXISTS \(SELECT 1 FROM \S+inlined_data_\d+_\d+\S* WHERE')))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'SELECT EXISTS \(SELECT 1 FROM \S+inlined_data_\d+_\d+\S* WHERE \S+ = 9\)')
 ----
 2	200
 
