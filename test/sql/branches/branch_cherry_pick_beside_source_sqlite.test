@@ -1,0 +1,26 @@
+# name: test/sql/branches/branch_cherry_pick_beside_source_sqlite.test
+# description: on SQLite in WAL mode a cherry pick beside a commit, a drop and a reset of its source lands or ends whole
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which the commits of this test meet and retry
+set ignore_error_messages
+
+# the WAL journal mode lets a commit run while another transaction is open
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal')
+
+# the template attaches the branches at this catalog
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+include test/template/branch_cherry_pick_beside_source.test_template
+
+include test/template/branch_write_invariants.test_template
