@@ -2241,7 +2241,7 @@ void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_s
 	CheckNotExpiredInTransaction(parent_branch_snapshot, "branch from");
 	QueueNewBranch(name, ducklake_catalog.AttachedChain().OwnerOf(parent_branch_snapshot), parent_branch_snapshot);
 	if (GetMetadataManager().IsRemote()) {
-		// on a REST catalog the name can have read a branch that another commit dropped since
+		// the name can have read a branch that another commit dropped since
 		ForgetSnapshotName(name);
 	}
 }
