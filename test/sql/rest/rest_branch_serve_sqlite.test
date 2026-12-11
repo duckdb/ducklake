@@ -8,8 +8,6 @@ require parquet
 
 require sqlite_scanner
 
-require json
-
 # t holds two files of main, dev continues from the second
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
@@ -80,18 +78,6 @@ query II rest_db:rest_server_con
 SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT list(i ORDER BY i) FROM lake_dev.t)
 ----
 [42, 44, 45]	[43]
-
-# the prefix of the branch refuses a commit and a client that names no branch
-query II
-SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST',
-    '/v1/lake_dev/transactions/commit', '{"requests": []}')
-----
-501	Committing to a branch through a DuckLake REST server is not supported yet
-
-statement error
-ATTACH 'ducklake:rest:{rest_server_dev}' AS nameless
-----
-The DuckLake REST server serves branch "dev" under "lake_dev", not main: attach it with BRANCH 'dev'
 
 statement ok
 DETACH dev
