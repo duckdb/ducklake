@@ -1,0 +1,49 @@
+# name: test/sql/branches/branch_merge_refusal_hint.test
+# description: a refusal of a merge at its commit carries no hint of a rule of the metadata profile that its text matches
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"commit_errors": [
+    {"pattern": "holds inlined rows", "retryable": false, "hint": "a hint of the rule"}]}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+# main commits behind the call, the first attempt of the merge loses to that snapshot
+statement ok con2
+INSERT INTO dl.t VALUES (2)
+
+# by hand the branch holds an inlined row, which the second attempt meets
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+SELECT 1000, 1, 100, branch_id FROM meta.ducklake_branch WHERE branch_name = 'dev'
+
+# the refusal stands behind the first line of the error
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nCannot merge branch "dev" yet, it holds inlined rows.*

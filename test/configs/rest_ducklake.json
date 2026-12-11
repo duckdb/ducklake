@@ -1077,6 +1077,7 @@
         "test/sql/branches/branch_merge_fork_above_main.test",
         "test/sql/branches/branch_merge_inlined_rows.test",
         "test/sql/branches/branch_merge_pinned_attach.test",
+        "test/sql/branches/branch_merge_refusal_hint.test",
         "test/sql/branches/branch_merge_refusal_retry_words.test",
         "test/sql/branches/branch_merge_refusals.test",
         "test/sql/branches/branch_merge_replay.test",
