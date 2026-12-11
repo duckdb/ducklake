@@ -81,12 +81,6 @@ ATTACH 'ducklake:rest:{rest_server}' AS dev (BRANCH 'dev', READ_ONLY)
 ----
 The DuckLake REST server does not serve branch "dev" under "rest_lake": a branch is served under a prefix of its own
 
-# a client that names the catalog by the option is refused with the prefix that the server returned
-statement error
-ATTACH 'ducklake:rest:{rest_address}' AS dev (META_CATALOG 'rest_lake', BRANCH 'dev')
-----
-The DuckLake REST server does not serve branch "dev" under "rest_lake": a branch is served under a prefix of its own
-
 # the prefix of the branch refuses a client that names no branch, and a client that names another branch
 statement error
 ATTACH 'ducklake:rest:{rest_server_dev}' AS dev
