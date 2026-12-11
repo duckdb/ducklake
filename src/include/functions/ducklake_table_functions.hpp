@@ -35,6 +35,8 @@ public:
 	//! Fails unless the timestamp is finite and in the year 1 or later
 	static void CheckTimestampOption(const string &name, const Value &value);
 	static string GetStringOption(const TableFunctionBindInput &input, const string &name);
+	//! The snapshot id of an integer option, unset when the option is not given
+	static optional_idx GetSnapshotIdOption(const TableFunctionBindInput &input, const string &name);
 	static bool GetBooleanOption(const TableFunctionBindInput &input, const string &name, bool default_value);
 	static string GetTableName(const Value &input);
 	static void VerifySnapshotIdentifier(const Value &input);
@@ -50,6 +52,9 @@ public:
 	static void RefuseSnapshotIdName(const Value &input, const char *kind);
 	//! The Success column of a function that returns no rows
 	static void SuccessReturnType(vector<LogicalType> &return_types, vector<Identifier> &names);
+	//! The AT clause of the version or timestamp option, unset when neither is given, both are refused
+	static unique_ptr<BoundAtClause> AtClauseFromOptions(const TableFunctionBindInput &input,
+	                                                     const string &function_name);
 	//! The snapshot of the version or timestamp option, or else the snapshot the transaction reads
 	static idx_t SnapshotFromOptions(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                                 const string &function_name);
@@ -203,6 +208,11 @@ public:
 class DuckLakeDropBranchFunction : public TableFunction {
 public:
 	DuckLakeDropBranchFunction();
+};
+
+class DuckLakeResetBranchFunction : public TableFunction {
+public:
+	DuckLakeResetBranchFunction();
 };
 
 class DuckLakeBranchesFunction : public DuckLakeBaseMetadataFunction {
