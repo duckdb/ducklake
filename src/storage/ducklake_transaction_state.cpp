@@ -758,8 +758,10 @@ void DuckLakeTransactionState::RemoveMergedFiles() {
 
 void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &context,
                                                   const DuckLakeSnapshot &commit_snapshot) {
-	// an attempt that did not commit planned for another head of main
+	// an attempt that did not commit planned for another head of main, a file of it that cannot be removed is final
+	merge_refused = true;
 	RemoveMergedFiles();
+	merge_refused = false;
 	for (auto &merge : branch_merges) {
 		if (merge.snapshot_offset == 0) {
 			continue;
