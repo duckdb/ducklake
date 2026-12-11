@@ -610,7 +610,8 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 			ThrowNameConflict(branch.name, "create branch", "created a branch with this name already");
 		}
 		auto parent_id = branch.parent_id.GetIndex();
-		if (parent_id == 0) {
+		// the new row of a reset is no creation, the check of its snapshot ends it in the words of a reset
+		if (parent_id == 0 || ResetsBranch(branch.name)) {
 			continue;
 		}
 		// a parent other than main is gone without its row, or without the name it held at the call

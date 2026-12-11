@@ -593,3 +593,24 @@ GROUP BY branch_id ORDER BY branch_id
 4	[11, 12]
 14	[4, 5]
 50	[4, 5]
+
+# by hand the rows of dev are gone behind a reset of kept to snapshot 10 of dev, the commit ends as a reset ends
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'kept', version => 10)
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 1
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 1
+
+statement ok con2
+INSERT INTO dl.t VALUES (38)
+
+statement error con1
+COMMIT
+----
+attempting to reset branch kept to snapshot 10 - but another transaction has expired the snapshot
