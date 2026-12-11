@@ -398,6 +398,7 @@
         "test/sql/branches/branch_create_from_branch_beside_writer.test",
         "test/sql/branches/branch_create_from_branch_conflict.test",
         "test/sql/branches/branch_create_from_branch_hand_rows.test",
+        "test/sql/branches/branch_create_from_branch_reset.test",
         "test/sql/branches/branch_create_from_branch_statement_texts.test",
         "test/sql/branches/branch_create_from_branch_transaction.test",
         "test/sql/branches/branch_drop_all_tables.test",

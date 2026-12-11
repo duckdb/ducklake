@@ -1,0 +1,179 @@
+# name: test/sql/branches/branch_create_from_branch_reset.test
+# description: creations from a branch that commits beside resets of that branch and of a branch created from it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# dev continues from snapshot 2 of main and commits its snapshots 3 to 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+loop i 3 6
+
+statement ok
+INSERT INTO at_dev.t VALUES ({i})
+
+endloop
+
+statement ok
+DETACH at_dev
+
+# a transaction creates c under dev and resets dev to the snapshot it continues from
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'c', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+statement ok
+COMMIT
+
+# the row dev held stays for c without its name, it takes the key of the reset and no snapshot for c
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	2
+2	c	1	5
+3	dev	0	2
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+[3, 4, 5]
+
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 5
+----
+6	NULL
+
+# dev commits its snapshots 3 to 5 under its new row, a reset to its snapshot 4 leaves that row without its name
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+loop i 13 16
+
+statement ok
+INSERT INTO at_dev.t VALUES ({i})
+
+endloop
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+# k1 continues from the head of dev, which is snapshot 4 of the row without a name
+statement ok
+CALL ducklake_create_branch('dl', 'k1', from_branch => 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 2
+ORDER BY branch_id
+----
+3	(empty)	0	2
+4	dev	3	4
+5	k1	3	4
+
+# a row without a name takes no snapshot for a branch created under it, the key of the reset is its last row
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 3 AND snapshot_id > 5
+----
+6	NULL
+
+# once dev has committed under its new row a branch created from it continues from that row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+loop i 25 27
+
+statement ok
+INSERT INTO at_dev.t VALUES ({i})
+
+endloop
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'k2', from_branch => 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 5
+----
+6	k2	4	6
+
+# the new row of dev takes a snapshot for k2
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 4 ORDER BY snapshot_id
+----
+5	inserted_into_table:1
+6	inserted_into_table:1
+7	created_branch:"k2"
+
+# that snapshot is the head of dev, a reset of dev that expects the head before the creation is refused
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 5, expected_snapshot => 6)
+----
+Branch "dev" is at snapshot 7, not the expected snapshot 6
+
+# a reset of k2 to snapshot 5 of dev is a commit of main alone, dev takes no snapshot for it
+statement ok
+CALL ducklake_reset_branch('dl', 'k2', version => 5)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 5
+----
+7	k2	4	5
+
+query II
+SELECT snapshot_id, changes FROM dl.snapshots() ORDER BY snapshot_id DESC LIMIT 1
+----
+8	{branches_created=[k2], branches_dropped=[k2]}
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 4
+----
+[5, 6, 7]
+
+# c is the last branch that continues from the first row of dev, the commit of its drop deletes that row
+statement ok
+CALL ducklake_drop_branch('dl', 'c')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id < 4
+ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	(empty)	0	2
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+0
