@@ -18,16 +18,16 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 foreach t one both moved
 
 statement ok
-CREATE TABLE dl.${t} (id BIGINT)
+CREATE TABLE dl.{t} (id BIGINT)
 
 statement ok
-INSERT INTO dl.${t} SELECT 100 + range FROM range(40)
+INSERT INTO dl.{t} SELECT 100 + range FROM range(40)
 
 statement ok
-INSERT INTO dl.${t} SELECT 2000 + range FROM range(40)
+INSERT INTO dl.{t} SELECT 2000 + range FROM range(40)
 
 statement ok
-INSERT INTO dl.${t} SELECT 5000 + range FROM range(12)
+INSERT INTO dl.{t} SELECT 5000 + range FROM range(12)
 
 endloop
 
