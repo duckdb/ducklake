@@ -323,6 +323,27 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('rest_lake') WHERE snapshot_
 13	{branches_created=[same]}
 14	{snapshots_expired=[2]}
 
+# a reset moves the name to a new branch meanwhile, the drop names the branch that had the name
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('lake', 'beside')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_reset_branch('rest_lake', 'beside', version => 1)
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to drop branch with name beside - but another transaction has dropped it already
+
+# the branch of the reset stays
+query I rest_db:rest_server_con
+SELECT parent_branch_snapshot FROM ducklake_branches('rest_lake') WHERE branch_name = 'beside'
+----
+1
+
 statement ok
 DETACH lake
 
