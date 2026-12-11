@@ -393,6 +393,41 @@ SELECT (SELECT max(snapshot_id) FROM dl.snapshots()),
 ----
 10	[3, 4, 5, 7, 8]
 
+# by hand the rows a reset of late to snapshot 2 of main leaves, while a call from late waits between its two listings
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query I
+SELECT * FROM postgres_query('pg', 'SELECT branch_from_branch_rc.hold_changes(
+    $h$WITH old AS (DELETE FROM branch_from_branch_rc.ducklake_branch WHERE branch_name = ''late'' RETURNING 1)
+    INSERT INTO branch_from_branch_rc.ducklake_branch SELECT 7, ''late'', 0, 2 FROM old$h$)')
+----
+ducklake_branch,ducklake_metadata,ducklake_snapshot
+
+onlyif threadid=1
+statement ok
+SELECT * FROM postgres_query('pg', 'SELECT branch_from_branch_rc.await_hold(4)')
+
+# the call is refused for the row it listed first, it does not look for the name among the rows of now
+onlyif threadid=1
+statement error
+CALL ducklake_create_branch('dl', 'from_late', from_branch => 'late', timestamp => TIMESTAMPTZ '{main2}')
+----
+A branch with the name "late" does not exist
+
+endloop
+
+# the name stands under its new row, the call typed again continues from the snapshot that row continues from
+statement ok
+CALL ducklake_create_branch('dl', 'from_late', from_branch => 'late', timestamp => TIMESTAMPTZ '{main2}')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 6
+ORDER BY branch_id
+----
+7	late	0	2
+8	from_late	0	2
+
 statement ok
 DETACH dl
 
