@@ -2261,7 +2261,6 @@ const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string 
 	branches = GetMetadataManager().LoadBranches();
 	auto committed = DuckLakeBranchChain::FindBranch(branches, name, state->dropped_branches);
 	if (expected_branch_id.IsValid() && (!committed || committed->branch_id != expected_branch_id.GetIndex())) {
-		// the name no longer names the branch with the expected id
 		DuckLakeTransactionState::ThrowNameConflict(name, "drop branch", "dropped it already");
 	}
 	if (!committed) {
@@ -2302,7 +2301,7 @@ void DuckLakeTransaction::DropBranch(const string &name, optional_idx expected_b
 	// what the branch kept from an expiry is released by the commit of the drop, not inside this transaction
 	state->dropped_branches.push_back(committed);
 	if (GetMetadataManager().IsRemote()) {
-		// what the name read on a REST catalog would answer a version of another type that compares equal
+		// a cached read by the name would answer a version of another type that compares equal
 		ForgetSnapshotName(name);
 	}
 }
@@ -2830,7 +2829,7 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 }
 
 Value DuckLakeTransaction::GetLookupVersion(const Value &version) const {
-	// a REST catalog sends the text of a version of any type, which its server reads as a name
+	// a REST catalog sends a version of any type as its text
 	return metadata_manager->IsRemote() ? Value(version.ToString()) : version;
 }
 
