@@ -1,4 +1,4 @@
-# A delete of main that meets the branch behind the call of a rebase, needs pieces 1 and 2
+# A delete of main that meets the branch behind the call of a rebase, needs pieces 1 and 2 and main_reads
 
 # the call plans a third rebase, then main deletes from the data file the branch deleted from
 statement ok con1

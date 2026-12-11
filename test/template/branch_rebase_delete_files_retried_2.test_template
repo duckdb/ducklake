@@ -1,4 +1,4 @@
-# A commit of the branch that replaces its delete file behind the call of a rebase, needs piece 1 and dev attached
+# A late delete of the branch behind the call of a rebase, needs piece 1, dev attached, main_reads, {writer_catalog}
 
 # the call plans a second rebase above the first, then the branch deletes again, which replaces its delete file
 statement ok con1
