@@ -10,7 +10,7 @@ require sqlite_scanner
 
 require json
 
-# t holds two files of main, dev continues from the second and ends the first at a snapshot of its own
+# t holds two files of main, dev continues from the second
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
@@ -22,27 +22,20 @@ statement ok rest_db:rest_server_con
 INSERT INTO lake.t VALUES (43)
 
 statement ok rest_db:rest_server_con
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
-
-statement ok rest_db:rest_server_con
-INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) SELECT 3, NOW(), schema_version, next_catalog_id, next_file_id, 1
-    FROM meta.ducklake_snapshot WHERE snapshot_id = 2 AND branch_id = 0
-
-statement ok rest_db:rest_server_con
-INSERT INTO meta.ducklake_snapshot_changes VALUES (3, NULL, NULL, NULL, NULL, 1)
-
-statement ok rest_db:rest_server_con
-INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 0, 3, true)
+CALL ducklake_create_branch('lake', 'dev')
 
 # main adds a file behind the fork
 statement ok rest_db:rest_server_con
 INSERT INTO lake.t VALUES (44)
 
-# the branch is attached with the metadata catalog of main and served on the port of main, under a prefix of its own
+# the branch is attached with the metadata catalog of main and ends the first file at a snapshot of its own
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
 
+statement ok rest_db:rest_server_con
+DELETE FROM lake_dev.t WHERE i = 42
+
+# both are served on one port, the branch under a prefix of its own
 statement ok rest_db:rest_server_con
 SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
 
