@@ -1,0 +1,74 @@
+# name: test/sql/compaction/merge_adjacent_time_filters_beside_branch_snapshot.test
+# description: newer_than and older_than of a merge on main read the times of the snapshots of main, not of a branch
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+# main writes nine files at its snapshots 2 to 10
+loop n 2 11
+
+statement ok
+INSERT INTO dl.t VALUES ({n})
+
+endloop
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+10
+
+# dev forks at the first insert, its snapshot 3 is dated long after every snapshot of main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 3, TIMESTAMPTZ '2100-01-01 00:00:00+00', schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 2 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, NULL, NULL, NULL, NULL, 1)
+
+# main and dev both hold a snapshot 3, the one of dev alone is as new as the start of 2099
+query III
+SELECT branch_id, snapshot_id, snapshot_time::TIMESTAMPTZ >= TIMESTAMPTZ '2099-01-01 00:00:00+00'
+FROM meta.ducklake_snapshot WHERE snapshot_id = 3 ORDER BY branch_id
+----
+0	3	false
+1	3	true
+
+# no snapshot of main is as new as the start of 2099, so the merge finds no file
+query IIII
+SELECT schema_name, table_name, files_processed, files_created
+FROM ducklake_merge_adjacent_files('dl', 't', newer_than => TIMESTAMPTZ '2099-01-01 00:00:00+00')
+----
+
+query I
+SELECT file_count FROM ducklake_table_info('dl')
+----
+9
+
+# every snapshot of main is older than the start of 2099, so the merge takes every file that began past the fork
+query IIII
+SELECT schema_name, table_name, files_processed, files_created
+FROM ducklake_merge_adjacent_files('dl', 't', older_than => TIMESTAMPTZ '2099-01-01 00:00:00+00')
+----
+main	t	8	1
+
+query III
+SELECT file_count, (SELECT COUNT(*) FROM dl.t), (SELECT SUM(i) FROM dl.t) FROM ducklake_table_info('dl')
+----
+2	9	54

@@ -1,0 +1,140 @@
+# name: test/sql/table_changes/table_changes_unsigned_bounds.test
+# description: The change feed functions take an unsigned snapshot id as a bound
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/table_changes_unsigned_bounds')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+# a snapshot id that is kept as an unsigned value
+statement ok
+SET VARIABLE last = (SELECT id::UBIGINT FROM lake.current_snapshot())
+
+statement ok
+SET VARIABLE first = getvariable('last') - 2
+
+query I
+SELECT typeof(getvariable('last'))
+----
+UBIGINT
+
+# unsigned bounds
+query I
+SELECT count(*) FROM ducklake_table_changes('lake', 'main', 't', 2::UBIGINT, 4::UBIGINT)
+----
+4
+
+query I
+SELECT count(*) FROM ducklake_table_insertions('lake', 'main', 't', 2::UBIGINT, 4::UBIGINT)
+----
+3
+
+query I
+SELECT count(*) FROM ducklake_table_deletions('lake', 'main', 't', 2::UBIGINT, 4::UBIGINT)
+----
+1
+
+query I
+SELECT count(*) FROM lake.table_changes('t', 2::UBIGINT, 4::UBIGINT)
+----
+4
+
+# one unsigned bound next to a signed one, a literal or a snapshot id in a string
+query I
+SELECT count(*) FROM ducklake_table_changes('lake', 'main', 't', 2::UBIGINT, 4)
+----
+4
+
+query I
+SELECT count(*) FROM ducklake_table_changes('lake', 'main', 't', 2::INTEGER, 4::UBIGINT)
+----
+4
+
+query I
+SELECT count(*) FROM ducklake_table_changes('lake', 'main', 't', 2::UBIGINT, '4')
+----
+4
+
+query I
+SELECT count(*) FROM ducklake_table_changes('lake', 'main', 't', '2', 4::UBIGINT)
+----
+4
+
+query I
+SELECT count(*) FROM ducklake_table_changes('lake', 'main', 't', 2::HUGEINT, 4::UTINYINT)
+----
+4
+
+# the ids as prepared parameters
+statement ok
+PREPARE feed AS SELECT count(*) FROM ducklake_table_changes('lake', 'main', 't', ?, ?)
+
+query I
+EXECUTE feed(getvariable('first'), getvariable('last'))
+----
+4
+
+query I
+EXECUTE feed(2, 4)
+----
+4
+
+# an expression on an id of 2^31 or more keeps its unsigned type
+statement ok
+SET VARIABLE big = 5000000000::UBIGINT
+
+query I
+SELECT typeof(getvariable('big') + 1)
+----
+UBIGINT
+
+statement error
+SELECT count(*) FROM ducklake_table_changes('lake', 'main', 't', getvariable('big') + 1, 4)
+----
+No snapshot found at version 5000000001
+
+statement error
+SELECT count(*) FROM ducklake_table_changes('lake', 'main', 't', 2, getvariable('big') + 1)
+----
+No snapshot found at version 5000000001
+
+statement error
+SELECT count(*) FROM lake.table_changes('t', getvariable('big') + 1, getvariable('big') + 1)
+----
+No snapshot found at version 5000000001
+
+# an integer that no snapshot id can have
+statement error
+SELECT count(*) FROM ducklake_table_changes('lake', 'main', 't', 2, 18446744073709551615::UBIGINT)
+----
+No snapshot found at version 18446744073709551615
+
+statement error
+SELECT count(*) FROM ducklake_list_files('lake', 't', snapshot_version => 18446744073709551615::UBIGINT)
+----
+No snapshot found at version 18446744073709551615
+
+# a snapshot id and a timestamp do not mix
+statement error
+SELECT count(*) FROM ducklake_table_changes('lake', 'main', 't', 2::UBIGINT, now())
+----
+No function matches

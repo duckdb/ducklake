@@ -1,0 +1,155 @@
+# name: test/sql/branches/branch_write_encrypted.test
+# description: a branch of an encrypted DuckLake copies the delete files it inherits into files with keys of its own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0, ENCRYPTED)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# two data files, main deletes a row of each
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1, 7)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(11, 17)
+
+statement ok
+DELETE FROM dl.t WHERE i IN (1, 11)
+
+# dev forks from main at 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# main replaces its delete file on file 0 past the fork
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+include test/template/branch_lake_state.test_template
+
+# the one file scheduled for deletion is the delete file main replaced
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
+
+# dev copies both delete files of main, replaces its own file on file 0 and updates a row of file 1
+statement ok
+DELETE FROM dev.t WHERE i IN (3, 12)
+
+statement ok
+DELETE FROM dev.t WHERE i = 4
+
+statement ok
+UPDATE dev.t SET i = 113 WHERE i = 13
+
+query IIII
+SELECT data_file_id, delete_count, partial_max,
+       (SELECT snapshot_id FROM meta.ducklake_delete_file_visibility v WHERE v.delete_file_id = d.delete_file_id)
+FROM meta.ducklake_delete_file d
+WHERE delete_file_id IN (SELECT delete_file_id FROM meta.ducklake_delete_file_visibility
+                         WHERE branch_id = 1 AND NOT is_delete) ORDER BY ALL
+----
+0	3	6	5
+1	3	7	5
+
+# every file carries a key and no delete file of dev shares its key with one of main
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_delete_file WHERE encryption_key IS NULL),
+       (SELECT count(*) FROM meta.ducklake_data_file WHERE encryption_key IS NULL),
+       (SELECT count(*) FROM (SELECT encryption_key FROM meta.ducklake_delete_file
+                              JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE NOT is_delete
+                              GROUP BY encryption_key HAVING count(DISTINCT branch_id) > 1))
+----
+0	0	0
+
+# the delete file of dev on file 0 cannot be read without its key
+statement ok
+SET VARIABLE dev_delete_files = (SELECT list(delete_file_id) FROM meta.ducklake_delete_file_visibility
+                                 WHERE branch_id = 1 AND NOT is_delete)
+
+statement ok
+SET VARIABLE delete_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path FROM meta.ducklake_delete_file
+                            WHERE list_contains(getvariable('dev_delete_files'), delete_file_id) AND data_file_id = 0)
+
+statement error
+SELECT * FROM read_parquet(getvariable('delete_file'))
+----
+<REGEX>:.*is encrypted, but 'encryption_config' was not set.*
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5)),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4))
+----
+[2, 5, 6, 14, 15, 16, 113]	[2, 4, 5, 6, 13, 14, 15, 16]	[2, 3, 4, 5, 6, 12, 13, 14, 15, 16]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 3)
+----
+[1, 2, 3, 4, 5, 6, 11, 12, 13, 14, 15, 16]
+
+# the feed of dev across its fork holds the deletions of main up to the fork and its own
+query IIII
+FROM dev.table_changes('t', 4, 7) ORDER BY ALL
+----
+4	0	delete	1
+4	6	delete	11
+5	2	delete	3
+5	7	delete	12
+6	3	delete	4
+7	8	update_postimage	113
+7	8	update_preimage	13
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 4, 7)),
+       (SELECT list(i ORDER BY i) FROM ducklake_table_insertions('dev', 'main', 't', 3, 7))
+----
+[1, 3, 4, 11, 12, 13]	[11, 12, 13, 14, 15, 16, 113]
+
+query II
+SELECT (SELECT (count(*), count(delete_file)) FROM ducklake_list_files('dev', 't')),
+       (SELECT (file_count, delete_file_count) FROM ducklake_table_info('dev'))
+----
+(3, 2)	(3, 2)
+
+include test/template/branch_lake_state.test_template
+
+# no row of main changed, main reads its own rows
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+# dev scheduled the two delete files it replaced beside the one of main
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+3
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[3, 4, 5, 6, 12, 13, 14, 15, 16]
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM dev.t
+----
+true
+
+include test/template/branch_write_invariants.test_template

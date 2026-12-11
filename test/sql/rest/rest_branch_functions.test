@@ -1,0 +1,66 @@
+# name: test/sql/rest/rest_branch_functions.test
+# description: A REST client lists the branches and cannot create or drop them, branches are managed on the server
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement error
+CALL ducklake_create_branch('dl', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+# the refusal is raised when the call is bound
+statement error
+DESCRIBE SELECT * FROM ducklake_create_branch('dl', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+DESCRIBE SELECT * FROM ducklake_drop_branch('dl', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 1)
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+DESCRIBE SELECT * FROM ducklake_reset_branch('dl', 'dev', version => 1)
+----
+DuckLake REST catalogs do not support branches
+
+# the refusal answers ahead of the check of the options
+statement error
+CALL ducklake_reset_branch('dl', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 1, timestamp => now(), expected_snapshot => 1)
+----
+DuckLake REST catalogs do not support branches
+
+statement ok
+FROM ducklake_branches('dl')
+
+query I
+SELECT i FROM dl.t
+----
+42
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

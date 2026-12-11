@@ -1,0 +1,68 @@
+# name: test/sql/transaction/commit_unknown_publication_internal_error.test
+# description: an internal error of a commit that may have been published keeps its type and its text
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the commit of the metadata fails with an internal error after it was sent
+statement ok
+SET ducklake_debug_internal_commit_error = true
+
+# let the INTERNAL error of the commit through the runner
+set always_fail_error_messages
+
+# the internal error keeps its type and stands behind the prefix of a failed commit
+statement error
+INSERT INTO dl.t VALUES (11)
+----
+INTERNAL Error: Failed to commit DuckLake transaction.
+Debug internal error of a sent commit (ducklake_debug_internal_commit_error)
+
+# the internal error invalidated the database, it is opened again
+restart
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the restart replayed the settings of the session, the commits of the lake run as usual again
+statement ok
+SET ducklake_debug_internal_commit_error = false
+
+# the commit is not in the metadata, the table reads the rows it held in front of the statement
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+[1, 2, 3]	true
+
+# the file of the statement stays in the data path, it is the one orphan of the lake
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+----
+2	1
+
+# a commit behind the error commits as usual
+statement ok
+INSERT INTO dl.t VALUES (10)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10]

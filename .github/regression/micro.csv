@@ -30,6 +30,7 @@ benchmark/micro/write/delete_lineitem.benchmark
 benchmark/micro/write/delete_commits_retry.benchmark
 benchmark/micro/write/delete_commits_inlined_retry.benchmark
 benchmark/micro/write/merge_into_upsert.benchmark
+benchmark/micro/write/merge_transaction_local_rows.benchmark
 benchmark/micro/write/update_transaction_local_rows.benchmark
 benchmark/micro/write/delete_fanout_commits.benchmark
 benchmark/micro/write/sorted_insert.benchmark
@@ -38,11 +39,14 @@ benchmark/micro/write/big_lake_insert_commits.benchmark
 benchmark/micro/write/big_lake_ddl_commits.benchmark
 benchmark/micro/write/big_lake_create_tables.benchmark
 benchmark/micro/write/ddl_commits_inlined.benchmark
+benchmark/micro/ingest/add_files_many_small_files.benchmark
 benchmark/ingest/add_files_small_files.benchmark
 benchmark/micro/ingest/add_files_not_null.benchmark
 benchmark/tpch/q09.benchmark
 benchmark/micro/read/added_column_pruning.benchmark
 benchmark/micro/read/tz_pruning_many_files.benchmark
+benchmark/micro/read/join_fact_dim.benchmark
+benchmark/micro/read/join_fact_dim_local_insert.benchmark
 benchmark/micro/read/postgres_types_pruning_many_files.benchmark
 benchmark/micro/time_travel/at_version_cte_copy.benchmark
 benchmark/micro/read/scan_shared_deletes.benchmark
@@ -64,6 +68,8 @@ benchmark/micro/read/float_bounded_pruning_added_files.benchmark
 benchmark/micro/compaction/rewrite_data_files_timestamptz.benchmark
 benchmark/micro/write/delete_commits_v10_history.benchmark
 benchmark/micro/maintenance/expire_one_snapshot.benchmark
+benchmark/micro/maintenance/remove_data_files_16000.benchmark
+benchmark/micro/maintenance/remove_data_files_8000.benchmark
 benchmark/micro/read/topn_float_many_files.benchmark
 benchmark/micro/time_travel/table_insertions_many_files.benchmark
 benchmark/micro/read/null_first_column_pruning.benchmark
@@ -86,3 +92,5 @@ benchmark/micro/write/add_column_many_files.benchmark
 benchmark/micro/time_travel/table_changes_unchanged_window.benchmark
 benchmark/micro/read/multi_column_pruning_many_files.benchmark
 benchmark/micro/write/delete_commit_retry_many_delete_files.benchmark
+benchmark/micro/compaction/merge_adjacent_beside_branch.benchmark
+benchmark/micro/time_travel/table_changes_over_rewrite.benchmark

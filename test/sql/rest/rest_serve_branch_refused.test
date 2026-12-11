@@ -1,0 +1,140 @@
+# name: test/sql/rest/rest_serve_branch_refused.test
+# description: Serving a branch of a DuckLake through REST is refused, main of the same DuckLake is served
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t VALUES (1)
+
+# dev forks at the insert
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok rest_db:rest_server_con
+DETACH dl
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the rows of main in the metadata catalog, read before and after the branch writes
+statement ok rest_db:rest_server_con
+CREATE TEMP MACRO main_rows() AS (SELECT md5(string_agg(r, chr(10) ORDER BY r)) FROM (
+    SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t WHERE branch_id = 0
+    UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t WHERE branch_id = 0
+    UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t WHERE branch_id = 0
+    UNION ALL SELECT 'data file ' || t::VARCHAR FROM meta.ducklake_data_file t
+        JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND v.branch_id = 0 AND NOT v.is_delete
+    UNION ALL SELECT 'file stats ' || t::VARCHAR FROM meta.ducklake_file_column_stats t
+        JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND v.branch_id = 0 AND NOT v.is_delete
+    UNION ALL SELECT 'table stats ' || {'table_id': table_id, 'record_count': record_count,
+        'file_size_bytes': file_size_bytes}::VARCHAR FROM meta.ducklake_table_stats
+        WHERE record_count IS DISTINCT FROM 0 OR file_size_bytes IS DISTINCT FROM 0
+    UNION ALL SELECT 'column stats ' || t::VARCHAR FROM meta.ducklake_table_column_stats t))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE main_rows = main_rows()
+
+# the attach of the server is writable and the branch holds a snapshot of its own
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (10)
+
+query TII rest_db:rest_server_con
+SELECT (SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev'),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+----
+false	3	2
+
+query II rest_db:rest_server_con
+SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), main_rows() = getvariable('main_rows')
+----
+true	true
+
+# a catalog attached at a branch is not served
+statement error rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('dev')
+----
+Serving a branch of a DuckLake through REST is not supported yet
+
+statement ok rest_db:rest_server_con
+DETACH dev
+
+# nor is a branch the server attaches in a database of its own
+statement error rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db', attach_options := 'BRANCH ''dev''')
+----
+Serving a branch of a DuckLake through REST is not supported yet
+
+# main of the same DuckLake is served
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('client')
+----
+[0, 1, 2]
+
+query I
+SELECT i FROM client.t
+----
+1
+
+# a served catalog swapped for an attach at the branch is refused by every request
+statement ok rest_db:rest_server_con
+DETACH dl
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT status, response::VARCHAR LIKE '%Serving a branch of a DuckLake through REST is not supported yet%'
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '')
+----
+501	true
+
+# a commit and a compaction are requests like any other, the writable branch attach runs neither
+query II
+SELECT status, response::VARCHAR LIKE '%Serving a branch of a DuckLake through REST is not supported yet%'
+    FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+    '{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "s"}}]}')
+----
+501	true
+
+query II
+SELECT status, response::VARCHAR LIKE '%Serving a branch of a DuckLake through REST is not supported yet%'
+    FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/compactions',
+    '{"type": "merge_adjacent", "schema_name": "main", "table_name": "t"}')
+----
+501	true
+
+query II rest_db:rest_server_con
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_schema)
+----
+3	1
+
+statement ok
+DETACH client
+
+include test/template/rest_teardown.test_template
