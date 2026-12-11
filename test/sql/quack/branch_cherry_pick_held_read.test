@@ -461,6 +461,17 @@ SELECT read_beside_commit('%WITH inlined_dels AS%'),
 ----
 around behind	behind
 
+# a statement is logged when it returns, the listing that waited named the ended file behind the batch of the drop
+query I
+WITH logs AS (SELECT *, CASE WHEN query LIKE '%WITH inlined_dels AS%' THEN 'listing'
+    WHEN query LIKE '%DELETE FROM %ducklake_branch WHERE branch_id = 6%' THEN 'drop'
+    WHEN query LIKE '%SELECT file_id, row_id, begin_snapshot%FROM %ducklake_inlined_delete_5%' THEN 'earlier deletions'
+    END AS read FROM (SELECT * FROM logged('lake') UNION ALL SELECT * FROM logged('other')))
+SELECT list(l.read || if(l.idle_since < c.idle_since AND l.ended > c.ended, ' that waited', '') ORDER BY l.ended)
+FROM logs l, logs c WHERE l.read IS NOT NULL AND c.read = 'drop'
+----
+[drop, listing that waited, earlier deletions, listing]
+
 query II
 SELECT count(*), min(id) FROM lake.t5
 ----
