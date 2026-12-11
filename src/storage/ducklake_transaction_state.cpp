@@ -4968,7 +4968,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			retryable_metadata_error =
 			    retryable_metadata_error || context.is_retryable_metadata_error(error.RawMessage());
 			auto error_without_query = context.commit_error_without_query(error.RawMessage());
-			// a refusal of a merge is final, a name or a path in its text can hold a word of a conflict
+			// a refusal of a merge or a rebase is final, a name or a path in its text can hold a word of a conflict
 			bool retryable = !merge_refused && (retryable_metadata_error ||
 			                                    (can_retry && DuckLakeTransaction::RetryOnError(error_without_query)));
 			// a rejection is an answer of the catalog: it rolled back, so nothing was published
