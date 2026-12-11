@@ -298,14 +298,15 @@ SELECT CASE WHEN counted() THEN drop_statements() ELSE ['head', 'data files', 'd
 ----
 [head, data files, delete files, batch]
 
-# behind the block of the branch and the sweep of tag ends the batch deletes the file rows and schedules seven files
+# behind the block of the branch and the sweep of tag ends the batch deletes the file rows and schedules seven files,
+# each kind scheduled ahead of its rows because the scheduled size comes from them
 query TI
-SELECT CASE WHEN counted() THEN targets ELSE ['data_file', 'file_column_stats', 'file_variant_stats',
-           'file_partition_value', 'delete_file', 'files_scheduled_for_deletion'] END,
+SELECT CASE WHEN counted() THEN targets ELSE ['files_scheduled_for_deletion', 'data_file', 'file_column_stats',
+           'file_variant_stats', 'file_partition_value', 'files_scheduled_for_deletion', 'delete_file'] END,
        CASE WHEN counted() THEN scheduled ELSE 7 END
 FROM drop_file_statements()
 ----
-[data_file, file_column_stats, file_variant_stats, file_partition_value, delete_file, files_scheduled_for_deletion]	7
+[files_scheduled_for_deletion, data_file, file_column_stats, file_variant_stats, file_partition_value, files_scheduled_for_deletion, delete_file]	7
 
 query T
 SELECT CASE WHEN counted() THEN
@@ -550,12 +551,12 @@ WHERE NOT counted() OR query LIKE '%s.path_is_relative AS s_path_is_relative%' L
 true
 
 query TI
-SELECT CASE WHEN counted() THEN targets ELSE ['data_file', 'file_column_stats', 'file_variant_stats',
-           'file_partition_value', 'files_scheduled_for_deletion'] END,
+SELECT CASE WHEN counted() THEN targets ELSE ['files_scheduled_for_deletion', 'data_file', 'file_column_stats',
+           'file_variant_stats', 'file_partition_value'] END,
        CASE WHEN counted() THEN scheduled ELSE 1 END
 FROM drop_file_statements()
 ----
-[data_file, file_column_stats, file_variant_stats, file_partition_value, files_scheduled_for_deletion]	1
+[files_scheduled_for_deletion, data_file, file_column_stats, file_variant_stats, file_partition_value]	1
 
 # the file is scheduled under the path of the dropped table, the cleanup removes it
 statement ok

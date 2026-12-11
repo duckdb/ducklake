@@ -387,6 +387,10 @@ public:
 	bool SupportsRowVisibility() const {
 		return duckdb::SupportsRowVisibility(ducklake_version);
 	}
+	//! Whether the files scheduled for deletion record their size
+	bool SchedulesFileSizes() const {
+		return SupportsBranching();
+	}
 	//! Whether an expiry commits a snapshot whose changes list the expired snapshots
 	bool RecordsExpiredSnapshots() const {
 		return SupportsSnapshotTags();

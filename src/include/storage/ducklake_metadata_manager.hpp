@@ -364,6 +364,7 @@ public:
 	virtual string GetCreateTableStatements();
 	virtual string GetSnapshotTableStatement();
 	virtual string GetSnapshotChangesTableStatement();
+	virtual string GetFilesScheduledForDeletionTableStatement();
 	//! The columns of the snapshot tables keyed by branch and snapshot, from 2.0 on
 	static string BranchedSnapshotTableColumns();
 	static string BranchedSnapshotChangesTableColumns();
@@ -1028,6 +1029,8 @@ public:
 		bool snapshot_tag_table = true;
 		bool branch_table = true;
 		vector<V2_0SnapshotTable> tables_to_rebuild;
+		//! The size column of the files scheduled for deletion, which a 2.0-dev1 catalog of an older dev build lacks
+		bool scheduled_deletion_file_size = true;
 	};
 	V2_0SnapshotAdditions ProbeV2_0SnapshotAdditions();
 	//! The first batch of a rebuild, which takes the snapshot tables away by name and commits

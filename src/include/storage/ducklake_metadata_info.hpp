@@ -607,6 +607,8 @@ struct DuckLakeFileForCleanup {
 	DataFileIndex id;
 	string path;
 	timestamp_tz_t time;
+	//! The size of the file, unknown before 2.0
+	optional_idx file_size_bytes;
 };
 
 struct DuckLakeCompactionFileData : public DuckLakeCompactionBaseFileData {

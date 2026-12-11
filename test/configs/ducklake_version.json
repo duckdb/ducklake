@@ -15,6 +15,15 @@
       ]
     },
     {
+      "reason": "The file_size_bytes column of ducklake_files_scheduled_for_deletion does not exist in a DuckLake 1.0 catalog",
+      "paths": [
+        "test/sql/cleanup/scheduled_file_size.test",
+        "test/sql/cleanup/scheduled_file_size_flush.test",
+        "test/sql/cleanup/scheduled_file_size_dev1.test",
+        "test/sql/rest/rest_scheduled_file_size.test"
+      ]
+    },
+    {
       "reason": "Parquet is statically loaded in this config, test requires missing parquet",
       "paths": [
         "test/sql/general/missing_parquet.test"
