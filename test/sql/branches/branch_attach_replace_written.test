@@ -41,7 +41,7 @@ INSERT INTO lake.t VALUES (11)
 statement ok con1
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
 
-# main and dev hold the snapshots 3 and 4 at one schema version, the alias reads each lineage at these numbers
+# main and dev both hold snapshots 3 and 4, the alias reads each lineage by these numbers
 query IIII con1
 SELECT (SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM lake.t),
        (SELECT id FROM lake.current_snapshot()),
@@ -105,7 +105,7 @@ SELECT list(i ORDER BY i) FROM lake.t
 statement ok con1
 SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
 
-# the statement that repeats the branch attaches anew, the open transaction commits beside the new attach
+# a statement that repeats the branch attaches anew, the open transaction commits beside it
 statement ok con2
 BEGIN
 
@@ -147,7 +147,7 @@ SHOW TABLES
 ----
 Database name "lake" was already used by a different database in this transaction
 
-# the attach it was refused is replaced in turn, its commit answers and leaves the insert on no branch and no file
+# the alias moves once more, the refused transaction commits nothing and leaves no file
 statement ok con1
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
 
@@ -198,7 +198,7 @@ SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_n
 statement ok con1
 SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 
-# a transaction that wrote through the alias is refused the move, its commit answers and the insert is gone
+# a transaction that wrote through the alias is refused the move and loses its insert
 statement ok con1
 BEGIN
 
