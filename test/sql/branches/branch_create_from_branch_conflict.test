@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_create_from_branch_conflict.test
-# description: a creation from a branch other than main beside commits of other connections and rows written by hand
+# description: creations from a branch other than main and a reset beside commits of other connections and rows by hand
 # group: [branches]
 
 require ducklake
