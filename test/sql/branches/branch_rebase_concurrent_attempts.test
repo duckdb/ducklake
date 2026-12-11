@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_concurrent_attempts.test
-# description: the attempts a commit makes when a rebase of its branch landed behind its call
+# description: the attempts a commit of main or on a branch makes when a rebase of the branch landed behind its call
 # group: [branches]
 
 require ducklake
