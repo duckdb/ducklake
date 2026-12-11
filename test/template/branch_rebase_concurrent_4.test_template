@@ -86,7 +86,7 @@ COMMIT
 statement error reader
 SELECT list(i ORDER BY i) FROM open.t
 ----
-The branch "open" that DuckLake "open" is attached at was dropped
+The branch "open" that DuckLake "open" is attached at was reset: detach and attach it again
 
 # the writer that read the head and the one that read an older head and inserted are told of the branch
 statement error late
@@ -149,7 +149,7 @@ SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - ge
 statement error
 INSERT INTO open.t VALUES (44)
 ----
-The branch "open" that DuckLake "open" is attached at was dropped
+The branch "open" that DuckLake "open" is attached at was reset: detach and attach it again
 
 statement ok
 DETACH open
