@@ -1138,6 +1138,7 @@
         "test/sql/branches/branch_rebase.test",
         "test/sql/branches/branch_rebase_concurrent.test",
         "test/sql/branches/branch_rebase_concurrent_attempts.test",
+        "test/sql/branches/branch_rebase_conflicts.test",
         "test/sql/branches/branch_rebase_delete_file_dates.test",
         "test/sql/branches/branch_rebase_delete_files.test",
         "test/sql/branches/branch_rebase_delete_files_failed.test",
