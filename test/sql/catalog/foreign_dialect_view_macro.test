@@ -1,0 +1,250 @@
+# name: test/sql/catalog/foreign_dialect_view_macro.test
+# description: A view or a macro implementation of another dialect is not run as DuckDB SQL and the lake stays usable
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/foreign_dialect_view_macro')
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+statement ok
+CREATE VIEW lake.v AS SELECT id, 7 / 2 AS half FROM lake.t
+
+statement ok
+CREATE VIEW lake.w AS SELECT id + 1 AS next FROM lake.v
+
+statement ok
+CREATE MACRO lake.half(x) AS x / 2, (a, b) AS a / b
+
+statement ok
+CREATE MACRO lake.label(x) AS concat('row ', x)
+
+statement ok
+CREATE MACRO lake.numbers(n) AS TABLE SELECT * FROM range(n)
+
+statement ok
+CREATE MACRO lake.total(x, y := 2) AS x + y
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE MACRO lake.s.only(x) AS x
+
+# another engine writes a view and two macros in its own dialect
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_view SET dialect = 'postgres' WHERE view_name = 'v'
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_macro_impl SET dialect = 'postgres' WHERE sql LIKE '(% / %'
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_macro_impl SET dialect = 'spark', sql = 'SELECT explode(sequence(1, n))'
+WHERE type = 'table'
+
+# macros of a type that DuckDB does not have
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_macro_impl SET type = 'aggregate' WHERE sql IN ('(x + y)', 'x')
+
+# a second implementation beside the one of DuckDB, with the same parameter and a text that is not DuckDB SQL
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_macro_impl
+SELECT macro_id, 1, 'spark', 'x RLIKE `^a`', 'scalar'
+FROM __ducklake_metadata_lake.ducklake_macro WHERE macro_name = 'label'
+
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_macro_parameters
+SELECT macro_id, 1, 0, 'x', 'unknown', 'NULL', 'unknown'
+FROM __ducklake_metadata_lake.ducklake_macro WHERE macro_name = 'label'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/foreign_dialect_view_macro')
+
+# the lake is read and written
+query I
+SELECT count(*) FROM lake.t
+----
+2
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+statement error
+FROM lake.v
+----
+View v has no definition that DuckDB can run, the catalog has one of the dialect postgres
+
+statement error
+FROM lake.w
+----
+View v has no definition that DuckDB can run, the catalog has one of the dialect postgres
+
+statement error
+SELECT lake.half(7)
+----
+Macro half has no implementation that DuckDB can call, the catalog has one of the dialect postgres
+
+# a call of each overload gets the error
+statement error
+SELECT lake.half(7, 2)
+----
+Macro half has no implementation that DuckDB can call, the catalog has one of the dialect postgres
+
+statement error
+SELECT lake.half(b := 2)
+----
+Macro half has no implementation that DuckDB can call, the catalog has one of the dialect postgres
+
+statement error
+FROM lake.numbers(3)
+----
+Macro numbers has no implementation that DuckDB can call, the catalog has one of the dialect spark
+
+# also where the result of the macro is not needed
+statement error
+SELECT count(*) FROM lake.numbers(3)
+----
+Macro numbers has no implementation that DuckDB can call, the catalog has one of the dialect spark
+
+statement error
+SELECT EXISTS (FROM lake.numbers(3))
+----
+Macro numbers has no implementation that DuckDB can call, the catalog has one of the dialect spark
+
+statement error
+SELECT count(*) FROM (SELECT lake.half(7) AS h)
+----
+Macro half has no implementation that DuckDB can call, the catalog has one of the dialect postgres
+
+statement error
+SELECT lake.total(1)
+----
+Macro total has no implementation that DuckDB can call, the catalog has one of the type aggregate
+
+# the implementation of DuckDB is the only overload
+query I
+SELECT lake.label(1)
+----
+row 1
+
+query II
+SELECT function_name, function_type FROM duckdb_functions() WHERE database_name = 'lake' ORDER BY ALL
+----
+half	macro
+label	macro
+numbers	table_macro
+only	macro
+total	macro
+
+# a schema with such a macro is not empty
+statement error
+DROP SCHEMA lake.s
+----
+macro function "only" depends on schema "s"
+
+statement ok
+DROP SCHEMA lake.s CASCADE
+
+# a view of another dialect is not changed
+statement error
+COMMENT ON VIEW lake.v IS 'x'
+----
+View v has no definition that DuckDB can run
+
+statement error
+ALTER VIEW lake.v RENAME TO v2
+----
+View v has no definition that DuckDB can run
+
+statement ok
+ALTER VIEW lake.w RENAME TO w2
+
+query II
+SELECT view_name, dialect FROM __ducklake_metadata_lake.ducklake_view ORDER BY ALL
+----
+v	postgres
+w	duckdb
+w2	duckdb
+
+# a replacement with the same text is a view of DuckDB
+statement ok
+CREATE OR REPLACE VIEW lake.v AS SELECT id, 7 / 2 AS half FROM lake.t
+
+query I
+SELECT next FROM lake.w2 ORDER BY ALL
+----
+2
+3
+4
+
+statement ok
+CREATE OR REPLACE MACRO lake.numbers(n) AS TABLE SELECT * FROM range(n)
+
+query I
+SELECT count(*) FROM lake.numbers(3)
+----
+3
+
+statement ok
+DROP MACRO lake.half
+
+statement ok
+DROP MACRO lake.total
+
+statement ok
+DROP MACRO lake.label
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/foreign_dialect_view_macro')
+
+query III
+SELECT (SELECT count(*) FROM lake.t), (SELECT sum(half) FROM lake.v), (SELECT count(*) FROM lake.numbers(2))
+----
+3	10.5	2
+
+query I
+SELECT function_name FROM duckdb_functions() WHERE database_name = 'lake'
+----
+numbers
+
+# a view of another dialect is dropped like any other
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_view SET dialect = 'spark', sql = 'SELECT id FROM t LATERAL VIEW explode(a) e'
+WHERE view_name = 'w2'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/foreign_dialect_view_macro')
+
+statement error
+FROM lake.w2
+----
+View w2 has no definition that DuckDB can run, the catalog has one of the dialect spark
+
+statement ok
+DROP VIEW lake.w2
+
+query I
+SELECT view_name FROM duckdb_views() WHERE database_name = 'lake'
+----
+v
