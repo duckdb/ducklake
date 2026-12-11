@@ -1022,7 +1022,7 @@
       ]
     },
     {
-      "reason": "Creates or drops branches and reads the metadata catalog, attaches a BRANCH, expires or tags, which a REST client of this configuration cannot",
+      "reason": "Resets branches, or creates or drops branches and reads the metadata catalog, attaches a BRANCH, expires or tags, which a REST client of this configuration cannot",
       "paths": [
         "test/sql/branches/branch_conflict.test",
         "test/sql/branches/branch_create_beside_cleanup.test",
