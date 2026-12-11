@@ -81,30 +81,35 @@ endloop
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'other_meta')
 
-# a read of the sort expressions pauses in the server when it is the one an arming counts to
+# the server counts the reads of a held table and the releases, an arming names the read that waits and its release
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.read_began')
 
 statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE main.read_arm AS SELECT 0::BIGINT AS k')
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.read_released')
 
 statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', 'ALTER TABLE main.ducklake_sort_expression
-    RENAME TO ducklake_sort_expression_rows')
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE main.read_arm AS SELECT 0::BIGINT AS k, 0::BIGINT AS r')
 
+# a view in the place of a table, the armed read of it waits in the server for its release and fails after a minute
 statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE VIEW main.ducklake_sort_expression AS
-    SELECT * FROM main.ducklake_sort_expression_rows
-    WHERE (SELECT CASE WHEN nextval(''main.read_began'') = (SELECT k FROM main.read_arm)
-    THEN sleep_ms(5000) IS NULL ELSE true END)')
+CREATE MACRO hold_reads(tbl) AS 'BEGIN; ALTER TABLE main.' || tbl || ' RENAME TO ' || tbl || '_rows;
+    CREATE VIEW main.' || tbl || ' AS SELECT * FROM main.' || tbl || '_rows
+    WHERE (WITH RECURSIVE w(i, released) AS (
+        SELECT 0, nextval(''main.read_began'') <> (SELECT k FROM main.read_arm)
+        UNION ALL
+        SELECT w.i + 1, a.r <= COALESCE((SELECT max(s.last_value) FROM duckdb_sequences() s
+            WHERE s.sequence_name = ''read_released'' AND w.i >= 0), 0)
+        FROM w, main.read_arm a WHERE NOT w.released AND w.i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(released) THEN true ELSE error(''the read was never released'') END FROM w); COMMIT'
 
-# and so does a read of the data files once this statement has put a view of the same kind in the place of their table
+# the sort expressions are read through such a view from here on
 statement ok
-SET VARIABLE hold_files = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', ''BEGIN;
-    ALTER TABLE main.ducklake_data_file RENAME TO ducklake_data_file_rows;
-    CREATE VIEW main.ducklake_data_file AS SELECT * FROM main.ducklake_data_file_rows
-    WHERE (SELECT CASE WHEN nextval(''''main.read_began'''') = (SELECT k FROM main.read_arm)
-    THEN sleep_ms(5000) IS NULL ELSE true END); COMMIT'')'
+CALL quack_query('{DUCKLAKE_CONNECTION}', hold_reads('ducklake_sort_expression'))
+
+# and so are the data files once this statement has put a view of the same kind in the place of their table
+statement ok
+SET VARIABLE hold_files = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', hold_reads(''ducklake_data_file''))'
 
 set variable hold_files <variable:hold_files>
 
@@ -129,10 +134,27 @@ CREATE MACRO read_paused() AS (SELECT waited FROM quack_query('{DUCKLAKE_CONNECT
     FROM w WHERE NOT paused AND i < 2400 AND sleep_ms(25) IS NULL)
     SELECT CASE WHEN bool_or(paused) THEN max(i) ELSE error(''no read paused'') END AS waited FROM w'))
 
+# the statements of an attach in the log with their begin, a statement is logged when it returns
+statement ok
+CREATE MACRO logged(attached) AS TABLE SELECT query, timestamp AS ended,
+    timestamp - elapsed_ms * INTERVAL 1 MILLISECOND AS began
+    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attached
+
+# where a read of the lake stands to the commit of the other attach, around it when the commit began and ended inside
+statement ok
+CREATE MACRO read_beside_commit(read) AS (
+    SELECT string_agg(CASE WHEN l.ended < c.began THEN 'before' WHEN l.began > c.ended THEN 'behind'
+        WHEN l.began < c.began AND l.ended > c.ended THEN 'around' ELSE 'across' END, ' ' ORDER BY l.ended)
+    FROM logged('lake') l, logged('other') c WHERE l.query LIKE read AND c.query LIKE '%BEGIN TRANSACTION;%')
+
 # the first call of the lake loads its catalog behind the snapshot rows of the commit, the drop lands in that load
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
-    FROM duckdb_sequences() WHERE sequence_name = ''read_began'')')
+    FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 concurrentloop threadid 0 2
 
@@ -151,7 +173,21 @@ onlyif threadid=1
 statement ok
 CALL ducklake_drop_branch('other', 'dev1')
 
+# the armed read goes on behind the commit of the drop
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released'')')
+
 endloop
+
+statement ok
+CALL disable_logging()
+
+# the read of the sort expressions stands around the commit of the drop
+query T
+SELECT read_beside_commit('%ducklake_sort_expression%')
+----
+around
 
 # from here on a read of the data files pauses as well
 statement ok
@@ -180,7 +216,14 @@ SELECT reads_begun() - getvariable('reads_before')
 # the drop lands behind the first scan of the check and ahead of the scan of the delete, which removes no row
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
-    FROM duckdb_sequences() WHERE sequence_name = ''read_began'')')
+    FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 concurrentloop threadid 0 2
 
@@ -202,7 +245,20 @@ onlyif threadid=1
 statement ok
 CALL ducklake_drop_branch('other', 'dev2')
 
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released'')')
+
 endloop
+
+statement ok
+CALL disable_logging()
+
+# the deletion listing of the check stands around the commit of the drop, the three of the later steps behind it
+query T
+SELECT read_beside_commit('%WITH main_results AS%')
+----
+around behind behind behind
 
 statement ok
 {hold_files}
@@ -210,7 +266,14 @@ statement ok
 # the drop lands behind the scan of the delete, the call removes two rows and reads none to write
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 4 + (SELECT COALESCE(last_value, 0)
-    FROM duckdb_sequences() WHERE sequence_name = ''read_began'')')
+    FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 concurrentloop threadid 0 2
 
@@ -243,7 +306,20 @@ onlyif threadid=1
 statement ok
 CALL ducklake_drop_branch('other', 'dev3')
 
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released'')')
+
 endloop
+
+statement ok
+CALL disable_logging()
+
+# the deletion listing of the delete stands around the commit of the drop, the one of the check before it
+query T
+SELECT read_beside_commit('%WITH main_results AS%')
+----
+before around behind behind
 
 statement ok
 {hold_files}
@@ -254,7 +330,14 @@ ALTER TABLE other.t4 ADD COLUMN c INTEGER
 
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
-    FROM duckdb_sequences() WHERE sequence_name = ''read_began'')')
+    FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 concurrentloop threadid 0 2
 
@@ -273,7 +356,20 @@ onlyif threadid=1
 statement ok
 CALL ducklake_reset_branch('other', 'dev4', version => 11)
 
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released'')')
+
 endloop
+
+statement ok
+CALL disable_logging()
+
+# the read of the sort expressions stands around the commit of the reset
+query T
+SELECT read_beside_commit('%ducklake_sort_expression%')
+----
+around
 
 # a table of twenty rows in a file, main keeps the delete of its first row inlined, written beside the base table
 statement ok
@@ -322,7 +418,11 @@ SELECT count(*), min(id) FROM lake.t5
 # the drop lands in the first listing of the deletion scan, the read of the earlier inlined deletions follows it
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
-    FROM duckdb_sequences() WHERE sequence_name = ''read_began'')')
+    FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
+
+statement ok
+CALL truncate_duckdb_logs()
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
@@ -345,20 +445,21 @@ onlyif threadid=1
 statement ok
 CALL ducklake_drop_branch('other', 'dev5')
 
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released'')')
+
 endloop
 
 statement ok
 CALL disable_logging()
 
-# a statement is logged when it returns, the listing that waited named the ended file behind the batch of the drop
-query I
-SELECT list(read || if(elapsed_ms >= 5000, ' that waited', '') ORDER BY timestamp) FROM (SELECT timestamp, elapsed_ms,
-    CASE WHEN query LIKE '%WITH inlined_dels AS%' THEN 'listing'
-    WHEN query LIKE '%DELETE FROM %ducklake_branch WHERE branch_id = 6%' THEN 'drop'
-    WHEN query LIKE '%SELECT file_id, row_id, begin_snapshot%FROM %ducklake_inlined_delete_5%' THEN 'earlier deletions'
-    END AS read FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE read IS NOT NULL
+# the first listing stands around the commit of the drop, the read of the earlier deletions and the next listing behind
+query TT
+SELECT read_beside_commit('%WITH inlined_dels AS%'),
+    read_beside_commit('%SELECT file_id, row_id, begin_snapshot%FROM %ducklake_inlined_delete_5%')
 ----
-[drop, listing that waited, earlier deletions, listing]
+around behind	behind
 
 query II
 SELECT count(*), min(id) FROM lake.t5
