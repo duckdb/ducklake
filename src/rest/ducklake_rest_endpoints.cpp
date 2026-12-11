@@ -802,7 +802,7 @@ protected:
 	void DropBranch(RESTDropBranchRequest &parameters) override;
 
 private:
-	//! Runs the checks of the binds of the branch functions, returns the name of the branch
+	//! Checks the version, the writable attach and the name as the binds of the branch functions do, returns the name
 	string VerifyBranchChange(const string &branch_name);
 	void RemapNameMap(DuckLakeDataFile &file);
 	//! Deletes inlined rows, which are in the inlined data of any schema version of the table
