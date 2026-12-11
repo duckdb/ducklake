@@ -202,7 +202,7 @@ struct RESTHttpResponse {
 	string content_type;
 	//! The context for the conversions of the body
 	optional_ptr<ClientContext> context;
-	//! Whether the tables of files have the columns of a catalog at a branch
+	//! Whether the tables files, insertions and deletions have the columns of a catalog at a branch
 	bool branch_columns = false;
 };
 

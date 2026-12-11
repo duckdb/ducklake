@@ -16,7 +16,7 @@ class ClientContext;
 //! The lists of files of a scan, as the Arrow tables that the REST API sends them as. Columns whose values are the
 //! default are NULL
 struct RESTArrowFiles {
-	//! The tables of a catalog at a branch have the columns of its bounds behind the others
+	//! The tables files, insertions and deletions of a catalog at a branch end with the columns of its bounds
 	static string Write(ClientContext &context, const vector<DuckLakeFileListEntry> &files, bool branch_columns);
 	static string Write(ClientContext &context, const vector<DuckLakeFileListExtendedEntry> &files);
 	static string Write(ClientContext &context, const vector<DuckLakeDeleteScanEntry> &files, bool branch_columns);
