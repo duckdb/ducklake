@@ -43,7 +43,7 @@ CALL rest_lake.set_option('data_inlining_row_limit', 10, table_name => 'partial'
 statement ok rest_db:rest_server_con
 INSERT INTO rest_lake.partial VALUES (3)
 
-# the snapshot of the second inlined row deletes a second row of undated, whose delete file dates 6 and 11
+# the snapshot of the second inlined row deletes a second row of undated, whose delete file dates the rows of 6 and 11
 statement ok rest_db:rest_server_con
 BEGIN
 
