@@ -81,6 +81,21 @@ Branch "a" is created by this transaction and can be branched from after its com
 statement ok
 ROLLBACK
 
+# nor is a branch this transaction reset, the text says that it was reset
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement error
+CALL ducklake_create_branch('dl', 'b', from_branch => 'DEV')
+----
+Branch "dev" is reset by this transaction and can be branched from after its commit
+
+statement ok
+ROLLBACK
+
 # nor is a branch this transaction dropped
 statement ok
 BEGIN

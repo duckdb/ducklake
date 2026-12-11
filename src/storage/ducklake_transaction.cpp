@@ -2297,6 +2297,10 @@ void DuckLakeTransaction::CreateBranch(const string &name, const string &from_br
 	auto branches = LoadBranchesForNewBranch(name);
 	auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, from_branch);
 	if (pending) {
+		if (state->ResetsBranch(from_branch)) {
+			throw InvalidInputException(
+			    "Branch \"%s\" is reset by this transaction and can be branched from after its commit", pending->name);
+		}
 		throw InvalidInputException(
 		    "Branch \"%s\" is created by this transaction and can be branched from after its commit", pending->name);
 	}
