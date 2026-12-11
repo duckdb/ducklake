@@ -134,17 +134,17 @@ CREATE MACRO read_paused() AS (SELECT waited FROM quack_query('{DUCKLAKE_CONNECT
     FROM w WHERE NOT paused AND i < 2400 AND sleep_ms(25) IS NULL)
     SELECT CASE WHEN bool_or(paused) THEN max(i) ELSE error(''no read paused'') END AS waited FROM w'))
 
-# the statements of an attach in the log with their begin, a statement is logged when it returns
+# the statements of an attach in the log, each is logged when it returns, its span begins at the end of the one before
 statement ok
 CREATE MACRO logged(attached) AS TABLE SELECT query, timestamp AS ended,
-    timestamp - elapsed_ms * INTERVAL 1 MILLISECOND AS began
+    lag(timestamp) OVER (ORDER BY timestamp) AS idle_since
     FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attached
 
-# where a read of the lake stands to the commit of the other attach, around it when the commit began and ended inside
+# where a read of the lake stands to the commit of the other attach, around it when its span holds that of the commit
 statement ok
 CREATE MACRO read_beside_commit(read) AS (
-    SELECT string_agg(CASE WHEN l.ended < c.began THEN 'before' WHEN l.began > c.ended THEN 'behind'
-        WHEN l.began < c.began AND l.ended > c.ended THEN 'around' ELSE 'across' END, ' ' ORDER BY l.ended)
+    SELECT string_agg(CASE WHEN l.ended < c.idle_since THEN 'before' WHEN l.idle_since > c.ended THEN 'behind'
+        WHEN l.idle_since < c.idle_since AND l.ended > c.ended THEN 'around' ELSE 'across' END, ' ' ORDER BY l.ended)
     FROM logged('lake') l, logged('other') c WHERE l.query LIKE read AND c.query LIKE '%BEGIN TRANSACTION;%')
 
 # the first call of the lake loads its catalog behind the snapshot rows of the commit, the drop lands in that load
