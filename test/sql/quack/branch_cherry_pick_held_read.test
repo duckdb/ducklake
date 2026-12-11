@@ -145,7 +145,7 @@ statement ok
 CREATE MACRO read_beside_commit(read) AS (
     SELECT string_agg(CASE WHEN l.ended < c.idle_since THEN 'before' WHEN l.idle_since > c.ended THEN 'behind'
         WHEN l.idle_since < c.idle_since AND l.ended > c.ended THEN 'around' ELSE 'across' END, ' ' ORDER BY l.ended)
-    FROM logged('lake') l, logged('other') c WHERE l.query LIKE read AND c.query LIKE '%BEGIN TRANSACTION;%')
+    FROM logged('lake') l, logged('other') c WHERE l.query LIKE read AND c.query LIKE '%BEGIN TRANSACTION;%COMMIT;%')
 
 # the first call of the lake loads its catalog behind the snapshot rows of the commit, the drop lands in that load
 statement ok
@@ -320,6 +320,13 @@ query T
 SELECT read_beside_commit('%WITH main_results AS%')
 ----
 before around behind behind
+
+# the commit of the pick was refused before it sent a batch, the one batch of the round is that of the drop
+query II
+SELECT (SELECT count(*) FROM logged('lake') WHERE query LIKE '%BEGIN TRANSACTION;%COMMIT;%'),
+    (SELECT count(*) FROM logged('other') WHERE query LIKE '%BEGIN TRANSACTION;%COMMIT;%')
+----
+0	1
 
 statement ok
 {hold_files}
