@@ -7838,8 +7838,7 @@ static string ScheduledDeletionTupleWithSize(idx_t file_id, const DuckLakePath &
 	                          DuckLakeUtil::OptionalIdxOrNull(file_size_bytes));
 }
 
-//! Schedules files with the size from their rows, so it has to run before the batch deletes those rows. Reading the
-//! size here instead of carrying it through the commit keeps the staged tables of older clients working.
+//! Schedules files with the size of their rows, so it runs ahead of the statements that delete those rows
 static string ScheduleFilesSql(const vector<string> &scheduled_deletions, bool file_size_column, const char *file_table,
                                const char *id_column, const string &id_list) {
 	if (!file_size_column) {
