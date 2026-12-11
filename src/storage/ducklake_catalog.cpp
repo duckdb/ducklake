@@ -389,7 +389,7 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 			options.config_options["write_deletion_vectors"] = write_deletion_vectors ? "true" : "false";
 		}
 	}
-	RegisterCatalog();
+	RegisterCatalog(*context);
 	DuckLakeInitializer initializer(*context, *this, options);
 	try {
 		initializer.Initialize();
@@ -1759,7 +1759,7 @@ void DuckLakeCatalog::EvictCacheEntries() {
 	stats_cache_entries.clear();
 }
 
-void DuckLakeCatalog::RegisterCatalog() {
+void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	// these checks run before the metadata database is attached, which replaces any database of the same name
 	auto &name = GetAttached().GetName();
 	bool replace = options.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT;
@@ -1777,6 +1777,14 @@ void DuckLakeCatalog::RegisterCatalog() {
 		if (other_name == name) {
 			if (!replace) {
 				throw BinderException("Failed to attach database: database with name %s already exists", name);
+			}
+			// a transaction that holds changes of the DuckLake under the name does not replace it
+			auto transaction = Transaction::TryGet(context, other.GetAttached());
+			if (transaction && transaction->Cast<DuckLakeTransaction>().ChangesMade()) {
+				throw TransactionException(
+				    "Database name %s was already used by a different database in this transaction - commit or "
+				    "roll back the transaction before using the name for another database",
+				    name);
 			}
 			continue;
 		}
