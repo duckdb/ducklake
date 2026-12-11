@@ -1,0 +1,153 @@
+# name: test/sql/branches/branch_merge_written_transaction.test
+# description: a merge of a branch whose commits are transactions over two tables, a COPY and a MERGE INTO
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER, j VARCHAR)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# the creation is snapshot 5 of main, the branch continues from 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# 5 a transaction with three inserts into two tables and a commit message
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(11, 14)
+
+statement ok
+INSERT INTO dev.u VALUES (100, 'x')
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'the author', 'three inserts')
+
+statement ok
+COMMIT
+
+# 6 rows copied from a file, 7 the insert action of a MERGE INTO
+statement ok
+COPY (SELECT range AS i FROM range(30, 33)) TO '{TEST_DIR}/{BASE_TEST_NAME}_rows.csv' (HEADER)
+
+statement ok
+COPY dev.t FROM '{TEST_DIR}/{BASE_TEST_NAME}_rows.csv' (HEADER)
+
+statement ok
+MERGE INTO dev.u USING (SELECT * FROM (VALUES (100, 'old'), (101, 'new')) v(i, j)) src ON u.i = src.i
+WHEN NOT MATCHED THEN INSERT VALUES (src.i, src.j)
+
+# 8 an insert and deletes of an inherited row, of the one row of a file of the branch and of a row it just inserted
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (40), (41)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (1, 10, 40)
+
+statement ok
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 11, 12, 13, 30, 31, 32, 41]
+
+statement ok
+DETACH dev
+
+# main commits its snapshot 6 on another table
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+5	7	0	NULL
+6	8	0	NULL
+7	9	0	NULL
+8	10	0	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 11, 12, 13, 30, 31, 32, 41]
+
+query IT
+SELECT i, j FROM dl.u ORDER BY i
+----
+100	x
+101	new
+
+# every commit of the branch is a commit of main with its author, its message and its changes
+query ITTTT
+SELECT snapshot_id, author, commit_message, contains(changes_made, 'inserted_into_table:1'),
+    contains(changes_made, 'deleted_from_table:1')
+FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 6 ORDER BY snapshot_id
+----
+7	the author	three inserts	true	false
+8	NULL	NULL	true	false
+9	NULL	NULL	false	false
+10	NULL	NULL	true	true
+11	NULL	NULL	false	false
+
+# the feed of main over the last commit of the branch, the row inserted and deleted in it is in no feed
+query IIII
+FROM dl.table_changes('t', 10, 10) ORDER BY ALL
+----
+10	0	delete	1
+10	2	delete	10
+10	10	insert	41
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 8)), (SELECT count(*) FROM dl.u AT (VERSION => 9))
+----
+[1, 2]	[1, 2, 10, 11, 12, 13]	[1, 2, 10, 11, 12, 13, 30, 31, 32]	2
+
+# every file an event of main names has its row and stands on disk behind the merges
+include test/template/branch_merge_named_files.test_template
+
+# no id stands twice, no counter lies below an id in use and no record falls along a lineage behind the merge
+include test/template/branch_write_invariants.test_template
+
+# main goes on, its row is numbered behind the rows of the branch
+statement ok
+INSERT INTO dl.t VALUES (50)
+
+query III
+SELECT count(*), count(DISTINCT rowid), max(rowid) FROM dl.t
+----
+9	9	11
+
+statement ok
+DETACH dl

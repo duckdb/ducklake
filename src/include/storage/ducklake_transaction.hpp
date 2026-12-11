@@ -374,6 +374,10 @@ public:
 	void DropBranch(const string &name);
 	//! Moves the name of a branch to a new branch at the snapshot of the AT clause in its lineage, at the expected head
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
+	//! The snapshots a merge of the branch gives main, the commit of the transaction merges unless it is a dry run
+	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, bool dry_run, bool changes_made);
+	//! Whether the transaction changed or is to change anything besides the branches it merges
+	bool ChangesMadeBesidesMerges() const;
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 
@@ -496,6 +500,8 @@ private:
 	//! What the commit attempt expires, what the statements expired for the first attempt
 	DuckLakeExpiry ExpiredSnapshotsForCommit(idx_t attempt, idx_t latest_snapshot_id);
 	bool ChangesMadeBesidesExpiry() const;
+	//! Whether the commit holds a change besides the branches it merges and the snapshots it expires
+	bool CommitChangesMade() const;
 	//! Whether this transaction added a name map
 	bool HasNewNameMaps() const;
 
@@ -529,6 +535,8 @@ private:
 	optional_idx expiry_snapshot_id;
 	//! Whether statements wrote to the metadata transaction, which a retried commit rolls back
 	bool metadata_written = false;
+	//! Whether statements removed files scheduled for deletion, also on a catalog that commits each statement
+	bool removed_scheduled_files = false;
 	bool snapshots_expired = false;
 	//! Whether statements removed files after expiring snapshots, which a rollback restores without their files
 	bool removed_files_after_expiry = false;

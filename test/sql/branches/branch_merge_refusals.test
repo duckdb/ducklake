@@ -1,0 +1,407 @@
+# name: test/sql/branches/branch_merge_refusals.test
+# description: what a merge of a branch refuses
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement error
+CALL ducklake_merge_branch('dl', 'main')
+----
+The main branch cannot be merged
+
+statement error
+CALL ducklake_merge_branch('dl', 'nowhere')
+----
+A branch with the name "nowhere" does not exist
+
+statement error
+CALL ducklake_merge_branch('dl', NULL)
+----
+Branch name cannot be NULL or empty
+
+statement error
+CALL ducklake_merge_branch('dl', 'nowhere', dry_run => NULL)
+----
+The dry_run option must be a non-null boolean
+
+# a branch the function creates continues from the snapshot before its creation and holds no snapshot to replay
+statement ok
+CALL ducklake_create_branch('dl', 'made')
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'made', dry_run => true)
+----
+0
+
+statement ok
+CALL ducklake_drop_branch('dl', 'made')
+
+# dev continues from the head of main, kid continues from dev
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (7, 'dev', 0, 4)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (8, 'kid', 7, 4)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", branch "kid" continues from it
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid')
+----
+Cannot merge branch "kid" yet, a branch is merged into main
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 8
+
+# a branch of this transaction
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'pending')
+
+statement error
+CALL ducklake_merge_branch('dl', 'pending')
+----
+Cannot merge branch "pending", this transaction created it
+
+statement ok
+ROLLBACK
+
+# a merge is called on an attach of main, an attach of a branch refuses it when the call is bound
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement error
+CALL ducklake_merge_branch('dev', 'dev')
+----
+A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
+
+statement error
+DESCRIBE SELECT * FROM ducklake_merge_branch('dev', 'dev', dry_run => true)
+----
+A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
+
+# the refusal answers ahead of the check of the name
+statement error
+CALL ducklake_merge_branch('dev', NULL)
+----
+A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
+
+statement ok
+DETACH dev
+
+# the calls of one statement share its transaction and the merges wait for each other, so it takes one merge alone
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'other', 0, 4)
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev') UNION ALL SELECT * FROM ducklake_merge_branch('dl', 'other')
+----
+a branch is merged in a transaction of its own
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev') UNION ALL SELECT * FROM ducklake_merge_branch('dl', 'dev')
+----
+this transaction merges it already
+
+query I
+SELECT count(*) FROM (SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true) UNION ALL
+    SELECT * FROM ducklake_merge_branch('dl', 'other', dry_run => true))
+----
+0
+
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main
+7	dev
+9	other
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 9
+
+# a merge is the one change of its transaction, a dry run is no change
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+0
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# the transaction reads main and the branch as before until it commits, and merges the branch once
+query II
+SELECT (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'), (SELECT id FROM dl.current_snapshot())
+----
+1	4
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", this transaction merges it already
+
+statement ok
+ROLLBACK
+
+# a change behind the merge fails the commit, which removes the file the change wrote
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement error
+COMMIT
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+query I
+SELECT count(*) = getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true
+
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main
+7	dev
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+4	[1, 2]
+
+# a change of an option is a change too, before the merge and behind it
+statement ok
+BEGIN
+
+statement ok
+CALL dl.set_option('target_file_size', '10MB')
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok
+CALL dl.set_option('target_file_size', '10MB')
+
+statement error
+COMMIT
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+query I
+SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'
+----
+1
+
+# a cleanup of scheduled files writes to the catalog, so it is a change too
+statement ok
+INSERT INTO meta.ducklake_files_scheduled_for_deletion
+VALUES (999, 'gone.parquet', TRUE, TIMESTAMPTZ '2020-01-01 00:00:00+00')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# a function beside the merge in one statement changes the transaction while the merge runs, the commit refuses
+statement ok
+BEGIN
+
+statement ok
+SELECT count(*) FROM (SELECT 1 FROM ducklake_merge_branch('dl', 'dev') UNION ALL
+    SELECT 1 FROM ducklake_set_option('dl', 'target_file_size', '10MB'))
+
+statement error
+COMMIT
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+query I
+SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'
+----
+1
+
+# a prepared merge reads the changes of the transaction that executes it
+statement ok
+PREPARE merge_dev AS SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement error
+EXECUTE merge_dev
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# an explained merge merges nothing, nor does a merge the optimizer drops from the plan
+statement ok
+EXPLAIN CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT count(*) FROM (SELECT * FROM ducklake_merge_branch('dl', 'dev') LIMIT 0)
+----
+0
+
+query II
+SELECT (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'), (SELECT id FROM dl.current_snapshot())
+----
+1	4
+
+# a rollback leaves the branch
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'
+----
+1
+
+# a branch without a commit is merged by the snapshot of the merge alone
+query I
+EXECUTE merge_dev
+----
+0
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 4 ORDER BY snapshot_id
+----
+5	{branches_merged=[dev]}
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 7
+----
+7	5	NULL
+
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main
+
+# a merge is a commit of main, where the lake asks for a commit message it needs one in its transaction
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+CALL dl.set_option('require_commit_message', true)
+
+statement error
+CALL ducklake_merge_branch('dl', 'late')
+----
+Commit Information for the snapshot is required but has not been provided
+
+query I
+SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'late'
+----
+1
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', 'late')
+
+statement ok
+CALL ducklake_set_commit_message('dl', 'the merger', 'late is merged')
+
+statement ok
+COMMIT
+
+query ITTT
+SELECT snapshot_id, author, commit_message, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 5
+ORDER BY snapshot_id
+----
+6	NULL	NULL	{branches_created=[late]}
+7	the merger	late is merged	{branches_merged=[late]}
+
+statement ok
+DETACH dl
+
+# a catalog that is attached read only
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', READ_ONLY)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+read-only
+
+statement ok
+DETACH dl

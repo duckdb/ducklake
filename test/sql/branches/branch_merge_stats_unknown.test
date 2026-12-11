@@ -1,0 +1,216 @@
+# name: test/sql/branches/branch_merge_stats_unknown.test
+# description: a merge leaves no bounds on main that it cannot vouch for
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name no_row no_file_stats no_bounds
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.retyped (v FLOAT)
+
+statement ok
+CREATE TABLE dl.bare (w INTEGER)
+
+statement ok
+COMMIT
+
+foreach name no_row no_file_stats no_bounds
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2)
+
+endloop
+
+statement ok
+INSERT INTO dl.retyped VALUES (0.1)
+
+statement ok
+CREATE TEMP TABLE fork_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE fork_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+# the snapshots 9 to 12, a file for each of three tables, a wider type for the fourth and a column for a table
+# without a row, become commits of a branch
+foreach name no_row no_file_stats no_bounds
+
+statement ok
+INSERT INTO dl.{name} VALUES (100)
+
+endloop
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.retyped ALTER v TYPE DOUBLE
+
+statement ok
+ALTER TABLE dl.bare ADD COLUMN x INTEGER
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 8)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 8
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 8
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 8
+
+foreach kind column schema_versions
+
+statement ok
+UPDATE meta.ducklake_{kind} SET branch_id = 1 WHERE begin_snapshot > 8
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_column_visibility SET branch_id = 1 WHERE end_snapshot > 8
+
+# every branch numbers the rows of a table from its stats row, the counter stays where the branch left it
+statement ok
+CREATE TEMP TABLE head_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+DELETE FROM meta.ducklake_table_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_stats SELECT table_id, CASE WHEN f.table_id IS NULL THEN 0 ELSE f.record_count END,
+    coalesce(h.next_row_id, f.next_row_id), coalesce(f.file_size_bytes, 0)
+FROM head_stats h FULL JOIN fork_stats f USING (table_id)
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_column_stats SELECT * FROM fork_column_stats
+
+# the first table has rows on main and no stats
+statement ok
+DELETE FROM meta.ducklake_table_stats WHERE table_id =
+    (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'no_row')
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats WHERE table_id =
+    (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'no_row')
+
+# the file of the branch in the second table has no stats, the one in the third has stats without bounds
+statement ok
+DELETE FROM meta.ducklake_file_column_stats WHERE data_file_id = (SELECT max(data_file_id)
+    FROM meta.ducklake_data_file WHERE table_id =
+        (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'no_file_stats'))
+
+statement ok
+UPDATE meta.ducklake_file_column_stats SET min_value = NULL, max_value = NULL
+WHERE data_file_id = (SELECT max(data_file_id) FROM meta.ducklake_data_file WHERE table_id =
+    (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'no_bounds'))
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main holds the bounds of the fork for three of the tables
+statement ok
+CREATE TEMP TABLE tables AS SELECT DISTINCT table_id, table_name FROM meta.ducklake_table
+
+statement ok
+CREATE TEMP TABLE before_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+query TTT
+SELECT table_name, min_value, max_value FROM before_stats JOIN tables USING (table_id) ORDER BY table_name
+----
+no_bounds	1	2
+no_file_stats	1	2
+retyped	0.1	0.1
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# none of them is left, each for its reason
+statement ok
+CREATE TEMP TABLE after_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+query I
+SELECT count(*) FROM after_stats
+----
+0
+
+# the table without stats and the table without a row stay without a stats row, the others keep theirs
+statement ok
+CREATE TEMP TABLE after_table_stats AS SELECT * FROM meta.ducklake_table_stats
+
+query TI
+SELECT table_name, record_count FROM after_table_stats JOIN tables USING (table_id) ORDER BY table_name
+----
+no_bounds	3
+no_file_stats	3
+retyped	1
+
+# a filter above the old bounds finds the row of the branch
+foreach name no_row no_file_stats no_bounds
+
+query I
+SELECT list(i ORDER BY i) FROM dl.{name} WHERE i > 50
+----
+[100]
+
+query II
+SELECT count(*), max(i) FROM dl.{name}
+----
+3	100
+
+endloop
+
+# the value reads wider than the old bound said
+query I
+SELECT count(*) FROM dl.retyped WHERE v > 0.1
+----
+1
+
+query I
+SELECT typeof(v) FROM dl.retyped
+----
+DOUBLE
+
+# the table without a row has the column of the branch
+query II
+SELECT count(*), count(x) FROM dl.bare
+----
+0	0
+
+statement ok
+DETACH dl

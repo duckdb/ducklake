@@ -1,0 +1,148 @@
+# name: test/sql/branches/branch_merge_conflicts_nested_schemas.test
+# description: a snapshot of a branch meets the schemas inside schemas that main created or dropped since the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# 1 the fork: two of the schemas hold a schema named leaf
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA dl.kept
+
+statement ok
+CREATE SCHEMA dl.gone
+
+statement ok
+CREATE SCHEMA dl.outer
+
+statement ok
+CREATE SCHEMA dl.outer.leaf
+
+statement ok
+CREATE SCHEMA dl.other
+
+statement ok
+CREATE SCHEMA dl.other.leaf
+
+statement ok
+CREATE SCHEMA dl.lost
+
+statement ok
+COMMIT
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot
+----
+1
+
+# the snapshots 2 to 6 become the commits of a branch that forks at 1
+statement ok
+DROP SCHEMA dl.kept
+
+statement ok
+CREATE SCHEMA dl.gone.inner
+
+statement ok
+DROP SCHEMA dl.outer.leaf
+
+statement ok
+DROP SCHEMA dl.other.leaf
+
+statement ok
+DROP SCHEMA dl.lost
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 1)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 1
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 1
+
+statement ok
+UPDATE meta.ducklake_schema SET branch_id = 1 WHERE begin_snapshot > 1
+
+statement ok
+UPDATE meta.ducklake_schema_visibility SET branch_id = 1 WHERE end_snapshot > 1
+
+statement ok
+UPDATE meta.ducklake_schema_visibility SET row_branch_id = 1 WHERE row_snapshot > 1
+
+# main numbers its next entries above those of the branch, as one counter for the catalog does
+statement ok
+UPDATE meta.ducklake_snapshot SET next_catalog_id = (SELECT max(next_catalog_id) FROM meta.ducklake_snapshot)
+WHERE branch_id = 0 AND snapshot_id = 1
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main commits the other half of each pair as its snapshots 2 to 5
+statement ok
+CREATE SCHEMA dl.kept.inner
+
+statement ok
+DROP SCHEMA dl.gone
+
+statement ok
+CREATE TABLE dl.outer.leaf.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.lost.t (i INTEGER)
+
+# a writer that does not know of parent schemas left the row of lost with a parent no row holds
+statement ok
+UPDATE meta.ducklake_schema SET parent_schema_id = 4242 WHERE schema_name = 'lost'
+
+query II
+SELECT branch_id, max(snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id ORDER BY 1
+----
+0	5
+1	6
+
+# a schema counts by its path, the leaf of other meets nothing, and a schema without its parent counts by its name
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+2	6	snapshot 2 of main - attempting to drop schema with name "kept" - but another transaction has created a schema inside this schema
+3	7	snapshot 3 of main - attempting to create schema with name "gone"."inner" - but another transaction has dropped one of its parent schemas "gone"
+4	8	snapshot 4 of main - attempting to drop schema with name "outer"."leaf" - but another transaction has created an entry in this schema
+5	9	NULL
+6	10	snapshot 5 of main - attempting to drop schema with name "lost" - but another transaction has created an entry in this schema
+
+# the merge fails on the first of them and writes nothing
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+attempting to merge branch "dev" - but its snapshot 2 meets snapshot 2 of main - attempting to drop schema with name "kept" - but another transaction has created a schema inside this schema
+
+query II
+SELECT branch_id, max(snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id ORDER BY 1
+----
+0	5
+1	6
+
+statement ok
+DETACH dl

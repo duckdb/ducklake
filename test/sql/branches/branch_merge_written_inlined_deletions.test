@@ -1,0 +1,69 @@
+# name: test/sql/branches/branch_merge_written_inlined_deletions.test
+# description: a delete of a branch meets the older of an inlined deletion and a delete file of main on its data file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# one data file with the rows 0 to 39
+statement ok
+INSERT INTO dl.t SELECT * FROM range(40)
+
+# the creation is snapshot 3 of main, the branch continues from 2 and deletes a row of the file as its snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+DELETE FROM dev.t WHERE i = 0
+
+statement ok
+DETACH dev
+
+# main deletes one row of the file inlined as its snapshot 4 and eleven rows with a delete file as its snapshot 5
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 10 AND 20
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0),
+    (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 0 AND NOT is_delete)
+----
+1	1
+
+# the snapshot of the branch meets the inlined deletion, the older of the two commits of main
+query IIT
+SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	6	snapshot 4 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*attempting to merge branch "dev" - but its snapshot 3 meets snapshot 4 of main - attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
+
+query I
+SELECT count(*) FROM dl.t
+----
+28
+
+statement ok
+DETACH dl
