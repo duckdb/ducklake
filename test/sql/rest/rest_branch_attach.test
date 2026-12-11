@@ -14,12 +14,12 @@ CREATE TABLE rest_lake.t AS SELECT 42 AS i
 statement ok rest_db:rest_server_con
 INSERT INTO rest_lake.t VALUES (43)
 
-statement ok rest_db:rest_server_con
-CALL ducklake_create_branch('rest_lake', 'dev')
-
-# main adds a file behind the fork
+# main adds a file behind the fork at its 3, the number that the snapshot of dev gets
 statement ok rest_db:rest_server_con
 INSERT INTO rest_lake.t VALUES (44)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev', version => 2)
 
 # the address of the server, without the prefix of a catalog
 statement ok rest_db:rest_server_con
