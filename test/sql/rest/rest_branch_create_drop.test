@@ -528,8 +528,31 @@ SELECT (SELECT list(i ORDER BY i) FROM fork.t), (SELECT list(i ORDER BY i) FROM 
 ----
 [1]	[1, 2, 9]
 
+# the branch commits a file through that attach
+statement ok rest_db:rest_server_con
+INSERT INTO fork.t VALUES (30)
+
 statement ok rest_db:rest_server_con
 DETACH fork
+
+# the client drops the branch that wrote, it lists the branches that are left and reads the rows of main
+statement ok
+CALL ducklake_drop_branch('lake', 'OLD')
+
+query II
+SELECT (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('lake')),
+    (SELECT list(i ORDER BY i) FROM lake.t)
+----
+[main, timed, beside, 2026-12-09]	[1, 2, 9]
+
+# the commit removed the file rows of the branch and scheduled its file, as the drop of a direct attach does
+query III rest_db:rest_server_con
+SELECT (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_file_visibility WHERE branch_id = 9),
+    count(*), count(f.data_file_id)
+FROM __ducklake_metadata_rest_lake.ducklake_files_scheduled_for_deletion
+LEFT JOIN __ducklake_metadata_rest_lake.ducklake_data_file f USING (data_file_id)
+----
+0	1	0
 
 statement ok
 DETACH lake
