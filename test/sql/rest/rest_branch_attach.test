@@ -4,7 +4,7 @@
 
 include test/template/rest_setup.test_template
 
-# t holds two files of main, dev continues from the second and ends the first at a snapshot of its own
+# t holds two files of main, dev continues from the second
 statement ok rest_db:rest_server_con
 CALL rest_lake.set_option('data_inlining_row_limit', 0)
 
@@ -15,18 +15,7 @@ statement ok rest_db:rest_server_con
 INSERT INTO rest_lake.t VALUES (43)
 
 statement ok rest_db:rest_server_con
-INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (1, 'dev', 0, 2)
-
-statement ok rest_db:rest_server_con
-INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
-    next_catalog_id, next_file_id, branch_id) SELECT 3, NOW(), schema_version, next_catalog_id, next_file_id, 1
-    FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE snapshot_id = 2 AND branch_id = 0
-
-statement ok rest_db:rest_server_con
-INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes VALUES (3, NULL, NULL, NULL, NULL, 1)
-
-statement ok rest_db:rest_server_con
-INSERT INTO __ducklake_metadata_rest_lake.ducklake_file_visibility VALUES (1, 1, 0, 3, true)
+CALL ducklake_create_branch('rest_lake', 'dev')
 
 # main adds a file behind the fork
 statement ok rest_db:rest_server_con
@@ -45,6 +34,10 @@ ATTACH 'ducklake:rest:{rest_address}' AS dev (BRANCH 'dev')
 The DuckLake REST server does not serve branch "dev" under "rest_lake": a branch is served under a prefix of its own
 
 include test/template/rest_branch_setup.test_template
+
+# through its attachment dev ends the first file at a snapshot of its own
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake_dev.t WHERE i = 42
 
 # what the attachments of the server read, main and dev
 query II rest_db:rest_server_con
