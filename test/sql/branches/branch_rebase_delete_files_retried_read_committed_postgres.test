@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_delete_files_retried_read_committed_postgres.test
-# description: under READ COMMITTED a rebase writes its delete file for the head its commit met, also behind a held attempt
+# description: under READ COMMITTED a rebase writes its delete file for the head its commit met, in one attempt or two
 # group: [branches]
 
 require ducklake
