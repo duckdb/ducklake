@@ -1,0 +1,178 @@
+# name: test/sql/branches/branch_merge_flushed_inlined_deletion.test
+# description: a deletion of an inlined row that main flushed behind the fork meets a delete of the branch on that file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# the rows of u are inlined at snapshot 3, main deletes one of them at 4, before the branch
+statement ok
+INSERT INTO dl.u VALUES (1), (2), (3), (4), (5)
+
+statement ok
+DELETE FROM dl.u WHERE i = 1
+
+# the creation is snapshot 5, the flush at 6 writes the rows to a data file and the deletion to a delete file
+statement ok
+CALL ducklake_create_branch('dl', 'old')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'old')
+
+statement ok
+DELETE FROM old.u WHERE i = 2
+
+statement ok
+DETACH old
+
+# main deleted nothing since the fork, the delete file of the branch holds the deletion of main as well
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'old')
+----
+5	7	NULL
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.u AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM dl.u AT (VERSION => 4)),
+    (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1, 2, 3, 4, 5]	[2, 3, 4, 5]	[3, 4, 5]
+
+# the rows of t are inlined at snapshot 9, three more rows of u at 10, main deletes one of those at 11
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4), (5)
+
+statement ok
+INSERT INTO dl.u VALUES (6), (7), (8)
+
+statement ok
+DELETE FROM dl.u WHERE i = 7
+
+# the creation is snapshot 12, behind it main deletes a row of t at 13 and flushes u at 14 and t at 15
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'u')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the branch deletes a row of u at its snapshot 12 and two rows of t at 13 and 14
+statement ok
+DELETE FROM dev.u WHERE i = 8
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+DETACH dev
+
+# the changes of main list no delete of a file, the delete file of t holds a deletion behind the fork
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 12
+ORDER BY snapshot_id
+----
+13	inlined_delete:1
+14	inline_flush:2
+15	inline_flush:1
+
+# the delete of u meets no deletion of main behind the fork, the deletes of t meet the one of snapshot 13
+query IIT
+SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+12	16	NULL
+13	17	snapshot 13 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
+14	18	snapshot 13 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*attempting to merge branch "dev" - but its snapshot 13 meets snapshot 13 of main - attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
+
+# main keeps its deletions
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT id FROM dl.current_snapshot())
+----
+[2, 3, 4, 5]	[3, 4, 5, 6, 8]	15
+
+# four more rows of t are inlined at snapshot 16, main deletes one of them at 17, before the third branch
+statement ok
+INSERT INTO dl.t VALUES (10), (11), (12), (13)
+
+statement ok
+DELETE FROM dl.t WHERE i = 10
+
+# the creation is snapshot 18, behind it main deletes a second row at 19 and flushes t at 20
+statement ok
+CALL ducklake_create_branch('dl', 'mixed')
+
+statement ok
+DELETE FROM dl.t WHERE i = 11
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+# main commits its snapshot 21 on the other table
+statement ok
+INSERT INTO dl.u VALUES (9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mixed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'mixed')
+
+statement ok
+DELETE FROM mixed.t WHERE i = 12
+
+statement ok
+DETACH mixed
+
+# one delete file holds both deletions of main and is dated to the one before the fork, the plan names the head
+query IIT
+SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
+FROM ducklake_merge_branch('dl', 'mixed', dry_run => true)
+----
+18	22	snapshot 21 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('dl', 'mixed')
+----
+<REGEX>:.*attempting to merge branch "mixed" - but its snapshot 18 meets snapshot 21 of main - attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT id FROM dl.current_snapshot())
+----
+[2, 3, 4, 5, 12, 13]	21
+
+statement ok
+DETACH dl

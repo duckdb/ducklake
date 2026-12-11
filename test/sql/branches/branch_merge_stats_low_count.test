@@ -1,0 +1,100 @@
+# name: test/sql/branches/branch_merge_stats_low_count.test
+# description: a merge that ends the files of a table whose record count is below the records of those files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.a (id BIGINT)
+
+statement ok
+INSERT INTO dl.a VALUES (1000), (1001), (1002), (1003), (1004)
+
+statement ok
+INSERT INTO dl.a SELECT 100 + range FROM range(40)
+
+statement ok
+INSERT INTO dl.a SELECT 2000 + range FROM range(40)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'a')
+
+statement ok
+DELETE FROM dl.a WHERE id < 1003
+
+statement ok
+COMMIT
+
+# the two live files of the table hold 45 records
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+40
+
+query I
+SELECT count(*) FROM dl.a
+----
+42
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+DELETE FROM dev.a
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT count(*) FROM dl.a
+----
+0
+
+# the count is the rows stored behind the merge, the bounds went with the ended files
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats
+----
+0
+
+statement ok
+INSERT INTO dl.a VALUES (7)
+
+query II
+SELECT min(id), max(id) FROM dl.a
+----
+7	7
+
+query I
+SELECT id FROM dl.a ORDER BY id DESC LIMIT 1
+----
+7
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+1

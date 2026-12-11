@@ -1,0 +1,72 @@
+# name: test/sql/branches/branch_merge_equal_lists_inlined.test
+# description: inlined deletions of main with equal change lists on two files, a branch meets the one on its file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.f (i INTEGER)
+
+# two data files of forty rows
+statement ok
+INSERT INTO dl.f SELECT * FROM range(40)
+
+statement ok
+INSERT INTO dl.f SELECT * FROM range(100, 140)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the branch deletes a row of the second file
+statement ok
+DELETE FROM dev.f WHERE i = 105
+
+statement ok
+DETACH dev
+
+# main deletes a row of the first file and then one of the second, both inlined
+statement ok
+DELETE FROM dl.f WHERE i = 1
+
+statement ok
+DELETE FROM dl.f WHERE i = 101
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0
+----
+2
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	inlined_delete:1
+6	inlined_delete:1
+
+# the delete of the branch meets the second commit of main, the one on its file
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	7	snapshot 6 of main - attempting to delete from file with index "1" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*attempting to merge branch "dev" - but its snapshot 4 meets snapshot 6 of main - attempting to delete from file with index "1" - but another transaction has deleted from it.*
+
+statement ok
+DETACH dl

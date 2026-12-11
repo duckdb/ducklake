@@ -73,6 +73,7 @@
     {
       "reason": "Test only for Postgres as catalog",
       "paths": [
+        "test/sql/branches/branch_merge_read_committed_postgres.test",
         "test/sql/metadata/ducklake_settings_postgres.test",
         "test/sql/metadata/postgres_long_metadata_schema.test",
         "test/sql/retry/postgres_rollback_connection_loss.test",
@@ -109,6 +110,7 @@
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
         "test/sql/branches/postgres_branch_create_beside_expiry_read_committed.test",
         "test/sql/branches/postgres_branch_drop_read_committed.test",
+        "test/sql/branches/postgres_branch_merge_held_listing.test",
         "test/sql/branches/postgres_branch_name_create_read_committed.test",
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
         "test/sql/branches/postgres_branch_name_reset_read_committed.test",
@@ -248,6 +250,7 @@
         "test/sql/general/default_path.test",
         "test/sql/general/metadata_parameters.test",
         "test/sql/remove_orphans/metadata_in_data_path.test",
+        "test/sql/branches/branch_merge_unknown_publication_files.test",
         "test/sql/transaction/commit_unknown_publication_fatal_error.test",
         "test/sql/transaction/commit_unknown_publication_files.test",
         "test/sql/transaction/commit_unknown_publication_conflict_words.test",
@@ -370,7 +373,23 @@
     {
       "reason": "Quack starts no commit batch beside the transaction a second connection holds open on its catalog",
       "paths": [
-        "test/sql/branches/branch_drop_commit_concurrent.test"
+        "test/sql/branches/branch_drop_commit_concurrent.test",
+        "test/sql/branches/branch_merge_concurrent.test"
+      ]
+    },
+    {
+      "reason": "Quack shows concurrent commits, a merge commits at once where the test counts a second attempt",
+      "paths": [
+        "test/sql/branches/branch_merge_replay_data_files_retried.test",
+        "test/sql/branches/branch_merge_replay_delete_files_retried.test"
+      ]
+    },
+    {
+      "reason": "Quack shows concurrent commits, a merge refuses in its first attempt where the test counts a second",
+      "paths": [
+        "test/sql/branches/branch_merge_concurrent_attempts.test",
+        "test/sql/branches/branch_merge_fork_above_main.test",
+        "test/sql/branches/branch_merge_refusal_retry_words.test"
       ]
     },
     {

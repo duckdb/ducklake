@@ -14,6 +14,7 @@ enum class ChangeType {
 	DROPPED_VIEW,
 	INSERTED_INTO_TABLE,
 	DELETED_FROM_TABLE,
+	DELETE_ATTEMPTED_ON_TABLE,
 	INSERTED_INTO_TABLE_INLINED,
 	DELETED_FROM_TABLE_INLINED,
 	FLUSHED_INLINE_DATA_FOR_TABLE,
@@ -30,6 +31,7 @@ enum class ChangeType {
 	DROPPED_SNAPSHOT_TAG,
 	CREATED_BRANCH,
 	DROPPED_BRANCH,
+	MERGED_BRANCH,
 	EXPIRED_SNAPSHOT
 };
 
@@ -48,6 +50,7 @@ constexpr StringUtil::EnumStringLiteral CHANGE_TYPE_NAMES[] = {
     {static_cast<uint32_t>(ChangeType::ALTERED_TABLE), "altered_table"},
     {static_cast<uint32_t>(ChangeType::ALTERED_VIEW), "altered_view"},
     {static_cast<uint32_t>(ChangeType::DELETED_FROM_TABLE), "deleted_from_table"},
+    {static_cast<uint32_t>(ChangeType::DELETE_ATTEMPTED_ON_TABLE), "delete_attempted_on_table"},
     {static_cast<uint32_t>(ChangeType::COMPACTED_TABLE), "compacted_table"},
     {static_cast<uint32_t>(ChangeType::MERGE_ADJACENT), "merge_adjacent"},
     {static_cast<uint32_t>(ChangeType::REWRITE_DELETE), "rewrite_delete"},
@@ -59,6 +62,7 @@ constexpr StringUtil::EnumStringLiteral CHANGE_TYPE_NAMES[] = {
     {static_cast<uint32_t>(ChangeType::DROPPED_SNAPSHOT_TAG), "dropped_tag"},
     {static_cast<uint32_t>(ChangeType::CREATED_BRANCH), "created_branch"},
     {static_cast<uint32_t>(ChangeType::DROPPED_BRANCH), "dropped_branch"},
+    {static_cast<uint32_t>(ChangeType::MERGED_BRANCH), "merged_branch"},
     {static_cast<uint32_t>(ChangeType::EXPIRED_SNAPSHOT), "expired_snapshot"}};
 
 //! A change that names a table or view by its id, with the set that collects it
@@ -72,6 +76,7 @@ constexpr TableChange TABLE_CHANGES[] = {
     {ChangeType::DROPPED_VIEW, &SnapshotChangeInformation::dropped_views},
     {ChangeType::INSERTED_INTO_TABLE, &SnapshotChangeInformation::inserted_tables},
     {ChangeType::DELETED_FROM_TABLE, &SnapshotChangeInformation::tables_deleted_from},
+    {ChangeType::DELETE_ATTEMPTED_ON_TABLE, &SnapshotChangeInformation::tables_delete_attempted},
     {ChangeType::ALTERED_TABLE, &SnapshotChangeInformation::altered_tables},
     {ChangeType::ALTERED_VIEW, &SnapshotChangeInformation::altered_views},
     {ChangeType::COMPACTED_TABLE, &SnapshotChangeInformation::tables_compacted},
@@ -214,6 +219,11 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 			result.dropped_branches.insert(DuckLakeUtil::ParseQuotedValue(entry.change_value, pos));
 			break;
 		}
+		case ChangeType::MERGED_BRANCH: {
+			idx_t pos = 0;
+			result.merged_branches.insert(DuckLakeUtil::ParseQuotedValue(entry.change_value, pos));
+			break;
+		}
 		case ChangeType::EXPIRED_SNAPSHOT:
 			result.expired_snapshots.insert(StringUtil::ToUnsigned(entry.change_value));
 			break;
@@ -224,4 +234,25 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 	return result;
 }
 
+string SnapshotChangeInformation::MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset) {
+	string result;
+	idx_t pos = 0;
+	while (pos < changes_made.size()) {
+		auto start = pos;
+		auto entry = ParseChangeEntry(changes_made, pos);
+		if (!result.empty()) {
+			result += ",";
+		}
+		auto snapshot_id =
+		    entry.change_type == ChangeType::EXPIRED_SNAPSHOT ? StringUtil::ToUnsigned(entry.change_value) : idx_t(0);
+		if (snapshot_id > after_snapshot) {
+			result += "expired_snapshot:" + to_string(snapshot_id + offset);
+		} else {
+			result += changes_made.substr(start, pos - start);
+		}
+		// the separator of the next entry
+		pos++;
+	}
+	return result;
+}
 } // namespace duckdb

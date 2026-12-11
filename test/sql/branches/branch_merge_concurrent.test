@@ -1,0 +1,251 @@
+# name: test/sql/branches/branch_merge_concurrent.test
+# description: what a merge meets when another commit lands between its call and its commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev continues from the head of main, snapshot 2
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (7, 'dev', 0, 2)
+
+# a commit of main lands while the merge is open, the merge commits behind it
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok con2
+INSERT INTO dl.t VALUES (2)
+
+statement ok con1
+COMMIT
+
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+4	[1, 2]
+
+# a drop of the branch lands while the merge is open
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (7, 'dev', 0, 4)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement error con1
+COMMIT
+----
+attempting to merge branch with name dev - but another transaction has dropped or merged it already
+
+# a merge of the branch from another connection lands while the merge is open
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (8, 'dev', 0, 5)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok con2
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement error con1
+COMMIT
+----
+attempting to merge branch with name dev - but another transaction has dropped or merged it already
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	{branches_merged=[dev]}
+5	{branches_dropped=[dev]}
+6	{branches_merged=[dev]}
+
+# a commit of the branch lands while the merge is open, the merge takes it with the others
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'dev', 0, 6)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 7, NOW(), schema_version, next_catalog_id, next_file_id, 9 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 6 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (7, NULL, 'first', NULL, NULL, 9)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
+----
+1
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 8, NOW(), schema_version, next_catalog_id, next_file_id, 9 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 6 AND branch_id = 0
+
+statement ok con2
+INSERT INTO meta.ducklake_snapshot_changes VALUES (8, NULL, 'second', NULL, NULL, 9)
+
+statement ok con2
+COMMIT
+
+statement ok con1
+COMMIT
+
+query IIT
+SELECT branch_id, snapshot_id, author FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 6
+ORDER BY branch_id, snapshot_id
+----
+0	7	first
+0	8	second
+0	9	NULL
+9	7	first
+9	8	second
+9	9	NULL
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+9
+
+# the merge lands while a commit of the branch is open, that commit meets the snapshot key the merge took
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (10, 'dev', 0, 9)
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 10
+----
+0
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok con2
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 10, NOW(), schema_version, next_catalog_id, next_file_id, 10 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 9 AND branch_id = 0
+
+statement error con2
+INSERT INTO meta.ducklake_snapshot_changes VALUES (10, NULL, 'behind', NULL, NULL, 10)
+----
+<REGEX>:.*(constraint|UNIQUE|duplicate).*
+
+statement ok con2
+ROLLBACK
+
+# a commit of the branch that read an older head meets a changes row the merge left with the branch
+statement error
+INSERT INTO meta.ducklake_snapshot_changes VALUES (8, NULL, 'older', NULL, NULL, 9)
+----
+<REGEX>:.*(constraint|UNIQUE|duplicate).*
+
+# a commit of main lands while the merge of a branch with a snapshot is open, the snapshot lands behind that commit
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (11, 'dev', 0, 10)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 11, NOW(), schema_version, next_catalog_id, next_file_id, 11 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 10 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (11, NULL, 'replayed', NULL, NULL, 11)
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+11	11
+
+statement ok con2
+INSERT INTO dl.t VALUES (3)
+
+statement ok con1
+COMMIT
+
+query ITT
+SELECT snapshot_id, author, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
+ORDER BY snapshot_id
+----
+11	NULL	inserted_into_table:1
+12	replayed	NULL
+13	NULL	merged_branch:"dev"
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+13	[1, 2, 3]
+
+# a commit of main that a snapshot of the branch cannot follow lands while the merge is open
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (12, 'dev', 0, 13)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 14, NOW(), schema_version, next_catalog_id, next_file_id, 12 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 13 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (14, 'inserted_into_table:1', NULL, NULL, NULL, 12)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok con2
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "dev" - but its snapshot 14 meets snapshot 14 of main - attempting to insert into table with index "1" - but another transaction has altered it
+
+query II
+SELECT (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'), (SELECT id FROM dl.current_snapshot())
+----
+1	14
+
+statement ok
+DETACH dl

@@ -51,6 +51,17 @@ CALL ducklake_reset_branch('dl', 'dev', version => 1, timestamp => now(), expect
 ----
 DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
 
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+# the refusal is raised when the call is bound
+statement error
+DESCRIBE SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
 query I
 SELECT COUNT(*) FROM ducklake_branches('dl')
 ----
@@ -81,6 +92,11 @@ DuckLake 1.1 does not support branches
 
 statement error
 CALL ducklake_reset_branch('dl', 'dev', version => 1)
+----
+DuckLake 1.1 does not support branches
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
 ----
 DuckLake 1.1 does not support branches
 

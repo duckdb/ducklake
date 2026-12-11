@@ -1,0 +1,34 @@
+# Counts the data files and delete files that an event of main names and that miss their row or their file
+
+# every statement reads one table of meta, as much as a statement on a Quack catalog may scan
+statement ok
+CREATE OR REPLACE TEMP TABLE main_file_events AS
+SELECT data_file_id FROM meta.ducklake_file_visibility WHERE branch_id = 0
+
+statement ok
+CREATE OR REPLACE TEMP TABLE main_delete_file_events AS
+SELECT delete_file_id FROM meta.ducklake_delete_file_visibility WHERE branch_id = 0
+
+statement ok
+CREATE OR REPLACE TEMP TABLE data_file_rows AS SELECT data_file_id, path FROM meta.ducklake_data_file
+
+statement ok
+CREATE OR REPLACE TEMP TABLE delete_file_rows AS
+SELECT delete_file_id, data_file_id, path FROM meta.ducklake_delete_file
+
+# a named file without a row in meta has no path
+statement ok
+CREATE OR REPLACE TEMP TABLE named_files AS
+SELECT f.path FROM (SELECT data_file_id FROM main_file_events
+                    UNION SELECT d.data_file_id FROM delete_file_rows d
+                    JOIN main_delete_file_events v USING (delete_file_id)) named
+LEFT JOIN data_file_rows f USING (data_file_id)
+UNION ALL SELECT d.path FROM main_delete_file_events v LEFT JOIN delete_file_rows d USING (delete_file_id)
+
+query TI
+SELECT count(*) > 0, count(*) FILTER (WHERE n.path IS NULL OR NOT EXISTS (
+    SELECT 1 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g
+    WHERE ends_with('/' || replace(g.file, '\', '/'), '/' || replace(n.path, '\', '/'))))
+FROM named_files n
+----
+true	0

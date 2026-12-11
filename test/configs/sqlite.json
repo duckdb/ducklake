@@ -83,6 +83,7 @@
         "test/sql/secrets/ducklake_secret_storages.test",
         "test/sql/remove_orphans/metadata_in_data_path.test",
         "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test",
+        "test/sql/branches/branch_merge_unknown_publication_files.test",
         "test/sql/transaction/commit_unknown_publication_fatal_error.test",
         "test/sql/transaction/commit_unknown_publication_files.test",
         "test/sql/transaction/commit_unknown_publication_conflict_words.test",
@@ -113,6 +114,7 @@
     {
       "reason": "Test only for Postgres as catalog",
       "paths": [
+        "test/sql/branches/branch_merge_read_committed_postgres.test",
         "test/sql/metadata/ducklake_settings_postgres.test",
         "test/sql/metadata/postgres_long_metadata_schema.test",
         "test/sql/retry/postgres_rollback_connection_loss.test",
@@ -157,6 +159,7 @@
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
         "test/sql/branches/postgres_branch_name_reset_read_committed.test",
         "test/sql/branches/postgres_branch_read_committed.test",
+        "test/sql/branches/postgres_branch_merge_held_listing.test",
         "test/sql/branches/postgres_branch_reset_held_listing.test",
         "test/sql/branches/postgres_branch_reset_open_attach_read_committed.test",
         "test/sql/branches/postgres_branch_reset_read_committed.test",
@@ -232,6 +235,16 @@
         "test/sql/branches/branch_create_beside_merge.test",
         "test/sql/branches/branch_drop_writer.test",
         "test/sql/branches/branch_drop_writer_expired_fork.test",
+        "test/sql/branches/branch_merge_concurrent.test",
+        "test/sql/branches/branch_merge_concurrent_attempts.test",
+        "test/sql/branches/branch_merge_fork_above_main.test",
+        "test/sql/branches/branch_merge_refusal_retry_words.test",
+        "test/sql/branches/branch_merge_replay_data_files_retried.test",
+        "test/sql/branches/branch_merge_replay_delete_files_concurrent.test",
+        "test/sql/branches/branch_merge_replay_delete_files_retried.test",
+        "test/sql/branches/branch_merge_stats_late_inlined_only.test",
+        "test/sql/branches/branch_merge_stats_late_inlined_table.test",
+        "test/sql/branches/branch_merge_written_concurrent.test",
         "test/sql/branches/branch_write_beside_checkpoint.test",
         "test/sql/branches/branch_write_beside_expiry.test",
         "test/sql/branches/branch_write_beside_flush.test",
@@ -244,7 +257,8 @@
         "test/sql/branches/branch_write_stats_retry.test",
         "test/sql/retry/retry_main_beside_branch_delete_files.test",
         "test/sql/branches/branch_write_two_branches.test",
-        "test/sql/branches/branch_write_main_maintenance_frame.test"
+        "test/sql/branches/branch_write_main_maintenance_frame.test",
+        "test/sql/branches/branch_merge_reset_concurrent.test"
       ]
     }
   ]

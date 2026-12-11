@@ -1,6 +1,7 @@
 #include "common/parquet_file_scanner.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/common/multi_file/multi_file_states.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 
@@ -65,6 +66,15 @@ const vector<LogicalType> &ParquetFileScanner::GetTypes() const {
 
 const vector<Identifier> &ParquetFileScanner::GetNames() const {
 	return return_names;
+}
+
+const vector<MultiFileColumnDefinition> &ParquetFileScanner::GetColumns() const {
+	// the bind keeps the reader of the file until the scan takes it over
+	auto &reader = bind_data->Cast<MultiFileBindData>().initial_reader;
+	if (!reader) {
+		throw InternalException("ParquetFileScanner - the columns of the file are read before its scan starts");
+	}
+	return reader->GetColumns();
 }
 
 optional_idx ParquetFileScanner::FindColumn(const Identifier &name) const {

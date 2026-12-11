@@ -47,16 +47,17 @@ struct TransactionChangeInformation {
 	//! The snapshot tags created and dropped, by name
 	case_insensitive_set_t created_snapshot_tags;
 	case_insensitive_set_t dropped_snapshot_tags;
-	//! The branches created and dropped, by name
+	//! The branches created, dropped and merged, by name
 	case_insensitive_set_t created_branches;
 	case_insensitive_set_t dropped_branches;
+	case_insensitive_set_t merged_branches;
 	//! The snapshots the commit expires, read in each commit attempt
 	set<idx_t> expired_snapshots;
 
 	//! Whether the commit changes catalog-wide names, which every commit attempt validates
 	bool HasRefChanges() const {
 		return !created_snapshot_tags.empty() || !dropped_snapshot_tags.empty() || !created_branches.empty() ||
-		       !dropped_branches.empty();
+		       !dropped_branches.empty() || !merged_branches.empty();
 	}
 
 	//! Whether the commit changes no schema, table, view, macro or catalog-wide name
@@ -103,6 +104,8 @@ struct SnapshotChangeInformation {
 	set<MacroIndex> dropped_table_macros;
 	set<TableIndex> inserted_tables;
 	set<TableIndex> tables_deleted_from;
+	//! Tables a commit of a branch tried to delete from without deleting a row
+	set<TableIndex> tables_delete_attempted;
 	set<TableIndex> tables_compacted;
 	set<TableIndex> tables_merge_adjacent;
 	set<TableIndex> tables_rewrite_delete;
@@ -113,8 +116,11 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t dropped_snapshot_tags;
 	case_insensitive_set_t created_branches;
 	case_insensitive_set_t dropped_branches;
+	case_insensitive_set_t merged_branches;
 	set<idx_t> expired_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
+	//! The change list with every expired snapshot above the given one moved by the offset
+	static string MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset);
 };
 
 } // namespace duckdb
