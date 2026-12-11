@@ -2253,12 +2253,17 @@ void DuckLakeTransaction::QueueNewBranch(const string &name, idx_t parent_id, id
 }
 
 const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string &name, const char *change,
-                                                                   vector<DuckLakeBranchInfo> &branches) {
+                                                                   vector<DuckLakeBranchInfo> &branches,
+                                                                   optional_idx expected_branch_id) {
 	if (StringUtil::CIEquals(name, "main")) {
 		throw InvalidInputException("The main branch cannot be %s", change);
 	}
 	branches = GetMetadataManager().LoadBranches();
 	auto committed = DuckLakeBranchChain::FindBranch(branches, name, state->dropped_branches);
+	if (expected_branch_id.IsValid() && (!committed || committed->branch_id != expected_branch_id.GetIndex())) {
+		// the name no longer names the branch with the expected id
+		DuckLakeTransactionState::ThrowNameConflict(name, "drop branch", "dropped it already");
+	}
 	if (!committed) {
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 	}
@@ -2287,23 +2292,8 @@ void DuckLakeTransaction::DropBranch(const string &name, optional_idx expected_b
 		ExpireReleasedSnapshots();
 		return;
 	}
-	if (StringUtil::CIEquals(name, "main")) {
-		throw InvalidInputException("The main branch cannot be dropped");
-	}
-	auto branches = GetMetadataManager().LoadBranches();
-	auto named = DuckLakeBranchChain::FindBranch(branches, name, state->dropped_branches);
-	if (expected_branch_id.IsValid() && (!named || named->branch_id != expected_branch_id.GetIndex())) {
-		// the name no longer names the branch with the expected id
-		DuckLakeTransactionState::ThrowNameConflict(name, "drop branch", "dropped it already");
-	}
-	if (!named) {
-		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
-	}
-	if (named->branch_id == 0) {
-		// the row of main under another name
-		throw InvalidInputException("The main branch cannot be dropped");
-	}
-	auto &committed = *named;
+	vector<DuckLakeBranchInfo> branches;
+	auto &committed = LoadCommittedBranch(name, "dropped", branches, expected_branch_id);
 	auto child = state->FindContinuingBranch(branches, committed.branch_id);
 	if (child) {
 		throw InvalidInputException("Cannot drop branch \"%s\", branch \"%s\" continues from it", committed.name,
