@@ -1147,6 +1147,7 @@
         "test/sql/branches/branch_rebase_pinned_attach.test",
         "test/sql/branches/branch_rebase_refusal_retry_words.test",
         "test/sql/branches/branch_rebase_refusals.test",
+        "test/sql/branches/branch_rebase_replay.test",
         "test/sql/branches/branch_rebase_reset.test",
         "test/sql/branches/branch_rebase_reset_concurrent.test",
         "test/sql/branches/branch_rebase_statements.test",
