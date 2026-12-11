@@ -589,3 +589,189 @@ include test/template/branch_named_files.test_template
 include test/template/branch_stored_files.test_template
 
 include test/template/branch_merge_scheduled_live.test_template
+
+# num commits its snapshots 27 and 28, the number 28 names its head
+statement ok
+CALL ducklake_create_branch('dl', 'num')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS num (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'num')
+
+statement ok
+INSERT INTO num.t VALUES (70)
+
+statement ok
+INSERT INTO num.t VALUES (71)
+
+statement ok
+DETACH num
+
+statement error
+CALL ducklake_reset_branch('dl', 'num', version => 28)
+----
+Branch "num" is at snapshot 28 already
+
+# the rebase moves both commits one up, the number 28 lies above the new fork and names the first of them
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'num') ORDER BY source_snapshot
+----
+27	28
+28	29
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+19	other	0	25
+21	num	0	27
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+# a reset by that number is refused when it names the head the caller saw before the rebase
+statement error
+CALL ducklake_reset_branch('dl', 'num', version => 28, expected_snapshot => 28)
+----
+Branch "num" is at snapshot 29, not the expected snapshot 28
+
+# without it the reset lands on the first commit, the second is no commit of the branch any more
+statement ok
+CALL ducklake_reset_branch('dl', 'num', version => 28)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+19	other	0	25
+21	(empty)	0	27
+22	num	21	28
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS num (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'num')
+
+query II
+SELECT (SELECT id FROM num.current_snapshot()), (SELECT list(i ORDER BY i) FROM num.t)
+----
+28	[1, 2, 3, 70]
+
+statement ok
+DETACH num
+
+# the remap rows of the rebase and both commits stay with the row the reset retired, no file is scheduled
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+WHERE branch_id > 19 ORDER BY ALL
+----
+21	28	20	27	28
+21	28	20	28	29
+
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 21),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+[28, 29]	1
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+# tim commits twice, the time of its first commit is a time at which that commit was its head
+statement ok
+CALL ducklake_create_branch('dl', 'tim')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tim (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'tim')
+
+statement ok
+INSERT INTO tim.t VALUES (80)
+
+statement ok
+INSERT INTO tim.t VALUES (81)
+
+statement ok
+DETACH tim
+
+statement ok
+SET VARIABLE time_of_first = (SELECT snapshot_time::TIMESTAMPTZ FROM meta.ducklake_snapshot
+    WHERE branch_id = 23 AND snapshot_id = 30)
+
+statement ok
+INSERT INTO dl.o VALUES (3)
+
+# before the rebase a reset by that time lands on the first commit
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'tim', timestamp => getvariable('time_of_first'))
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+WHERE branch_name = 'tim'
+----
+NULL	tim	23	30
+
+statement ok
+ROLLBACK
+
+# the rebase gives both commits its own time
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'tim') ORDER BY source_snapshot
+----
+30	32
+31	33
+
+query II
+SELECT count(*), count(*) FILTER (WHERE snapshot_time::TIMESTAMPTZ > getvariable('time_of_first'))
+FROM meta.ducklake_snapshot WHERE branch_id = 24
+----
+2	2
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+# behind it a reset by the time noted before lands on the snapshot main had then and removes both commits
+statement ok
+CALL ducklake_reset_branch('dl', 'tim', timestamp => getvariable('time_of_first'))
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+19	other	0	25
+21	(empty)	0	27
+22	num	21	28
+25	tim	0	30
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tim (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'tim')
+
+query III
+SELECT (SELECT id FROM tim.current_snapshot()), (SELECT list(i ORDER BY i) FROM tim.t),
+    (SELECT list(i ORDER BY i) FROM tim.o)
+----
+30	[1, 2, 3]	[1, 2]
+
+statement ok
+DETACH tim
+
+# the remap rows of the rebase went with its row, the files of both commits are scheduled
+query II
+SELECT (SELECT list(DISTINCT branch_id ORDER BY branch_id) FROM meta.ducklake_snapshot_remap),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+[19, 21]	3
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_merge_scheduled_live.test_template
