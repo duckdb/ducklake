@@ -12,17 +12,12 @@
 
 namespace duckdb {
 
-static unique_ptr<FunctionData> DuckLakeTableChangesBind(ClientContext &context, TableFunctionBindInput &input,
-                                                         vector<LogicalType> &return_types, vector<Identifier> &names,
-                                                         DuckLakeScanType scan_type) {
-	auto start_at_clause = DuckLakeTableFunctionUtil::AtClauseFromValue(input.inputs[3]);
-	auto end_at_clause = DuckLakeTableFunctionUtil::AtClauseFromValue(input.inputs[4]);
-
-	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	auto &transaction = DuckLakeTransaction::Get(context, catalog);
-	auto table_name = DuckLakeTableFunctionUtil::GetTableName(input.inputs[2]);
-	// the end of a change feed is the newest snapshot at or before its timestamp, also before expired snapshots
-	auto end_snapshot = transaction.GetSnapshot(end_at_clause, SnapshotBound::UPPER_BOUND);
+//! Binds the scan of the changes of a table up to the end snapshot, the caller sets where they start
+static DuckLakeFunctionInfo &BindChangesScan(ClientContext &context, TableFunctionBindInput &input,
+                                             vector<LogicalType> &return_types, vector<Identifier> &names,
+                                             DuckLakeCatalog &catalog, const string &table_name,
+                                             const DuckLakeSnapshot &end_snapshot, DuckLakeScanType scan_type,
+                                             unique_ptr<FunctionData> &bind_data) {
 	BoundAtClause end_version_clause("version", Value::BIGINT(NumericCast<int64_t>(end_snapshot.snapshot_id)));
 	EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, QualifiedName(Identifier(table_name)), end_version_clause,
 	                       QueryErrorContext());
@@ -33,7 +28,6 @@ static unique_ptr<FunctionData> DuckLakeTableChangesBind(ClientContext &context,
 	    DuckLakeBaseMetadataFunction::GetTableEntry(context, catalog, input.inputs[1].GetValue<string>(), lookup,
 	                                                "Data change feed functions only support tables.");
 
-	unique_ptr<FunctionData> bind_data;
 	input.table_function = BoundTableFunction(table.GetScanFunction(context, bind_data, lookup));
 
 	auto &function_info = input.table_function.function_info->Cast<DuckLakeFunctionInfo>();
@@ -47,13 +41,30 @@ static unique_ptr<FunctionData> DuckLakeTableChangesBind(ClientContext &context,
 	QueryResult::DeduplicateColumns(output_names);
 	names.assign(output_names.begin() + 2, output_names.end());
 	return_types = function_info.column_types;
-	function_info.start_snapshot =
-	    make_uniq<DuckLakeSnapshot>(transaction.GetSnapshot(start_at_clause, SnapshotBound::LOWER_BOUND));
 	function_info.scan_type = scan_type;
 	if (scan_type == DuckLakeScanType::SCAN_DELETIONS) {
 		// Per-row deletion snapshots are populated after the file reader applies pushed filters.
 		input.table_function.filter_pushdown = false;
 	}
+	return function_info;
+}
+
+static unique_ptr<FunctionData> DuckLakeTableChangesBind(ClientContext &context, TableFunctionBindInput &input,
+                                                         vector<LogicalType> &return_types, vector<Identifier> &names,
+                                                         DuckLakeScanType scan_type) {
+	auto start_at_clause = DuckLakeTableFunctionUtil::AtClauseFromValue(input.inputs[3]);
+	auto end_at_clause = DuckLakeTableFunctionUtil::AtClauseFromValue(input.inputs[4]);
+
+	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	auto table_name = DuckLakeTableFunctionUtil::GetTableName(input.inputs[2]);
+	// the end of a change feed is the newest snapshot at or before its timestamp, also before expired snapshots
+	auto end_snapshot = transaction.GetSnapshot(end_at_clause, SnapshotBound::UPPER_BOUND);
+	unique_ptr<FunctionData> bind_data;
+	auto &function_info =
+	    BindChangesScan(context, input, return_types, names, catalog, table_name, end_snapshot, scan_type, bind_data);
+	function_info.start_snapshot =
+	    make_uniq<DuckLakeSnapshot>(transaction.GetSnapshot(start_at_clause, SnapshotBound::LOWER_BOUND));
 	return bind_data;
 }
 
@@ -67,6 +78,49 @@ static unique_ptr<FunctionData> DuckLakeTableDeletionsBind(ClientContext &contex
                                                            vector<LogicalType> &return_types,
                                                            vector<Identifier> &names) {
 	return DuckLakeTableChangesBind(context, input, return_types, names, DuckLakeScanType::SCAN_DELETIONS);
+}
+
+static unique_ptr<FunctionData> DuckLakeTableChangesSinceBind(ClientContext &context, TableFunctionBindInput &input,
+                                                              vector<LogicalType> &return_types,
+                                                              vector<Identifier> &names, DuckLakeScanType scan_type) {
+	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	auto table_name = DuckLakeTableFunctionUtil::GetTableName(input.inputs[2]);
+	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[3]);
+	auto steps = DuckLakeMetadataManager::ReadBranchSteps(*transaction.GetMetadataManager().QueryBranchSteps(side));
+	auto expired = DuckLakeMetadataManager::ExpiredBranchSteps(side, steps);
+	if (expired.count > 0) {
+		// the feed over a range with expired snapshots can miss changes without an error
+		auto gone = expired.count == 1
+		                ? StringUtil::Format("snapshot %llu was expired and the rows it changed are not all kept",
+		                                     expired.first_snapshot)
+		                : StringUtil::Format("%llu snapshots from %llu to %llu were expired and the rows they "
+		                                     "changed are not all kept",
+		                                     expired.count, expired.first_snapshot, expired.last_snapshot);
+		throw InvalidInputException("Cannot read the row changes since snapshot %llu: %s", side.after_snapshot, gone);
+	}
+	BoundAtClause end_clause("version", Value::BIGINT(NumericCast<int64_t>(side.last_snapshot)));
+	auto end_snapshot = transaction.GetSnapshot(end_clause, SnapshotBound::UPPER_BOUND);
+	unique_ptr<FunctionData> bind_data;
+	auto &function_info =
+	    BindChangesScan(context, input, return_types, names, catalog, table_name, end_snapshot, scan_type, bind_data);
+	// the changes start above the shared snapshot, a base that continues from above the head shares all of it
+	auto start_snapshot = end_snapshot;
+	start_snapshot.snapshot_id = MinValue(side.after_snapshot, side.last_snapshot) + 1;
+	function_info.start_snapshot = make_uniq<DuckLakeSnapshot>(start_snapshot);
+	return bind_data;
+}
+
+static unique_ptr<FunctionData> DuckLakeTableInsertionsSinceBind(ClientContext &context, TableFunctionBindInput &input,
+                                                                 vector<LogicalType> &return_types,
+                                                                 vector<Identifier> &names) {
+	return DuckLakeTableChangesSinceBind(context, input, return_types, names, DuckLakeScanType::SCAN_INSERTIONS);
+}
+
+static unique_ptr<FunctionData> DuckLakeTableDeletionsSinceBind(ClientContext &context, TableFunctionBindInput &input,
+                                                                vector<LogicalType> &return_types,
+                                                                vector<Identifier> &names) {
+	return DuckLakeTableChangesSinceBind(context, input, return_types, names, DuckLakeScanType::SCAN_DELETIONS);
 }
 
 // LCOV_EXCL_START
@@ -96,11 +150,29 @@ static TableFunctionSet GetChangesFunctions(const char *name, table_function_bin
 	return set;
 }
 
+static TableFunction GetChangesSinceFunction(const char *name, table_function_bind_t bind) {
+	return TableFunction(name,
+	                     FunctionSignature()
+	                         .AddPositionalOnly("catalog", LogicalType::VARCHAR)
+	                         .AddPositionalOnly("schema_name", LogicalType::VARCHAR)
+	                         .AddPositionalOnly("table_name", LogicalType::VARCHAR)
+	                         .AddPositionalOnly("base_branch", LogicalType::VARCHAR),
+	                     DuckLakeChangesExecute, bind);
+}
+
 TableFunctionSet DuckLakeTableInsertionsFunction::GetFunctions() {
 	return GetChangesFunctions("ducklake_table_insertions", DuckLakeTableInsertionsBind);
 }
 
+TableFunction DuckLakeTableInsertionsFunction::GetSinceFunction() {
+	return GetChangesSinceFunction("ducklake_table_insertions_since", DuckLakeTableInsertionsSinceBind);
+}
+
 TableFunctionSet DuckLakeTableDeletionsFunction::GetFunctions() {
 	return GetChangesFunctions("ducklake_table_deletions", DuckLakeTableDeletionsBind);
+}
+
+TableFunction DuckLakeTableDeletionsFunction::GetSinceFunction() {
+	return GetChangesSinceFunction("ducklake_table_deletions_since", DuckLakeTableDeletionsSinceBind);
 }
 } // namespace duckdb

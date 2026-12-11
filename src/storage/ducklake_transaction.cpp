@@ -2390,6 +2390,11 @@ vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
 	return result;
 }
 
+vector<DuckLakeBranchInfo> DuckLakeTransaction::GetDroppedBranches() {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return state->dropped_branches;
+}
+
 vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTags() {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	return GetSnapshotTagsInternal();

@@ -246,6 +246,21 @@ static unique_ptr<FunctionData> DuckLakeSnapshotsBind(ClientContext &context, Ta
 	return std::move(result);
 }
 
+static unique_ptr<FunctionData> DuckLakeSnapshotsSinceBind(ClientContext &context, TableFunctionBindInput &input,
+                                                           vector<LogicalType> &return_types,
+                                                           vector<Identifier> &names) {
+	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
+	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1]);
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	auto result = make_uniq<DuckLakeSnapshotsBindData>();
+	result->snapshots = transaction.GetMetadataManager().QueryBranchSteps(side)->TakeCollection();
+	DuckLakeSnapshotsFunction::GetSnapshotTypes(return_types, names);
+	// the branch that committed the step, a side can cross the branches of its chain
+	names.emplace_back("branch_id");
+	return_types.emplace_back(LogicalType::BIGINT);
+	return std::move(result);
+}
+
 static unique_ptr<GlobalTableFunctionState> DuckLakeSnapshotsInit(ClientContext &context,
                                                                   TableFunctionInitInput &input) {
 	auto &bind_data = input.bind_data->Cast<DuckLakeSnapshotsBindData>();
@@ -277,6 +292,14 @@ static void DuckLakeSnapshotsExecute(ClientContext &context, TableFunctionInput 
 
 DuckLakeSnapshotsFunction::DuckLakeSnapshotsFunction()
     : DuckLakeBaseMetadataFunction("ducklake_snapshots", DuckLakeSnapshotsBind) {
+	function = DuckLakeSnapshotsExecute;
+	init_global = DuckLakeSnapshotsInit;
+	projection_pushdown = true;
+}
+
+DuckLakeSnapshotsSinceFunction::DuckLakeSnapshotsSinceFunction()
+    : DuckLakeBaseMetadataFunction("ducklake_snapshots_since", DuckLakeSnapshotsSinceBind) {
+	GetSignature().AddPositionalOnly("base_branch", LogicalType::VARCHAR);
 	function = DuckLakeSnapshotsExecute;
 	init_global = DuckLakeSnapshotsInit;
 	projection_pushdown = true;

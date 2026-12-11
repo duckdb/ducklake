@@ -376,6 +376,8 @@ public:
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
+	//! The committed branches this transaction drops or resets
+	vector<DuckLakeBranchInfo> GetDroppedBranches();
 
 	//! The catalog of the attached metadata database
 	Catalog &GetMetadataCatalog();
