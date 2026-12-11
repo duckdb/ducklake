@@ -8288,9 +8288,6 @@ string DuckLakeMetadataManager::ReplaceMergedDataFilesSql(const vector<DuckLakeM
                                                           const vector<DuckLakePath> &scheduled_paths,
                                                           const vector<idx_t> &scheduled_ids, idx_t fork,
                                                           idx_t offset) {
-	if (files.empty()) {
-		return {};
-	}
 	if (written_paths.size() != files.size() || scheduled_paths.size() != files.size() ||
 	    scheduled_ids.size() != files.size()) {
 		throw InternalException("ReplaceMergedDataFilesSql: resolved_paths size mismatch");

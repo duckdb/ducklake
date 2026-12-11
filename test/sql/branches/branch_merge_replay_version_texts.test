@@ -274,6 +274,15 @@ CALL ducklake_merge_branch('dl', 'dev')
 ----
 the view "above" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
 
+# a string with a prefix is not judged, also when it holds the number of the fork
+statement ok
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM t AT (VERSION => E''3'')' WHERE view_name = 'above'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+the view "above" of the branch reads a table at a version above that snapshot or at one the merge cannot judge
+
 # the text is read by its words, a comment between them and a number in a string change nothing
 statement ok
 UPDATE meta.ducklake_view SET sql = 'SELECT i FROM t AT /* the insert */ (VERSION => ''4'')' WHERE view_name = 'above'

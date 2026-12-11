@@ -110,6 +110,7 @@
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
         "test/sql/branches/postgres_branch_create_beside_expiry_read_committed.test",
         "test/sql/branches/postgres_branch_drop_read_committed.test",
+        "test/sql/branches/postgres_branch_merge_held_listing.test",
         "test/sql/branches/postgres_branch_name_create_read_committed.test",
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
         "test/sql/branches/postgres_branch_name_reset_read_committed.test",
@@ -381,6 +382,14 @@
       "paths": [
         "test/sql/branches/branch_merge_replay_data_files_retried.test",
         "test/sql/branches/branch_merge_replay_delete_files_retried.test"
+      ]
+    },
+    {
+      "reason": "Quack shows concurrent commits, a merge refuses in its first attempt where the test counts a second",
+      "paths": [
+        "test/sql/branches/branch_merge_concurrent_attempts.test",
+        "test/sql/branches/branch_merge_fork_above_main.test",
+        "test/sql/branches/branch_merge_refusal_retry_words.test"
       ]
     },
     {
