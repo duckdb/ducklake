@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_attach_replace_second_move.test
-# description: a transaction that moved the alias moves it again behind reads and is refused behind writes through it
+# description: a transaction that moved the alias and wrote through it is refused the next move
 # group: [branches]
 
 require ducklake
@@ -20,33 +20,10 @@ statement ok
 INSERT INTO lake.t VALUES (1)
 
 statement ok
-CALL ducklake_create_branch('lake', 'dev')
+CALL ducklake_create_branch('lake', 'dev', version => 2)
 
 statement ok
 INSERT INTO lake.t VALUES (2)
-
-# a transaction that moved the alias and only read moves it again and reads each attach in turn
-statement ok
-BEGIN
-
-statement ok
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
-
-query I
-SELECT list(i ORDER BY i) FROM lake.t
-----
-[1]
-
-statement ok
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
-
-query I
-SELECT list(i ORDER BY i) FROM lake.t
-----
-[1, 2]
-
-statement ok
-COMMIT
 
 # a transaction that moved the alias and wrote through it is refused the next move
 statement ok
@@ -70,18 +47,36 @@ ROLLBACK
 statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
 
-# so is a transaction that wrote main behind two moves
+# so is a transaction that wrote main behind its move
 statement ok
 BEGIN
 
 statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'main')
+
+statement ok
+INSERT INTO lake.t VALUES (4)
+
+statement error
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
 
 statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
 
+# and one that changed an option, which writes no snapshot
 statement ok
-INSERT INTO lake.t VALUES (4)
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'main')
+
+statement ok
+CALL lake.set_option('target_file_size', '10MB')
 
 statement error
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')

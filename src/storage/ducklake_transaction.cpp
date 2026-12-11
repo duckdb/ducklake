@@ -1059,6 +1059,11 @@ bool DuckLakeTransaction::ChangesMade() const {
 	return ChangesMadeBesidesExpiry() || ExpiresSnapshotsOnCommit();
 }
 
+bool DuckLakeTransaction::HasPendingWrites() {
+	lock_guard<mutex> guard(maintenance_lock);
+	return ChangesMade() || !config_option_undo.empty() || expired_in_metadata_transaction || !cleaned_up_files.empty();
+}
+
 bool DuckLakeTransaction::SupportsBranchWrites() const {
 	// a transaction of several statements that shows concurrent commits runs one read at several states
 	return !metadata_manager->ShowsConcurrentCommits() || metadata_manager->CommitsEachStatement();
