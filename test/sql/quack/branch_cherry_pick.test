@@ -28,7 +28,7 @@ include test/template/branch_cherry_pick_concurrent.test_template
 statement ok
 CREATE MACRO batch_tables() AS (SELECT array_to_string(regexp_extract_all(query,
     '(INSERT INTO|UPDATE) "main"\.ducklake_(\w+)', 2), ' ')
-    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'BEGIN TRANSACTION;'))
+    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%BEGIN TRANSACTION;%COMMIT;%')
 
 # the commits that call the commit function of the server among the logged statements
 statement ok
