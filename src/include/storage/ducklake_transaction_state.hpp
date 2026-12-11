@@ -283,7 +283,7 @@ public:
 	                                           const map<idx_t, unique_ptr<DuckLakeSnapshot>> &heads) const;
 	//! The snapshot rows of the batch for those snapshots
 	string WriteParentRecordSnapshots() const;
-	//! Their changes rows, each names the new branches that continue from its branch in the order of their creation
+	//! Their changes rows, each names the branches the commit creates under its branch in the order of the calls
 	string WriteParentRecordChanges() const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;

@@ -177,3 +177,34 @@ query I
 SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1
 ----
 0
+
+# k3 continues from snapshot 7 of dev, a transaction resets it to snapshot 6 of dev and creates x under dev
+statement ok
+CALL ducklake_create_branch('dl', 'k3', from_branch => 'dev')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'k3', version => 6)
+
+statement ok
+CALL ducklake_create_branch('dl', 'x', from_branch => 'dev')
+
+statement ok
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 7
+ORDER BY branch_id
+----
+9	k3	4	6
+10	x	4	8
+
+# the snapshot dev takes for that commit names x, the branch the commit created under it, and not k3
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 4 AND snapshot_id > 7
+ORDER BY snapshot_id
+----
+8	created_branch:"k3"
+9	created_branch:"x"

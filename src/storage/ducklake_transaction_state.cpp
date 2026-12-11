@@ -877,7 +877,8 @@ string DuckLakeTransactionState::WriteParentRecordChanges() const {
 	for (auto &record : parent_records) {
 		vector<string> changes_made;
 		for (auto &branch : new_branches) {
-			if (branch.parent_id.GetIndex() == record.first) {
+			// the new row of a reset is no creation
+			if (branch.parent_id.GetIndex() == record.first && !ResetsBranch(branch.name)) {
 				changes_made.push_back("created_branch:" + SQLQuotedIdentifier::ToString(branch.name));
 			}
 		}
