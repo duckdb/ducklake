@@ -1040,7 +1040,7 @@ SELECT author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
 me	ahead	NULL
 me	beside	NULL
 
-# a pick and a scan of w stand in one plan, a count of the rows of w alone would leave no scan in it
+# the plan of a pick beside a count of the distinct ids of w holds the scan of w
 query II
 EXPLAIN SELECT (SELECT count(*) FROM ducklake_cherry_pick('lake', 'dev', 3)), rows_read
 FROM (SELECT count(DISTINCT id) AS rows_read FROM lake.w)
