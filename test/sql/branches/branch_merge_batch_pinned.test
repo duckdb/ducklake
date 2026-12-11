@@ -14,7 +14,7 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 test-env DATA_PATH {TEST_DIR}
 
 # an expired snapshot, a data file dated per row and a schema change of a branch need rows by hand and are not pinned
-# column stats inserted for a table whose first rows a branch wrote and a record count with inlined rows are not pinned
+# column stats inserted for a table whose first rows a branch wrote are not pinned
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
@@ -95,7 +95,7 @@ CREATE TEMP TABLE pinned_moved AS SELECT * FROM (VALUES
     (1, '1c5b6a9d68fda66a'), (2, 'a23decc5ec4a6506'), (3, 'cfa46fdec7d02bd4'), (4, 'f001d6199067c147'),
     (5, '7dbb39ce519a842d'), (6, '1750173329e5431e'), (7, 'eb3ae474af046f2c'), (8, 'd05845bab27d515c'),
     (9, '0bdbb24b88050fee'), (10, '720bfbc9a8a2f9d2'), (11, 'de52d28f9fda63fd'), (12, '6a70c7d9115c9840'),
-    (13, '6c569b17b04701ac'), (14, 'dc777835bc7b72b9'), (15, '89a4bee603deebff'), (16, '4e864f86fdbefb07'),
+    (13, 'f277d22aca4d2504'), (14, 'dc777835bc7b72b9'), (15, '89a4bee603deebff'), (16, '4e864f86fdbefb07'),
     (17, '527ea10f505a0edb'), (18, 'ab74ce14d78f8553'), (19, '9cdea960d18c1931'), (20, '2521d9e052360e4b'),
     (21, '438a92933d32d02c'), (22, 'b9fa2705a0976ca5'), (23, 'ad6c391332454bf5'), (24, '114be522bcde9543'),
     (25, '4b08d9ff945a3159'), (26, '1496135de758f633'), (27, '1713706a7c1f7225'), (28, 'ff85f976c81d8d88'),
@@ -113,7 +113,7 @@ CREATE TEMP TABLE pinned_moved AS SELECT * FROM (VALUES
     (73, '55e01dcc36ea72d3'), (74, 'afe33473666849f9'), (75, '22c4cfe7a5e872f1'), (76, 'f3ee595a790fb43c'),
     (77, 'db1e653f46f8e1d3'), (78, '7d3812a059729683'), (79, '58fea1c14f7cfda1'), (80, 'e175d2fc08175a43'),
     (81, '9ca17cd045cf941c'), (82, '24f8c1bd82b14383'), (83, '0c4b069ded3b27f6'), (84, 'ce60fef72d24a3ce'),
-    (85, 'c16f281be886c488'), (86, '6f7f895410e3cc29'), (87, '56c104dd0787e382')) pinned(position, hash)
+    (85, '6631f4292605642e'), (86, '6f7f895410e3cc29'), (87, '56c104dd0787e382')) pinned(position, hash)
 
 # every position whose statement differs from the pinned one, with the hash and the text it holds
 query ITT
@@ -221,7 +221,7 @@ CALL disable_logging()
 statement ok
 CREATE TEMP TABLE pinned_unmoved AS SELECT * FROM (VALUES
     (1, 'b545b25855cb1cce'), (2, 'e97e88efd24bc023'), (3, '2db209ae4464754c'), (4, '3aef18f24ca34942'),
-    (5, 'f277d22aca4d2504'), (6, 'd5b7bfca63dda60d'), (7, '0bc85fb20bb0c297'), (8, '7e77a2726a7c71f0'),
+    (5, '2949635c85ad0717'), (6, 'd5b7bfca63dda60d'), (7, '0bc85fb20bb0c297'), (8, '7e77a2726a7c71f0'),
     (9, 'e1b69e0c77a8fa4e'), (10, '603d60f06af07eba'), (11, '008bfe77d5ce3eb0'), (12, '735625f5a431dc97'),
     (13, '1efbad7d471e9fe4'), (14, '5f88d02067dbd296'), (15, 'f320728be96ea349'), (16, '74fe65b608aee0a0'),
     (17, '8dd3571321825be5'), (18, '1d7727f138959127'), (19, '38936171992e7de8'), (20, '331ecf9976b30bfa'),
@@ -239,7 +239,7 @@ CREATE TEMP TABLE pinned_unmoved AS SELECT * FROM (VALUES
     (65, '84d19d7387954497'), (66, '4292dc40856e8458'), (67, 'd0619e300ef9168a'), (68, '29339ecf09b0b383'),
     (69, '8ff4c2270ce426ec'), (70, '39a1c36d67a21322'), (71, '6952574ab6eb94cb'), (72, '28c4f6513b3c447f'),
     (73, '79a19954ec89f50a'), (74, 'f960fea9da8602a8'), (75, '33714971345c9cc9'), (76, 'ce60fef72d24a3ce'),
-    (77, 'c16f281be886c488'), (78, '1b09d783f18ab938'), (79, '75675996b6e4323b')) pinned(position, hash)
+    (77, '6631f4292605642e'), (78, '1b09d783f18ab938'), (79, '75675996b6e4323b')) pinned(position, hash)
 
 query ITT
 SELECT position, left(md5(statement), 16), statement FROM merge_batch() FULL JOIN pinned_unmoved USING (position)
