@@ -811,7 +811,7 @@ A branch of the DuckLake.
 | Field | Type | Description |
 |-------|------|-------------|
 | `branch_id` | `uint64` | The id of the branch, `0` for `main`. |
-| `branch_name` | `string` | The name of the branch. |
+| `branch_name` | `string` | The name of the branch, empty for a branch whose name `ducklake_reset_branch` moved to a new branch. |
 | `parent_id` | `uint64` (optional) | The id of the branch that the branch continues from, absent for `main`. |
 | `parent_branch_snapshot` | `uint64` (optional) | The snapshot of that branch that the branch continues from, absent for `main`. It is a snapshot id of the lineage of that branch. |
 
