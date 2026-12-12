@@ -174,10 +174,42 @@ CREATE TEMP TABLE scheduled_before AS SELECT data_file_id FROM meta.ducklake_fil
 statement ok
 SET ducklake_max_retry_count = 1
 
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the call ends with the limit of the retries
 statement error
 CALL ducklake_rebase_branch('dl', 'dev')
 ----
-Failed to commit DuckLake transaction
+Exceeded the maximum retry count of 1 set by the ducklake_max_retry_count setting.
+
+statement ok
+CALL disable_logging()
+
+# the files each sent batch names
+statement ok
+CREATE TEMP TABLE attempts AS
+SELECT attempt, unnest(regexp_extract_all(query, 'ducklake-[0-9a-f-]{36}[^'' ]*')) AS name
+FROM (SELECT row_number() OVER () AS attempt, query FROM duckdb_logs_parsed('DuckLakeMetadata')
+      WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+
+# each of the two attempts wrote a data file and a delete file of its own
+query III
+SELECT count(DISTINCT attempt), count(DISTINCT name) FILTER (WHERE NOT contains(name, '-delete')),
+    count(DISTINCT name) FILTER (WHERE contains(name, '-delete'))
+FROM attempts WHERE name NOT IN (SELECT regexp_extract(file, '[^/\\]+$') FROM files_before)
+----
+2	2	2
+
+# none of the four is stored
+query I
+SELECT count(*) FROM attempts WHERE name NOT IN (SELECT regexp_extract(file, '[^/\\]+$') FROM files_before)
+    AND name IN (SELECT regexp_extract(file, '[^/\\]+$') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0
 
 # the two attempts left neither a data file nor a delete file
 query II
