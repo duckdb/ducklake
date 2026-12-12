@@ -85,7 +85,7 @@ ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'other')
 ----
 The DuckLake REST server serves branch "dev" under "rest_lake_dev", not branch "other": a branch is served under a prefix of its own
 
-# for an attach at main the server reads the metadata, for an attach at a branch it also lists the branches
+# an attach at main reads the metadata, an attach at a branch lists the branches and checks its branch in each request
 statement ok rest_db:rest_server_con
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
@@ -110,7 +110,10 @@ SELECT regexp_extract(query, '\.(ducklake_[a-z_]+)', 1) FROM duckdb_logs_parsed(
 ----
 ducklake_metadata
 ducklake_metadata
+ducklake_branch
 ducklake_metadata
+ducklake_branch
+ducklake_branch
 ducklake_branch
 
 statement ok rest_db:rest_server_con
@@ -210,15 +213,32 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [42, 43, 44]
 
-# the prefix of the branch is served again at main, the next table of files fails the client at the branch
+# a transaction of the client at the branch is open while the prefix of the branch is served again at main
+statement ok
+BEGIN
+
+query I
+SELECT changes FROM ducklake_snapshots('dev') WHERE snapshot_id = 3
+----
+{tables_deleted_from=[1]}
+
 statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake', prefix := 'rest_lake_dev',
     port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+# the transaction reads on, its snapshot 3 is the one of main now, and its next table of files fails
+query I
+SELECT changes FROM ducklake_snapshots('dev') WHERE snapshot_id = 3
+----
+{tables_inserted_into=[1]}
 
 statement error
 SELECT list(i ORDER BY i) FROM dev.t
 ----
 The Arrow stream has 14 columns instead of 15
+
+statement ok
+COMMIT
 
 statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake_dev',
@@ -275,7 +295,7 @@ DuckLake REST: 18446744073709551615 is not a valid id
 statement ok rest_db:rest_server_con
 DELETE FROM __ducklake_metadata_rest_lake.ducklake_branch WHERE branch_id = 2
 
-# the branch is dropped behind the serve, the next read of the client fails and a new attach finds no such branch
+# the branch is dropped behind the serve, the next read of the client fails and so does a new attach
 statement ok rest_db:rest_server_con
 CALL ducklake_drop_branch('rest_lake', 'dev')
 
@@ -287,28 +307,16 @@ The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
 statement error
 ATTACH 'ducklake:rest:{rest_server_dev}' AS gone (BRANCH 'dev')
 ----
-No branch with the name "dev" exists
+The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
 
-# created again the name is another branch than the served one, a new attach passes and its first read fails
+# created again the name is another branch than the served one, a new attach fails as well
 statement ok rest_db:rest_server_con
 CALL ducklake_create_branch('rest_lake', 'dev', version => 1)
 
-statement ok
+statement error
 ATTACH 'ducklake:rest:{rest_server_dev}' AS again (BRANCH 'dev')
-
-statement error
-SELECT list(i ORDER BY i) FROM again.t
 ----
 The branch "dev" that DuckLake "rest_lake_dev" is attached at was reset: detach and attach it again
-
-# a pinned attach reads its snapshot at the ATTACH
-statement error
-ATTACH 'ducklake:rest:{rest_server_dev}' AS pinned (BRANCH 'dev', SNAPSHOT_VERSION 1)
-----
-The branch "dev" that DuckLake "rest_lake_dev" is attached at was reset: detach and attach it again
-
-statement ok
-DETACH again
 
 statement ok
 DETACH dev

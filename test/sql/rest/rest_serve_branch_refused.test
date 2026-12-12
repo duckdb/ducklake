@@ -81,6 +81,21 @@ FROM ducklake_rest_request('{dev_server}', 'GET', '/v1/snapshots/latest', '')
 ----
 200	3
 
+# a scan that carries the head of the branch as its snapshot reads no head, a client transaction sends such scans
+statement ok
+SET VARIABLE held = (SELECT response->>'$.snapshot'
+    FROM ducklake_rest_request('{dev_server}', 'GET', '/v1/snapshots/latest', ''))
+
+statement ok
+CREATE MACRO held_scan() AS TABLE SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{dev_server}', 'POST', '/v1/dev/tables/1/scan',
+    '{"snapshot": ' || getvariable('held') || '}')
+
+query II
+FROM held_scan()
+----
+200	NULL
+
 # a branch is not served from a path, the refusal leaves the catalog under the prefix in place
 statement error rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db', attach_options := 'BRANCH ''dev''',
@@ -255,13 +270,18 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '
 ----
 200	3
 
-# a dropped branch fails the requests that read its head
+# a dropped branch fails the requests that read its head and those that carry a snapshot
 statement ok rest_db:rest_server_con
 CALL ducklake_drop_branch('dl', 'dev')
 
 query II
 SELECT status, response->>'$.error.message'
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '')
+----
+400	The branch "dev" that DuckLake "dev" is attached at was dropped
+
+query II
+FROM held_scan()
 ----
 400	The branch "dev" that DuckLake "dev" is attached at was dropped
 
@@ -272,6 +292,11 @@ CALL ducklake_create_branch('dl', 'dev', version => 2)
 query II
 SELECT status, response->>'$.error.message'
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '')
+----
+400	The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+query II
+FROM held_scan()
 ----
 400	The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
 
@@ -299,10 +324,16 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '
 ----
 200	2
 
-# a branch that was reset is another branch as well, the catalog attached again at it is refused
+# a branch that was reset to a snapshot of main fails the scan that carries a snapshot as well
 statement ok rest_db:rest_server_con
 CALL ducklake_reset_branch('dl', 'dev', version => 1)
 
+query II
+FROM held_scan()
+----
+400	The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+# a branch that was reset is another branch, the catalog attached again at it is refused
 statement ok rest_db:rest_server_con
 DETACH dev
 
@@ -315,6 +346,25 @@ SELECT status, response->>'$.error.message'
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '')
 ----
 501	DuckLake "dev" was attached again at another branch than the one it is served at: attach it as it was served, or serve the other branch under a prefix of its own
+
+# served again the branch writes two snapshots and is reset to the first, the row of its id stands without its name
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('dev',
+    port := regexp_extract(getvariable('dev_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (20)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (21)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+query II
+FROM held_scan()
+----
+400	The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
 
 # the alias dev is attached at main and served under a second prefix, its first prefix was served at the branch
 statement ok rest_db:rest_server_con

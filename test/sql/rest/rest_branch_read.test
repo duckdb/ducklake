@@ -362,12 +362,12 @@ SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), (SELECT list(i ORDER BY
 ----
 [2, 3, 100]	[1, 2]	[a, b, c]
 
-# the requests of the client carry its snapshot and read no head, the server answers what the drop left of the chain
-query III
+# the requests of the client carry its snapshot and read no head, the server checks the branch in each of them
+statement error
 SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.n),
     (SELECT list(v ORDER BY v) FROM dev.p)
 ----
-[2, 3]	[1, 2, 3]	[a, b, c, d]
+The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
 
 statement ok
 COMMIT
