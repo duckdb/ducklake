@@ -10217,7 +10217,7 @@ WHERE table_id = %d AND row_branch_id = {BRANCH_ID}
 			later_ends = StringUtil::Format(R"( AND NOT EXISTS (
     SELECT 1 FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility e
     WHERE e.branch_id = {BRANCH_ID} AND %s AND e.row_branch_id = d.%s AND e.row_snapshot = d.%s)"
-			                                " AND e.end_snapshot > %d))",
+			                                " AND e.end_snapshot > %d)",
 			                                KeyMatches(kind, "e", "d"), col_names.branch_id, col_names.begin_snapshot,
 			                                flushed.flush_snapshot_id);
 		}
