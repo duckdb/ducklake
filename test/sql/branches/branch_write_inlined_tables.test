@@ -439,3 +439,65 @@ query II
 SELECT c.next_file_id, s.next_row_id FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s WHERE s.table_id = 1
 ----
 11	10
+
+# a flush on dev moves the rows of its two tables, behind it dev still holds one table for each data table
+query TTI
+SELECT * FROM ducklake_flush_inlined_data('dev') ORDER BY ALL
+----
+main	a	5
+main	b	1
+
+query II
+SELECT (SELECT count(*) FROM meta."{dev_a}"), (SELECT count(*) FROM meta."{dev_b}")
+----
+0	0
+
+query I
+{table_count_begin}{dev_a}{table_count_end}
+----
+1
+
+query I
+{table_count_begin}{dev_b}{table_count_end}
+----
+1
+
+query I
+{branch_tables}
+----
+4
+
+query II
+SELECT count(*), count(DISTINCT table_name) FROM meta.ducklake_branch_inlined_data_tables
+----
+4	4
+
+# the next inlined insert of dev goes into its emptied table, it registers nothing and creates no table
+statement ok
+INSERT INTO dev.a VALUES (44)
+
+query II
+SELECT i, _ducklake_branch_id FROM meta."{dev_a}"
+----
+44	1
+
+query I
+{branch_tables}
+----
+4
+
+query II
+SELECT count(*), count(DISTINCT table_name) FROM meta.ducklake_branch_inlined_data_tables
+----
+4	4
+
+foreach lake dl dev kid late
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.a
+----
+true
+
+endloop
+
+include test/template/branch_write_invariants.test_template
