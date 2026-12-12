@@ -149,7 +149,7 @@ SELECT (SELECT list(j ORDER BY i) FROM dev.t AT (VERSION => 2)),
 query II
 SELECT file_count, delete_file_count FROM ducklake_table_info('dev')
 ----
-3	2
+3	0
 
 # the feed across the fork pairs the images of every update at the snapshot of dev
 query IIITT

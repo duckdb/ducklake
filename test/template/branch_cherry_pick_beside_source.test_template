@@ -1,0 +1,185 @@
+# Picks beside a commit, a drop and a reset of the source, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, lake
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 1), (2, 2), (3, 3), (4, 4)
+
+# four branches continue from snapshot 2 of main and commit through an attach of their own
+foreach name dev gone own low
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# dev, 3 updates a row and 4 deletes a row
+statement ok
+UPDATE dev.t SET a = 20 WHERE id = 2
+
+statement ok
+DELETE FROM dev.t WHERE id = 3
+
+# gone and low insert a row in their snapshot 3
+statement ok
+INSERT INTO gone.t VALUES (30, 30)
+
+statement ok
+INSERT INTO low.t VALUES (50, 50)
+
+# own, 3 inserts a row and 4 deletes a row
+statement ok
+INSERT INTO own.t VALUES (40, 40)
+
+statement ok
+DELETE FROM own.t WHERE id = 4
+
+# the source commits an insert behind the call of a pick, which lands
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	0	1	0
+
+statement ok
+INSERT INTO dev.t VALUES (11, 11)
+
+statement ok con1
+COMMIT
+
+query III
+SELECT rowid, id, a FROM lake.t ORDER BY rowid
+----
+0	1	1
+1	2	20
+2	3	3
+3	4	4
+
+# the source deletes from the file of main that the pick deletes from, both land
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	0	0	1
+
+statement ok
+DELETE FROM dev.t WHERE id = 1
+
+statement ok con1
+COMMIT
+
+query III
+SELECT rowid, id, a FROM lake.t ORDER BY rowid
+----
+0	1	1
+1	2	20
+3	4	4
+
+query III
+SELECT rowid, id, a FROM dev.t ORDER BY rowid
+----
+1	2	20
+3	4	4
+8	11	11
+
+# the source is dropped behind the call, the commit ends
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'gone', 3)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_drop_branch('lake', 'gone')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 3 of branch gone - but another transaction has removed the snapshot\n
+
+# the source is reset to its snapshot 3 behind the call, the picked snapshot keeps its row and the pick lands
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'own', 4)
+----
+main	t	0	0	1
+
+statement ok
+CALL ducklake_reset_branch('lake', 'own', version => 3)
+
+statement ok con1
+COMMIT
+
+# the source is reset to its fork behind the call, the commit ends
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'low', 3)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_reset_branch('lake', 'low', version => 2)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 3 of branch low - but another transaction has removed the snapshot\n
+
+# main holds what the three picks that landed wrote, under the row ids its rows had
+query III
+SELECT rowid, id, a FROM lake.t ORDER BY rowid
+----
+0	1	1
+1	2	20
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 6 ORDER BY snapshot_id
+----
+7	{tables_inserted_into=[1], tables_deleted_from=[1]}
+8	{tables_deleted_from=[1]}
+9	{branches_dropped=[gone]}
+10	{branches_created=[own], branches_dropped=[own]}
+11	{tables_deleted_from=[1]}
+12	{branches_created=[low], branches_dropped=[low]}
+
+# the reset to an own snapshot left the row of own without a name, the drop and the reset to the fork left none
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+3	NULL	0	2
+5	own	3	3
+6	low	0	2
+
+# no pick that ended left a file, the files of the dropped rows and four replaced delete files await their removal
+statement ok
+SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
+
+statement ok
+SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
+
+statement ok
+SET VARIABLE scheduled_files = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query II
+SELECT getvariable('scheduled_files'),
+    count(*) - getvariable('data_files') - getvariable('delete_files') - getvariable('scheduled_files')
+FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+6	0

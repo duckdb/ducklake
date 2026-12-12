@@ -83,10 +83,13 @@
         "test/sql/secrets/ducklake_secret_storages.test",
         "test/sql/remove_orphans/metadata_in_data_path.test",
         "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test",
+        "test/sql/transaction/commit_unknown_publication_fatal_error.test",
         "test/sql/transaction/commit_unknown_publication_files.test",
+        "test/sql/transaction/commit_unknown_publication_conflict_words.test",
         "test/sql/transaction/commit_unknown_publication_initial_database.test",
         "test/sql/branches/branch_write_unknown_publication_files.test",
-        "test/sql/branches/branch_cherry_pick_unknown_publication.test"
+        "test/sql/branches/branch_cherry_pick_unknown_publication.test",
+        "test/sql/branches/branch_cherry_pick_onto_branch_unknown_publication.test"
       ]
     },
     {
@@ -152,6 +155,7 @@
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
         "test/sql/branches/postgres_branch_create_beside_expiry_read_committed.test",
         "test/sql/branches/postgres_branch_drop_read_committed.test",
+        "test/sql/branches/postgres_branch_head_read_committed.test",
         "test/sql/branches/postgres_branch_name_create_read_committed.test",
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
         "test/sql/branches/postgres_branch_name_reset_read_committed.test",
@@ -177,6 +181,7 @@
         "test/sql/branches/postgres_branch_cherry_pick_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_feed_chain_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_concurrent_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_beside_source_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_held_read.test",
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_expiry_read_committed.test",
@@ -202,6 +207,7 @@
     {
       "reason": "In its rollback journal mode a SQLite catalog cannot commit while another transaction is open on it, which these tests need, their _sqlite twins run in WAL mode",
       "paths": [
+        "test/sql/branches/branch_cherry_pick_beside_source.test",
         "test/sql/branches/branch_cherry_pick_concurrent.test",
         "test/sql/branches/branch_cherry_pick_onto_branch.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_expiry.test",

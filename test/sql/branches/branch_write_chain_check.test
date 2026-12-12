@@ -60,7 +60,7 @@ SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC L
 ----
 1
 
-# a row of another name took the id and no row holds the name of the attach, the statement ends at its head read
+# a row of another name took the id, no row holds the name and the statement ends at its head read
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (1, 'other', 0, 3)
 

@@ -111,6 +111,14 @@ SELECT getvariable('reset_landed') OR getvariable('commit_landed')
 ----
 true
 
+# every row without a name holds the key one above its newest snapshot
+query I
+SELECT count(*) FROM meta.ducklake_branch b WHERE b.branch_name IS NULL AND NOT EXISTS (
+    SELECT 1 FROM meta.ducklake_snapshot_changes k WHERE k.branch_id = b.branch_id AND k.changes_made IS NULL
+    AND k.snapshot_id = (SELECT max(s.snapshot_id) FROM meta.ducklake_snapshot s WHERE s.branch_id = b.branch_id) + 1)
+----
+0
+
 # no row holds a snapshot at or above its key, a row of race holds a changes row for each of its snapshots
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot s JOIN meta.ducklake_snapshot_changes k USING (branch_id)

@@ -83,7 +83,7 @@ UPDATE meta.ducklake_table_stats SET record_count = 1 WHERE table_id IN (1, 2)
 statement ok
 UPDATE meta.ducklake_table_stats SET record_count = 0, file_size_bytes = 0 WHERE table_id = 3
 
-# the snapshots 12 to 38 of dev hold a changes row by hand each, no commit of a branch writes those kinds yet
+# the snapshots 12 to 38 of dev hold a changes row by hand each
 statement ok
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
     branch_id) SELECT 12 + k, NOW(), schema_version, next_catalog_id, next_file_id, 1
