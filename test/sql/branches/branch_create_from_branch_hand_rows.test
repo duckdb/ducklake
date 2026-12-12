@@ -342,6 +342,10 @@ CALL ducklake_create_branch('dl', 'from_trunk', from_branch => 'trunk')
 statement ok
 DELETE FROM meta.ducklake_branch WHERE branch_id = 0
 
+# a creation from main lands while the branch table holds no row of main
+statement ok
+CALL ducklake_create_branch('dl', 'no_main_row')
+
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (0, 'main', NULL, NULL)
 
@@ -414,6 +418,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 ORDER BY branch_id
 ----
 20	from_trunk	0	25
+21	no_main_row	0	26
 50	(empty)	0	3
 51	heir	50	4
 52	under_unnamed	50	4
@@ -431,8 +436,9 @@ SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 20 ORDER BY 
 24	{branches_created=[great_at_6]}
 25	{branches_created=[great_at_2]}
 26	{branches_created=[from_trunk]}
-27	{branches_created=[under_unnamed]}
-28	{branches_created=[from_lost]}
+27	{branches_created=[no_main_row]}
+28	{branches_created=[under_unnamed]}
+29	{branches_created=[from_lost]}
 
 # a creation under a branch other than main that holds a name is the next snapshot of that branch as well
 query III
