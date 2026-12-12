@@ -562,15 +562,14 @@ DuckLakeCompactor::ResolvePartitionSpecTable(DuckLakeTableEntry &table, const Du
 	return partition_table;
 }
 
-DuckLakeTableEntry &DuckLakeCompactor::GetLatestTableEntry(DuckLakeCatalog &catalog, DuckLakeTransaction &transaction,
+DuckLakeTableEntry &DuckLakeCompactor::GetLatestTableEntry(DuckLakeTransaction &transaction,
                                                            const DuckLakeTableEntry &table) {
 	// by id, since the table can have been renamed and its old name taken by another table
-	auto latest_entry = transaction.GetLocalEntryById(table.GetTableId());
+	auto latest_entry = transaction.GetLatestEntryById(table.GetTableId());
 	if (!latest_entry) {
-		latest_entry = catalog.GetEntryById(transaction, transaction.GetSnapshot(), table.GetTableId());
-		if (!latest_entry) {
-			throw InternalException("DuckLakeCompactor: failed to find latest table entry");
-		}
+		// LCOV_EXCL_START
+		throw InternalException("DuckLakeCompactor: failed to find latest table entry");
+		// LCOV_EXCL_STOP
 	}
 	return latest_entry->Cast<DuckLakeTableEntry>();
 }
@@ -696,7 +695,7 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 		// LCOV_EXCL_STOP
 	}
 
-	auto &latest_table = GetLatestTableEntry(catalog, transaction, table);
+	auto &latest_table = GetLatestTableEntry(transaction, table);
 
 	string data_path;
 	if (partition_id.IsValid() && catalog.UseHiveFilePattern(!catalog.IsEncrypted(), latest_table)) {
@@ -925,6 +924,9 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 		ducklake_catalog.ThrowUnsupportedOnBranch("compacting files");
 	}
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
+	// a compaction and a cherry pick share no statement, also where the compaction finds no file
+	transaction.BindWithoutPick(context, type == CompactionType::MERGE_ADJACENT_TABLES ? "ducklake_merge_adjacent_files"
+	                                                                                   : "ducklake_rewrite_data_files");
 	if (ducklake_catalog.IsREST()) {
 		auto kind = type == CompactionType::MERGE_ADJACENT_TABLES ? RESTCompactionKind::MERGE_ADJACENT
 		                                                          : RESTCompactionKind::REWRITE_DELETES;

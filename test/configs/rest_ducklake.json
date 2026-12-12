@@ -54,7 +54,9 @@
         "test/sql/stats/stats_reads_filter_table.test",
         "test/sql/stats/null_first_bounds_unrelated_commits.test",
         "test/sql/deletion_inlining/inlined_file_deletes_concurrent_branch_column.test",
-        "test/sql/alter/column_id_statements.test"
+        "test/sql/alter/column_id_statements.test",
+        "test/sql/branches/branch_cherry_pick_call_reads.test",
+        "test/sql/branches/branch_cherry_pick_rewrite_query.test"
       ]
     },
     {
@@ -652,7 +654,9 @@
         "test/sql/branches/branch_expire_dropped_rewrite_marker.test",
         "test/sql/branches/branch_expire_rewrite_marker.test",
         "test/sql/branches/branch_expire_rewrite_snapshot.test",
-        "test/sql/branches/branch_feed_expired_rewrite_snapshot.test"
+        "test/sql/branches/branch_feed_expired_rewrite_snapshot.test",
+        "test/sql/branches/branch_cherry_pick_rewrite_number.test",
+        "test/sql/branches/branch_cherry_pick_merge_into.test"
       ]
     },
     {
@@ -804,6 +808,8 @@
         "test/sql/branches/postgres_branch_reset_open_attach_read_committed.test",
         "test/sql/branches/postgres_branch_reset_read_committed.test",
         "test/sql/branches/postgres_branch_reset_wait.test",
+        "test/sql/quack/branch_cherry_pick.test",
+        "test/sql/quack/branch_cherry_pick_held_read.test",
         "test/sql/quack/branch_create_beside_expiry.test",
         "test/sql/quack/branch_name_listed_mid_transaction.test",
         "test/sql/quack/branch_reset_drop_concurrent.test",
@@ -832,8 +838,19 @@
         "test/sql/branches/branch_reset_open_attach_sqlite.test",
         "test/sql/branches/column_id_counter_hand_commit_read_sqlite.test",
         "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_feed_chain_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_two_attaches_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_concurrent_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_sqlite_journal.test",
+        "test/sql/branches/branch_cherry_pick_beside_source_sqlite.test",
         "test/sql/branches/column_id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/id_counter_hand_commit_read_postgres.test",
+        "test/sql/branches/postgres_branch_cherry_pick_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_feed_chain_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_concurrent_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_beside_source_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_held_read.test",
         "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
@@ -867,6 +884,19 @@
         "test/sql/branches/branch_bare_inheritance.test",
         "test/sql/branches/branch_catalog_rows.test",
         "test/sql/branches/branch_chain_corrupt.test",
+        "test/sql/branches/branch_cherry_pick.test",
+        "test/sql/branches/branch_cherry_pick_branch_attach.test",
+        "test/sql/branches/branch_cherry_pick_changed_twice.test",
+        "test/sql/branches/branch_cherry_pick_feed_chain.test",
+        "test/sql/branches/branch_cherry_pick_initial_default.test",
+        "test/sql/branches/branch_cherry_pick_inlined_target.test",
+        "test/sql/branches/branch_cherry_pick_many_rows.test",
+        "test/sql/branches/branch_cherry_pick_partitioned.test",
+        "test/sql/branches/branch_cherry_pick_refusals.test",
+        "test/sql/branches/branch_cherry_pick_rests_on.test",
+        "test/sql/branches/branch_cherry_pick_segments.test",
+        "test/sql/branches/branch_cherry_pick_two_attaches.test",
+        "test/sql/branches/branch_cherry_pick_types.test",
         "test/sql/branches/branch_column_rows.test",
         "test/sql/branches/branch_compacted_fork_rows.test",
         "test/sql/branches/branch_create_beside_flush.test",
@@ -1006,6 +1036,7 @@
     {
       "reason": "Attaches an encrypted DuckLake, but the REST server creates the DuckLake without encryption",
       "paths": [
+        "test/sql/branches/branch_cherry_pick_encrypted.test",
         "test/sql/compaction/compaction_encrypted.test",
         "test/sql/data_inlining/data_inlining_encryption.test",
         "test/sql/data_inlining/data_inlining_flush_partitioned_deletes_encrypted.test",
@@ -1026,6 +1057,13 @@
     {
       "reason": "Creates or drops branches, which a REST client cannot",
       "paths": [
+        "test/sql/branches/branch_cherry_pick_beside_source.test",
+        "test/sql/branches/branch_cherry_pick_branch_change.test",
+        "test/sql/branches/branch_cherry_pick_concurrent.test",
+        "test/sql/branches/branch_cherry_pick_from_branch.test",
+        "test/sql/branches/branch_cherry_pick_from_branch_files.test",
+        "test/sql/branches/branch_cherry_pick_reset_chains.test",
+        "test/sql/branches/branch_cherry_pick_unknown_publication.test",
         "test/sql/branches/branch_concurrent_commits.test",
         "test/sql/branches/branch_conflict.test",
         "test/sql/branches/branch_create_beside_cleanup.test",
@@ -1066,8 +1104,10 @@
         "test/sql/branches/branch_reset_parallel.test",
         "test/sql/branches/branch_reset_reads.test",
         "test/sql/branches/branch_reset_removed_range.test",
+        "test/sql/branches/branch_reset_rewrite_marker.test",
         "test/sql/branches/branch_reset_statement_texts.test",
         "test/sql/branches/branch_reset_sweep.test",
+        "test/sql/branches/branch_reset_table_info.test",
         "test/sql/branches/branch_reset_time_expired_in_transaction.test",
         "test/sql/branches/branch_stale_tag.test",
         "test/sql/branches/branch_stale_tag_same_transaction.test",

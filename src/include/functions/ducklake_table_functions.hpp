@@ -46,6 +46,9 @@ public:
 	//! Refuses a read only catalog and registers the modification of the statement
 	static void RegisterCatalogWrite(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                                 DatabaseModificationType modification);
+	//! The catalog a branch function writes, refuses a REST client, a catalog before 2.0 and a read only attach
+	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
+	                                         DatabaseModificationType modification);
 	//! The name of a tag or a branch, the kind names it in the error
 	static string NameFromInput(const Value &input, const char *kind);
 	//! Refuses a name that reads as a snapshot id
@@ -218,6 +221,11 @@ public:
 class DuckLakeBranchesFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeBranchesFunction();
+};
+
+class DuckLakeCherryPickFunction : public TableFunction {
+public:
+	DuckLakeCherryPickFunction();
 };
 
 class DuckLakeOptionsFunction : public DuckLakeBaseMetadataFunction {

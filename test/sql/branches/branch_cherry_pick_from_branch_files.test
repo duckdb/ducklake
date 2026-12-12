@@ -1,0 +1,301 @@
+# name: test/sql/branches/branch_cherry_pick_from_branch_files.test
+# description: main picks commits of a branch attach that date a delete file, end files, merge and update a row again
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.f (id INTEGER, a INTEGER)
+
+# main holds three data files, of nine, three and two rows, and a delete file on the first
+statement ok
+INSERT INTO lake.f SELECT k, k FROM range(9) r(k)
+
+statement ok
+INSERT INTO lake.f VALUES (10, 10), (11, 11), (12, 12)
+
+statement ok
+INSERT INTO lake.f VALUES (20, 20), (21, 21)
+
+statement ok
+DELETE FROM lake.f WHERE id = 8
+
+# dev has the id 1 and continues from snapshot 5 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshots 6 and 7 of dev delete a row of the first file each, the second replaces the delete file of the first
+statement ok
+DELETE FROM dev.f WHERE id = 0
+
+statement ok
+DELETE FROM dev.f WHERE id = 1
+
+# 8 inserts a file of three rows, 9 deletes one of them and 10 the other two, which ends that file
+statement ok
+INSERT INTO dev.f VALUES (100, 100), (101, 101), (102, 102)
+
+statement ok
+DELETE FROM dev.f WHERE id = 100
+
+statement ok
+DELETE FROM dev.f WHERE id IN (101, 102)
+
+# 11 updates a row twice in one commit, 12 merges an update and an insert, 13 updates the row of 11 again
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.f SET a = 20 WHERE id = 2
+
+statement ok
+UPDATE dev.f SET a = 21 WHERE id = 2
+
+statement ok
+COMMIT
+
+statement ok
+MERGE INTO dev.f USING (SELECT 3 AS id UNION ALL SELECT 200) src ON f.id = src.id
+WHEN MATCHED THEN UPDATE SET a = 30 WHEN NOT MATCHED THEN INSERT VALUES (src.id, 200)
+
+statement ok
+UPDATE dev.f SET a = 22 WHERE id = 2
+
+# 14 deletes a row of the second file and 15 the two it has left, 16 deletes both rows of the third file at once
+statement ok
+DELETE FROM dev.f WHERE id = 10
+
+statement ok
+DELETE FROM dev.f WHERE id IN (11, 12)
+
+statement ok
+DELETE FROM dev.f WHERE id IN (20, 21)
+
+query III
+SELECT rowid, id, a FROM dev.f ORDER BY rowid
+----
+2	2	22
+3	3	30
+4	4	4
+5	5	5
+6	6	6
+7	7	7
+19	200	200
+
+# dev ended four files by an event, the second and third of main, the file it inserted and the file of its first update
+query IIIT
+SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility
+WHERE is_delete::BOOLEAN ORDER BY data_file_id
+----
+1	1	15	true
+1	2	16	true
+1	6	10	true
+1	8	13	true
+
+# its delete file on the first file of main holds the delete of main and the four of dev, dated by their snapshots
+query IIII
+SELECT v.branch_id, v.snapshot_id, d.delete_count, d.partial_max FROM meta.ducklake_delete_file d
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE d.data_file_id = 0 AND v.branch_id = 1 AND NOT v.is_delete::BOOLEAN
+----
+1	6	5	12
+
+# the feed of dev, read on its attach
+query IITII
+SELECT snapshot_id, rowid, change_type, id, a FROM dev.table_changes('f', 6, 16)
+ORDER BY snapshot_id, rowid, change_type
+----
+6	0	delete	0	0
+7	1	delete	1	1
+8	14	insert	100	100
+8	15	insert	101	101
+8	16	insert	102	102
+9	14	delete	100	100
+10	15	delete	101	101
+10	16	delete	102	102
+11	2	update_postimage	2	21
+11	2	update_preimage	2	2
+12	3	update_postimage	3	30
+12	3	update_preimage	3	3
+12	19	insert	200	200
+13	2	update_postimage	2	22
+13	2	update_preimage	2	21
+14	9	delete	10	10
+15	10	delete	11	11
+15	11	delete	12	12
+16	12	delete	20	20
+16	13	delete	21	21
+
+# main deletes a row of the first file behind the fork, a delete file of main beside the one of dev
+statement ok
+DELETE FROM lake.f WHERE id = 7
+
+# main picks the second delete of dev alone, which it reads inside the delete file that dates it, then the first
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+main	f	0	0	1
+
+query I
+SELECT list(id ORDER BY id) FROM lake.f
+----
+[0, 2, 3, 4, 5, 6, 10, 11, 12, 20, 21]
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	f	0	0	1
+
+# the three inserted rows get new row ids on main
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+main	f	3	0	0
+
+# so the commits that delete them are refused, each names the lowest row id it deletes
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+Cannot cherry pick snapshot 9 of branch "dev": it deletes row 14 of table "f", which the attached branch does not hold
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+Cannot cherry pick snapshot 10 of branch "dev": it deletes row 15 of table "f", which the attached branch does not hold
+
+# the row updated twice in one commit arrives with its last value under its row id
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+main	f	0	1	0
+
+query III
+SELECT rowid, id, a FROM lake.f WHERE id = 2
+----
+2	2	21
+
+# the merge, then the update of the row the pick of 11 updated, which main holds with the values that commit found
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+main	f	1	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+main	f	0	1	0
+
+# the delete on the second file, the commit that ended it and the commit that ended the third file
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+main	f	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+main	f	0	0	2
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+main	f	0	0	2
+
+query III
+SELECT rowid, id, a FROM lake.f ORDER BY rowid
+----
+2	2	22
+3	3	30
+4	4	4
+5	5	5
+6	6	6
+21	100	100
+22	101	101
+23	102	102
+26	200	200
+
+# on main the picks ended the second and third file and the file that the pick of the first update wrote
+query IIIT
+SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility
+WHERE is_delete::BOOLEAN AND branch_id = 0 ORDER BY data_file_id
+----
+0	1	15	true
+0	2	16	true
+0	19	13	true
+
+# the feed of main reads its nine picks as dev reads the commits, the inserted rows under their new row ids
+query IITII
+SELECT snapshot_id, rowid, change_type, id, a FROM lake.table_changes('f', 8, 16)
+ORDER BY snapshot_id, rowid, change_type
+----
+8	1	delete	1	1
+9	0	delete	0	0
+10	21	insert	100	100
+10	22	insert	101	101
+10	23	insert	102	102
+11	2	update_postimage	2	21
+11	2	update_preimage	2	2
+12	3	update_postimage	3	30
+12	3	update_preimage	3	3
+12	26	insert	200	200
+13	2	update_postimage	2	22
+13	2	update_preimage	2	21
+14	9	delete	10	10
+15	10	delete	11	11
+15	11	delete	12	12
+16	12	delete	20	20
+16	13	delete	21	21
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 6
+ORDER BY snapshot_id
+----
+7	deleted_from_table:1
+8	deleted_from_table:1
+9	deleted_from_table:1
+10	inserted_into_table:1
+11	inserted_into_table:1,deleted_from_table:1
+12	inserted_into_table:1,deleted_from_table:1
+13	inserted_into_table:1,deleted_from_table:1
+14	deleted_from_table:1
+15	deleted_from_table:1
+16	deleted_from_table:1
+
+# dev reads what it read and holds the snapshots it held
+query III
+SELECT rowid, id, a FROM dev.f ORDER BY rowid
+----
+2	2	22
+3	3	30
+4	4	4
+5	5	5
+6	6	6
+7	7	7
+19	200	200
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+
+# no refused pick left a file
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
+include test/template/branch_write_invariants.test_template

@@ -608,6 +608,10 @@ static void ApplyLocalFileChanges(DuckLakeTransaction &transaction, TableIndex t
 }
 
 void DuckLakeMultiFileList::AddInlinedDataTables(DuckLakeTransaction &transaction) const {
+	if (read_info.chain) {
+		// the table entry lists the inlined data tables of the attached chain
+		return;
+	}
 	inlined_data_tables =
 	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
 	for (auto &table : inlined_data_tables) {
@@ -796,11 +800,11 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	if (read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS) {
 		files = metadata_manager.GetTableInsertions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
-		                                            GetProjection());
+		                                            GetProjection(), read_info.chain.get());
 	} else {
 		delete_scans =
 		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
-		                                       read_info.include_local_changes, GetProjection());
+		                                       read_info.include_local_changes, GetProjection(), read_info.chain.get());
 		for (auto &file : delete_scans) {
 			DuckLakeFileListEntry file_entry;
 			file_entry.file = file.file;

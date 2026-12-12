@@ -59,7 +59,7 @@ SourceResultType DuckLakeFlushData::GetDataInternal(ExecutionContext &context, D
 	// the table can have been renamed since its rows were inlined
 	auto &catalog = table.ParentCatalog().Cast<DuckLakeCatalog>();
 	auto &transaction = DuckLakeTransaction::Get(context.client, catalog);
-	auto &latest_table = DuckLakeCompactor::GetLatestTableEntry(catalog, transaction, table);
+	auto &latest_table = DuckLakeCompactor::GetLatestTableEntry(transaction, table);
 	chunk.data[0].Append(Value(latest_table.schema.GetSchemaName()));
 	chunk.data[1].Append(Value(latest_table.name));
 	chunk.data[2].Append(Value::BIGINT(static_cast<int64_t>(gstate.rows_flushed)));
@@ -234,10 +234,10 @@ public:
 ////===--------------------------------------------------------------------===//
 //// Compaction Command Generator
 ////===--------------------------------------------------------------------===//
-static string GetFlushSortOrderSQL(ClientContext &context, DuckLakeCatalog &catalog, DuckLakeTransaction &transaction,
-                                   Binder &binder, const DuckLakeTableEntry &table) {
+static string GetFlushSortOrderSQL(ClientContext &context, DuckLakeTransaction &transaction, Binder &binder,
+                                   const DuckLakeTableEntry &table) {
 	// use the latest sort setting, including one set earlier in this transaction
-	auto &latest_table = DuckLakeCompactor::GetLatestTableEntry(catalog, transaction, table);
+	auto &latest_table = DuckLakeCompactor::GetLatestTableEntry(transaction, table);
 	auto sort_data = latest_table.GetSortData();
 	if (!sort_data) {
 		return string();
@@ -265,7 +265,7 @@ static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, 
 	}
 	auto &table = *table_entry;
 
-	auto sort_order_sql = GetFlushSortOrderSQL(context, catalog, transaction, binder, table);
+	auto sort_order_sql = GetFlushSortOrderSQL(context, transaction, binder, table);
 	optional_idx partition_id;
 	auto partition_data = table.GetPartitionData();
 	if (partition_data) {
@@ -406,6 +406,8 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 		ducklake_catalog.ThrowUnsupportedOnBranch("flushing inlined data");
 	}
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
+	// a flush and a cherry pick share no statement, also where the flush finds no inlined table
+	transaction.BindWithoutPick(context, "ducklake_flush_inlined_data");
 	return_names.push_back("schema_name");
 	return_names.push_back("table_name");
 	return_names.push_back("rows_flushed");

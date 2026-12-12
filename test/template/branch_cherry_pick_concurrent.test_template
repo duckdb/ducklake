@@ -1,0 +1,633 @@
+# Picks beside other commits on lake and meta, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {stale_attempts}, {view_lands}
+
+# the commits of the branches are made as commits of main through an attach of their own and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 1 to 12 create a table of four rows each, a table has the id of its snapshot
+loop k 1 13
+
+statement ok
+CREATE TABLE seed.t{k} AS SELECT * FROM (VALUES (1, 1, 1), (2, 2, 2), (3, 3, 3), (4, 4, 4)) v(id, a, b)
+
+statement ok
+SET VARIABLE fork_bytes_{k} = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = {k})
+
+endloop
+
+# dev, 13 to 19 delete, update and insert on t1 to t7 for the orders of a pick beside a commit of main
+statement ok
+DELETE FROM seed.t1 WHERE id = 3
+
+statement ok
+UPDATE seed.t2 SET b = 9 WHERE id = 2
+
+statement ok
+INSERT INTO seed.t3 VALUES (10, 10, 10)
+
+statement ok
+DELETE FROM seed.t4 WHERE id = 3
+
+statement ok
+UPDATE seed.t5 SET b = 9 WHERE id = 2
+
+statement ok
+INSERT INTO seed.t6 VALUES (10, 10, 10)
+
+statement ok
+DELETE FROM seed.t7 WHERE id = 3
+
+# dev, 20 inserts into t8, 21 inserts, updates and deletes on t9, 22 deletes from t12
+statement ok
+INSERT INTO seed.t8 VALUES (20, 20, 20)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO seed.t9 VALUES (12, 12, 12)
+
+statement ok
+UPDATE seed.t9 SET a = 30 WHERE id = 3
+
+statement ok
+DELETE FROM seed.t9 WHERE id = 4
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM seed.t12 WHERE id = 3
+
+# dev, 23 to 25 insert into t8, 26 updates t11
+loop k 23 26
+
+statement ok
+INSERT INTO seed.t8 VALUES ({k}, {k}, {k})
+
+endloop
+
+statement ok
+UPDATE seed.t11 SET b = 9 WHERE id = 2
+
+# gone holds 27 and 28, own 29 to 31, low 32 and 33, each inserts into t8
+loop k 27 34
+
+statement ok
+INSERT INTO seed.t8 VALUES ({k}, {k}, {k})
+
+endloop
+
+statement ok
+DETACH seed
+
+# the snapshots above 12 with their changes and their files become those of the four branches
+foreach rows ducklake_snapshot ducklake_snapshot_changes ducklake_file_visibility ducklake_delete_file_visibility
+
+statement ok
+UPDATE meta.{rows} SET branch_id = CASE WHEN snapshot_id <= 26 THEN 1 WHEN snapshot_id <= 28 THEN 2
+    WHEN snapshot_id <= 31 THEN 3 ELSE 4 END WHERE snapshot_id > 12 AND branch_id = 0
+
+endloop
+
+# every branch continues from snapshot 12 of main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 12), (2, 'gone', 0, 12), (3, 'own', 0, 12), (4, 'low', 0, 12)
+
+# main counts the rows and bytes of its own files again, the row counters stay behind the rows of the branches
+loop k 1 13
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 4, file_size_bytes = getvariable('fork_bytes_{k}')
+    WHERE table_id = {k}
+
+endloop
+
+# the logged reads of the snapshot rows a pick rests on, by the pairs of branch and snapshot they name
+statement ok
+CREATE MACRO snapshot_reads(pairs) AS (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE contains(query, 'SELECT snapshot_id, branch_id FROM ')
+    AND contains(query, 'ducklake_snapshot WHERE ' || pairs))
+
+# a pick alone, the commit of dev that inserts 23 into t8
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 23)
+----
+main	t8	1	0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# its first attempt reads the snapshot rows of the commit and of the snapshot before it, as its call did
+query I
+SELECT snapshot_reads('(branch_id = 1 AND snapshot_id = 23) OR (branch_id = 1 AND snapshot_id = 22)')
+----
+1
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a picked delete while main updates that row
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+main	t1	0	0	1
+
+statement ok
+UPDATE lake.t1 SET a = 33 WHERE id = 3
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# a picked update while main deletes that row
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+main	t2	0	1	0
+
+statement ok
+DELETE FROM lake.t2 WHERE id = 2
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to insert into table with index "2" - but another transaction has deleted from it
+
+# a picked insert while main adds a column
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+main	t3	1	0	0
+
+statement ok
+ALTER TABLE lake.t3 ADD COLUMN c INTEGER
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to insert into table with index "3" - but another transaction has altered it
+
+# a picked delete while main appends, the pick ends with the text of a DELETE
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+main	t4	0	0	1
+
+statement ok
+INSERT INTO lake.t4 VALUES (5, 5, 5)
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "4" - but another transaction has inserted into it
+
+# a picked update while main updates that row
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 17)
+----
+main	t5	0	1	0
+
+statement ok
+UPDATE lake.t5 SET a = 22 WHERE id = 2
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to insert into table with index "5" - but another transaction has deleted from it
+
+# a picked insert while main deletes
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 18)
+----
+main	t6	1	0	0
+
+statement ok
+DELETE FROM lake.t6 WHERE id = 1
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to insert into table with index "6" - but another transaction has deleted from it
+
+# a picked delete while main deletes that row
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 19)
+----
+main	t7	0	0	1
+
+statement ok
+DELETE FROM lake.t7 WHERE id = 3
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from file with index "6" - but another transaction has deleted from it
+
+# none of the seven picks left a snapshot, the tables hold what the commits of main made of them
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 12 ORDER BY snapshot_id
+----
+13	{tables_inserted_into=[8]}
+14	{tables_inserted_into=[1], tables_deleted_from=[1]}
+15	{tables_deleted_from=[2]}
+16	{tables_altered=[3]}
+17	{tables_inserted_into=[4]}
+18	{tables_inserted_into=[5], tables_deleted_from=[5]}
+19	{tables_deleted_from=[6]}
+20	{tables_deleted_from=[7]}
+
+query IT
+SELECT 1, list((rowid, a, b) ORDER BY rowid) FROM lake.t1 UNION ALL
+SELECT 2, list((rowid, a, b) ORDER BY rowid) FROM lake.t2 UNION ALL
+SELECT 3, list((rowid, a, b) ORDER BY rowid) FROM lake.t3 UNION ALL
+SELECT 4, list((rowid, a, b) ORDER BY rowid) FROM lake.t4 UNION ALL
+SELECT 5, list((rowid, a, b) ORDER BY rowid) FROM lake.t5 UNION ALL
+SELECT 6, list((rowid, a, b) ORDER BY rowid) FROM lake.t6 UNION ALL
+SELECT 7, list((rowid, a, b) ORDER BY rowid) FROM lake.t7 ORDER BY 1
+----
+1	[(0, 1, 1), (1, 2, 2), (2, 33, 3), (3, 4, 4)]
+2	[(0, 1, 1), (2, 3, 3), (3, 4, 4)]
+3	[(0, 1, 1), (1, 2, 2), (2, 3, 3), (3, 4, 4)]
+4	[(0, 1, 1), (1, 2, 2), (2, 3, 3), (3, 4, 4), (4, 5, 5)]
+5	[(0, 1, 1), (1, 22, 2), (2, 3, 3), (3, 4, 4)]
+6	[(1, 2, 2), (2, 3, 3), (3, 4, 4)]
+7	[(0, 1, 1), (1, 2, 2), (3, 4, 4)]
+
+# the commits of main wrote eight files, every file under the data path is one that a row of the catalog names
+statement ok
+SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
+
+statement ok
+SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
+
+query II
+SELECT count(*) - getvariable('files_before'), count(*) - getvariable('data_files') - getvariable('delete_files')
+FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+8	0
+
+# a picked delete while main adds a column
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+main	t4	0	0	1
+
+statement ok
+ALTER TABLE lake.t4 ADD COLUMN c INTEGER
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "4" - but another transaction has altered it
+
+# a picked insert while main drops the table
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 18)
+----
+main	t6	1	0	0
+
+statement ok
+DROP TABLE lake.t6
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to insert into table with index "6" - but another transaction has dropped it
+
+# a picked insert while main appends lands
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 20)
+----
+main	t8	1	0	0
+
+statement ok
+INSERT INTO lake.t8 VALUES (5, 5, 5)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# every attempt reads the two snapshot rows, the one that lands behind the attempts that read before the append
+query I
+SELECT snapshot_reads('(branch_id = 1 AND snapshot_id = 20) OR (branch_id = 1 AND snapshot_id = 19)') - 1
+----
+{stale_attempts}
+
+query III
+SELECT rowid, id, a FROM lake.t8 ORDER BY rowid
+----
+0	1	1
+1	2	2
+2	3	3
+3	4	4
+15	23	23
+16	5	5
+17	20	20
+
+# a pick that inserts, updates and deletes while main commits to another table lands in the attempt behind it
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 21)
+----
+main	t9	1	1	1
+
+statement ok
+INSERT INTO lake.t10 VALUES (5, 5, 5)
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT rowid, id, a, b FROM lake.t9 ORDER BY rowid
+----
+0	1	1	1
+1	2	2	2
+2	3	30	3
+7	12	12	12
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 20 ORDER BY snapshot_id
+----
+21	{tables_altered=[4]}
+22	{tables_dropped=[6]}
+23	{tables_inserted_into=[8]}
+24	{tables_inserted_into=[8]}
+25	{tables_inserted_into=[10]}
+26	{tables_inserted_into=[9], tables_deleted_from=[9]}
+
+# main holds the rows of t12 inlined under their row ids, a flush lands behind the call of a pick that deletes one
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+UPDATE inlining.t12 SET a = a
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('inlining', 'dev', 22)
+----
+main	t12	0	0	1
+
+statement ok
+CALL ducklake_flush_inlined_data('inlining')
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "12" - but another transaction has flushed the inlined data
+
+statement ok
+DETACH inlining
+
+query I
+SELECT list((rowid, id) ORDER BY rowid) FROM lake.t12
+----
+[(0, 1), (1, 2), (2, 3), (3, 4)]
+
+# the snapshot before the commit loses its row behind the call of a pick while main commits to another table
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 24)
+----
+main	t8	1	0	0
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 23
+
+statement ok
+INSERT INTO lake.t10 VALUES (6, 6, 6)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+attempting to cherry pick snapshot 24 of branch dev - but another transaction has removed the snapshot before it
+
+statement ok
+CALL disable_logging()
+
+# the attempt that reads behind the removal ends the pick, also behind attempts that read before it
+query I
+SELECT snapshot_reads('(branch_id = 1 AND snapshot_id = 24) OR (branch_id = 1 AND snapshot_id = 23)') - 1
+----
+{stale_attempts}
+
+# a call behind the removal is refused with the text of an expiry
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 24)
+----
+Cannot cherry pick snapshot 24 of branch "dev": snapshot 23, the snapshot before it, was expired
+
+# the branch is dropped behind the call of a pick, whose commit misses the snapshot row of the picked commit
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'gone', 28)
+----
+main	t8	1	0	0
+
+statement ok
+CALL ducklake_drop_branch('lake', 'gone')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 28 of branch gone - but another transaction has removed the snapshot\n
+
+# the branch is reset to its own snapshot 30 behind the call of a pick of 31, both snapshot rows stay and the pick lands
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'own', 31)
+----
+main	t8	1	0	0
+
+statement ok
+CALL ducklake_reset_branch('lake', 'own', version => 30)
+
+statement ok con1
+COMMIT
+
+# the name reads the commit no more
+statement error
+CALL ducklake_cherry_pick('lake', 'own', 31)
+----
+No snapshot found at version 31 of branch "own"
+
+# the branch is reset to the snapshot it continues from behind the call of a pick, the reset dropped its old row
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'low', 33)
+----
+main	t8	1	0	0
+
+statement ok
+CALL ducklake_reset_branch('lake', 'low', version => 12)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 33 of branch low - but another transaction has removed the snapshot\n
+
+# of the four picks only the one beside the reset to an own snapshot wrote its row
+query III
+SELECT rowid, id, a FROM lake.t8 ORDER BY rowid
+----
+0	1	1
+1	2	2
+2	3	3
+3	4	4
+15	23	23
+16	5	5
+17	20	20
+18	31	31
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	12
+3	NULL	0	12
+5	own	3	30
+6	low	0	12
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 26 ORDER BY snapshot_id
+----
+27	{tables_deleted_from=[12], inlined_insert=[12]}
+28	{flushed_inlined=[12]}
+29	{tables_inserted_into=[10]}
+30	{branches_dropped=[gone]}
+31	{branches_created=[own], branches_dropped=[own]}
+32	{tables_inserted_into=[8]}
+33	{branches_created=[low], branches_dropped=[low]}
+
+# no pick that ended left a file, the files of the branches that were dropped stand scheduled for their removal
+statement ok
+SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
+
+statement ok
+SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
+
+statement ok
+SET VARIABLE scheduled_files = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query II
+SELECT getvariable('scheduled_files'),
+    count(*) - getvariable('data_files') - getvariable('delete_files') - getvariable('scheduled_files')
+FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+4	0
+
+# the snapshot before the commit loses its row behind the call of a pick and nothing else commits
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 26)
+----
+main	t11	0	1	0
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 25
+
+# an attempt that reads the rows of its call lands what the call read, one that reads the rows of now ends the pick
+statement maybe con1
+COMMIT
+----
+attempting to cherry pick snapshot 26 of branch dev - but another transaction has removed the snapshot before it
+
+query II
+SELECT (SELECT count(*) FROM lake.t11 WHERE b = 9), (SELECT id FROM lake.current_snapshot()) - 33
+----
+{view_lands}	{view_lands}
+
+# the picked snapshot loses its row behind the call of a pick and nothing else commits
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'own', 30)
+----
+main	t8	1	0	0
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 3 AND snapshot_id = 30
+
+# the same two ends, with the text of the picked snapshot
+statement maybe con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 30 of branch own - but another transaction has removed the snapshot\n
+
+query II
+SELECT (SELECT count(*) FROM lake.t8 WHERE id = 30), (SELECT id FROM lake.current_snapshot()) - 33 - {view_lands}
+----
+{view_lands}	{view_lands}

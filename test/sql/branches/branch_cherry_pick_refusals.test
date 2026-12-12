@@ -1,0 +1,1406 @@
+# name: test/sql/branches/branch_cherry_pick_refusals.test
+# description: a cherry pick refuses whole a commit it cannot write again and names the reason
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of dev are made as commits of main through an attach of their own and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE seed.t (id INTEGER, s VARCHAR)
+
+statement ok
+CREATE TABLE seed.n (k INTEGER, p STRUCT(a INTEGER), d INTERVAL, c INTEGER)
+
+statement ok
+CREATE TABLE seed.gone (i INTEGER)
+
+statement ok
+INSERT INTO seed.t VALUES (1, 'a')
+
+statement ok
+INSERT INTO seed.n VALUES (1, {'a': 1}, INTERVAL 1 DAY, 1)
+
+# snapshot 6 inserts into t, 7 to 9 a NULL into one column of n each, 10 into gone, 11 into t and a NULL into n
+statement ok
+INSERT INTO seed.t VALUES (10, 'x')
+
+statement ok
+INSERT INTO seed.n VALUES (2, NULL, INTERVAL 2 DAY, 2)
+
+statement ok
+INSERT INTO seed.n VALUES (3, {'a': 3}, NULL, 3)
+
+statement ok
+INSERT INTO seed.n VALUES (4, {'a': 4}, INTERVAL 4 DAY, NULL)
+
+statement ok
+INSERT INTO seed.gone VALUES (1)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO seed.t VALUES (11, 'y')
+
+statement ok
+INSERT INTO seed.n VALUES (5, NULL, INTERVAL 5 DAY, 5)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH seed
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 5 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 5 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 5 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 5), (2, 'side', 0, 5)
+
+# main counts the rows of its own files again
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 1 WHERE table_id IN (1, 2)
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 0, file_size_bytes = 0 WHERE table_id = 3
+
+# the snapshots 12 to 38 of dev hold a changes row by hand each
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 12 + k, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot, range(27) r(k) WHERE branch_id = 1 AND snapshot_id = 11
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (12, 'created_table:"main"."x"', NULL, NULL, NULL, 1),
+    (13, 'created_view:"main"."v"', NULL, NULL, NULL, 1), (14, 'created_scalar_macro:"main"."m"', NULL, NULL, NULL, 1),
+    (15, 'created_table_macro:"main"."tm"', NULL, NULL, NULL, 1), (16, 'created_schema:"s"', NULL, NULL, NULL, 1),
+    (17, 'dropped_schema:9', NULL, NULL, NULL, 1), (18, 'dropped_table:1', NULL, NULL, NULL, 1),
+    (19, 'dropped_view:9', NULL, NULL, NULL, 1), (20, 'dropped_scalar_macro:9', NULL, NULL, NULL, 1),
+    (21, 'dropped_table_macro:9', NULL, NULL, NULL, 1), (22, 'altered_table:1', NULL, NULL, NULL, 1),
+    (23, 'altered_view:9', NULL, NULL, NULL, 1), (24, 'deleted_from_table:1', NULL, NULL, NULL, 1),
+    (25, 'compacted_table:1', NULL, NULL, NULL, 1), (26, 'merge_adjacent:1', NULL, NULL, NULL, 1),
+    (27, 'rewrite_delete:1', NULL, NULL, NULL, 1), (28, 'inlined_insert:1', NULL, NULL, NULL, 1),
+    (29, 'inlined_delete:1', NULL, NULL, NULL, 1), (30, 'flushed_inlined:1', NULL, NULL, NULL, 1),
+    (31, 'inline_flush:1', NULL, NULL, NULL, 1), (32, 'created_tag:"v1"', NULL, NULL, NULL, 1),
+    (33, 'dropped_tag:"v1"', NULL, NULL, NULL, 1), (34, 'created_branch:"b"', NULL, NULL, NULL, 1),
+    (35, 'dropped_branch:"b"', NULL, NULL, NULL, 1), (36, 'expired_snapshot:3', NULL, NULL, NULL, 1),
+    (37, 'inserted_into_table:1,deleted_from_table:1,altered_table:1', NULL, NULL, NULL, 1),
+    (38, 'inserted_into_table:1,inlined_insert:2', NULL, NULL, NULL, 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_at (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# a commit that holds another kind than an insert or a delete of rows is refused, the text names the entry of its list
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+it holds the change created_table:"main"."x", only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+it holds the change created_view:"main"."v", only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+it holds the change created_scalar_macro:"main"."m", only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+it holds the change created_table_macro:"main"."tm", only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+it holds the change created_schema:"s", only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 17)
+----
+it holds the change dropped_schema:9, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 18)
+----
+it holds the change dropped_table:1, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 19)
+----
+it holds the change dropped_view:9, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 20)
+----
+it holds the change dropped_scalar_macro:9, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 21)
+----
+it holds the change dropped_table_macro:9, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 22)
+----
+it holds the change altered_table:1, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 23)
+----
+it holds the change altered_view:9, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 25)
+----
+it holds the change compacted_table:1, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 26)
+----
+it holds the change merge_adjacent:1, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 27)
+----
+it holds the change rewrite_delete:1, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 28)
+----
+it holds the change inlined_insert:1, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 29)
+----
+it holds the change inlined_delete:1, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 30)
+----
+it holds the change flushed_inlined:1, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 31)
+----
+it holds the change inline_flush:1, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 32)
+----
+it holds the change created_tag:"v1", only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 33)
+----
+it holds the change dropped_tag:"v1", only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 34)
+----
+it holds the change created_branch:"b", only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 35)
+----
+it holds the change dropped_branch:"b", only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 36)
+----
+it holds the change expired_snapshot:3, only inserts, updates and deletes of rows are picked
+
+# the first entry that is not taken is named, behind two entries that are
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 37)
+----
+it holds the change altered_table:1, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 38)
+----
+Cannot cherry pick snapshot 38 of branch "dev": it holds the change inlined_insert:2, only inserts
+
+# a snapshot whose row an expiry removed keeps its changes row, 39 has no snapshot row and 40 follows it
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 40, NOW(), schema_version, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = 1 AND snapshot_id = 11
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (39, 'inserted_into_table:1', NULL, NULL, NULL, 1),
+    (40, 'inserted_into_table:1', NULL, NULL, NULL, 1)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 39)
+----
+Cannot cherry pick snapshot 39 of branch "dev": the snapshot was expired
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 40)
+----
+Cannot cherry pick snapshot 40 of branch "dev": snapshot 39, the snapshot before it, was expired
+
+# a number the lineage of the branch does not hold
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 99)
+----
+No snapshot found at version 99 of branch "dev"
+
+# the snapshots the lineage of dev shares with main and the snapshots of main are on the attached branch already
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+Cannot cherry pick snapshot 5 of branch "dev": the attached branch holds it already
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 0)
+----
+Cannot cherry pick snapshot 0 of branch "dev": the attached branch holds it already
+
+statement error
+CALL ducklake_cherry_pick('lake', 'main', 4)
+----
+Cannot cherry pick snapshot 4 of branch "main": the attached branch holds it already
+
+# main holds no snapshot 6 of its own
+statement error
+CALL ducklake_cherry_pick('lake', 'main', 6)
+----
+No snapshot found at version 6 of branch "main"
+
+statement error
+CALL ducklake_cherry_pick('lake', 'nope', 6)
+----
+A branch with the name "nope" does not exist
+
+statement error
+CALL ducklake_cherry_pick('lake', NULL, 6)
+----
+Branch name cannot be NULL or empty
+
+statement error
+CALL ducklake_cherry_pick('lake', '', 6)
+----
+Branch name cannot be NULL or empty
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', NULL)
+----
+Snapshot identifier cannot be NULL
+
+# a snapshot id is not negative, the argument is cast as the version of a reset is
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', -1)
+----
+Type INT64 with value -1 can't be cast because the value is out of range for the destination type UINT64
+
+# a statement holds one call, a second call it binds is refused at its bind and the first writes nothing
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 10)
+----
+Binder Error: ducklake_cherry_pick: one call per statement, call it again for the next commit
+
+# so are three calls, a call in a subquery beside a call, the same commit twice and a statement that is explained
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 10)
+    UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 11)
+----
+ducklake_cherry_pick: one call per statement, call it again for the next commit
+
+statement error
+SELECT (SELECT sum(rows_inserted) FROM ducklake_cherry_pick('lake', 'dev', 6))
+    FROM ducklake_cherry_pick('lake', 'dev', 10)
+----
+ducklake_cherry_pick: one call per statement, call it again for the next commit
+
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) a, ducklake_cherry_pick('lake', 'dev', 6) b
+----
+ducklake_cherry_pick: one call per statement, call it again for the next commit
+
+statement error
+EXPLAIN SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+    UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 10)
+----
+ducklake_cherry_pick: one call per statement, call it again for the next commit
+
+# the second call is refused ahead of the checks of its branch and its snapshot
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'nope', 99)
+----
+ducklake_cherry_pick: one call per statement, call it again for the next commit
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
+----
+5	1
+
+# a statement that fails to bind behind its one pick ends with its own error, the Postgres scanner binds it twice
+statement error
+SELECT missing FROM ducklake_cherry_pick('lake', 'dev', 6)
+----
+Referenced column "missing" not found in FROM clause
+
+# a call that only inserts is taken beside a scan of the table it writes, the scan reads the table as it stood
+statement ok
+BEGIN
+
+query TIT
+SELECT table_name, rows_inserted, (SELECT list(id ORDER BY id) FROM lake.t) FROM ducklake_cherry_pick('lake', 'dev', 6)
+----
+t	1	[1]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 10]
+
+statement ok
+ROLLBACK
+
+# a statement that deletes, updates or merges rows of the lake holds no pick, it is refused when it is planned
+statement error
+DELETE FROM lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE lake.t.id = 1
+----
+Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+UPDATE lake.t SET s = 'x' FROM ducklake_cherry_pick('lake', 'dev', 6) p WHERE lake.t.id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+# so is a MERGE, also one that only inserts, and a DELETE of another table of the lake
+statement error
+MERGE INTO lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p ON lake.t.id = 1 WHEN MATCHED THEN UPDATE SET s = 'x'
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+MERGE INTO lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p ON lake.t.id = 9
+    WHEN NOT MATCHED THEN INSERT VALUES (9, 'm')
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+DELETE FROM lake.gone USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE gone.i = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+# the pick in a subquery or in the WITH clause of such a statement is refused the same way, as is its EXPLAIN
+statement error
+DELETE FROM lake.t WHERE id IN (SELECT rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 6))
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+UPDATE lake.t SET s = (SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 6)) WHERE id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)) DELETE FROM lake.t USING p WHERE lake.t.id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+# so is a SELECT whose WITH clause holds a DELETE or an UPDATE of the lake, behind the pick and ahead of it
+statement error
+WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)), d AS (DELETE FROM lake.t WHERE id = 1)
+SELECT * FROM p
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+WITH d AS (DELETE FROM lake.t WHERE id = 1) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+----
+Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+WITH u AS (UPDATE lake.gone SET i = 2) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+EXPLAIN DELETE FROM lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE lake.t.id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+# so is such a statement whose pick is the input of a table function
+statement error
+DELETE FROM lake.t USING summary((SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6))) p WHERE lake.t.id = 1
+----
+Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+UPDATE lake.t SET s = 'x' FROM range((SELECT rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 6))) p
+WHERE lake.t.id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+MERGE INTO lake.t USING unnest((SELECT [rows_inserted] FROM ducklake_cherry_pick('lake', 'dev', 6))) p ON lake.t.id = 1
+WHEN MATCHED THEN DELETE
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+WITH p AS (SELECT * FROM generate_series((SELECT rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 6)))),
+    d AS (DELETE FROM lake.t WHERE id = 1)
+SELECT * FROM p
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+# a view and a table macro over the call pick as the call does
+statement ok
+CREATE TEMP VIEW picked AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+
+statement ok
+CREATE TEMP MACRO pick_of(snapshot) AS TABLE SELECT * FROM ducklake_cherry_pick('lake', 'dev', snapshot)
+
+statement ok
+BEGIN
+
+query TTIII
+SELECT * FROM picked
+----
+main	t	1	0	0
+
+query TTIII
+SELECT * FROM pick_of(10)
+----
+main	gone	1	0	0
+
+statement ok
+ROLLBACK
+
+# a DELETE or an UPDATE over them, over the query function and over a lateral join of the call is refused as well
+statement error
+DELETE FROM lake.t USING picked p WHERE lake.t.id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+UPDATE lake.t SET s = 'x' FROM pick_of(6) p WHERE lake.t.id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+DELETE FROM lake.t USING query('SELECT * FROM ducklake_cherry_pick(''lake'', ''dev'', 6)') p WHERE lake.t.id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement error
+DELETE FROM lake.t USING (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) p, range(p.rows_inserted)) q
+WHERE lake.t.id = 1
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+# a prepared statement of that kind is planned and refused when it is executed
+statement ok
+PREPARE delete_beside_pick AS DELETE FROM lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE lake.t.id = 1
+
+statement error
+EXECUTE delete_beside_pick
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+statement ok
+DEALLOCATE delete_beside_pick
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(id ORDER BY id) FROM lake.t)
+----
+5	[1]
+
+# a DELETE, an UPDATE or a MERGE of a temporary table plans no write of the lake and keeps the call
+statement ok
+CREATE TEMP TABLE tmp AS SELECT k AS i FROM range(5) r(k)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM tmp USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE tmp.i = p.rows_inserted
+
+statement ok
+UPDATE tmp SET i = 100 FROM ducklake_cherry_pick('lake', 'dev', 6) p WHERE tmp.i = p.rows_inserted + 1
+
+statement ok
+MERGE INTO tmp USING ducklake_cherry_pick('lake', 'dev', 6) p ON tmp.i = p.rows_inserted - 1 WHEN MATCHED THEN DELETE
+
+# so does a SELECT whose WITH clause holds such a DELETE
+query TTIII
+WITH d AS (DELETE FROM tmp WHERE i = 100) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	1	0	0
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM tmp), (SELECT list(id ORDER BY id) FROM lake.t)
+----
+[3, 4]	[1, 10, 10, 10, 10]
+
+statement ok
+ROLLBACK
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM tmp), (SELECT list(id ORDER BY id) FROM lake.t)
+----
+[0, 1, 2, 3, 4]	[1]
+
+# an INSERT, a CREATE TABLE AS and a COPY of the rows a pick returns keep the call, none of them deletes rows
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t SELECT 100, table_name FROM ducklake_cherry_pick('lake', 'dev', 6)
+
+statement ok
+CREATE TABLE lake.kept AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+
+statement ok
+COPY (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)) TO '{TEST_DIR}/{BASE_TEST_NAME}_kept.csv'
+
+query TT
+SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT list(table_name) FROM lake.kept)
+----
+[1, 10, 10, 10, 100]	[t]
+
+# a DELETE and an UPDATE of the transaction behind those picks are planned without a pick and land
+statement ok
+DELETE FROM lake.t WHERE id = 100
+
+statement ok
+UPDATE lake.t SET s = 'u' WHERE id = 1
+
+query T
+SELECT list((id, s) ORDER BY id) FROM lake.t
+----
+[(1, u), (10, x), (10, x), (10, x)]
+
+statement ok
+ROLLBACK
+
+# an INSERT in a WITH clause only appends and keeps the call, ahead of the pick and behind it
+statement ok
+BEGIN
+
+query TTIII
+WITH i AS (INSERT INTO lake.t VALUES (7, 'i')) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	1	0	0
+
+query TTIII
+WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)), i AS (INSERT INTO lake.t VALUES (8, 'j'))
+SELECT * FROM p
+----
+main	t	1	0	0
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 7, 8, 10, 10]
+
+statement ok
+ROLLBACK
+
+# a pick that its statement asks no row of is refused beside a DELETE in the WITH clause as a pick that runs is
+statement error
+WITH d AS (DELETE FROM lake.t WHERE id = 1) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) LIMIT 0
+----
+ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+
+# a flush of inlined data shares no statement with a pick, also one that finds no inlined table, in either order
+statement error
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('lake')
+UNION ALL SELECT table_name, rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 6)
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+statement error
+SELECT p.table_name FROM ducklake_cherry_pick('lake', 'dev', 6) p, ducklake_flush_inlined_data('lake') f
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+# nor do the two compactions, which find no file to write here, as a join and as a union in either order
+statement error
+SELECT p.table_name FROM ducklake_cherry_pick('lake', 'dev', 6) p, ducklake_rewrite_data_files('lake', 't') r
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_rewrite_data_files, call it in a statement of its own
+
+statement error
+SELECT table_name FROM ducklake_rewrite_data_files('lake', delete_threshold => 0)
+UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 6)
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_rewrite_data_files, call it in a statement of its own
+
+statement error
+SELECT p.table_name FROM ducklake_merge_adjacent_files('lake') m, ducklake_cherry_pick('lake', 'dev', 6) p
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_merge_adjacent_files, call it in a statement of its own
+
+statement error
+SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 6)
+UNION ALL SELECT table_name FROM ducklake_merge_adjacent_files('lake', 't')
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_merge_adjacent_files, call it in a statement of its own
+
+# so is a call the plan drops, a pick as the input of a table function and a call through the macro of the catalog
+statement error
+SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 6)
+UNION ALL SELECT * FROM (SELECT table_name FROM ducklake_flush_inlined_data('lake') LIMIT 0)
+----
+ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+statement error
+SELECT * FROM summary((SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6))) p, ducklake_rewrite_data_files('lake') r
+----
+ducklake_cherry_pick: not beside ducklake_rewrite_data_files, call it in a statement of its own
+
+statement error
+SELECT m.table_name FROM lake.merge_adjacent_files() m, picked p
+----
+ducklake_cherry_pick: not beside ducklake_merge_adjacent_files, call it in a statement of its own
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(id ORDER BY id) FROM lake.t)
+----
+5	[1]
+
+# each of the three is a statement of its own beside the picks of its transaction
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+CALL ducklake_rewrite_data_files('lake', 't')
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	gone	1	0	0
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gone)
+----
+[1, 10]	1
+
+statement ok
+ROLLBACK
+
+# a statement runs a pick once, below the recursive term of a recursive CTE the call ends the statement as it starts
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement error
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r, ducklake_cherry_pick('lake', 'dev', 6) WHERE n < 3)
+SELECT * FROM r
+----
+Invalid Input Error: ducklake_cherry_pick: a statement runs the call once, call it in a statement of its own
+
+# so does a call in a subquery of that term and in a term that would run once
+statement error
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL
+    SELECT n + (SELECT sum(rows_inserted) FROM ducklake_cherry_pick('lake', 'dev', 6)) FROM r WHERE n < 3)
+SELECT * FROM r
+----
+ducklake_cherry_pick: a statement runs the call once, call it in a statement of its own
+
+statement error
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r, ducklake_cherry_pick('lake', 'dev', 6) WHERE n < 1)
+SELECT * FROM r
+----
+ducklake_cherry_pick: a statement runs the call once, call it in a statement of its own
+
+# nothing ran, no row and no file is written
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(id ORDER BY id) FROM lake.t)
+----
+5	[1]
+
+query I
+SELECT count(*) = getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true
+
+# the other term of a recursive CTE runs once, a pick in it lands once
+statement ok
+BEGIN
+
+query I
+WITH RECURSIVE r(n) AS (SELECT rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 6)
+    UNION ALL SELECT n + 1 FROM r WHERE n < 3)
+SELECT list(n ORDER BY n) FROM r
+----
+[1, 2, 3]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 10]
+
+statement ok
+ROLLBACK
+
+# a pick that a statement prepared or explained leaves the later statements of its transaction free to pick
+statement ok
+BEGIN
+
+statement ok
+PREPARE bound_pick AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
+
+statement ok
+EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 6)
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	gone	1	0	0
+
+query TTIII
+EXECUTE bound_pick
+----
+main	t	1	0	0
+
+# executed again the prepared pick binds again and lands again
+query TTIII
+EXECUTE bound_pick
+----
+main	t	1	0	0
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gone)
+----
+[1, 10, 10]	1
+
+statement ok
+ROLLBACK
+
+statement ok
+DEALLOCATE bound_pick
+
+# the refusal is the error of a bind, which ends a transaction with the picks made before it
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	gone	1	0	0
+
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 11)
+----
+ducklake_cherry_pick: one call per statement, call it again for the next commit
+
+statement error
+SELECT count(*) FROM lake.gone
+----
+Current transaction is aborted
+
+statement ok
+ROLLBACK
+
+# where the error of a bind leaves a transaction open, the refused statement wrote nothing and the next one picks
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 11)
+----
+ducklake_cherry_pick: one call per statement, call it again for the next commit
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gone)
+----
+[1]	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	gone	1	0	0
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gone)
+----
+[1]	1
+
+statement ok
+ROLLBACK
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+# a branch this transaction created, reset or dropped is picked from after its commit
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('lake', 'fresh')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'fresh', 5)
+----
+Branch "fresh" is created by this transaction and can be picked from after its commit
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('lake', 'dev', version => 5)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+Branch "dev" is reset by this transaction and can be picked from after its commit
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('lake', 'side')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'side', 6)
+----
+A branch with the name "side" does not exist
+
+statement ok
+ROLLBACK
+
+# an attach at a branch is no target, the refusal answers ahead of the checks of the name
+statement error
+CALL ducklake_cherry_pick('dev_at', 'dev', 6)
+----
+A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+
+statement error
+CALL ducklake_cherry_pick('dev_at', NULL, NULL)
+----
+A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+
+# a table the commit names that main does not hold, by hand, dropped behind the fork or by the picking transaction
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 41 + k, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot, range(7) r(k) WHERE branch_id = 1 AND snapshot_id = 11
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (41, 'inserted_into_table:77', NULL, NULL, NULL, 1),
+    (42, NULL, NULL, NULL, NULL, 1), (43, '', NULL, NULL, NULL, 1),
+    (44, 'inserted_into_table:1', NULL, NULL, NULL, 1), (45, 'unknown_kind:1', NULL, NULL, NULL, 1),
+    (46, 'inserted_into_table:1,unknown_kind:"a,b"', NULL, NULL, NULL, 1),
+    (47, 'inserted_into_table:1,,inserted_into_table:2', NULL, NULL, NULL, 1)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 41)
+----
+Cannot cherry pick snapshot 41 of branch "dev": table 77 does not exist on the attached branch
+
+statement ok
+DROP TABLE lake.gone
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+Cannot cherry pick snapshot 10 of branch "dev": table 3 does not exist on the attached branch
+
+statement ok
+BEGIN
+
+statement ok
+DROP TABLE lake.t
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+Cannot cherry pick snapshot 6 of branch "dev": table 1 does not exist on the attached branch
+
+statement ok
+ROLLBACK
+
+# a commit without an entry in its list and a commit whose feed holds no row changed no rows
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 42)
+----
+Cannot cherry pick snapshot 42 of branch "dev": it changed no rows
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 43)
+----
+Cannot cherry pick snapshot 43 of branch "dev": it changed no rows
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 44)
+----
+Cannot cherry pick snapshot 44 of branch "dev": it changed no rows
+
+# so did snapshot 24, whose list names a delete that removed no row
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 24)
+----
+Cannot cherry pick snapshot 24 of branch "dev": it changed no rows
+
+# a kind this build does not know is refused by its entry as well, alone and behind an entry that is taken
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 45)
+----
+it holds the change unknown_kind:1, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 46)
+----
+it holds the change unknown_kind:"a,b", only inserts, updates and deletes of rows are picked
+
+# an empty entry between two that are taken is refused the same way, its name in the text is empty
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 47)
+----
+Cannot cherry pick snapshot 47 of branch "dev": it holds the change , only inserts, updates and deletes of rows
+
+# a comma at the end of a list is no entry, as the parser of the list has it, and the commit lands
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,'
+    WHERE snapshot_id = 6 AND branch_id = 1
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	1	0	0
+
+statement ok
+ROLLBACK
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1'
+    WHERE snapshot_id = 6 AND branch_id = 1
+
+# the first snapshot of a branch without a parent has no snapshot before it, its lineage holds no column of t
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (3, 'root', NULL, NULL)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (0, NOW(), 0, 1, 0, 3)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (0, 'inserted_into_table:1', NULL, NULL, NULL, 3)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'root', 0)
+----
+of branch "root": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+# a NULL in a column main set NOT NULL behind the fork is refused by the write, in a struct, an interval and an integer
+statement ok
+ALTER TABLE lake.n ALTER COLUMN p SET NOT NULL
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+NOT NULL constraint failed: n.p
+
+# a commit of two tables is refused whole by the write of one of them, the file written for the other is removed
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+NOT NULL constraint failed: n.p
+
+query II
+SELECT count(*) = getvariable('files_before'), count(*) > 0 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true	true
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1]
+
+statement ok
+ALTER TABLE lake.n ALTER COLUMN p DROP NOT NULL
+
+statement ok
+ALTER TABLE lake.n ALTER COLUMN d SET NOT NULL
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+NOT NULL constraint failed: n.d
+
+statement ok
+ALTER TABLE lake.n ALTER COLUMN d DROP NOT NULL
+
+statement ok
+ALTER TABLE lake.n ALTER COLUMN c SET NOT NULL
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+NOT NULL constraint failed: n.c
+
+# the columns are compared without what they allow, a commit without a NULL lands under the constraint
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+main	n	1	0	0
+
+query IIIII
+SELECT rowid, k, p.a, d IS NULL, c FROM lake.n ORDER BY rowid
+----
+0	1	1	false	1
+5	3	3	true	3
+
+# the list of snapshot 8 names t as well by hand, a table of the list without rows returns zeros beside one with rows
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,inserted_into_table:2'
+    WHERE snapshot_id = 8 AND branch_id = 1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+main	t	0	0	0
+main	n	1	0	0
+
+# the snapshot of the pick lists the table it wrote alone
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
+----
+inserted_into_table:2
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1]
+
+# a refused pick ends its transaction with the picks made before it
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	1	0	0
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 99)
+----
+No snapshot found at version 99 of branch "dev"
+
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted
+
+statement ok
+ROLLBACK
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1]
+
+# the columns of each table of a commit are compared, a rename refuses as a new field of a struct does
+statement ok
+ALTER TABLE lake.t RENAME COLUMN s TO renamed
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN renamed TO s
+
+statement ok
+ALTER TABLE lake.n ADD COLUMN p.b VARCHAR
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+of branch "dev": the columns of table "n" on the attached branch are not the columns it had at that snapshot
+
+statement ok
+ALTER TABLE lake.n DROP COLUMN p.b
+
+# a change of the picking transaction counts, the columns it added are those of the table it would write
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN extra INTEGER
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+statement ok
+ROLLBACK
+
+# the columns are compared by their ids, a column dropped and added again under its name is another column
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t DROP COLUMN s
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN s VARCHAR
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+statement ok
+ROLLBACK
+
+# with the columns of the fork again the commit of two tables lands, one row of the result per table
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+main	t	1	0	0
+main	n	1	0	0
+
+query IIIII
+SELECT rowid, k, p.a, d IS NULL, c FROM lake.n ORDER BY rowid
+----
+0	1	1	false	1
+5	3	3	true	3
+6	3	3	true	3
+7	5	NULL	false	5
+
+# dev gets a column by hand in its snapshot 7, its commits from there on wrote other columns than main holds
+statement ok
+INSERT INTO meta.ducklake_column VALUES (3, 7, 1, 3, 'added', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb',
+    1)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	1	0	0
+
+# a type main changed refuses as well
+statement ok
+ALTER TABLE lake.t ALTER COLUMN id TYPE BIGINT
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+query II
+SELECT id, s FROM lake.t ORDER BY id, rowid
+----
+1	a
+10	x
+11	y
+
+# the table q of main holds two rows, upd continues from here with two updates to NULL, an insert and its delete
+statement ok
+CREATE TABLE lake.q (k INTEGER, p STRUCT(a INTEGER), d INTERVAL)
+
+statement ok
+INSERT INTO lake.q VALUES (1, {'a': 1}, INTERVAL 1 DAY), (2, {'a': 2}, INTERVAL 2 DAY)
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'q')
+----
+22	4
+
+statement ok
+SET VARIABLE fork_bytes = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE seed.q SET p = NULL WHERE k = 1
+
+statement ok
+UPDATE seed.q SET d = NULL WHERE k = 2
+
+statement ok
+INSERT INTO seed.q VALUES (3, {'a': 3}, INTERVAL 3 DAY)
+
+statement ok
+DELETE FROM seed.q WHERE k = 3
+
+statement ok
+DETACH seed
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 4 WHERE snapshot_id > 22 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 4 WHERE snapshot_id > 22 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 4 WHERE snapshot_id > 22 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 4 WHERE snapshot_id > 22 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, 'upd', 0, 22)
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 2, file_size_bytes = getvariable('fork_bytes') WHERE table_id = 4
+
+# a NULL that a picked update writes into a struct main set NOT NULL behind the fork is refused by the write
+statement ok
+ALTER TABLE lake.q ALTER COLUMN p SET NOT NULL
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement error
+CALL ducklake_cherry_pick('lake', 'upd', 23)
+----
+NOT NULL constraint failed: q.p
+
+# the delete of the old version ran ahead of the write, its delete file is removed and nothing is committed
+query II
+SELECT count(*) = getvariable('files_before'), count(*) > 0 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true	true
+
+query IIIT
+SELECT rowid, k, p.a, d FROM lake.q ORDER BY rowid
+----
+0	1	1	1 day
+1	2	2	2 days
+
+query I
+SELECT id FROM lake.current_snapshot()
+----
+23
+
+# so is a NULL in an interval
+statement ok
+ALTER TABLE lake.q ALTER COLUMN p DROP NOT NULL
+
+statement ok
+ALTER TABLE lake.q ALTER COLUMN d SET NOT NULL
+
+statement error
+CALL ducklake_cherry_pick('lake', 'upd', 24)
+----
+NOT NULL constraint failed: q.d
+
+statement ok
+ALTER TABLE lake.q ALTER COLUMN d DROP NOT NULL
+
+# without the constraint the update lands under the row id of its row
+query TTIII
+CALL ducklake_cherry_pick('lake', 'upd', 23)
+----
+main	q	0	1	0
+
+query IIIT
+SELECT rowid, k, p.a, d FROM lake.q ORDER BY rowid
+----
+0	1	NULL	1 day
+1	2	2	2 days
+
+# the file of snapshot 25 numbers its row from 10^18 by hand, as a file that kept the row ids of its transaction does
+statement ok
+SET VARIABLE local_file = (SELECT data_file_id FROM meta.ducklake_file_visibility
+    WHERE branch_id = 4 AND snapshot_id = 25 AND NOT is_delete)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 1000000000000000001 WHERE data_file_id = getvariable('local_file')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'upd', 26)
+----
+Cannot cherry pick snapshot 26 of branch "upd": row 1000000000000000001 of table "q" has a transaction local row id
+
+# a view holds no rows, a list by hand that names the id of one is refused as a table main does not hold
+statement ok
+CREATE VIEW lake.v AS SELECT 42 AS answer
+
+query I
+SELECT view_id FROM meta.ducklake_view WHERE view_name = 'v'
+----
+5
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 27, NOW(), schema_version, next_catalog_id, next_file_id, 4
+    FROM meta.ducklake_snapshot WHERE branch_id = 4 AND snapshot_id = 26
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (27, 'inserted_into_table:5', NULL, NULL, NULL, 4)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'upd', 27)
+----
+Cannot cherry pick snapshot 27 of branch "upd": table 5 does not exist on the attached branch
+
+statement ok
+DETACH dev_at
+
+statement ok
+DETACH lake
+
+# nor is an attach of main in read only mode
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS frozen (READ_ONLY)
+
+statement error
+CALL ducklake_cherry_pick('frozen', 'dev', 8)
+----
+Cannot write to "frozen", which is attached in read-only mode
+
+statement ok
+DETACH frozen

@@ -455,6 +455,11 @@ public:
 	string DataFiles(TableIndex table_id) const;
 	string DeleteFiles() const;
 	string DeleteFiles(TableIndex table_id) const;
+	//! The file sources of a table over a given chain
+	string DataFiles(TableIndex table_id, const DuckLakeBranchChain &chain) const;
+	string DeleteFiles(TableIndex table_id, const DuckLakeBranchChain &chain) const;
+	//! The chain a read names, the attached chain when it names none
+	const DuckLakeBranchChain &ReadChain(optional_ptr<const DuckLakeBranchChain> chain) const;
 	//! Adds the delete events the selected files lack in the view of the chain, on the branch of the commit
 	static string FileEndEvents(const DuckLakeBranchChain &chain, const string &visibility_table,
 	                            const string &file_id_column, const string &filter_column, const string &id_list,
@@ -534,19 +539,23 @@ public:
 	GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                 const FilterPushdownInfo *filter_info = nullptr, bool include_local_changes = true,
 	                 optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
+	//! The change readers read the chain they are given, the attached chain when they are given none
 	virtual vector<DuckLakeFileListEntry>
 	GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
-	                   optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
+	                   optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
+	                   optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	virtual vector<DuckLakeDeleteScanEntry>
 	GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
 	                  bool include_local_changes = true,
-	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
+	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
+	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	//! The earlier delete files of the view dating the rows the undated chosen files of the entries copied
 	void ReadEarlierDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
-	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &undated_entries);
-	//! The snapshots of the range that rewrote data files of the table and still exist, memoized per transaction
-	set<idx_t> GetTableRewriteSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot,
-	                                    DuckLakeSnapshot snapshot);
+	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &undated_entries,
+	                            const DuckLakeBranchChain &chain);
+	//! The snapshots of the range that rewrote data files of the table and still exist, memoized for the attached chain
+	set<idx_t> GetTableRewriteSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
+	                                    optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	//! Forgets the memoized rewrite snapshots, as an expiry of the transaction removes some of them
 	void ClearRewriteSnapshotsMemo();
 	virtual vector<DuckLakeFileListExtendedEntry>
@@ -579,7 +588,9 @@ public:
 	//! The rows that are stored, deleted ones included, and the rows that are live
 	static string GetInlinedRowCountsSql(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
 	                                     bool row_visibility);
-	static string GetTableColumnSchemaSql(TableIndex table_id, bool row_visibility, const DuckLakeBranchChain &chain);
+	//! With initial_defaults, each row also holds the initial default of its column as it is stored
+	static string GetTableColumnSchemaSql(TableIndex table_id, bool row_visibility, const DuckLakeBranchChain &chain,
+	                                      bool initial_defaults = false);
 	//! The inlined data table registrations a branch reads, those whose schema version is in its lineage
 	static string InlinedTableRegistrations(bool row_visibility, const DuckLakeBranchChain &chain,
 	                                        optional_idx table_id);
@@ -691,11 +702,13 @@ public:
 	string InlinedDeletionView(const string &alias, const string &read_snapshot) const;
 	//! Get the name of the inlined deletion table for a given table ID
 	virtual Identifier GetInlinedDeletionTableName(TableIndex table_id, DuckLakeSnapshot snapshot,
-	                                               bool include_local_changes = true);
-	//! Whether the catalog keeps the verdicts of the deletion table probes across transactions
-	bool KeepsInlinedDeletionVerdicts() const;
-	//! Whether the inlined deletion table exists, for the reads of the transaction's snapshot
-	bool InlinedDeletionTableExists(const Identifier &table_name);
+	                                               bool include_local_changes = true,
+	                                               optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
+	//! Whether the catalog keeps the verdicts of the deletion table probes across transactions, not for a given chain
+	bool KeepsInlinedDeletionVerdicts(optional_ptr<const DuckLakeBranchChain> read_chain = nullptr) const;
+	//! Whether the inlined deletion table exists, for the reads of the transaction's snapshot, now for a given chain
+	bool InlinedDeletionTableExists(const Identifier &table_name,
+	                                optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	//! Whether the inlined deletion table exists now, for the checks of a commit
 	bool CommittedInlinedDeletionTableExists(const Identifier &table_name);
 	//! Whether a probe of one table costs a round trip, so that one listing per snapshot serves every probe
@@ -830,6 +843,11 @@ public:
 	[[noreturn]] static void ThrowSnapshotNotFound(const BoundAtClause &at_clause);
 	//! The newest snapshot a chain reads, unset when it reads none
 	unique_ptr<DuckLakeSnapshot> GetHeadSnapshot(const DuckLakeBranchChain &chain);
+	//! Reads the commit a pick names by the branch and the id of its snapshot, false when the branch holds none
+	bool ReadPickedCommit(DuckLakePickedCommit &commit);
+	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
+	map<idx_t, DuckLakeColumnRow> GetTableColumnRows(TableIndex table_id, DuckLakeSnapshot snapshot,
+	                                                 const DuckLakeBranchChain &chain);
 
 	virtual idx_t GetNextColumnId(TableIndex table_id);
 	//! The next free column id of every table, from the column id counter on 2.0 and from its column ids below 2.0
@@ -883,7 +901,7 @@ public:
 	//! The chain predicate of the attached branch over the columns of the prefix, preceded by AND, empty before 2.0
 	string BranchLineageFilter(const string &prefix = "") const;
 	//! The same for the predicate of a given chain
-	string BranchLineageFilter(const DuckLakeBranchChain &chain) const;
+	string BranchLineageFilter(const DuckLakeBranchChain &chain, const string &prefix = "") const;
 	//! The chain predicate over the begin snapshots of the schema version rows, preceded by AND, empty before 2.0
 	string SchemaVersionsLineageFilter(const string &prefix) const;
 	//! The live snapshot tags, with the times of their snapshots if requested
@@ -1185,8 +1203,9 @@ protected:
 	string MainSnapshotFilter() const;
 	//! The WHERE conditions of a snapshot filter, the latest snapshot is the head of the attached branch from 2.0 on
 	string SnapshotFilterSql(const DuckLakeSnapshotFilter &filter) const;
-	//! The snapshots of the range that recorded a rewrite of the table and still exist
-	virtual string GetRewriteSnapshotsQuery(TableIndex table_id, idx_t first_snapshot, idx_t last_snapshot) const;
+	//! The snapshots of the range in the chain that recorded a rewrite of the table and still exist
+	virtual string GetRewriteSnapshotsQuery(TableIndex table_id, idx_t first_snapshot, idx_t last_snapshot,
+	                                        const DuckLakeBranchChain &chain) const;
 	//! Excludes the files a rewrite ended while the rewrite snapshot exists, the change feed reads its changes
 	string RewrittenFilesFilter();
 

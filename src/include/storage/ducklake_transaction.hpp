@@ -215,7 +215,8 @@ public:
 		return *metadata_manager;
 	}
 
-	DuckLakeSnapshotCommit &GetCommitInfo();
+	//! The author, the message and the extra info that the commit of the transaction would take now
+	DuckLakeSnapshotCommit GetCommitInfo();
 	//! Execute SQL on the metadata connection without placeholder substitution or metadata-manager wrapping.
 	unique_ptr<QueryResult> ExecuteRaw(string query);
 	//! Execute a statement on the metadata connection, logged with its query text like ExecuteRaw.
@@ -253,6 +254,8 @@ public:
 	bool IsRenamed(CatalogEntry &entry);
 	optional_ptr<CatalogEntry> GetLocalEntryById(SchemaIndex schema_id);
 	optional_ptr<CatalogEntry> GetLocalEntryById(TableIndex table_id);
+	//! The table of the id as the transaction holds it, its own version or else the committed entry of the id
+	optional_ptr<CatalogEntry> GetLatestEntryById(TableIndex table_id);
 
 	void AlterEntry(CatalogEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
 
@@ -376,6 +379,25 @@ public:
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
+	//! Binds the one cherry pick a statement may hold, resolves the chain of its branch and returns the commit unread
+	shared_ptr<DuckLakePickedCommit> BindPickedCommit(ClientContext &context, const string &branch_name,
+	                                                  idx_t snapshot_id);
+	//! Reads the bound commit and the snapshot before it over the chain of its branch, fails unless it is picked
+	void ReadPickedCommit(DuckLakePickedCommit &commit);
+	//! Fails with a conflict when the branch of the bound commit was dropped or reset since
+	void CheckPickedBranchRow(const DuckLakePickedCommit &commit);
+	//! Sets the query whose statement holds a cherry pick, MAXIMUM_QUERY_ID while the steps of that pick are planned
+	void SetPickQuery(idx_t query);
+	//! Fails for a delete, an update or a merge of a statement that holds a cherry pick
+	void VerifyNoBoundPick(ClientContext &context);
+	//! Notes that the running query bound a function, fails in the statement of a cherry pick
+	void BindWithoutPick(ClientContext &context, const string &function_name);
+	//! Records a pick, whose commit takes the author, message and extra info of the picked commit if it has none
+	void AddPickedCommit(const DuckLakePickedCommit &commit);
+	//! Whether this transaction picked a commit, whose snapshots every attempt of its commit reads
+	bool HasPickedCommits();
+	//! Fails with the reason a commit is not picked
+	[[noreturn]] static void ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason);
 
 	//! The catalog of the attached metadata database
 	Catalog &GetMetadataCatalog();
@@ -472,6 +494,8 @@ private:
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
 	//! Queues a branch that continues from the snapshot of its parent
 	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot);
+	//! Loads the branches and returns the committed one of the name, fails for a name none has
+	const DuckLakeBranchInfo &LoadNamedBranch(const string &name, vector<DuckLakeBranchInfo> &branches);
 	//! Loads the branches and returns the committed one a drop or a reset names, fails for main and an unknown name
 	const DuckLakeBranchInfo &LoadCommittedBranch(const string &name, const char *change,
 	                                              vector<DuckLakeBranchInfo> &branches);
@@ -520,6 +544,8 @@ private:
 	mutex delete_attempted_lock;
 	//! The tag functions of one statement execute in parallel
 	mutex snapshot_tag_lock;
+	//! A statement sets the commit info while its scans read it for the queries they send
+	mutex commit_info_lock;
 	//! The ducklake_add_data_files calls of one statement read the next column id of a table in parallel
 	mutex next_column_id_lock;
 	//! The expiry criteria of this transaction, applied by its commit

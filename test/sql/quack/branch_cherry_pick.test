@@ -1,0 +1,151 @@
+# name: test/sql/quack/branch_cherry_pick.test
+# description: on Quack a cherry pick commits on the loop of its client, which reads what is committed when it runs
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a call reads what is committed when it runs, no attempt of a pick reads before a commit that landed
+set variable stale_attempts 0
+
+# and the first attempt reads a row that was removed behind the call
+set variable view_lands 0
+
+include test/template/branch_cherry_pick_concurrent.test_template
+
+# the tables that the statements of a logged commit batch write, in their order, without the prefix of their names
+statement ok
+CREATE MACRO batch_tables() AS (SELECT array_to_string(regexp_extract_all(query,
+    '(INSERT INTO|UPDATE) "main"\.ducklake_(\w+)', 2), ' ')
+    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%BEGIN TRANSACTION;%COMMIT;%')
+
+# the commits that call the commit function of the server among the logged statements
+statement ok
+CREATE MACRO server_commits() AS (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE contains(query, 'ducklake_commit('))
+
+# a pick of the commit of dev that inserts 20 into t8 lands a second time
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 20)
+----
+main	t8	1	0	0
+
+statement ok
+CALL disable_logging()
+
+# the client sends the commit as one batch, its statements write the tables that the commit of an insert writes
+query I
+SELECT server_commits()
+----
+0
+
+query I
+SELECT batch_tables()
+----
+snapshot id_counter table_stats table_column_stats data_file file_visibility file_column_stats snapshot_changes
+
+# a pick of the commit of dev that deletes row 2 from t12
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 22)
+----
+main	t12	0	0	1
+
+statement ok
+CALL disable_logging()
+
+# the batch of a delete
+query I
+SELECT server_commits()
+----
+0
+
+query I
+SELECT batch_tables()
+----
+snapshot id_counter delete_file delete_file_visibility snapshot_changes
+
+# an insert of main is committed by the server, its client sends no batch
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+INSERT INTO lake.t8 VALUES (6, 6, 6)
+
+statement ok
+CALL disable_logging()
+
+query IT
+SELECT server_commits(), batch_tables()
+----
+1	NULL
+
+# an insert beside a creation of a branch is committed by its client, the batch holds the row of the branch more
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t8 VALUES (7, 7, 7)
+
+statement ok
+CALL ducklake_create_branch('lake', 'side')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT server_commits()
+----
+0
+
+query I
+SELECT batch_tables()
+----
+snapshot id_counter branch table_stats table_column_stats data_file file_visibility file_column_stats snapshot_changes
+
+query I
+SELECT list(id ORDER BY rowid) FROM lake.t8
+----
+[1, 2, 3, 4, 23, 5, 20, 31, 20, 6, 7]
+
+query I
+SELECT list(id ORDER BY rowid) FROM lake.t12
+----
+[1, 2, 4]
+
+statement ok
+DETACH lake
