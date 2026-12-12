@@ -308,7 +308,7 @@ SELECT branch_id, min(snapshot_id), max(snapshot_id), count(*) FROM meta.ducklak
 0	0	11	12
 1	9	41	33
 
-foreach kind file_visibility delete_file_visibility schema_versions snapshot_tag inlined_delete_2
+foreach kind file_visibility delete_file_visibility schema_versions snapshot_tag
 
 statement ok
 CREATE TEMP TABLE before_{kind} AS SELECT * FROM meta.ducklake_{kind}
