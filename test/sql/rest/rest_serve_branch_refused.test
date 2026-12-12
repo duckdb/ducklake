@@ -316,6 +316,13 @@ FROM held_scan()
 ----
 400	The branch "dev" that DuckLake "dev" is attached at was dropped
 
+# the refusal is a JSON document for a request that asks for Arrow tables as well
+query II
+SELECT status, content_type FROM ducklake_rest_request('{dev_server}', 'POST', '/v1/dev/tables/1/scan',
+    '{"snapshot": ' || getvariable('held') || '}', accept := 'multipart/mixed')
+----
+400	application/json
+
 # a branch created again under the name is another branch than the one that is served
 statement ok rest_db:rest_server_con
 CALL ducklake_create_branch('dl', 'dev', version => 2)
