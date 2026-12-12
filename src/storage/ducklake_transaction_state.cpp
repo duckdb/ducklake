@@ -653,7 +653,7 @@ DuckLakeTransactionState::ParentHeads(const DuckLakeCommitContext &context) cons
 	map<idx_t, unique_ptr<DuckLakeSnapshot>> heads;
 	for (auto &branch : new_branches) {
 		auto parent_id = branch.parent_id.GetIndex();
-		// no head is read of a parent this commit drops or resets, nor of one that a reset found without a name
+		// no head is read of a parent this commit drops or resets, nor for a reset of one it found without a name
 		if (parent_id != 0 && !DuckLakeBranchChain::FindBranch(dropped_branches, parent_id) &&
 		    (!ResetsBranch(branch.name) || branch.parent_named)) {
 			heads.emplace(parent_id, nullptr);
