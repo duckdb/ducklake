@@ -102,7 +102,7 @@ DETACH main_case
 statement ok
 ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
 
-# a request for the latest snapshot, the first of a client transaction, checks its branch behind the head read alone
+# a client reads its head by the request for the latest snapshot, which checks its branch behind the head read alone
 query I
 SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake_dev/snapshots/latest', '')
 ----
