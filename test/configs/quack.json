@@ -484,7 +484,7 @@
       ]
     },
     {
-      "reason": "A call of a Quack client reads what is committed when it runs, so a pick onto a branch ends in its first attempt behind a drop or a reset of its source or an expiry of main, which take no key of its branch, and reads a commit of its branch in its first attempt, test/sql/quack/branch_cherry_pick_onto_branch.test, test/sql/quack/branch_cherry_pick_onto_branch_beside_source.test, test/sql/quack/branch_cherry_pick_onto_branch_beside_target.test and test/sql/quack/branch_cherry_pick_onto_branch_expiry.test cover the catalog",
+      "reason": "A call of a Quack client reads what is committed when it runs, so a pick onto a branch ends in its first attempt behind a drop of its source, a reset of its source to its fork or an expiry of main, which take no key of its branch, and reads a commit of its branch in its first attempt, test/sql/quack/branch_cherry_pick_onto_branch.test, test/sql/quack/branch_cherry_pick_onto_branch_beside_source.test, test/sql/quack/branch_cherry_pick_onto_branch_beside_target.test and test/sql/quack/branch_cherry_pick_onto_branch_expiry.test cover the catalog",
       "paths": [
         "test/sql/branches/branch_cherry_pick_onto_branch.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_beside_source.test",

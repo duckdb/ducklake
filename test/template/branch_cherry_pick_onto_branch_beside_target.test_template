@@ -165,7 +165,7 @@ SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, a) ORDER BY id
 ----
 4	[(1, 1), (2, 2), (3, 3), (4, 4), (81, 81), (90, 90)]
 
-# main took the commits of its own statements alone, the rename, the insert and the four drops
+# main took the commits of its own statements alone, the rename, the branch late, the insert and the four drops
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 7 ORDER BY snapshot_id
 ----

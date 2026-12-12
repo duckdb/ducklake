@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_branch_change_written.test
-# description: one commit of main picks from written branches and drops or resets them, their files are listed once
+# description: a commit of main picks and drops two written branches, one picks, resets one and drops an unwritten one
 # group: [branches]
 
 require ducklake
