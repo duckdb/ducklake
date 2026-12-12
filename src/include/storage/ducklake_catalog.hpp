@@ -557,7 +557,7 @@ private:
 	void TrackCacheEntry(const string &key, const shared_ptr<ObjectCacheEntry> &entry);
 	//! Removes the entries of this DuckLake from the object cache, as their keys belong to this instance only
 	void EvictCacheEntries();
-	//! Fails when the name or the metadata catalog of this DuckLake belongs to another DuckLake
+	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
 	void RegisterCatalog(ClientContext &context);
 	//! Returns whether no other DuckLake uses the metadata catalog
 	bool UnregisterCatalog();

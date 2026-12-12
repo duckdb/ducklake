@@ -1,5 +1,5 @@
 # name: test/sql/attach/attach_replace_twice_in_transaction.test
-# description: A transaction does not replace a DuckLake it attached behind an expiry, a cleanup or a flush through it
+# description: A transaction does not attach a DuckLake under a name while it holds pending writes through that name
 # group: [attach]
 
 require ducklake
