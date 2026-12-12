@@ -286,7 +286,7 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake_feature/snapsh
 ----
 200	9
 
-# FIXME: a defect of the listing of main that a served branch with no snapshot of its own reaches, the list is empty
+# the branch of dev holds no snapshot of its own, its listing without the latest snapshot is empty
 query IIII
 SELECT listed.status, list_transform(from_json(listed.response->'$.snapshots', '["JSON"]'),
     lambda s: (s->>'$.snapshot_id')::BIGINT), older.status, older.response

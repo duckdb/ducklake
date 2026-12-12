@@ -621,9 +621,7 @@ structure FileListEntry {
     /// Skip the rows that these snapshots wrote, which rewrote rows that other files hold as well.
     snapshot_filter_excluded: UInt64List = []
 
-    /// Only apply the deletes of the delete file that are dated up to this snapshot. Set for a catalog at a branch
-    /// when a branch that it continues from wrote the delete file: the later deletes of that branch are not
-    /// deletes of the served branch.
+    /// Only apply the deletes of the delete file that are dated up to this snapshot.
     delete_snapshot_filter_max: UInt64
 
     /// The name map of the file.

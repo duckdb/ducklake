@@ -1161,7 +1161,7 @@ A data file of a table that is visible in a snapshot, together with its deletes.
 | `snapshot_filter_max` | `uint64` (optional) | Only read rows that were inserted up to this snapshot. |
 | `snapshot_filter_min` | `uint64` (optional) | Only read rows that were inserted from this snapshot. |
 | `snapshot_filter_excluded` | list of `uint64` (default `[]`) | Skip the rows that these snapshots wrote, which rewrote rows that other files hold as well. |
-| `delete_snapshot_filter_max` | `uint64` (optional) | Only apply the deletes of the delete file that are dated up to this snapshot. Set for a catalog at a branch when a branch that it continues from wrote the delete file: the later deletes of that branch are not deletes of the served branch. |
+| `delete_snapshot_filter_max` | `uint64` (optional) | Only apply the deletes of the delete file that are dated up to this snapshot. |
 | `mapping_id` | `uint64` (optional) | The name map of the file. |
 | `partition_id` | `uint64` (optional) | The partitioning that the file was written with, absent if the table was not partitioned then. The partition keys of the values are those of this partitioning, which is not necessarily the current one. |
 | `partition_values` | list of [`FilePartitionValue`](#filepartitionvalue) (default `[]`) | The values of the partition keys of the file, as text. |

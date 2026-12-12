@@ -394,7 +394,6 @@ ArrowColumn<DuckLakeFileListEntry> PartitionValuesColumn() {
 vector<ArrowColumn<DuckLakeFileListEntry>> FileListColumns(bool branch_columns) {
 	using ENTRY = DuckLakeFileListEntry;
 	if (branch_columns) {
-		// the bound of a catalog at a branch stands behind the columns of main
 		auto columns = FileListColumns(false);
 		columns.push_back(NumberColumn("delete_snapshot_filter_max", &ENTRY::delete_snapshot_filter_max));
 		return columns;
@@ -481,7 +480,6 @@ ArrowColumn<DuckLakeDeleteScanEntry> EarlierDeleteFilesColumn() {
 vector<ArrowColumn<DuckLakeDeleteScanEntry>> DeleteScanColumns(bool branch_columns) {
 	using ENTRY = DuckLakeDeleteScanEntry;
 	if (branch_columns) {
-		// the bounds of a catalog at a branch stand behind the columns of main
 		auto columns = DeleteScanColumns(false);
 		columns.push_back(NumberColumn("previous_delete_snapshot_max", &ENTRY::previous_delete_snapshot_max));
 		columns.push_back(NumberColumn("row_snapshot_max", &ENTRY::row_snapshot_max));
