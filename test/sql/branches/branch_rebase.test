@@ -1332,7 +1332,7 @@ ORDER BY snapshot_id
 73	NULL	NULL	NULL
 74	the author	one insert	{"k": 1}
 
-# main lists under that number the snapshot of the rebase with the message of its transaction
+# under the new number main lists the snapshot of the rebase with the message of its transaction
 query ITTT
 SELECT snapshot_id, author, commit_message, commit_extra_info FROM ducklake_snapshots('dl') WHERE snapshot_id >= 73
 ORDER BY snapshot_id
