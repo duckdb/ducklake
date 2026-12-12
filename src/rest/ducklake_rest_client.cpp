@@ -128,11 +128,11 @@ void DuckLakeRESTClient::Discover(const string &catalog_name, const string &bran
 		endpoints.insert(route);
 	}
 	prefix = GetProperty("prefix", prefix);
-	// a catalog at main and a server that knows no branches return no name
-	if (!branch_name.empty() && response.branch_name.empty()) {
+	// a catalog at a branch returns its name, a catalog at main and a server that knows no branches return none
+	if (!StringUtil::CIEquals(response.branch_name, branch_name)) {
 		throw InvalidInputException("The DuckLake REST server does not serve branch \"%s\" under \"%s\": a branch is "
 		                            "served under a prefix of its own",
-		                            branch_name, prefix);
+		                            branch_name.empty() ? string("main") : branch_name, prefix);
 	}
 	at_branch = !branch_name.empty();
 }
