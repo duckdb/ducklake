@@ -963,7 +963,7 @@ CALL ducklake_drop_branch('lake', 'sib')
 statement error con1
 COMMIT
 ----
-<REGEX>:.*attempting to cherry pick snapshot 7 of branch sib - but another transaction has removed the snapshot.*
+<REGEX>:.*attempting to cherry pick snapshot 7 of branch sib - but another transaction has removed the snapshot\n
 
 statement ok
 DETACH tgt
