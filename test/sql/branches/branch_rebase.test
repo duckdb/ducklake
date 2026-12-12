@@ -1279,5 +1279,71 @@ SELECT (SELECT count(*) FROM meta.ducklake_snapshot_remap WHERE branch_id <> 0),
 
 include test/template/branch_write_invariants.test_template
 
+# a branch commits with an author, a message and extra info, its creation is snapshot 73 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.g VALUES (20)
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'the author', 'one insert', extra_info => '{"k": 1}')
+
+statement ok
+COMMIT
+
+query ITTT
+SELECT snapshot_id, author, commit_message, commit_extra_info FROM ducklake_snapshots('dev') WHERE snapshot_id >= 73
+----
+73	the author	one insert	{"k": 1}
+
+statement ok
+DETACH dev
+
+# the rebase commits with a message of its own
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_set_commit_message('dl', 'the rebaser', 'dev follows main')
+
+statement ok
+COMMIT
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the moved commit keeps the three under its new number, the number it had names the creation of the branch
+query ITTT
+SELECT snapshot_id, author, commit_message, commit_extra_info FROM ducklake_snapshots('dev') WHERE snapshot_id >= 73
+ORDER BY snapshot_id
+----
+73	NULL	NULL	NULL
+74	the author	one insert	{"k": 1}
+
+# main lists under that number the snapshot of the rebase with the message of its transaction
+query ITTT
+SELECT snapshot_id, author, commit_message, commit_extra_info FROM ducklake_snapshots('dl') WHERE snapshot_id >= 73
+ORDER BY snapshot_id
+----
+73	NULL	NULL	NULL
+74	the rebaser	dev follows main	NULL
+
+statement ok
+DETACH dev
+
+include test/template/branch_write_invariants.test_template
+
 statement ok
 DETACH dl
