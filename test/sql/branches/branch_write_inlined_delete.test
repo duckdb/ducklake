@@ -665,11 +665,11 @@ inlined rows it inherits yet: flush them with ducklake_flush_inlined_data on an 
 
 include test/template/branch_lake_state.test_template
 
-# kid is refused on a row its parent inlined, the text says where the row stands
+# kid is refused on a row its parent inlined, the text names the flush on the branch that inlined it
 statement error
 DELETE FROM kid.t WHERE i = 46
 ----
-inlined rows it inherits yet: they stand in an inlined data table of another branch
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
 
 include test/template/branch_lake_state.test_template
 

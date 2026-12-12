@@ -105,31 +105,31 @@ SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
 ----
 1	2	1	ducklake_inlined_data_1_2_1	2
 
-# a delete, an update, a merge and a truncate that reach such a row are refused, the text says where the row stands
+# a delete, an update, a merge and a truncate of such a row are refused, the flush the text names needs a named branch
 statement error
 DELETE FROM dev.t WHERE i = 1
 ----
-inlined rows it inherits yet: they stand in an inlined data table of another branch
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
 
 statement error
 UPDATE dev.t SET i = 10 WHERE i = 1
 ----
-inlined rows it inherits yet: they stand in an inlined data table of another branch
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
 
 statement error
 MERGE INTO dev.t USING (SELECT 1 AS i) src ON t.i = src.i WHEN MATCHED THEN DELETE
 ----
-inlined rows it inherits yet: they stand in an inlined data table of another branch
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
 
 statement error
 MERGE INTO dev.t USING (SELECT 1 AS i) src ON t.i = src.i WHEN MATCHED THEN UPDATE SET i = 10
 ----
-inlined rows it inherits yet: they stand in an inlined data table of another branch
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
 
 statement error
 TRUNCATE dev.t
 ----
-inlined rows it inherits yet: they stand in an inlined data table of another branch
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
 
 # a flush through the name moves no row of the row without a name, which no attach reaches
 query TTI
@@ -143,7 +143,7 @@ CALL ducklake_flush_inlined_data('dl')
 statement error
 DELETE FROM dev.t WHERE i = 1
 ----
-inlined rows it inherits yet: they stand in an inlined data table of another branch
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
 
 # side continues from snapshot 3 of main, its reset through the attach of dev is refused where it commits
 statement ok

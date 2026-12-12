@@ -375,7 +375,9 @@ SinkResultType DuckLakeDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 					    file_info.registrar_branch_id != catalog.AttachedBranchId()) {
 						string main_hint =
 						    "flush them with ducklake_flush_inlined_data on an attach of main while main has the table";
-						string branch_hint = "they stand in an inlined data table of another branch";
+						string branch_hint =
+						    "flush them with ducklake_flush_inlined_data on an attach of the branch that "
+						    "inlined them while that branch has a name";
 						catalog.ThrowUnsupportedOnBranch("deleting or updating inlined rows it inherits",
 						                                 file_info.registrar_branch_id == 0 ? main_hint : branch_hint);
 					}
