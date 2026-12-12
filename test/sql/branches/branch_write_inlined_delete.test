@@ -923,4 +923,124 @@ SELECT list(i ORDER BY i) FROM kid.t
 ----
 [1, 2, 3, 41, 42, 43, 44, 45, 46, 47, 48, 63, 620]
 
+# a flush on dev moves its versions with their ends and its deletion rows, every read of dev, of kid and of main stays
+statement ok
+CREATE TEMP TABLE flush_reads (step VARCHAR, read VARCHAR, version BIGINT, value VARCHAR)
+
+foreach step before after
+
+onlyif step=after
+query TTI
+SELECT * FROM ducklake_flush_inlined_data('dev') ORDER BY ALL
+----
+main	gone	2
+main	t	15
+
+foreach lake dl dev kid
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', '{lake} head', NULL, {'rows': list(i ORDER BY i), 'ids': count(DISTINCT rowid)}::VARCHAR
+FROM {lake}.t
+
+endloop
+
+statement ok
+INSERT INTO flush_reads SELECT '{step}', 'dev gone', NULL, list(i ORDER BY i)::VARCHAR FROM dev.gone
+
+statement ok
+INSERT INTO flush_reads SELECT '{step}', 'dev hand', NULL, list(i ORDER BY i)::VARCHAR FROM dev.hand
+
+loop v 6 19
+
+statement ok
+INSERT INTO flush_reads SELECT '{step}', 'dev at', {v}, list(i ORDER BY i)::VARCHAR FROM dev.t AT (VERSION => {v})
+
+endloop
+
+loop v 9 13
+
+statement ok
+INSERT INTO flush_reads SELECT '{step}', 'kid at', {v}, list(i ORDER BY i)::VARCHAR FROM kid.t AT (VERSION => {v})
+
+endloop
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', 'dev changes', NULL,
+       list({'s': snapshot_id, 'c': change_type, 'i': i} ORDER BY snapshot_id, change_type, i)::VARCHAR
+FROM dev.table_changes('t', 7, 18)
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', 'dev insertions', NULL, list({'s': snapshot_id, 'i': i} ORDER BY snapshot_id, i)::VARCHAR
+FROM ducklake_table_insertions('dev', 'main', 't', 7, 18)
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', 'dev deletions', NULL, list({'s': snapshot_id, 'i': i} ORDER BY snapshot_id, i)::VARCHAR
+FROM ducklake_table_deletions('dev', 'main', 't', 7, 18)
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', 'kid changes', NULL,
+       list({'s': snapshot_id, 'c': change_type, 'i': i} ORDER BY snapshot_id, change_type, i)::VARCHAR
+FROM kid.table_changes('t', 10, 12)
+
+endloop
+
+query II
+SELECT count(*), count(*) FILTER (WHERE b.value IS DISTINCT FROM a.value)
+FROM flush_reads b JOIN flush_reads a ON a.read = b.read AND a.version IS NOT DISTINCT FROM b.version
+WHERE b.step = 'before' AND a.step = 'after'
+----
+26	0
+
+# the ends of dev on the versions of its tables left the companion, its tables are empty and registered
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 1 AND row_branch_id = 1
+----
+0
+
+query II
+SELECT (SELECT count(*) FROM meta."{dev_t}"), (SELECT count(*) FROM meta."{dev_gone}")
+----
+0	0
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev}
+----
+0
+
+foreach lake dl dev kid
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+endloop
+
+# behind the flush on its parent the delete of kid that was refused on a row its parent inlined lands
+query I
+DELETE FROM kid.t WHERE i = 46
+----
+1
+
+query TT
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FROM kid.t
+----
+true	[1, 2, 3, 41, 42, 43, 44, 45, 47, 48, 63, 620]
+
+# dev and main read as they did
+query I
+SELECT count(*) FROM dev.t
+----
+0
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
+
 include test/template/branch_write_invariants.test_template
