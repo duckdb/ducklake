@@ -245,6 +245,44 @@ ORDER BY branch_id
 
 include test/template/branch_write_invariants.test_template
 
+# snapshot 9 of main updates a row that dev holds with the values of the fork
+statement ok
+UPDATE lake.t SET a = 30 WHERE id = 3
+
+# a call prepared with its arguments binds again at every execution, behind an update of dev it is refused
+statement ok
+PREPARE pick_update AS SELECT * FROM ducklake_cherry_pick('dev', 'main', 9)
+
+statement ok
+UPDATE dev.t SET a = 33 WHERE id = 3
+
+statement error
+EXECUTE pick_update
+----
+it updates row 2 of table "t", which the attached branch holds with other values
+
+# once the row holds the old value the same statement lands, as snapshot 10 of dev
+statement ok
+UPDATE dev.t SET a = 3 WHERE id = 3
+
+query TTIII
+EXECUTE pick_update
+----
+main	t	0	1	0
+
+# executed again it is refused, the row holds the value the pick gave it
+statement error
+EXECUTE pick_update
+----
+it updates row 2 of table "t", which the attached branch holds with other values
+
+query IIII
+SELECT (SELECT id FROM dev.current_snapshot()), rowid, id, a FROM dev.t WHERE id = 3
+----
+10	2	3	30
+
+include test/template/branch_write_invariants.test_template
+
 statement ok
 DETACH sib
 
