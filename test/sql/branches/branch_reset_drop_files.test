@@ -1,0 +1,1194 @@
+# name: test/sql/branches/branch_reset_drop_files.test
+# description: the files of a branch row a reset or a later commit deletes go with the row, a kept row keeps its files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# main holds one data file and a delete file on it
+statement ok
+INSERT INTO dl.t SELECT range FROM range(0, 10)
+
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+# the function gives dev the id 1, it continues from snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev commits its snapshots 4 to 6, two files of its own and a delete file on the file of main
+statement ok
+INSERT INTO dev.t VALUES (100), (101)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+INSERT INTO dev.t VALUES (110), (111)
+
+# and its snapshots 7 to 9, a delete file on its first file, a third file and a second delete on the file of main
+statement ok
+DELETE FROM dev.t WHERE i = 100
+
+statement ok
+INSERT INTO dev.t VALUES (120)
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+9	[3, 4, 5, 6, 7, 8, 9, 101, 110, 111, 120]
+
+# the events of the data files and of the delete files, each with the branch that wrote it
+statement ok
+CREATE MACRO data_events() AS TABLE
+SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN AS is_delete FROM meta.ducklake_file_visibility
+
+statement ok
+CREATE MACRO delete_events() AS TABLE
+SELECT branch_id, delete_file_id, snapshot_id, is_delete::BOOLEAN AS is_delete
+FROM meta.ducklake_delete_file_visibility
+
+# the names of the files the branches added, recorded in front of a commit that deletes branch rows
+statement ok
+CREATE TEMP TABLE added_files (branch_id BIGINT, path VARCHAR)
+
+query IIIT
+SELECT * FROM data_events() ORDER BY ALL
+----
+0	0	2	false
+1	2	4	false
+1	4	6	false
+1	6	8	false
+
+query IIIT
+SELECT * FROM delete_events() ORDER BY ALL
+----
+0	1	3	false
+1	5	7	false
+1	7	5	false
+
+# the second delete of dev on the file of main replaced its delete file in place, the replaced file is scheduled
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+1	8
+
+statement ok
+DETACH dev
+
+# a reset of dev to its snapshot 6 keeps the row of the id 1 without a name, the name stands under the id 2
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement ok
+CALL disable_logging()
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	3
+2	dev	1	6
+
+# the reset lists no file, its batch deletes nothing and schedules nothing
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'UPDATE \S+ducklake_branch SET branch_name = NULL')),
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
+       count(*) FILTER (WHERE query LIKE '%DELETE FROM%' OR query LIKE '%ducklake_files_scheduled_for_deletion%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0	0
+
+# the kept row keeps every file it wrote, also the three it wrote above snapshot 6
+query IIIT
+SELECT * FROM data_events() ORDER BY ALL
+----
+0	0	2	false
+1	2	4	false
+1	4	6	false
+1	6	8	false
+
+query IIIT
+SELECT * FROM delete_events() ORDER BY ALL
+----
+0	1	3	false
+1	5	7	false
+1	7	5	false
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+4	3	1
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+8
+
+# the cleanup of main removes the one file that was scheduled before and none of the kept row
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	7
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+# the name reads its snapshot 6 through the files of the kept row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+6	[2, 3, 4, 5, 6, 7, 8, 9, 100, 101, 110, 111]
+
+# the id 2 commits its snapshots 7 to 10, a file, a delete file on a file of the kept row and one on the file of main
+statement ok
+INSERT INTO dev.t VALUES (200)
+
+statement ok
+DELETE FROM dev.t WHERE i = 110
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+# every row of the first file of the kept row goes, the id 2 ends that file
+statement ok
+DELETE FROM dev.t WHERE i IN (100, 101)
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+10	[2, 4, 5, 6, 7, 8, 9, 111, 200]
+
+query IIIT
+SELECT * FROM data_events() ORDER BY ALL
+----
+0	0	2	false
+1	2	4	false
+1	4	6	false
+1	6	8	false
+2	2	10	true
+2	8	7	false
+
+query IIIT
+SELECT * FROM delete_events() ORDER BY ALL
+----
+0	1	3	false
+1	5	7	false
+1	7	5	false
+2	9	8	false
+2	10	9	false
+
+statement ok
+INSERT INTO added_files SELECT v.branch_id, f.path FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE NOT v.is_delete::BOOLEAN
+
+statement ok
+INSERT INTO added_files SELECT v.branch_id, f.path FROM meta.ducklake_delete_file f
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE NOT v.is_delete::BOOLEAN
+
+query II
+SELECT count(*), (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) FROM added_files
+WHERE branch_id IN (1, 2)
+----
+8	10
+
+statement ok
+DETACH dev
+
+# the drop of dev deletes the row of the id 2 and sweeps the row of the id 1, no named branch continues from it
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch
+----
+[0]
+
+# both rows are in one listing, the dropped row first, so a file with events of both rows is listed too
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%f.data_file_id, f.table_id, f.path, f.path_is_relative%' ||
+                                         'branch_id IN (2, 1)%branch_id NOT IN (2, 1)%'),
+       count(*) FILTER (WHERE query LIKE '%f.delete_file_id, f.table_id, f.path, f.path_is_relative%' ||
+                                         'branch_id IN (2, 1)%branch_id NOT IN (2, 1)%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
+
+# the batch of the drop deletes the rows of the eight files behind the deletes by branch and schedules the files
+query II
+SELECT regexp_extract_all(query, '(?:DELETE FROM|INSERT INTO) \S+ducklake_(data_file|file_column_stats|' ||
+                                 'file_variant_stats|file_partition_value|delete_file|files_scheduled_for_deletion)\b',
+                          1),
+       len(regexp_extract_all(query, ', NOW\(\)\)'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+[data_file, file_column_stats, file_variant_stats, file_partition_value, delete_file, files_scheduled_for_deletion]	8
+
+# the files of main are left, the eight files of the two rows are scheduled and still on storage
+query IIIT
+SELECT * FROM data_events() ORDER BY ALL
+----
+0	0	2	false
+
+query IIIT
+SELECT * FROM delete_events() ORDER BY ALL
+----
+0	1	3	false
+
+query II
+SELECT (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_data_file),
+       (SELECT list(delete_file_id ORDER BY delete_file_id) FROM meta.ducklake_delete_file)
+----
+[0]	[1]
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+10
+
+statement ok
+CREATE OR REPLACE TEMP TABLE scheduled AS SELECT path FROM meta.ducklake_files_scheduled_for_deletion
+
+# every scheduled path ends with the name of a file of those rows, and every such file is scheduled
+query II
+SELECT (SELECT count(*) FROM scheduled s WHERE NOT EXISTS (
+            SELECT 1 FROM added_files f WHERE f.branch_id IN (1, 2) AND ends_with(s.path, f.path))),
+       (SELECT count(*) FROM added_files f WHERE f.branch_id IN (1, 2) AND NOT EXISTS (
+            SELECT 1 FROM scheduled s WHERE ends_with(s.path, f.path)))
+----
+0	0
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+8
+
+# no statistics, variant or partition row is left without its file row
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_file_column_stats c WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_data_file f WHERE f.data_file_id = c.data_file_id)),
+       (SELECT count(*) FROM meta.ducklake_file_variant_stats c WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_data_file f WHERE f.data_file_id = c.data_file_id)),
+       (SELECT count(*) FROM meta.ducklake_file_partition_value c WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_data_file f WHERE f.data_file_id = c.data_file_id))
+----
+0	0	0
+
+# the changes rows of both ids stay, each with its key, the reset wrote the key of the id 1 and the drop that of 2
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+WHERE branch_id <> 0 GROUP BY branch_id ORDER BY branch_id
+----
+1	[4, 5, 6, 7, 8, 9, 10]
+2	[7, 8, 9, 10, 11]
+
+# the cleanup removes the eight files, main reads its rows
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	2
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+# low has the id 3 and continues from snapshot 6 of main, it commits a file and a delete file on the file of main
+statement ok
+CALL ducklake_create_branch('dl', 'low')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO low.t VALUES (300)
+
+statement ok
+DELETE FROM low.t WHERE i = 4
+
+query II
+SELECT (SELECT id FROM low.current_snapshot()), (SELECT list(i ORDER BY i) FROM low.t)
+----
+8	[1, 2, 3, 5, 6, 7, 8, 9, 300]
+
+statement ok
+DELETE FROM added_files
+
+statement ok
+INSERT INTO added_files SELECT v.branch_id, f.path FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE NOT v.is_delete::BOOLEAN
+
+statement ok
+INSERT INTO added_files SELECT v.branch_id, f.path FROM meta.ducklake_delete_file f
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE NOT v.is_delete::BOOLEAN
+
+query II
+SELECT count(*), (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) FROM added_files
+WHERE branch_id = 3
+----
+2	4
+
+statement ok
+DETACH low
+
+# a reset of low to snapshot 2 of main lies below its fork, no branch continues from the row of the id 3 and it goes
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'low', version => 2)
+
+statement ok
+CALL disable_logging()
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	low	0	2
+
+# the reset lists the files of the row it deletes as a drop does and schedules both in its batch
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id IN (3)%branch_id NOT IN (3)%'),
+       count(*) FILTER (WHERE regexp_matches(query, 'UPDATE \S+ducklake_branch SET branch_name = NULL')),
+       sum(len(regexp_extract_all(query, ', NOW\(\)\)')))
+           FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	0	2
+
+query IIIT
+SELECT * FROM data_events() ORDER BY ALL
+----
+0	0	2	false
+
+query IIIT
+SELECT * FROM delete_events() ORDER BY ALL
+----
+0	1	3	false
+
+statement ok
+CREATE OR REPLACE TEMP TABLE scheduled AS SELECT path FROM meta.ducklake_files_scheduled_for_deletion
+
+# every scheduled path ends with the name of a file of those rows, and every such file is scheduled
+query II
+SELECT (SELECT count(*) FROM scheduled s WHERE NOT EXISTS (
+            SELECT 1 FROM added_files f WHERE f.branch_id IN (3) AND ends_with(s.path, f.path))),
+       (SELECT count(*) FROM added_files f WHERE f.branch_id IN (3) AND NOT EXISTS (
+            SELECT 1 FROM scheduled s WHERE ends_with(s.path, f.path)))
+----
+0	0
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+2	4
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	2
+
+# the name reads snapshot 2 of main under the id 4
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT id FROM low.current_snapshot()), (SELECT list(i ORDER BY i) FROM low.t)
+----
+2	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+statement ok
+DETACH low
+
+# par has the id 5 and continues from snapshot 8 of main, it commits a file as its snapshot 9
+statement ok
+CALL ducklake_create_branch('dl', 'par')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS par (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'par', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO par.t VALUES (500)
+
+statement ok
+DETACH par
+
+# no function creates a branch on a branch, kid continues from snapshot 9 of par by hand and never commits
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'kid', 5, 9)
+
+statement ok
+DELETE FROM added_files
+
+statement ok
+INSERT INTO added_files SELECT v.branch_id, f.path FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE NOT v.is_delete::BOOLEAN
+
+statement ok
+INSERT INTO added_files SELECT v.branch_id, f.path FROM meta.ducklake_delete_file f
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE NOT v.is_delete::BOOLEAN
+
+# a reset of par to snapshot 2 of main lies below its fork, the row of the id 5 stays without a name for kid
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'par', version => 2)
+
+statement ok
+CALL disable_logging()
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	low	0	2
+5	NULL	0	8
+9	kid	5	9
+10	par	0	2
+
+# the row that stays keeps its file, the reset lists none and schedules none
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
+       count(*) FILTER (WHERE query LIKE '%DELETE FROM%' OR query LIKE '%ducklake_files_scheduled_for_deletion%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0	0
+
+query IIIT
+SELECT * FROM data_events() ORDER BY ALL
+----
+0	0	2	false
+5	13	9	false
+
+query IIIT
+SELECT * FROM delete_events() ORDER BY ALL
+----
+0	1	3	false
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT id FROM kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM kid.t)
+----
+9	[1, 2, 3, 4, 5, 6, 7, 8, 9, 500]
+
+statement ok
+DETACH kid
+
+# the drop of kid, which holds no snapshot, sweeps the row of the id 5, reads no snapshot of it and lists its files
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id IN (9, 5)%branch_id NOT IN (9, 5)%'),
+       sum(len(regexp_extract_all(query, ', NOW\(\)\)')))
+           FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+query I
+SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch
+----
+[0, 4, 10]
+
+query IIIT
+SELECT * FROM data_events() ORDER BY ALL
+----
+0	0	2	false
+
+query IIIT
+SELECT * FROM delete_events() ORDER BY ALL
+----
+0	1	3	false
+
+statement ok
+CREATE OR REPLACE TEMP TABLE scheduled AS SELECT path FROM meta.ducklake_files_scheduled_for_deletion
+
+# every scheduled path ends with the name of a file of those rows, and every such file is scheduled
+query II
+SELECT (SELECT count(*) FROM scheduled s WHERE NOT EXISTS (
+            SELECT 1 FROM added_files f WHERE f.branch_id IN (5) AND ends_with(s.path, f.path))),
+       (SELECT count(*) FROM added_files f WHERE f.branch_id IN (5) AND NOT EXISTS (
+            SELECT 1 FROM scheduled s WHERE ends_with(s.path, f.path)))
+----
+0	0
+
+# the swept row takes no second key, the reset wrote its key and the drop that of kid
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+WHERE branch_id IN (5, 9) GROUP BY branch_id ORDER BY branch_id
+----
+5	[9, 10]
+9	[10]
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	2
+
+# own has the id 11 and commits two files as its snapshots 12 and 13, idle has the id 12 and never commits
+statement ok
+CALL ducklake_create_branch('dl', 'own')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'own', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO own.t VALUES (600)
+
+statement ok
+INSERT INTO own.t VALUES (601)
+
+query II
+SELECT (SELECT id FROM own.current_snapshot()), (SELECT list(i ORDER BY i) FROM own.t)
+----
+13	[1, 2, 3, 4, 5, 6, 7, 8, 9, 600, 601]
+
+statement ok
+DETACH own
+
+statement ok
+CALL ducklake_create_branch('dl', 'idle')
+
+# one transaction resets own to its snapshot 12 and drops idle, the kept row committed and the dropped one did not
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'own', version => 12)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'idle')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	low	0	2
+10	par	0	2
+11	NULL	0	11
+13	own	11	12
+
+# the batch deletes the rows of idle alone, no file is listed and none is scheduled
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch WHERE branch_id = 12;')),
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_files_scheduled_for_deletion%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0	0
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 11),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+2	4
+
+# the drop of own, which holds no snapshot under the id 13, sweeps the row of the id 11 with both of its files
+statement ok
+CALL ducklake_drop_branch('dl', 'own')
+
+query III
+SELECT (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_data_file)
+----
+[0, 4, 10]	2	[0]
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	2
+
+# keep has the id 14 and commits two files as its snapshots 16 and 17, gone has the id 15 and commits one as its 17
+statement ok
+CALL ducklake_create_branch('dl', 'keep')
+
+statement ok
+CALL ducklake_create_branch('dl', 'gone')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS keep (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'keep', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO keep.t VALUES (700)
+
+statement ok
+INSERT INTO keep.t VALUES (701)
+
+statement ok
+DETACH keep
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS gone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'gone', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO gone.t VALUES (800)
+
+statement ok
+DETACH gone
+
+query IIIT
+SELECT * FROM data_events() ORDER BY ALL
+----
+0	0	2	false
+14	16	16	false
+14	17	17	false
+15	18	17	false
+
+# one transaction resets keep to its snapshot 16 and drops gone, the kept row and the dropped one both committed
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'keep', version => 16)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'gone')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	low	0	2
+10	par	0	2
+14	NULL	0	15
+16	keep	14	16
+
+# both listings name the row of gone alone, the batch schedules its one file
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id IN (15)%branch_id NOT IN (15)%'),
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
+       sum(len(regexp_extract_all(query, ', NOW\(\)\)')))
+           FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	2	1
+
+# the row that stays without a name keeps the events and the rows of both of its files
+query IIIT
+SELECT * FROM data_events() ORDER BY ALL
+----
+0	0	2	false
+14	16	16	false
+14	17	17	false
+
+query II
+SELECT (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_data_file),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+[0, 16, 17]	1
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	4
+
+# the name reads its snapshot 16 through the first file of that row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS keep (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'keep', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT id FROM keep.current_snapshot()), (SELECT list(i ORDER BY i) FROM keep.t)
+----
+16	[1, 2, 3, 4, 5, 6, 7, 8, 9, 700]
+
+statement ok
+DETACH keep
+
+# hold has the id 17 and commits two files as its snapshots 19 and 20
+statement ok
+CALL ducklake_create_branch('dl', 'hold')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS hold (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'hold', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO hold.t VALUES (900)
+
+statement ok
+INSERT INTO hold.t VALUES (901)
+
+statement ok
+DETACH hold
+
+# one transaction resets hold to its snapshot 19 and drops keep, whose row of the id 16 never committed
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'hold', version => 19)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'keep')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	low	0	2
+10	par	0	2
+17	NULL	0	18
+18	hold	17	19
+
+# the drop sweeps the row of the id 14, the listings name the two rows of keep and not the row of hold that stays
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id IN (16, 14)%branch_id NOT IN (16, 14)%'),
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
+       sum(len(regexp_extract_all(query, ', NOW\(\)\)')))
+           FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	2	2
+
+query IIIT
+SELECT * FROM data_events() ORDER BY ALL
+----
+0	0	2	false
+17	19	19	false
+17	20	20	false
+
+query II
+SELECT (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_data_file),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+[0, 19, 20]	2
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	4
+
+# the name reads its snapshot 19 through the first file of the row of the id 17
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS hold (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'hold', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT id FROM hold.current_snapshot()), (SELECT list(i ORDER BY i) FROM hold.t)
+----
+19	[1, 2, 3, 4, 5, 6, 7, 8, 9, 900]
+
+statement ok
+DETACH hold
+
+# the id 18 commits its snapshots 20 to 22, a file, a delete file on the file of main and the end of a file of the id 17
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS hold (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'hold', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO hold.t VALUES (902)
+
+statement ok
+DELETE FROM hold.t WHERE i = 5
+
+statement ok
+DELETE FROM hold.t WHERE i = 900
+
+query II
+SELECT (SELECT id FROM hold.current_snapshot()), (SELECT list(i ORDER BY i) FROM hold.t)
+----
+22	[1, 2, 3, 4, 6, 7, 8, 9, 902]
+
+statement ok
+DETACH hold
+
+query IIIT
+SELECT * FROM data_events() ORDER BY ALL
+----
+0	0	2	false
+17	19	19	false
+17	20	20	false
+18	19	22	true
+18	21	20	false
+
+query IIIT
+SELECT * FROM delete_events() ORDER BY ALL
+----
+0	1	3	false
+18	22	21	false
+
+statement ok
+DELETE FROM added_files
+
+statement ok
+INSERT INTO added_files SELECT v.branch_id, f.path FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE NOT v.is_delete::BOOLEAN
+
+statement ok
+INSERT INTO added_files SELECT v.branch_id, f.path FROM meta.ducklake_delete_file f
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE NOT v.is_delete::BOOLEAN
+
+query II
+SELECT count(*), (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) FROM added_files
+WHERE branch_id IN (17, 18)
+----
+4	6
+
+# a reset of hold to snapshot 18 of main, the fork of the id 17, deletes the row of the id 18 and sweeps the other
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'hold', version => 18)
+
+statement ok
+CALL disable_logging()
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	low	0	2
+10	par	0	2
+19	hold	0	18
+
+# both listings name the two rows, the row of the name first, the batch retires no row and schedules their four files
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id IN (18, 17)%branch_id NOT IN (18, 17)%'),
+       count(*) FILTER (WHERE regexp_matches(query, 'UPDATE \S+ducklake_branch SET branch_name = NULL')),
+       sum(len(regexp_extract_all(query, ', NOW\(\)\)')))
+           FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	0	4
+
+query IIIT
+SELECT * FROM data_events() ORDER BY ALL
+----
+0	0	2	false
+
+query IIIT
+SELECT * FROM delete_events() ORDER BY ALL
+----
+0	1	3	false
+
+statement ok
+CREATE OR REPLACE TEMP TABLE scheduled AS SELECT path FROM meta.ducklake_files_scheduled_for_deletion
+
+# every scheduled path ends with the name of a file of those rows, and every such file is scheduled
+query II
+SELECT (SELECT count(*) FROM scheduled s WHERE NOT EXISTS (
+            SELECT 1 FROM added_files f WHERE f.branch_id IN (17, 18) AND ends_with(s.path, f.path))),
+       (SELECT count(*) FROM added_files f WHERE f.branch_id IN (17, 18) AND NOT EXISTS (
+            SELECT 1 FROM scheduled s WHERE ends_with(s.path, f.path)))
+----
+0	0
+
+# the swept row takes no second key, the reset before wrote the key of the id 17 and this one that of the id 18
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+WHERE branch_id IN (17, 18) GROUP BY branch_id ORDER BY branch_id
+----
+17	[19, 20, 21]
+18	[20, 21, 22, 23]
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	2
+
+# the name reads snapshot 18 of main under the id 19
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS hold (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'hold', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT id FROM hold.current_snapshot()), (SELECT list(i ORDER BY i) FROM hold.t)
+----
+18	[1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+statement ok
+DETACH hold
+
+# lone has the id 20 and commits its snapshots 22 to 24, a file, a delete file on the file of main and a second file
+statement ok
+CALL ducklake_create_branch('dl', 'lone')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'lone', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO lone.t VALUES (950)
+
+statement ok
+DELETE FROM lone.t WHERE i = 6
+
+statement ok
+INSERT INTO lone.t VALUES (951)
+
+statement ok
+DETACH lone
+
+# a reset of lone to its snapshot 23 keeps the row of the id 20 without a name, the name stands under the id 21
+statement ok
+CALL ducklake_reset_branch('dl', 'lone', version => 23)
+
+# the row of the name goes by hand with the key a drop takes, a drop by a build without the sweep leaves these rows
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 21
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (24, NULL, NULL, NULL, NULL, 21)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	low	0	2
+10	par	0	2
+19	hold	0	18
+20	NULL	0	21
+
+statement ok
+DELETE FROM added_files
+
+statement ok
+INSERT INTO added_files SELECT v.branch_id, f.path FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE NOT v.is_delete::BOOLEAN
+
+statement ok
+INSERT INTO added_files SELECT v.branch_id, f.path FROM meta.ducklake_delete_file f
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE NOT v.is_delete::BOOLEAN
+
+query II
+SELECT count(*), (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) FROM added_files
+WHERE branch_id = 20
+----
+3	5
+
+# a creation is a branch change, no named branch continues from the row of the id 20 and the creation sweeps it
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_create_branch('dl', 'next')
+
+statement ok
+CALL disable_logging()
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	low	0	2
+10	par	0	2
+19	hold	0	18
+22	next	0	23
+
+# the creation lists the files of the swept row as a drop does and schedules the three in its batch
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id IN (20)%branch_id NOT IN (20)%'),
+       sum(len(regexp_extract_all(query, ', NOW\(\)\)')))
+           FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	3
+
+query IIIT
+SELECT * FROM data_events() ORDER BY ALL
+----
+0	0	2	false
+
+query IIIT
+SELECT * FROM delete_events() ORDER BY ALL
+----
+0	1	3	false
+
+statement ok
+CREATE OR REPLACE TEMP TABLE scheduled AS SELECT path FROM meta.ducklake_files_scheduled_for_deletion
+
+# every scheduled path ends with the name of a file of that row, and every such file is scheduled
+query II
+SELECT (SELECT count(*) FROM scheduled s WHERE NOT EXISTS (
+            SELECT 1 FROM added_files f WHERE f.branch_id = 20 AND ends_with(s.path, f.path))),
+       (SELECT count(*) FROM added_files f WHERE f.branch_id = 20 AND NOT EXISTS (
+            SELECT 1 FROM scheduled s WHERE ends_with(s.path, f.path)))
+----
+0	0
+
+# the creation takes no key for the swept row, it holds its three commits and the key of its reset
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 20
+----
+[22, 23, 24, 25]
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	2
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+# main reads its rows
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+include test/template/branch_write_invariants.test_template

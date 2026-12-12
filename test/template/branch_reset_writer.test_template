@@ -1,0 +1,632 @@
+# A reset beside real writers on dl and meta, needs {writer_meta}, {writer_attempts}, {reset_batches}, {deleting_writer}
+
+# the setting is global, a commit of any connection is sent again without a wait
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+# the writers below insert into t, the deletes of the branch go to d, so no insert meets a delete on its lineage
+statement ok
+CREATE TABLE dl.d (i INTEGER)
+
+statement ok
+INSERT INTO dl.d VALUES (1), (2), (3), (4), (5), (6)
+
+# the function gives dev the id 1, it continues from snapshot 4 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# a reset is called on an attach of main, the refusal answers ahead of the checks of the name and of the options
+statement error
+CALL ducklake_reset_branch('dev', 'dev', version => 2)
+----
+A DuckLake attached at a branch does not support resetting branches yet: reset a branch on an attach of main
+
+statement error
+CALL ducklake_reset_branch('dev', NULL)
+----
+A DuckLake attached at a branch does not support resetting branches yet: reset a branch on an attach of main
+
+# dev commits its snapshots 5 and 6, a file of t and a delete file on the file of d
+statement ok
+INSERT INTO dev.t VALUES (50), (51)
+
+statement ok
+DELETE FROM dev.d WHERE i = 1
+
+# a writer reads the head 6 in a transaction that stays open
+statement ok con_below
+BEGIN
+
+statement ok con_below
+INSERT INTO dev.t VALUES (62)
+
+# its snapshots 7 and 8, a file of t and a second delete on the file of d, which replaces its delete file
+statement ok
+INSERT INTO dev.t VALUES (70), (71)
+
+statement ok
+DELETE FROM dev.d WHERE i = 2
+
+# two writers read the head 8, one inserts into t and one deletes from it
+statement ok con_inside
+BEGIN
+
+statement ok con_inside
+INSERT INTO dev.t VALUES (82)
+
+statement ok con_delete
+BEGIN
+
+statement ok con_delete
+DELETE FROM dev.t WHERE i = 3
+
+# its snapshot 9, a writer reads that head
+statement ok
+INSERT INTO dev.t VALUES (90), (91)
+
+statement ok con_head
+BEGIN
+
+statement ok con_head
+INSERT INTO dev.t VALUES (92)
+
+# an update and a merge read the head 9 as well, each writes a delete file on the file of snapshot 9 and new rows
+statement ok con_update
+BEGIN
+
+statement ok con_update
+UPDATE dev.t SET i = 93 WHERE i = 90
+
+statement ok con_merge
+BEGIN
+
+statement ok con_merge
+MERGE INTO dev.t USING (SELECT 91 AS i UNION ALL SELECT 94) src ON t.i = src.i
+WHEN MATCHED THEN UPDATE SET i = 95 WHEN NOT MATCHED THEN INSERT VALUES (src.i)
+
+# a reader reads the head 9 in a transaction that stays open
+statement ok con_reader
+BEGIN
+
+query I con_reader
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 4, 50, 51, 70, 71, 90, 91]
+
+query III
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
+    (SELECT list(i ORDER BY i) FROM dev.d)
+----
+9	[1, 2, 3, 4, 50, 51, 70, 71, 90, 91]	[3, 4, 5, 6]
+
+# a reset of dev to its snapshot 7 lands as snapshot 6 of main, the row of the id 1 keeps its rows without a name
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 7)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	4
+2	dev	1	7
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the commit of the writer that read the head 9 ends at the row without the name, the reset holds the key above 9
+statement error con_head
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+statement ok
+CALL disable_logging()
+
+# each attempt of that commit lists the branch rows once, the including file gives the attempts for its catalog
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'
+----
+{writer_attempts}
+
+# the update and the merge that read the head 9 end the same way
+statement error con_update
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+statement error con_merge
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+# the writer that read the head 8 inside the removed range ends the same way, the row holds a snapshot 9
+statement error con_inside
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+# the writer that read the head 6 below the target ends the same way, the row holds a snapshot 7
+statement error con_below
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+# the delete that read the head 8 ends with the text the including file gives for its catalog
+statement error con_delete
+COMMIT
+----
+{deleting_writer}
+
+# each refused commit removed its files, two of the update and three of the merge among them
+query I
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+9
+
+# the reader goes on at the head it read, the reset deleted no row, a write of its transaction ends at the commit
+query I con_reader
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 4, 50, 51, 70, 71, 90, 91]
+
+statement ok con_reader
+INSERT INTO dev.t VALUES (96)
+
+statement error con_reader
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+query I
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+9
+
+# nothing of a refused commit stays, the id 1 holds its five snapshots and the key of the reset above them
+query III
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1),
+    (SELECT changes_made IS NULL FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 10)
+----
+[5, 6, 7, 8, 9]	[5, 6, 7, 8, 9, 10]	true
+
+# it holds its three data files and the delete file its second delete left on the file of d
+query IIIT
+SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility ORDER BY ALL
+----
+0	0	2	false
+0	1	4	false
+1	2	5	false
+1	4	7	false
+1	6	9	false
+
+query IIIT
+SELECT branch_id, delete_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility
+ORDER BY ALL
+----
+1	5	6	false
+
+# the next statement on the attach of the id 1 ends at its head read
+statement error
+INSERT INTO dev.t VALUES (99)
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the name reads its snapshot 7 under the id 2, the delete of snapshot 8 and the file of snapshot 9 lie above the cap
+query IIII
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
+    (SELECT list(i ORDER BY i) FROM dev.d), (SELECT list(snapshot_id ORDER BY snapshot_id) FROM dev.snapshots())
+----
+7	[1, 2, 3, 4, 50, 51, 70, 71]	[2, 3, 4, 5, 6]	[0, 1, 2, 3, 4, 5, 6, 7]
+
+# a writer of the id 2 reads the head 7 in a transaction that stays open
+statement ok con_new
+BEGIN
+
+# a second delete on the file of d, whose delete file of the id 1 holds positions on both sides of the cap
+statement ok con_new
+DELETE FROM dev.d WHERE i = 3
+
+# the first commit of the id 2 is its snapshot 8, the row of the id 1 holds a snapshot 8 as well, a delete from d
+statement ok
+INSERT INTO dev.t VALUES (80), (81)
+
+# the writer meets snapshot 8 of the id 2, its retry reads the changes of the id 2 alone and lands as snapshot 9
+statement ok con_new
+COMMIT
+
+# a delete of a row the id 1 wrote below the cap
+statement ok
+DELETE FROM dev.t WHERE i = 50
+
+query IIII
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
+    (SELECT list(i ORDER BY i) FROM dev.d), (SELECT list(snapshot_id ORDER BY snapshot_id) FROM dev.snapshots())
+----
+10	[1, 2, 3, 4, 51, 70, 71, 80, 81]	[2, 4, 5, 6]	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+
+# a version at or below the cap reads what it read, a version above it names a commit of the id 2
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 8)),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 10))
+----
+[1, 2, 3, 4, 50, 51]	[1, 2, 3, 4, 50, 51, 70, 71]	[1, 2, 3, 4, 50, 51, 70, 71, 80, 81]	[1, 2, 3, 4, 51, 70, 71, 80, 81]
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dev.d AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM dev.d AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM dev.d AT (VERSION => 8)),
+    (SELECT list(i ORDER BY i) FROM dev.d AT (VERSION => 9))
+----
+[1, 2, 3, 4, 5, 6]	[2, 3, 4, 5, 6]	[2, 3, 4, 5, 6]	[2, 4, 5, 6]
+
+statement error
+SELECT * FROM dev.t AT (VERSION => 11)
+----
+No snapshot found at version 11
+
+# the feeds run across the reset, they hold no change the id 1 made above the cap
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('t', 5, 10) ORDER BY ALL
+----
+5	4	insert	50
+5	5	insert	51
+7	6	insert	70
+7	7	insert	71
+8	10	insert	80
+8	11	insert	81
+10	4	delete	50
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('d', 5, 10) ORDER BY ALL
+----
+6	0	delete	1
+9	2	delete	3
+
+# both ids hold the snapshots 8 and 9, each with its own files
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id <> 0
+GROUP BY branch_id ORDER BY branch_id
+----
+1	[5, 6, 7, 8, 9]
+2	[8, 9, 10]
+
+query IIIT
+SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility ORDER BY ALL
+----
+0	0	2	false
+0	1	4	false
+1	2	5	false
+1	4	7	false
+1	6	9	false
+2	7	8	false
+
+# the delete file of the id 2 on the file of d holds the delete the id 1 dated below the cap and its own
+query IIIII
+SELECT v.branch_id, d.delete_file_id, d.data_file_id, d.delete_count, d.partial_max FROM meta.ducklake_delete_file d
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE NOT v.is_delete::BOOLEAN ORDER BY ALL
+----
+1	5	1	2	8
+2	8	1	2	9
+2	9	2	1	NULL
+
+# main reads its rows, no commit of the branch wrote a snapshot of main
+query III
+SELECT (SELECT max(id) FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.d)
+----
+6	[1, 2, 3, 4]	[1, 2, 3, 4, 5, 6]
+
+# a reset of dev to its snapshot 8 reads the head 10 in a transaction that stays open
+statement ok con_reset
+BEGIN
+
+statement ok con_reset
+CALL ducklake_reset_branch('dl', 'dev', version => 8)
+
+# a commit of dev lands as snapshot 11 of the id 2 meanwhile
+statement ok
+INSERT INTO dev.t VALUES (110)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the reset removes the commits its call read and not the one that landed behind them, it ends
+statement error con_reset
+COMMIT
+----
+attempting to reset branch with name dev - but another transaction has committed snapshot 11 on it
+
+statement ok
+CALL disable_logging()
+
+# the number of batches the reset sent in front of that answer is the one the including file gives for its catalog
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'UPDATE \S+ducklake_branch SET branch_name = NULL')
+----
+{reset_batches}
+
+# nothing of the reset is left, the name stands under the id 2 and reads the commit that landed
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	4
+2	dev	1	7
+
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 2)
+----
+6	[8, 9, 10, 11]
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+11	[1, 2, 3, 4, 51, 70, 71, 80, 81, 110]
+
+# a caller that saw the head 10 names it, behind the commit its call ends and queues nothing
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 8, expected_snapshot => 10)
+----
+Branch "dev" is at snapshot 11, not the expected snapshot 10
+
+# a reset that expects the head 11 lands, the id 2 keeps its rows without a name and the name reads snapshot 8
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 8, expected_snapshot => 11)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	4
+2	NULL	1	7
+3	dev	2	8
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the chain of the name holds three rows of dev, each capped where the next one continues
+query III
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
+    (SELECT list(i ORDER BY i) FROM dev.d)
+----
+8	[1, 2, 3, 4, 50, 51, 70, 71, 80, 81]	[2, 3, 4, 5, 6]
+
+statement ok
+INSERT INTO dev.t VALUES (99)
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+9	[1, 2, 3, 4, 50, 51, 70, 71, 80, 81, 99]
+
+# the expiry and the cleanup of main keep the fork of the first row and every file the name reads through its rows
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+# main keeps the snapshot the first row continues from, its head of that moment and the snapshot of the expiry
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
+----
+[4, 7, 8]
+
+query III
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
+    (SELECT list(i ORDER BY i) FROM dev.d)
+----
+9	[1, 2, 3, 4, 50, 51, 70, 71, 80, 81, 99]	[2, 3, 4, 5, 6]
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM dev.d AT (VERSION => 5)), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[1, 2, 3, 4, 50, 51]	[1, 2, 3, 4, 5, 6]	[1, 2, 3, 4]
+
+# twin has the id 4 and continues from snapshot 8 of main, it commits its snapshot 9
+statement ok
+CALL ducklake_create_branch('dl', 'twin')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS twin (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_meta}', BRANCH 'twin', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO twin.t VALUES (100)
+
+# a writer of twin reads the head 9 in a transaction that stays open
+statement ok con_pair
+BEGIN
+
+statement ok con_pair
+INSERT INTO twin.t VALUES (101)
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a drop and a creation of the name in one transaction leave the name under another id, as a reset does
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'twin')
+
+statement ok
+CALL ducklake_create_branch('dl', 'twin')
+
+statement ok
+COMMIT
+
+# the rows of dev stand as they stood, the name twin stands under the id 5
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	4
+2	NULL	1	7
+3	dev	2	8
+5	twin	0	9
+
+# the commit of the writer ends with the text of a reset as well
+statement error con_pair
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "twin" that DuckLake "twin" is attached at was reset: detach and attach it again.*
+
+# it removed its file, the id 4 holds no snapshot, its changes rows are its one commit and the key of the drop
+query I
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+1
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 4),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 4)
+----
+0	[9, 10]
+
+# two writers of dev read the head 9 of the id 3 in transactions that stay open, an insert and a delete
+statement ok con_fork_insert
+BEGIN
+
+statement ok con_fork_insert
+INSERT INTO dev.t VALUES (120)
+
+statement ok con_fork_delete
+BEGIN
+
+statement ok con_fork_delete
+DELETE FROM dev.t WHERE i = 4
+
+# the three rows of dev added six data files and three delete files, one file is scheduled since the drop of twin
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id IN (1, 2, 3) AND NOT is_delete::BOOLEAN),
+    (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id IN (1, 2, 3) AND NOT is_delete::BOOLEAN)
+----
+6	3
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a reset of dev to snapshot 4 of main, the fork of its first row, deletes the row of the id 3 and sweeps the other two
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+5	twin	0	9
+6	dev	0	4
+
+# both commits end with the text of a reset, the row their attach read is gone and the name stands under the id 6
+statement error con_fork_insert
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+statement error con_fork_delete
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+# the refused commits removed their two files, the reset scheduled the nine files of the three rows
+query II
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+2	10
+
+# the three ids hold no snapshot and no file, their changes rows stay, each with the key of the reset that took its name
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id IN (1, 2, 3)),
+    (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id IN (1, 2, 3)),
+    (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id IN (1, 2, 3))
+----
+0	0	0
+
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+WHERE branch_id IN (1, 2, 3) GROUP BY branch_id ORDER BY branch_id
+----
+1	[5, 6, 7, 8, 9, 10]
+2	[8, 9, 10, 11, 12]
+3	[9, 10]
+
+# the next statement on the attach of the id 3 ends at its head read
+statement error
+SELECT * FROM dev.t
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the name reads snapshot 4 of main under the id 6, its first commit is its snapshot 5
+query III
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
+    (SELECT list(i ORDER BY i) FROM dev.d)
+----
+4	[1, 2, 3, 4]	[1, 2, 3, 4, 5, 6]
+
+statement ok
+INSERT INTO dev.t VALUES (121)
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+5	[1, 2, 3, 4, 121]
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0

@@ -41,7 +41,7 @@ SELECT count(*) FROM meta.ducklake_inlined_delete_2
 ----
 1
 
-# up has the id 1 and continues from snapshot 5 of main, nothing commits on a branch yet, it holds 6 and 7 by hand
+# up has the id 1 and continues from snapshot 5 of main, it holds 6 and 7 by hand
 statement ok
 CALL ducklake_create_branch('dl', 'up')
 
