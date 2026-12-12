@@ -124,6 +124,15 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 	bool rebase = false;
 };
 
+//! The signature a merge and a rebase share
+static FunctionSignature ReplayBranchSignature() {
+	auto signature = FunctionSignature()
+	                     .AddPositionalOnly("catalog", LogicalType::VARCHAR)
+	                     .AddPositionalOnly("branch_name", LogicalType::VARCHAR);
+	signature.WithTypedKwargs("options", [](TypedKwargs &options) { options.Add("dry_run", LogicalType::BOOLEAN); });
+	return signature;
+}
+
 //! The bind a merge and a rebase share, the flag says which of the two the function does
 static unique_ptr<FunctionData> ReplayBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names,
@@ -258,23 +267,13 @@ DuckLakeResetBranchFunction::DuckLakeResetBranchFunction()
 }
 
 DuckLakeMergeBranchFunction::DuckLakeMergeBranchFunction()
-    : TableFunction("ducklake_merge_branch",
-                    FunctionSignature()
-                        .AddPositionalOnly("catalog", LogicalType::VARCHAR)
-                        .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
-                    MergeBranchExecute, MergeBranchBind, DuckLakeRunOnceState::Init) {
-	GetSignature().WithTypedKwargs("options",
-	                               [&](TypedKwargs &options) { options.Add("dry_run", LogicalType::BOOLEAN); });
+    : TableFunction("ducklake_merge_branch", ReplayBranchSignature(), MergeBranchExecute, MergeBranchBind,
+                    DuckLakeRunOnceState::Init) {
 }
 
 DuckLakeRebaseBranchFunction::DuckLakeRebaseBranchFunction()
-    : TableFunction("ducklake_rebase_branch",
-                    FunctionSignature()
-                        .AddPositionalOnly("catalog", LogicalType::VARCHAR)
-                        .AddPositionalOnly("branch_name", LogicalType::VARCHAR),
-                    MergeBranchExecute, RebaseBranchBind, DuckLakeRunOnceState::Init) {
-	GetSignature().WithTypedKwargs("options",
-	                               [&](TypedKwargs &options) { options.Add("dry_run", LogicalType::BOOLEAN); });
+    : TableFunction("ducklake_rebase_branch", ReplayBranchSignature(), MergeBranchExecute, RebaseBranchBind,
+                    DuckLakeRunOnceState::Init) {
 }
 
 DuckLakeBranchesFunction::DuckLakeBranchesFunction() : DuckLakeBaseMetadataFunction("ducklake_branches", BranchesBind) {
