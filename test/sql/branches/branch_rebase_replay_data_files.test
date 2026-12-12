@@ -375,13 +375,21 @@ SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM d
 statement ok
 DETACH dev
 
+# the old data file is listed under the data path as long as it is scheduled
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g, branch_file b
+WHERE ends_with(replace(g.file, '\', '/'), '/main/t/' || b.path)
+----
+1
+
 # the cleanup of main removes the files the rebase and the delete of the branch scheduled, the branch reads the same
 statement ok
 CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
 
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
-    (SELECT count(*) FROM glob(getvariable('old_file')))
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g, branch_file b
+        WHERE ends_with(replace(g.file, '\', '/'), '/main/t/' || b.path))
 ----
 0	0
 
