@@ -514,6 +514,7 @@
         "test/sql/branches/branch_rebase_refusals.test",
         "test/sql/branches/branch_rebase_replay.test",
         "test/sql/branches/branch_rebase_replay_data_files.test",
+        "test/sql/branches/branch_rebase_replay_reads.test",
         "test/sql/branches/branch_rebase_reset.test",
         "test/sql/branches/branch_rebase_reset_concurrent.test",
         "test/sql/branches/branch_rebase_reset_concurrent_read_committed_postgres.test",
