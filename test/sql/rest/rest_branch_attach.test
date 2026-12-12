@@ -102,6 +102,13 @@ DETACH main_case
 statement ok
 ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
 
+# a request that reads the head for the name of its branch checks the branch behind the head read and not again
+query I
+SELECT status
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake_dev/snapshots/at?unit=version&value=dev', '')
+----
+200
+
 statement ok rest_db:rest_server_con
 CALL disable_logging()
 
@@ -115,6 +122,11 @@ ducklake_metadata
 ducklake_branch
 ducklake_branch
 ducklake_branch
+ducklake_snapshot_tag
+ducklake_branch
+ducklake_metadata
+ducklake_branch
+ducklake_snapshot
 
 statement ok rest_db:rest_server_con
 CALL truncate_duckdb_logs()
