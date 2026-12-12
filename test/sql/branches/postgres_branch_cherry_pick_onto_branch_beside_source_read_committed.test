@@ -1,0 +1,39 @@
+# name: test/sql/branches/postgres_branch_cherry_pick_onto_branch_beside_source_read_committed.test
+# description: under READ COMMITTED of main a cherry pick onto a branch beside changes of its source keeps its snapshot
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+# an attach of a branch writes on a metadata catalog of its own, which reads at the default level
+set variable branch_meta meta_branch
+
+# a pick keeps the snapshot of its transaction, behind a commit of main that takes no key of its branch it lands
+set variable view_lands 1
+
+include test/template/branch_cherry_pick_onto_branch_beside_source.test_template
+
+include test/template/branch_write_invariants.test_template
+
+# main read at READ COMMITTED and the attaches of the branches at repeatable read
+query TT
+SELECT (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_branch', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read
+
+statement ok
+DETACH lake
