@@ -749,6 +749,225 @@ query I
 ----
 1
 
+# order A for a flush, the drop lands while a flush of the branch that wrote its files is open, the id is 12
+statement ok
+CALL ducklake_create_branch('dl', 'fa')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fa (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'fa', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch holds two inlined rows of its own, an end on one of them and a deletion row on a file of f
+statement ok
+INSERT INTO fa.t VALUES (120), (121)
+
+statement ok
+DELETE FROM fa.t WHERE i = 120
+
+statement ok
+DELETE FROM fa.f WHERE i = 100
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# on Postgres the drop would wait for the transaction of the flush, which read the table of the branch
+skipif catalog=postgres
+statement ok con_writer
+BEGIN
+
+skipif catalog=postgres
+statement ok con_writer
+CALL ducklake_flush_inlined_data('fa')
+
+# the flush wrote a data file, the delete file of its ended row and a delete file on the file of f
+skipif catalog=postgres
+query I
+SELECT count(*) - getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+3
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'fa')
+
+# the deletes of the flush stand in front of its changes row, which meets the key of the drop, its retry learns of it
+skipif catalog=postgres
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "fa" that DuckLake "fa" is attached at was dropped.*
+
+# no row keyed by the branch stays but its changes rows, its three commits and the key of the drop
+query IIIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 12),
+       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 12),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 12),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_2"),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 12)
+----
+0	0	0	0	4
+
+# no event names the branch, no file row stands without an event and the files of the flush that failed are gone
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 12),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 12),
+       (SELECT count(*) FROM meta.ducklake_data_file)
+       - (SELECT count(DISTINCT data_file_id) FROM meta.ducklake_file_visibility)
+----
+0	0	0
+
+query I
+SELECT count(*) - getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+statement ok
+DETACH fa
+
+query I
+{branch_tables}
+----
+0
+
+# order B for a flush that lands while the drop is open, the id is 13
+statement ok
+CALL ducklake_create_branch('dl', 'fb')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fb (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'fb', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO fb.t VALUES (130), (131)
+
+statement ok
+DELETE FROM fb.t WHERE i = 130
+
+statement ok
+DELETE FROM fb.f WHERE i = 100
+
+statement ok con_drop
+BEGIN
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'fb')
+
+statement ok
+CALL ducklake_flush_inlined_data('fb')
+
+# the flush moved the rows and the deletion row of the branch into a data file and two delete files of the branch
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 13),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 13),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_2" WHERE branch_id = 13)
+----
+1	2	0
+
+statement ok
+SET VARIABLE scheduled_before = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+statement ok con_drop
+COMMIT
+
+# the drop took the emptied table and its registration, the changes rows are the four commits and the key
+query IIIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 13),
+       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 13),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 13),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_2"),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 13)
+----
+0	0	0	0	5
+
+# no event names the branch, no file row stands without an event, the three files of the flush are scheduled
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 13),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 13),
+       (SELECT count(*) FROM meta.ducklake_data_file)
+       - (SELECT count(DISTINCT data_file_id) FROM meta.ducklake_file_visibility),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion) - getvariable('scheduled_before')
+----
+0	0	0	3
+
+statement error
+CALL ducklake_flush_inlined_data('fb')
+----
+The branch "fb" that DuckLake "fb" is attached at was dropped
+
+statement ok
+DETACH fb
+
+query I
+{branch_tables}
+----
+0
+
+# order C for a flush of t that read its head, a deletion row of the branch on f lands, then the drop, the id is 14
+statement ok
+CALL ducklake_create_branch('dl', 'fc')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'fc', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO fc.t VALUES (140), (141)
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# on Postgres the drop would wait for the transaction of the flush, which read the table of the branch
+skipif catalog=postgres
+statement ok con_writer
+BEGIN
+
+skipif catalog=postgres
+statement ok con_writer
+CALL ducklake_flush_inlined_data('fc', table_name => 't')
+
+statement ok
+DELETE FROM fc.f WHERE i = 200
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'fc')
+
+# the flush of t and the deletion row on f do not conflict, the flush with the older head learns of the drop
+skipif catalog=postgres
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "fc" that DuckLake "fc" is attached at was dropped.*
+
+# the changes rows of the branch are its two commits and the key of the drop
+query IIIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 14),
+       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 14),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 14),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_2"),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 14)
+----
+0	0	0	0	3
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 14),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 14),
+       (SELECT count(*) FROM meta.ducklake_data_file)
+       - (SELECT count(DISTINCT data_file_id) FROM meta.ducklake_file_visibility)
+----
+0	0	0
+
+query I
+SELECT count(*) - getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+statement ok
+DETACH fc
+
+query I
+{branch_tables}
+----
+0
+
 # main reads every row of f
 query II
 SELECT count(*), count(DISTINCT rowid) = count(*) FROM dl.f
