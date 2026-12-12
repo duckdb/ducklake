@@ -616,7 +616,7 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 		}
 		// a parent other than main is gone without its row, or without the name it held at the call
 		auto parent = DuckLakeBranchChain::FindBranch(branches, parent_id);
-		if (!parent || (parent->name.empty() && named_parents.find(parent_id) != named_parents.end())) {
+		if (!parent || (parent->name.empty() && branch.parent_named)) {
 			ThrowNameConflict(branch.name, "create branch", "removed the branch it continues from");
 		}
 	}
@@ -655,7 +655,7 @@ DuckLakeTransactionState::ParentHeads(const DuckLakeCommitContext &context) cons
 		auto parent_id = branch.parent_id.GetIndex();
 		// a snapshot is written on no parent this commit drops or resets, and for a reset on none that held no name
 		if (parent_id != 0 && !DuckLakeBranchChain::FindBranch(dropped_branches, parent_id) &&
-		    (!ResetsBranch(branch.name) || named_parents.find(parent_id) != named_parents.end())) {
+		    (!ResetsBranch(branch.name) || branch.parent_named)) {
 			heads.emplace(parent_id, nullptr);
 		}
 	}

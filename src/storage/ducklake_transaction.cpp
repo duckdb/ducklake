@@ -2238,26 +2238,23 @@ vector<DuckLakeBranchInfo> DuckLakeTransaction::LoadBranchesForNewBranch(const s
 
 void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_snapshot) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	LoadBranchesForNewBranch(name);
+	auto branches = LoadBranchesForNewBranch(name);
 	CheckNotExpiredInTransaction(parent_branch_snapshot, "branch from");
-	QueueNewBranch(name, ducklake_catalog.AttachedChain().OwnerOf(parent_branch_snapshot), parent_branch_snapshot);
+	QueueNewBranch(name, ducklake_catalog.AttachedChain().OwnerOf(parent_branch_snapshot), parent_branch_snapshot,
+	               branches);
 }
 
-void DuckLakeTransaction::QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot) {
+void DuckLakeTransaction::QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot,
+                                         const vector<DuckLakeBranchInfo> &branches) {
 	// the commit gives the branch its id
 	DuckLakeBranchInfo branch;
 	branch.branch_id = DConstants::INVALID_INDEX;
 	branch.name = name;
 	branch.parent_id = parent_id;
 	branch.parent_branch_snapshot = parent_branch_snapshot;
-	state->new_branches.push_back(std::move(branch));
-}
-
-void DuckLakeTransaction::RememberNamedParent(const vector<DuckLakeBranchInfo> &branches, idx_t parent_id) {
 	auto parent = DuckLakeBranchChain::FindBranch(branches, parent_id);
-	if (parent_id != 0 && parent && !parent->name.empty()) {
-		state->named_parents.insert(parent_id);
-	}
+	branch.parent_named = parent && !parent->name.empty();
+	state->new_branches.push_back(std::move(branch));
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeTransaction::FindBranchSnapshot(const DuckLakeBranchChain &chain,
@@ -2324,9 +2321,8 @@ void DuckLakeTransaction::CreateBranch(const string &name, const string &from_br
 	if (!row_now || !StringUtil::CIEquals(row_now->name, named->name)) {
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", from_branch);
 	}
-	// the commit ends the creation once this parent lost the name it holds now
-	RememberNamedParent(rows_now, fork->branch_id);
-	QueueNewBranch(name, fork->branch_id, fork->snapshot_id);
+	// the commit ends the creation once its parent lost the name it holds now
+	QueueNewBranch(name, fork->branch_id, fork->snapshot_id, rows_now);
 }
 
 const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string &name, const char *change,
@@ -2423,10 +2419,8 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
 		throw InvalidInputException("Branch \"%s\" is at snapshot %d, not the expected snapshot %d", committed.name,
 		                            head->snapshot_id, expected_snapshot_id.GetIndex());
 	}
-	// the commit reads the newest snapshot row of the branch that owns the snapshot only when it holds a name now
-	RememberNamedParent(branches, target->branch_id);
 	// the new row continues from the branch that owns the snapshot, the commit retires or drops the row of the name
-	QueueNewBranch(committed.name, target->branch_id, target->snapshot_id);
+	QueueNewBranch(committed.name, target->branch_id, target->snapshot_id, branches);
 	state->reset_branch_heads[committed.branch_id] = head->snapshot_id;
 	state->dropped_branches.push_back(committed);
 }

@@ -443,8 +443,6 @@ public:
 	vector<DuckLakeBranchInfo> dropped_branches;
 	//! The head a reset read for the branch it resets, by the id of the branch
 	map<idx_t, idx_t> reset_branch_heads;
-	//! The branches other than main that held a name when this transaction queued a branch that continues from them
-	set<idx_t> named_parents;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;
 	//! The snapshot key that the commit attempt takes for every branch it drops or retires, by the id of the branch
