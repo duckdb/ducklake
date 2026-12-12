@@ -187,6 +187,29 @@ SELECT list(i ORDER BY i) FROM lake.t
 statement ok con1
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
 
+# a transaction that moved the alias and holds no pending write moves it again and reads each attach in turn
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'main')
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3, 4]
+
+statement ok con1
+COMMIT
+
 statement ok con1
 SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
 
