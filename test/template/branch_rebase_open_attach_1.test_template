@@ -30,6 +30,14 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{reader_catalog}', BRANCH 'dev')
 
+# a third attach is the default database of a client of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_home (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', BRANCH 'dev')
+
+statement ok home
+USE dev_home
+
 # the snapshots 4 and 5 of the branch, a file of one row each, then snapshot 5 of main
 statement ok
 INSERT INTO dev.t VALUES (10)
@@ -266,6 +274,40 @@ statement error
 MERGE INTO dev.t USING (SELECT 99 AS i) src ON t.i = src.i WHEN NOT MATCHED THEN INSERT VALUES (src.i)
 ----
 The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+# in the client of the third attach a read of main and the listing of the branches end at the head read of that attach
+statement error home
+SELECT list(i ORDER BY i) FROM dl.t
+----
+The branch "dev" that DuckLake "dev_home" is attached at was reset: detach and attach it again
+
+statement error home
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+The branch "dev" that DuckLake "dev_home" is attached at was reset: detach and attach it again
+
+# the DETACH that text asks for is refused there, and the USE of one part its refusal asks for ends as the reads do
+statement error home
+DETACH dev_home
+----
+Cannot detach database "dev_home" because it is the default database
+
+statement error home
+USE dl
+----
+The branch "dev" that DuckLake "dev_home" is attached at was reset: detach and attach it again
+
+# a USE of two parts leaves the attach, behind it the DETACH passes and the client reads main beside the other attaches
+statement ok home
+USE dl.main
+
+statement ok home
+DETACH dev_home
+
+query TT home
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl'))
+----
+[1, 2, 3]	[main, dev]
 
 # no writer landed, the branch holds its two commits under the new id, the old id its changes rows and the key behind
 query IIIITT
