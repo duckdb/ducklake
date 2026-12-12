@@ -1,0 +1,127 @@
+# name: test/sql/quack/branch_flush_between_scan_reads.test
+# description: a scan of a branch on a Quack catalog reads each row once beside a flush of the branch that moves rows
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+# the settings of a thread file
+statement ok
+SET ducklake_max_retry_count = 200
+
+statement ok
+SET ducklake_retry_wait_ms = 10
+
+statement ok
+SET ducklake_retry_backoff = 1.0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET threads = 1
+
+# flush_0 is table 1, flush_1 table 2 with one large data file of main
+statement ok
+CREATE TABLE dl.flush_0 (i INTEGER)
+
+statement ok
+CREATE TABLE dl.flush_1 (i INTEGER)
+
+statement ok
+INSERT INTO dl.flush_1 SELECT range FROM range(3000000)
+
+# dev continues from snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query II
+SELECT branch_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev'
+----
+1	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines two rows into each table in front of the loop
+statement ok
+INSERT INTO dev.flush_0 VALUES (-1), (-2)
+
+statement ok
+INSERT INTO dev.flush_1 VALUES (-1), (-2)
+
+statement ok
+SET VARIABLE dev_t = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables
+    WHERE branch_id = 1 AND table_id = 2)
+
+set variable dev_t <variable:dev_t>
+
+query I
+SELECT count(*) FROM meta."{dev_t}" WHERE _ducklake_branch_id <> 1 OR _ducklake_begin_snapshot <= 3
+----
+0
+
+# the first connection scans the file of flush_1 for seconds before it reads the inlined rows of dev
+statement ok
+CREATE VIEW step_0 AS SELECT count(*) AS c FROM dev.flush_1 WHERE md5(md5(md5(md5(i::VARCHAR)))) <> 'x'
+
+# the second connection waits, then flushes the inlined rows of flush_1 through dev while that scan runs
+statement ok
+CREATE VIEW step_1 AS SELECT 3000002 + count(*) - 2000000 AS c FROM range(2000000) WHERE md5(md5(range::VARCHAR)) <> 'x'
+
+# both connections use the attach of dev alone, the attach of main issues no statement inside the loop
+concurrentloop t 0 2
+
+statement ok
+SELECT CASE WHEN c = 3000002 THEN true ELSE error('scan read ' || c || ' rows') END FROM step_{t}
+
+statement ok
+CALL ducklake_flush_inlined_data('dev', table_name => 'flush_{t}')
+
+endloop
+
+# every row is read once behind the flushes, the two rows of dev stand in a file of dev
+query III
+SELECT count(*), count(*) FILTER (WHERE i < 0), count(DISTINCT rowid) FROM dev.flush_1
+----
+3000002	2	3000002
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dev.flush_0
+----
+2	2
+
+# the table of dev is empty and registered
+query I
+SELECT count(*) FROM meta."{dev_t}"
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 1
+----
+2
+
+query III
+SELECT v.branch_id, f.table_id, f.record_count FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 1 ORDER BY ALL
+----
+1	1	2
+1	2	2
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl

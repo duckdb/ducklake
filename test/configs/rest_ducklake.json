@@ -861,6 +861,7 @@
         "test/sql/branches/branch_write_inlined_file_delete_postgres.test",
         "test/sql/branches/branch_write_inlined_statements_postgres.test",
         "test/sql/migration/postgres_branch_inlined_tables_concurrent_migration.test",
+        "test/sql/quack/branch_flush_between_scan_reads.test",
         "test/sql/quack/branch_relist_counts_branch_files.test",
         "test/sql/quack/quack_branch_inlined_commit_client_loop.test",
         "test/sql/quack/quack_main_beside_branch_tables.test",
