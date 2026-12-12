@@ -480,7 +480,7 @@
       ]
     },
     {
-      "reason": "The commit batch of a quack catalog is sent through quack_query_by_name, so the client log holds one literal between BEGIN TRANSACTION and COMMIT, each statement one position later with its strings quoted twice",
+      "reason": "The commit batch of a quack catalog is sent through quack_query_by_name, so the client log holds one literal between BEGIN TRANSACTION and COMMIT, each statement one position later with its strings quoted twice, and test/sql/branches/branch_rebase_statements.test attaches its two lakes at {DUCKLAKE_CONNECTION}_merged and {DUCKLAKE_CONNECTION}_rebased, which names no second catalog on Quack",
       "paths": [
         "test/sql/branches/branch_merge_batch_pinned.test",
         "test/sql/branches/branch_rebase_statements.test"
