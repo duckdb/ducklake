@@ -161,7 +161,6 @@ RESTHttpResponse DuckLakeRESTClient::Call(const string &endpoint, const string &
 	string body;
 	auto target = route.ClientTarget(json, prefix, body);
 	RESTHttpResponse result;
-	// the tables files, insertions and deletions of a catalog at a branch have the columns of its bounds
 	result.branch_columns = at_branch;
 	auto &response = result.body;
 	string request_content_type = "application/json";

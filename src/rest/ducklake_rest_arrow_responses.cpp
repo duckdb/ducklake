@@ -37,7 +37,6 @@ unique_ptr<RESTInlinedRows> ReadInlinedRows(ClientContext &context, const shared
 	return result;
 }
 
-//! The Arrow table of a list of files
 template <class ENTRY>
 string WriteFiles(DuckLakeRESTRequest &request, const vector<ENTRY> &files) {
 	return RESTArrowFiles::Write(*request.connection.context, files, request.catalog->OnBranch());
@@ -48,7 +47,6 @@ string WriteFiles(DuckLakeRESTRequest &request, const vector<DuckLakeFileListExt
 	return RESTArrowFiles::Write(*request.connection.context, files);
 }
 
-//! Reads a list of files from its part
 template <class ENTRY>
 void ReadFiles(RESTHttpResponse &response, const shared_ptr<const string> &body, const RESTMultipartPart &part,
                vector<ENTRY> &result) {
