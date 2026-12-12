@@ -554,6 +554,7 @@
         "test/sql/branches/branch_write_inlined_tables.test",
         "test/sql/branches/branch_write_inlined_two_branches.test",
         "test/sql/branches/branch_write_inlined_update.test",
+        "test/sql/branches/branchless_flush_texts.test",
         "test/sql/branches/sqlite_wal_branch_drop_inlined_tables_reader.test",
         "test/sql/branches/sqlite_wal_branch_drop_writer_inlined.test",
         "test/sql/branches/sqlite_wal_branch_write_inlined_conflict.test",
