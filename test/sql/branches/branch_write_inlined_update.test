@@ -481,4 +481,86 @@ true
 
 endloop
 
+# a flush on dev behind the update that wrote a file moves the versions of its table into a file of dev
+statement ok
+CREATE TEMP TABLE flush_reads (step VARCHAR, read VARCHAR, version BIGINT, value VARCHAR)
+
+foreach step before after
+
+onlyif step=after
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	17
+
+foreach lake dl dev
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', '{lake} head', NULL, {'rows': list(i ORDER BY i), 'ids': count(DISTINCT rowid)}::VARCHAR FROM {lake}.t
+
+endloop
+
+loop v 2 11
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', 'dev at', {v}, list(i ORDER BY i)::VARCHAR FROM dev.t AT (VERSION => {v})
+
+endloop
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', 'dev changes', NULL,
+       list({'s': snapshot_id, 'c': change_type, 'i': i} ORDER BY snapshot_id, change_type, i)::VARCHAR
+FROM dev.table_changes('t', 3, 10)
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', 'dev insertions', NULL, list({'s': snapshot_id, 'i': i} ORDER BY snapshot_id, i)::VARCHAR
+FROM ducklake_table_insertions('dev', 'main', 't', 3, 10)
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', 'dev deletions', NULL, list({'s': snapshot_id, 'i': i} ORDER BY snapshot_id, i)::VARCHAR
+FROM ducklake_table_deletions('dev', 'main', 't', 3, 10)
+
+endloop
+
+# the flush changed none of the reads of dev and of main
+query II
+SELECT count(*), count(*) FILTER (WHERE b.value IS DISTINCT FROM a.value)
+FROM flush_reads b JOIN flush_reads a ON a.read = b.read AND a.version IS NOT DISTINCT FROM b.version
+WHERE b.step = 'before' AND a.step = 'after'
+----
+14	0
+
+foreach lake dl dev
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+endloop
+
+# the table of dev is empty and registered, its versions stand in a file of dev that begins at the first of them
+query II
+SELECT (SELECT count(*) FROM meta."{dev_t}"),
+       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = {dev} AND table_id = 1)
+----
+0	1
+
+query IIIII
+SELECT f.record_count, f.row_id_start, f.partial_max, v.snapshot_id, v.branch_id
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+WHERE v.branch_id = {dev} AND f.partial_max IS NOT NULL
+----
+17	4	9	3	1
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = {dev} AND snapshot_id = 11
+----
+11	deleted_from_table:1,inline_flush:1
+
 include test/template/branch_write_invariants.test_template
