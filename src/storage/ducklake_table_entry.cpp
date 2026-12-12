@@ -453,6 +453,9 @@ vector<DuckLakeInlinedTableInfo> DuckLakeTableEntry::GetInlinedDataTables(DuckLa
                                                                           DuckLakeSnapshot snapshot,
                                                                           bool include_local_changes) const {
 	vector<DuckLakeInlinedTableInfo> result;
+	if (include_local_changes && transaction.HoldsBranchFlush()) {
+		transaction.ThrowBranchFlushNotAlone();
+	}
 	for (auto &inlined_table : transaction.GetMetadataManager().GetInlinedDataTables(*this, snapshot)) {
 		if (include_local_changes && transaction.InlinedTableFlushed(inlined_table.table_name)) {
 			continue;

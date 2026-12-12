@@ -459,12 +459,7 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(DuckLakeTransaction &transaction, 
 		MergeDeletesWithSnapshots(*existing_delete_data, fallback_snapshot, sorted_deletes_with_snapshots);
 	}
 	// the delete file of a branch also names what its ancestors deleted inlined, a flush removes those rows
-	for (auto &inlined_deletion : scanned_deletes.inherited_inlined_deletions) {
-		PositionWithSnapshot pos_with_snap;
-		pos_with_snap.position = static_cast<int64_t>(inlined_deletion.first);
-		pos_with_snap.snapshot_id = static_cast<int64_t>(inlined_deletion.second);
-		sorted_deletes_with_snapshots.insert(pos_with_snap);
-	}
+	MergeDatedDeletes(scanned_deletes.inherited_inlined_deletions, sorted_deletes_with_snapshots);
 
 	// add new deletes with the commit snapshot
 	for (auto &pos : sorted_deletes) {

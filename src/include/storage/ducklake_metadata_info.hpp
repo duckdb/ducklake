@@ -519,6 +519,8 @@ struct DuckLakeFileListEntry {
 	set<idx_t> inlined_file_deletions;
 	//! The snapshots of the inlined file deletions that other branches of the chain wrote, by row position
 	unordered_map<idx_t, idx_t> inherited_inlined_deletions;
+	//! The snapshots of the inlined file deletions that the attached branch wrote, by row position
+	unordered_map<idx_t, idx_t> own_inlined_deletions;
 	//! Column min/max values for runtime filter pushdown
 	unordered_map<idx_t, DuckLakeFileColumnStats> column_min_max;
 	//! The rows of committed inlined data, when they are read before the file list

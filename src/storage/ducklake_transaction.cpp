@@ -812,6 +812,17 @@ bool LocalTableChanges::HasDatedNewDeletes() const {
 	return result;
 }
 
+bool LocalTableChanges::HasRegularDeleteFiles() const {
+	lock_guard<mutex> guard(lock);
+	bool result = false;
+	for (auto &entry : changes) {
+		ForEachDeleteFile(entry.second, [&](const DuckLakeDeleteFile &file) {
+			result = result || file.source == DeleteFileSource::REGULAR;
+		});
+	}
+	return result;
+}
+
 class SetDeleteCommitSnapshotTask : public BaseExecutorTask {
 public:
 	SetDeleteCommitSnapshotTask(TaskExecutor &executor, ClientContext &context, DuckLakeTransaction &transaction,
@@ -919,9 +930,11 @@ void DuckLakeTransaction::Commit() {
 		if (ChangesMade() || !ConfigOptionLockSql().empty()) {
 			FlushChanges();
 		} else if (!state->flushed_inlined_tables.empty()) {
-			// flushes of only empty inlined tables drop the superseded tables
+			// flushes of only empty inlined tables drop the superseded tables, which a branch leaves to main
 			GetConnection().Commit();
-			DropEmptySupersededInlinedTablesClientSide();
+			if (!ducklake_catalog.OnBranch()) {
+				DropEmptySupersededInlinedTablesClientSide();
+			}
 		} else if (connection) {
 			try {
 				connection->Commit();
@@ -1069,6 +1082,12 @@ void DuckLakeTransaction::ThrowUnsupportedBranchWrites() const {
 	ducklake_catalog.ThrowUnsupportedOnBranch(
 	    "writes while its metadata catalog reads at READ COMMITTED",
 	    "attach the branch with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to write it");
+}
+
+void DuckLakeTransaction::ThrowBranchFlushNotAlone() const {
+	ducklake_catalog.ThrowUnsupportedOnBranch(
+	    "flushing inlined data together with other reads or changes of the same transaction",
+	    "run ducklake_flush_inlined_data in a transaction of its own");
 }
 
 bool DuckLakeTransaction::HasNewNameMaps() const {
@@ -1575,15 +1594,27 @@ void DuckLakeTransaction::FlushChanges() {
 	auto retry_config = DuckLakeRetryConfig::FromContext(*context.lock());
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
-		// a commit on a branch writes files, file events, inlined rows, their ends and inlined file deletions alone
-		bool data_changes_alone = transaction_changes.OnlyWritesData() && GetFlushedInlinedTables().empty() &&
-		                          GetFlushedInlinedFileDeletions().empty() && !HasNewNameMaps() &&
-		                          ConfigOptionLockSql().empty() && !ExpiresSnapshotsOnCommit();
+		// a commit on a branch writes files, their events, inlined rows, their ends and file deletions, or a flush
+		bool holds_flush = HoldsBranchFlush();
+		bool flushed_nothing = GetFlushedInlinedTables().empty() && GetFlushedInlinedFileDeletions().empty();
+		bool data_changes_alone = transaction_changes.OnlyWritesData(holds_flush) && (holds_flush || flushed_nothing) &&
+		                          !HasNewNameMaps() && ConfigOptionLockSql().empty() && !ExpiresSnapshotsOnCommit();
 		if (!data_changes_alone) {
 			// LCOV_EXCL_START
 			CleanupFiles();
 			ducklake_catalog.ThrowUnsupportedOnBranch("this change");
 			// LCOV_EXCL_STOP
+		}
+		if (holds_flush) {
+			// a transaction that flushes on a branch commits its flush alone
+			bool flush_alone = transaction_changes.tables_inserted_into.empty() &&
+			                   transaction_changes.tables_inserted_inlined.empty() &&
+			                   transaction_changes.tables_deleted_inlined.empty() && !HasDroppedFiles() &&
+			                   !state->local_changes.HasRegularDeleteFiles();
+			if (!flush_alone) {
+				CleanupFiles();
+				ThrowBranchFlushNotAlone();
+			}
 		}
 	}
 	// deleted rows may be the values a commit found, also a concurrent one
@@ -1953,6 +1984,8 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 	context.catalog_version = ducklake_catalog.GetDuckLakeVersion();
 	context.commit_chain = ducklake_catalog.AttachedChain();
 	if (ducklake_catalog.OnBranch()) {
+		// the superseded inlined tables are tables of main, which a commit of a branch leaves
+		context.skip_drop_empty_inlined = true;
 		context.verify_branch_writes = [&]() {
 			// the metadata catalog can be detached or attached again under the attach of the branch
 			if (!SupportsBranchWrites()) {
@@ -2652,14 +2685,25 @@ bool DuckLakeTransaction::InlinedTableFlushed(const Identifier &table_name) {
 	return state->InlinedTableFlushed(table_name);
 }
 
-void DuckLakeTransaction::MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id) {
+void DuckLakeTransaction::MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id,
+                                                          set<DataFileIndex> data_files) {
 	lock_guard<mutex> guard(flushed_inlined_lock);
-	state->flushed_inlined_file_deletions[table_id] = flush_snapshot_id;
+	state->flushed_inlined_file_deletions[table_id] = {flush_snapshot_id, std::move(data_files)};
 }
 
 bool DuckLakeTransaction::InlinedFileDeletionsFlushed(TableIndex table_id) {
 	lock_guard<mutex> guard(flushed_inlined_lock);
 	return state->flushed_inlined_file_deletions.count(table_id) > 0;
+}
+
+void DuckLakeTransaction::MarkBranchFlush() {
+	lock_guard<mutex> guard(flushed_inlined_lock);
+	state->holds_branch_flush = true;
+}
+
+bool DuckLakeTransaction::HoldsBranchFlush() {
+	lock_guard<mutex> guard(flushed_inlined_lock);
+	return state->holds_branch_flush;
 }
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
@@ -3138,7 +3182,7 @@ const vector<FlushedInlinedTableInfo> &DuckLakeTransaction::GetFlushedInlinedTab
 	return state->flushed_inlined_tables;
 }
 
-const map<TableIndex, idx_t> &DuckLakeTransaction::GetFlushedInlinedFileDeletions() const {
+const map<TableIndex, FlushedInlinedFileDeletions> &DuckLakeTransaction::GetFlushedInlinedFileDeletions() const {
 	return state->flushed_inlined_file_deletions;
 }
 

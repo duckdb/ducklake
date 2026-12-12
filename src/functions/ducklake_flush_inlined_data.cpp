@@ -309,8 +309,78 @@ struct FileDeleteInfo {
 	idx_t existing_delete_begin_snapshot = 0;
 };
 
+//! Moves the inlined file deletions of the attached branch into one delete file per live data file of its view
+static void FlushBranchInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &catalog,
+                                            DuckLakeTransaction &transaction, DuckLakeTableEntry &table) {
+	auto table_id = table.GetTableId();
+	auto snapshot = transaction.GetSnapshot();
+	auto branch_id = catalog.AttachedBranchId();
+	auto &fs = FileSystem::GetFileSystem(context);
+	string encryption_key;
+	if (catalog.IsEncrypted()) {
+		encryption_key = catalog.GenerateEncryptionKey(context);
+	}
+	bool use_deletion_vectors = catalog.WriteDeletionVectors(table);
+	vector<DuckLakeDeleteFile> delete_files;
+	set<DataFileIndex> flushed_files;
+	// the reads of a scan of the branch, the deletions before the files and without local changes
+	auto files = transaction.GetMetadataManager().GetFilesForTable(table, snapshot, nullptr, false);
+	for (auto &file_entry : files) {
+		auto &moved_deletions = file_entry.own_inlined_deletions;
+		if (moved_deletions.empty()) {
+			continue;
+		}
+		set<PositionWithSnapshot> deletions;
+		if (file_entry.delete_file_id.IsValid()) {
+			// the delete file of the view, the file of an ancestor up to the cap of the segment that wrote it
+			auto existing_deletions = DuckLakeDeleteFilter::ScanDeleteFile(
+			    context, file_entry.delete_file, optional_idx(), file_entry.delete_snapshot_filter_max);
+			MergeDeletesWithSnapshots(existing_deletions, file_entry.delete_file_begin_snapshot.GetIndex(), deletions);
+		}
+		MergeDatedDeletes(file_entry.inherited_inlined_deletions, deletions);
+		MergeDatedDeletes(moved_deletions, deletions);
+		auto max_snapshot = MaxSnapshotId(deletions);
+
+		WriteDeleteFileWithSnapshotsInput file_input {context,
+		                                              transaction,
+		                                              fs,
+		                                              table.DataPath(),
+		                                              encryption_key,
+		                                              file_entry.file.path,
+		                                              std::move(deletions),
+		                                              DeleteFileSource::FLUSH};
+		auto delete_file = DuckLakeDeleteFileWriter::Write(file_input, use_deletion_vectors);
+		delete_file.data_file_id = file_entry.file_id;
+		delete_file.max_snapshot = max_snapshot;
+		// the file begins at its first moved deletion, the writer would take a date an ancestor wrote
+		idx_t begin_snapshot = max_snapshot;
+		for (auto &deletion : moved_deletions) {
+			begin_snapshot = MinValue(begin_snapshot, deletion.second);
+		}
+		auto committed_delete_file = CommittedDeleteFile(file_entry);
+		if (committed_delete_file.delete_file_id.IsValid() && committed_delete_file.branch_id == branch_id) {
+			// a branch replaces a delete file of its own alone, the written file keeps the earlier begin of the two
+			delete_file.overwrites_existing_delete = true;
+			begin_snapshot = MinValue(begin_snapshot, committed_delete_file.begin_snapshot.GetIndex());
+			delete_file.overwritten_delete_file = std::move(committed_delete_file);
+		}
+		delete_file.begin_snapshot = begin_snapshot;
+		flushed_files.insert(file_entry.file_id);
+		delete_files.push_back(std::move(delete_file));
+	}
+	if (delete_files.empty()) {
+		return;
+	}
+	transaction.AddDeletes(table_id, std::move(delete_files));
+	transaction.MarkInlinedFileDeletionsFlushed(table_id, snapshot.snapshot_id, std::move(flushed_files));
+}
+
 static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &catalog,
                                       DuckLakeTransaction &transaction, DuckLakeTableEntry &table) {
+	if (catalog.OnBranch()) {
+		FlushBranchInlinedFileDeletions(context, catalog, transaction, table);
+		return;
+	}
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto table_id = table.GetTableId();
 	auto snapshot = transaction.GetSnapshot();
@@ -403,10 +473,11 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
                                                         TableIndex bind_index, vector<Identifier> &return_names) {
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	ducklake_catalog.VerifyWritable();
-	if (ducklake_catalog.OnBranch()) {
-		ducklake_catalog.ThrowUnsupportedOnBranch("flushing inlined data");
-	}
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
+	bool on_branch = ducklake_catalog.OnBranch();
+	if (on_branch && (transaction.ChangesMade() || transaction.HoldsBranchFlush())) {
+		transaction.ThrowBranchFlushNotAlone();
+	}
 	return_names.push_back("schema_name");
 	return_names.push_back("table_name");
 	return_names.push_back("rows_flushed");
@@ -418,12 +489,22 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 	auto schema = DuckLakeTableFunctionUtil::GetStringOption(input, "schema_name");
 	auto table = DuckLakeTableFunctionUtil::GetStringOption(input, "table_name");
 	vector<unique_ptr<LogicalOperator>> flushes;
+	if (on_branch) {
+		// set before the first write, a transaction that flushes on a branch holds nothing else
+		transaction.MarkBranchFlush();
+	}
 	for (auto &table_ref : DuckLakeBaseMetadataFunction::GetTablesInScope(context, ducklake_catalog, schema, table)) {
 		auto &table_entry = table_ref.get();
 		if (!ducklake_catalog.AutoCompactEnabled(table_entry)) {
 			continue;
 		}
-		for (auto &inlined_table : table_entry.GetInlinedDataTables(transaction, transaction.GetSnapshot())) {
+		// the listing of a branch leaves out the local changes, which are those of this bind alone
+		auto inlined_tables = table_entry.GetInlinedDataTables(transaction, transaction.GetSnapshot(), !on_branch);
+		for (auto &inlined_table : inlined_tables) {
+			if (on_branch && inlined_table.branch_id != ducklake_catalog.AttachedBranchId()) {
+				// the rows of a table another branch registered leave by a flush of that branch
+				continue;
+			}
 			flushes.push_back(GenerateFlushCommand(context, ducklake_catalog, transaction, *input.binder,
 			                                       table_entry.GetTableId(), inlined_table));
 		}

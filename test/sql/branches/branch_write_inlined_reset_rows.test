@@ -131,11 +131,10 @@ TRUNCATE dev.t
 ----
 inlined rows it inherits yet: they stand in an inlined data table of another branch
 
-# a flush is refused through every branch attach, and no attach reaches the row without a name
-statement error
+# a flush through the name moves no row of the row without a name, which no attach reaches
+query TTI
 CALL ducklake_flush_inlined_data('dev')
 ----
-A DuckLake attached at a branch does not support flushing inlined data yet
 
 # a flush of main leaves the rows where they are
 statement ok

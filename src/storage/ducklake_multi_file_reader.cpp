@@ -400,11 +400,7 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 				DuckLakeScannedDeletes scanned_deletes;
 				scanned_deletes.inherited_inlined_deletions = file_entry.inherited_inlined_deletions;
 				if (!has_local_delete && file_entry.delete_file_id.IsValid()) {
-					auto &committed_delete_file = scanned_deletes.delete_file;
-					committed_delete_file.delete_file_id = file_entry.delete_file_id;
-					committed_delete_file.path = file_entry.delete_file.path;
-					committed_delete_file.branch_id = file_entry.delete_file_branch_id;
-					committed_delete_file.begin_snapshot = file_entry.delete_file_begin_snapshot;
+					scanned_deletes.delete_file = CommittedDeleteFile(file_entry);
 				}
 				delete_map->AddScannedDeletes(reader.GetFileName(), std::move(scanned_deletes),
 				                              std::move(delete_data_copy));

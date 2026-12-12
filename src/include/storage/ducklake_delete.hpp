@@ -51,6 +51,26 @@ void MergeDeletesWithSnapshots(const T &deletes, idx_t fallback_snapshot, set<Po
 	}
 }
 
+//! Adds the positions with their snapshots, a position the result holds keeps its snapshot
+inline void MergeDatedDeletes(const unordered_map<idx_t, idx_t> &deletes, set<PositionWithSnapshot> &result) {
+	for (auto &entry : deletes) {
+		PositionWithSnapshot pos_with_snap;
+		pos_with_snap.position = static_cast<int64_t>(entry.first);
+		pos_with_snap.snapshot_id = static_cast<int64_t>(entry.second);
+		result.insert(pos_with_snap);
+	}
+}
+
+//! The committed delete file the listing of a branch chose for the data file of the entry
+inline DuckLakeOverwrittenDeleteFile CommittedDeleteFile(const DuckLakeFileListEntry &file_entry) {
+	DuckLakeOverwrittenDeleteFile result;
+	result.delete_file_id = file_entry.delete_file_id;
+	result.path = file_entry.delete_file.path;
+	result.branch_id = file_entry.delete_file_branch_id;
+	result.begin_snapshot = file_entry.delete_file_begin_snapshot;
+	return result;
+}
+
 //! Input parameters for writing a delete file
 template <typename PositionType>
 struct WriteDeleteFileInputBase {

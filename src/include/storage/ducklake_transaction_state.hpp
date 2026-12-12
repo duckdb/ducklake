@@ -412,8 +412,10 @@ public:
 	map<SchemaIndex, reference<DuckLakeSchemaEntry>> dropped_schemas;
 	LocalTableChanges local_changes;
 	vector<FlushedInlinedTableInfo> flushed_inlined_tables;
-	//! The tables whose inlined file deletions were flushed, with the snapshot of the flush
-	map<TableIndex, idx_t> flushed_inlined_file_deletions;
+	//! The tables whose inlined file deletions were flushed, with the snapshot of the flush and its data files
+	map<TableIndex, FlushedInlinedFileDeletions> flushed_inlined_file_deletions;
+	//! Whether the transaction called a flush through an attach at a branch
+	bool holds_branch_flush = false;
 	vector<DuckLakeConfigOption> committed_table_options;
 	//! The statistics written for the fields that this commit adds to existing tables
 	map<TableIndex, map<FieldIndex, DuckLakeColumnStats>> added_field_stats;
