@@ -1824,6 +1824,16 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	if (!replace && existing && existing.get() != &GetAttached()) {
 		throw BinderException("Failed to attach database: database with name %s already exists", name);
 	}
+	// no attach while the transaction holds writes of a DuckLake it opened under the name
+	for (auto &db : MetaTransaction::Get(context).OpenedTransactions()) {
+		if (db.get().GetName() == name && db.get().GetCatalog().GetCatalogType() == "ducklake" &&
+		    Transaction::TryGet(context, db)->Cast<DuckLakeTransaction>().HasPendingWrites()) {
+			throw TransactionException(
+			    "Database name %s was already used by a different database in this transaction - commit or "
+			    "roll back the transaction before using the name for another database",
+			    name);
+		}
+	}
 	attached_catalogs =
 	    GetObjectCacheInstance().GetOrCreate<DuckLakeAttachedCatalogs>(DuckLakeAttachedCatalogs::ObjectType());
 	lock_guard<mutex> guard(attached_catalogs->lock);
@@ -1833,16 +1843,6 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 		if (other_name == name) {
 			if (!replace) {
 				throw BinderException("Failed to attach database: database with name %s already exists", name);
-			}
-			// no replacement while the transaction holds writes of a DuckLake it opened under the name
-			for (auto &db : MetaTransaction::Get(context).OpenedTransactions()) {
-				if (db.get().GetName() == name && db.get().GetCatalog().GetCatalogType() == "ducklake" &&
-				    Transaction::TryGet(context, db)->Cast<DuckLakeTransaction>().HasPendingWrites()) {
-					throw TransactionException(
-					    "Database name %s was already used by a different database in this transaction - commit or "
-					    "roll back the transaction before using the name for another database",
-					    name);
-				}
 			}
 			continue;
 		}

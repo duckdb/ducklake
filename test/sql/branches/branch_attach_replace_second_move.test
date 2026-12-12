@@ -86,6 +86,36 @@ Database name "lake" was already used by a different database in this transactio
 statement ok
 ROLLBACK
 
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+# and one behind the rolled back move of another connection, which leaves no DuckLake under the name
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+statement ok
+INSERT INTO lake.t VALUES (5)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement ok con2
+ROLLBACK
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'main')
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
 # no row of a refused transaction is on main or on the branch
 statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake

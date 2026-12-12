@@ -111,6 +111,27 @@ SELECT i FROM lake.t
 ----
 1
 
+# nor does a DuckLake replace a database that is no DuckLake in the transaction that used it
+statement ok con1
+ATTACH '{TEST_DIR}/attach_name_used_plain.db' AS plain
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE plain.t (i INTEGER)
+
+statement error con1
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_name_used_second.db' AS plain
+----
+Database name "plain" was already used by a different database in this transaction
+
+statement ok con1
+ROLLBACK
+
+statement ok con1
+DETACH plain
+
 # an attach without REPLACE under an attached name answers as it does outside of a transaction
 statement ok con1
 BEGIN
