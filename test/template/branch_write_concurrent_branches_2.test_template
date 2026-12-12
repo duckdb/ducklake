@@ -130,3 +130,40 @@ b3	0	0	10
 b4	0	0	10
 
 endloop
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+SET VARIABLE files_before = (SELECT next_file_id FROM meta.ducklake_id_counter)
+
+statement ok
+SET VARIABLE scheduled_before = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+# every branch inlines the deletion of one more row of x and flushes x, the flush of each round replaces its file
+loop round 10 20
+
+concurrentloop b 1 5
+
+statement ok
+DELETE FROM b{b}.x WHERE i = {round}
+
+statement ok
+CALL ducklake_flush_inlined_data('b{b}', table_name => 'x')
+
+endloop
+
+endloop
+
+# no deletion row of a branch is left on the file of x
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_5" WHERE branch_id <> 0
+----
+0
+
+# the forty flushes took a file id each for the delete file they wrote, thirty six replaced the file of the round before
+query II
+SELECT (SELECT next_file_id FROM meta.ducklake_id_counter) - getvariable('files_before'),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion) - getvariable('scheduled_before')
+----
+40	36
