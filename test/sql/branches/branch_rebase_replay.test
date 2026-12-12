@@ -662,7 +662,7 @@ SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 11)), (SELECT count(
 statement error
 SELECT * FROM dev.n AT (VERSION => 11)
 ----
-does not exist
+Table with name n does not exist
 
 # the head of the branch holds every entry the branch created and none it dropped
 query TTTT
