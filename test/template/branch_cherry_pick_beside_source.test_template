@@ -1,4 +1,4 @@
-# Picks beside a commit, a drop and a reset of the source, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, lake
+# Picks and writers beside changes of the source, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, lake
 
 statement ok
 CREATE TABLE lake.t (id INTEGER, a INTEGER)
@@ -91,6 +91,13 @@ SELECT rowid, id, a FROM dev.t ORDER BY rowid
 3	4	4
 8	11	11
 
+# a writer of gone reads its head 3 in a transaction that stays open
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO gone.t VALUES (31, 31)
+
 # the source is dropped behind the call, the commit ends
 statement ok con1
 BEGIN
@@ -108,7 +115,20 @@ COMMIT
 ----
 <REGEX>:.*attempting to cherry pick snapshot 3 of branch gone - but another transaction has removed the snapshot\n
 
-# the source is reset to its snapshot 3 behind the call, the picked snapshot keeps its row and the pick lands
+# the commit of the writer ends with the text of a drop
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "gone" that DuckLake "gone" is attached at was dropped.*
+
+# a writer of own reads its head 4 in a transaction that stays open
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO own.t VALUES (41, 41)
+
+# two picks in one transaction, of snapshot 4 above the target of the reset below and of snapshot 3, which it keeps
 statement ok con1
 BEGIN
 
@@ -117,11 +137,37 @@ CALL ducklake_cherry_pick('lake', 'own', 4)
 ----
 main	t	0	0	1
 
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'own', 3)
+----
+main	t	1	0	0
+
+# the source is reset to its snapshot 3 behind the calls, the row without a name keeps both snapshots
 statement ok
 CALL ducklake_reset_branch('lake', 'own', version => 3)
 
+# the commit of the writer ends with the text of a reset
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "own" that DuckLake "own" is attached at was reset: detach and attach it again.*
+
+# both picks land as one commit of main
 statement ok con1
 COMMIT
+
+# a call behind the reset finds no snapshot 4 under the name
+statement error
+CALL ducklake_cherry_pick('lake', 'own', 4)
+----
+No snapshot found at version 4 of branch "own"
+
+# a writer of low reads its head 3 in a transaction that stays open
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+DELETE FROM low.t WHERE id = 1
 
 # the source is reset to its fork behind the call, the commit ends
 statement ok con1
@@ -140,12 +186,19 @@ COMMIT
 ----
 <REGEX>:.*attempting to cherry pick snapshot 3 of branch low - but another transaction has removed the snapshot\n
 
-# main holds what the three picks that landed wrote, under the row ids its rows had
+# the commit of the writer ends with the text of a reset, the row its attach read is gone
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "low" that DuckLake "low" is attached at was reset: detach and attach it again.*
+
+# main holds what the four picks that landed wrote and no row of a writer, its own rows under the row ids they had
 query III
 SELECT rowid, id, a FROM lake.t ORDER BY rowid
 ----
 0	1	1
 1	2	20
+10	40	40
 
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 6 ORDER BY snapshot_id
@@ -154,7 +207,7 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 8	{tables_deleted_from=[1]}
 9	{branches_dropped=[gone]}
 10	{branches_created=[own], branches_dropped=[own]}
-11	{tables_deleted_from=[1]}
+11	{tables_inserted_into=[1], tables_deleted_from=[1]}
 12	{branches_created=[low], branches_dropped=[low]}
 
 # the reset to an own snapshot left the row of own without a name, the drop and the reset to the fork left none
@@ -167,7 +220,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 5	own	3	3
 6	low	0	2
 
-# no pick that ended left a file, the files of the dropped rows and four replaced delete files await their removal
+# no commit that ended left a file, the files of the dropped rows and four replaced delete files await their removal
 statement ok
 SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
 
