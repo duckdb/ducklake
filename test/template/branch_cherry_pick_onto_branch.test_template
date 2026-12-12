@@ -945,16 +945,38 @@ SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list(id ORDER BY id) FRO
 ----
 15	[2, 5, 6, 12, 20, 21, 50]
 
+# tgt is reset and sib dropped behind the call of a pick of sib onto tgt, the commit ends at the snapshot that is gone
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'sib', 7)
+----
+main	t	0	1	0
+
+statement ok
+CALL ducklake_reset_branch('lake', 'tgt', version => 14)
+
+statement ok
+CALL ducklake_drop_branch('lake', 'sib')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 7 of branch sib - but another transaction has removed the snapshot.*
+
 statement ok
 DETACH tgt
 
-# main took the commits of its own statements alone, the insert, the drop and the reset
+# main took the commits of its own statements alone, the insert, the two drops and the two resets
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 29 ORDER BY snapshot_id
 ----
 30	{tables_inserted_into=[1]}
 31	{branches_dropped=[gone]}
 32	{branches_created=[tgt], branches_dropped=[tgt]}
+33	{branches_created=[tgt], branches_dropped=[tgt]}
+34	{branches_dropped=[sib]}
 
 # no pick that ended left a file, a file is a data file, a delete file or one a drop or a later delete scheduled
 statement ok
