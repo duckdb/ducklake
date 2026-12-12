@@ -1077,6 +1077,7 @@
       "paths": [
         "test/sql/branches/branch_cherry_pick_beside_source.test",
         "test/sql/branches/branch_cherry_pick_branch_change.test",
+        "test/sql/branches/branch_cherry_pick_branch_change_written.test",
         "test/sql/branches/branch_cherry_pick_concurrent.test",
         "test/sql/branches/branch_cherry_pick_from_branch.test",
         "test/sql/branches/branch_cherry_pick_from_branch_files.test",
