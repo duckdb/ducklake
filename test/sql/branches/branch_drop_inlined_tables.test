@@ -811,3 +811,152 @@ statement ok
 DETACH stay
 
 include test/template/branch_write_invariants.test_template
+
+# f is a table of main with a data file, flushed continues from the head of main and flushes what it inlined
+statement ok
+CREATE TABLE dl.f (i INTEGER)
+
+statement ok
+INSERT INTO dl.f SELECT range FROM range(20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'flushed')
+
+statement ok
+SET VARIABLE flushed = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'flushed')
+
+statement ok
+SET VARIABLE flushed_fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'flushed')
+
+statement ok
+SET VARIABLE f_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'f')
+
+set variable flushed <variable:flushed>
+
+set variable flushed_fork <variable:flushed_fork>
+
+set variable f_id <variable:f_id>
+
+query III
+SELECT {flushed}, {flushed_fork}, {f_id}
+----
+7	13	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS flushed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'flushed', DATA_INLINING_ROW_LIMIT 10)
+
+# it inlines two rows into f, ends one of them and inlines a deletion on the data file of main
+statement ok
+INSERT INTO flushed.f VALUES (100), (101)
+
+query I
+DELETE FROM flushed.f WHERE i = 100
+----
+1
+
+query I
+DELETE FROM flushed.f WHERE i = 0
+----
+1
+
+statement ok
+SET VARIABLE flushed_f = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables
+                          WHERE branch_id = {flushed})
+
+set variable flushed_f <variable:flushed_f>
+
+query II
+SELECT count(*) FILTER (WHERE _ducklake_branch_id <> {flushed}),
+       count(*) FILTER (WHERE _ducklake_begin_snapshot <= {flushed_fork})
+FROM meta."{flushed_f}"
+----
+0	0
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_{f_id}"
+WHERE branch_id = {flushed} AND begin_snapshot <= {flushed_fork}
+----
+0
+
+query TTI
+CALL ducklake_flush_inlined_data('flushed')
+----
+main	f	2
+
+# the flush wrote a data file, the delete file of that file and a delete file on the data file of main
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = {flushed}),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = {flushed})
+----
+1	2
+
+query II
+SELECT (SELECT count(*) FROM meta."{flushed_f}"),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_{f_id}" WHERE branch_id = {flushed})
+----
+0	0
+
+query II
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 3 OR i > 19) FROM flushed.f
+----
+true	[1, 2, 101]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH flushed
+
+statement ok
+SET VARIABLE scheduled = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+# the drop takes the table and the registration of flushed and schedules the three files of its flush
+statement ok
+CALL ducklake_drop_branch('dl', 'flushed')
+
+query I
+{table_count_begin}{flushed_f}{table_count_end}
+----
+0
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = {flushed}),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = {flushed}),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = {flushed}),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_{f_id}" WHERE branch_id = {flushed})
+----
+0	0	0	0
+
+# no file row and no event names the dropped branch
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = {flushed}),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = {flushed}),
+       (SELECT count(*) FROM meta.ducklake_data_file WHERE table_id = {f_id})
+----
+0	0	1
+
+query I
+SELECT count(*) - getvariable('scheduled') FROM meta.ducklake_files_scheduled_for_deletion
+----
+3
+
+# main and stay read their tables as before
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u),
+       (SELECT (count(*), sum(i)) FROM dl.f)
+----
+[1, 2]	[10]	(20, 190)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS stay (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'stay', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM stay.t), (SELECT list(i ORDER BY i) FROM stay.u)
+----
+[1, 2, 90]	[10]
+
+statement ok
+DETACH stay
+
+include test/template/branch_write_invariants.test_template
