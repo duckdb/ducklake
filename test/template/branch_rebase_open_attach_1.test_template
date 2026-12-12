@@ -98,7 +98,7 @@ SELECT list(i ORDER BY i) FROM dev.t
 statement ok idle
 BEGIN
 
-# one more writer inserts at that head and stays open to the end of the second part
+# one more writer inserts at that head and stays open across the reset of the second part
 statement ok across
 BEGIN
 

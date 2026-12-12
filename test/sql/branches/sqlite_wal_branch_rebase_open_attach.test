@@ -20,7 +20,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
 
-# a transaction of a branch attach keeps the snapshot of its first read, both attaches share the catalog of main
+# a transaction of a branch attach keeps the snapshot of its first read, every attach shares the catalog of main
 statement ok
 SET VARIABLE reader_reads = ['snapshot']
 
