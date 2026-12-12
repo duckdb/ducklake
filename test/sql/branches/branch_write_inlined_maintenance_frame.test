@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlined_maintenance_frame.test
-# description: an inlined commit of a branch and a maintenance call of main land in either order and change no read
+# description: an inlined commit or a flush of a branch and a maintenance call of main land in either order
 # group: [branches]
 
 require ducklake

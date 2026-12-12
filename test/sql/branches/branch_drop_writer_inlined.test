@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_drop_writer_inlined.test
-# description: a drop of a branch beside writers that inline rows, end them or inline file deletions leaves no row of it
+# description: a drop of a branch beside writers that inline rows, end them, inline file deletions or flush leaves none
 # group: [branches]
 
 require ducklake

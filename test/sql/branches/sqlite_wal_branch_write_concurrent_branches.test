@@ -1,5 +1,5 @@
 # name: test/sql/branches/sqlite_wal_branch_write_concurrent_branches.test
-# description: on a SQLite catalog in WAL mode threads of four branches commit at once and every commit lands
+# description: on a SQLite catalog in WAL mode threads of four branches commit and flush at once and every commit lands
 # group: [branches]
 
 require notwindows

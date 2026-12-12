@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlined_defining.test
-# description: main and a branch inline into one data table, each into a table of its own, and read their own rows
+# description: main and a branch inline into one data table, each into a table of its own, the branch flushes its own
 # group: [branches]
 
 require ducklake

@@ -1,5 +1,5 @@
 # name: test/sql/branches/sqlite_wal_branch_write_inlined_retry.test
-# description: on a SQLite catalog in WAL mode the later of two inlined commits of a branch meets the lock and lands
+# description: on a SQLite catalog in WAL mode the later of two commits of a branch, inlined or a flush, meets the lock
 # group: [branches]
 
 require ducklake

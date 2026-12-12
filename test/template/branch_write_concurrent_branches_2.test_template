@@ -1,4 +1,4 @@
-# Threads of four branches commit at once, inserts, delete files, deletion rows and file ends, needs the setup
+# Threads of four branches commit at once, inserts, delete files, deletion rows, file ends and flushes, needs the setup
 
 # every branch inserts, the four threads of a round end before the next round starts
 loop round 0 10

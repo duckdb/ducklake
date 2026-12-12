@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_drop_inlined_tables.test
-# description: a drop of a branch drops the inlined data tables the branch registered and no other table
+# description: a drop of a branch drops the inlined data tables it registered alone and schedules the files it flushed
 # group: [branches]
 
 require ducklake

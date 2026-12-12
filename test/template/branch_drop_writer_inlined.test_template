@@ -1,4 +1,4 @@
-# A drop of a branch against writers that inline rows, end them or inline file deletions, each order leaves no row of it
+# A drop of a branch against writers that inline rows, end them, inline file deletions or flush, no order leaves a row
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -761,11 +761,27 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fa (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 INSERT INTO fa.t VALUES (120), (121)
 
+# no row of its table names another branch or a snapshot at or below its fork
+query II
+SELECT count(*) FILTER (WHERE _ducklake_branch_id <> 12),
+       count(*) FILTER (WHERE _ducklake_begin_snapshot <= (SELECT parent_branch_snapshot FROM meta.ducklake_branch
+                                                         WHERE branch_id = 12))
+FROM meta.ducklake_inlined_data_1_3_12
+----
+0	0
+
 statement ok
 DELETE FROM fa.t WHERE i = 120
 
 statement ok
 DELETE FROM fa.f WHERE i = 100
+
+# its deletion row is dated above its fork
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_2" WHERE branch_id = 12
+    AND begin_snapshot <= (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id = 12)
+----
+0
 
 statement ok
 SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
@@ -839,11 +855,27 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fb (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 INSERT INTO fb.t VALUES (130), (131)
 
+# no row of its table names another branch or a snapshot at or below its fork
+query II
+SELECT count(*) FILTER (WHERE _ducklake_branch_id <> 13),
+       count(*) FILTER (WHERE _ducklake_begin_snapshot <= (SELECT parent_branch_snapshot FROM meta.ducklake_branch
+                                                         WHERE branch_id = 13))
+FROM meta.ducklake_inlined_data_1_3_13
+----
+0	0
+
 statement ok
 DELETE FROM fb.t WHERE i = 130
 
 statement ok
 DELETE FROM fb.f WHERE i = 100
+
+# its deletion row is dated above its fork
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_2" WHERE branch_id = 13
+    AND begin_snapshot <= (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id = 13)
+----
+0
 
 statement ok con_drop
 BEGIN
@@ -911,6 +943,15 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fc (DATA_PATH '{DATA_PATH}/{BASE_TEST
 
 statement ok
 INSERT INTO fc.t VALUES (140), (141)
+
+# no row of its table names another branch or a snapshot at or below its fork
+query II
+SELECT count(*) FILTER (WHERE _ducklake_branch_id <> 14),
+       count(*) FILTER (WHERE _ducklake_begin_snapshot <= (SELECT parent_branch_snapshot FROM meta.ducklake_branch
+                                                         WHERE branch_id = 14))
+FROM meta.ducklake_inlined_data_1_3_14
+----
+0	0
 
 statement ok
 SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))

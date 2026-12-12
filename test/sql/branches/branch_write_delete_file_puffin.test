@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_delete_file_puffin.test
-# description: a branch writes its delete files as deletion vectors, the copies and the inlined deletions it inherits
+# description: a branch writes its delete files as deletion vectors, copies, inherited inlined deletions and its flush
 # group: [branches]
 
 require ducklake

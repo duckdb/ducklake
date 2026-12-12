@@ -162,6 +162,19 @@ SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i >= 9
 ----
 true	[950, 951]
 
+# no row of the tables of dev for e and for c carries another branch or is born at or below the fork
+query II
+SELECT count(*) FILTER (WHERE _ducklake_branch_id <> {dev}), count(*) FILTER (WHERE _ducklake_begin_snapshot <= {fork})
+FROM meta."{dev_e}"
+----
+0	0
+
+query II
+SELECT count(*) FILTER (WHERE _ducklake_branch_id <> {dev}), count(*) FILTER (WHERE _ducklake_begin_snapshot <= {fork})
+FROM meta."{dev_c}"
+----
+0	0
+
 # main wrote no snapshot in the rounds
 query I
 SELECT count(*) - getvariable('main_rows') FROM meta.ducklake_snapshot WHERE branch_id = 0

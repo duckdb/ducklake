@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlined_retry.test
-# description: the later of two inlined commits of a branch is sent again and lands, without a retry it leaves nothing
+# description: the later of two commits of a branch, inlined or a flush, is sent again and lands or leaves nothing
 # group: [branches]
 
 require ducklake

@@ -1,5 +1,5 @@
 # name: test/sql/branches/sqlite_wal_branch_drop_writer_inlined.test
-# description: on a SQLite catalog in WAL mode a drop of a branch beside writers of inlined rows, ends or file deletions
+# description: on a SQLite catalog in WAL mode a drop of a branch beside inlined rows, ends, file deletions or a flush
 # group: [branches]
 
 require ducklake

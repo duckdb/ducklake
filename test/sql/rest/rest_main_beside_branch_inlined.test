@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_main_beside_branch_inlined.test
-# description: A REST server serves main alone beside the rows and the file deletions a branch inlined into the catalog
+# description: A REST server serves main alone beside the rows and the file deletions a branch inlined and flushed
 # group: [rest]
 
 require ducklake

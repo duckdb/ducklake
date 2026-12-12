@@ -435,6 +435,21 @@ SET VARIABLE dev_t = (SELECT table_name FROM meta.ducklake_branch_inlined_data_t
 
 set variable dev_t <variable:dev_t>
 
+# no row of the table of dev carries another branch or is born at or below the fork, no deletion row is dated there
+query II
+SELECT count(*) FILTER (WHERE _ducklake_branch_id <> 1),
+       count(*) FILTER (WHERE _ducklake_begin_snapshot <= (SELECT parent_branch_snapshot FROM meta.ducklake_branch
+                                                         WHERE branch_id = 1))
+FROM meta."{dev_t}"
+----
+0	0
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1"
+WHERE branch_id = 1 AND begin_snapshot <= (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id = 1)
+----
+0
+
 statement ok
 CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 

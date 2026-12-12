@@ -1,5 +1,5 @@
 # name: test/sql/quack/quack_branch_inlined_commit_client_loop.test
-# description: an inlined commit of a branch attach on a quack catalog is one batch of the client, main keeps staging
+# description: an inlined commit or a flush of a branch attach on a quack catalog is one batch of the client
 # group: [quack]
 
 require ducklake

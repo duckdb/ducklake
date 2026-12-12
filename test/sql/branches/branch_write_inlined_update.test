@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlined_update.test
-# description: an update of a branch inlines its new versions with the row ids of the rows it replaces
+# description: an update of a branch inlines new versions with the row ids of the rows it replaces, a flush keeps them
 # group: [branches]
 
 require ducklake

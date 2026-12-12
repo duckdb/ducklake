@@ -1,5 +1,5 @@
 # name: test/sql/branches/sqlite_wal_branch_write_inlined_maintenance_frame.test
-# description: on a SQLite catalog in WAL mode an inlined commit of a branch lands beside a maintenance call of main
+# description: on a SQLite catalog in WAL mode an inlined commit or a flush of a branch lands beside a call of main
 # group: [branches]
 
 require ducklake

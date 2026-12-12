@@ -1,4 +1,4 @@
-# An inlined write of dev beside a maintenance call of main on dl and meta, with either of the two commits in flight
+# An inlined write or a flush of dev beside a maintenance call of main on dl and meta, with either commit in flight
 
 statement ok
 SET ducklake_retry_wait_ms = 0
@@ -778,6 +778,18 @@ INSERT INTO dev.t VALUES (800 + {call} * 2 + {order})
 
 statement ok
 DELETE FROM dev.t WHERE i = 201 + {call} * 2 + {order}
+
+# no row of the table of dev carries another branch or is born at or below the fork, no deletion row is dated there
+query II
+SELECT count(*) FILTER (WHERE _ducklake_branch_id <> {dev}), count(*) FILTER (WHERE _ducklake_begin_snapshot <= {fork})
+FROM meta."{dev_t}"
+----
+0	0
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')

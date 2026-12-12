@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlined_delete.test
-# description: a branch deletes and updates the inlined rows of its own tables and no inlined row it inherits
+# description: a branch deletes and updates the inlined rows of its own tables, an inherited row once its owner flushed
 # group: [branches]
 
 require ducklake
@@ -1026,6 +1026,13 @@ query I
 DELETE FROM kid.t WHERE i = 46
 ----
 1
+
+# the deletion row of kid on the flushed file of its parent is dated above the fork of kid
+query II
+SELECT count(*), count(*) FILTER (WHERE begin_snapshot <= {fork} + 3) FROM meta."ducklake_inlined_delete_1"
+WHERE branch_id = {kid}
+----
+1	0
 
 query TT
 SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FROM kid.t
