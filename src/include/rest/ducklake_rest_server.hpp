@@ -102,7 +102,7 @@ struct DuckLakeRESTCommitGroup {
 //! The state of a single REST request, which runs in its own transaction on the served catalog
 class DuckLakeRESTRequest : public DuckLakeRESTRequestContext {
 public:
-	//! Throws if the catalog is attached at another branch than the one it is served at
+	//! Throws if the catalog is a REST client at a branch or is attached at another branch than the one it is served at
 	DuckLakeRESTRequest(DatabaseInstance &db, const string &catalog_name,
 	                    DuckLakeRESTRequestContext request_context = DuckLakeRESTRequestContext());
 

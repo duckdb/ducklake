@@ -109,6 +109,27 @@ FROM ducklake_rest_request('{dev_server}', 'GET', '/v1/snapshots/latest', '')
 ----
 200	3
 
+# another server serves a branch of a DuckLake of its own under the name relay, the branch has the id of dev
+statement ok relay_db:relay_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_relay.db' AS relay (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_relay_files')
+
+statement ok relay_db:relay_con
+CALL ducklake_create_branch('relay', 'dev')
+
+statement ok relay_db:relay_con
+DETACH relay
+
+statement ok relay_db:relay_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_relay.db' AS relay (BRANCH 'dev')
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+statement ok relay_db:relay_con
+DETACH relay
+
 # a catalog that is a client of the branch on this server is not served by another server
 statement ok relay_db:relay_con
 ATTACH 'ducklake:rest:{dev_server}' AS relay (BRANCH 'dev')
@@ -117,6 +138,16 @@ statement error relay_db:relay_con
 SELECT * FROM ducklake_rest_serve('relay')
 ----
 Serving a branch of a DuckLake REST catalog is not supported yet
+
+# the name that was served ahead of it is refused by every request as well
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{relay_server}', 'GET', '/v1/snapshots/latest', '')
+----
+501	Serving a branch of a DuckLake REST catalog is not supported yet
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
 
 statement ok relay_db:relay_con
 DETACH relay

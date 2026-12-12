@@ -135,6 +135,7 @@ DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, const string &cat
 	if (entry.GetCatalogType() != "ducklake") {
 		throw InvalidInputException("Catalog \"%s\" is not a DuckLake catalog", catalog_name);
 	}
+	RefuseServedBranch(entry);
 	catalog = &entry.Cast<DuckLakeCatalog>();
 	if (catalog->AttachedBranchId() != branch_id) {
 		throw NotImplementedException("DuckLake \"%s\" was attached again at another branch than the one it is served "
