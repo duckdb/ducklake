@@ -220,7 +220,7 @@ Cannot merge branch "other", a branch is merged in a transaction of its own
 statement ok
 ROLLBACK
 
-# nor do two rebases, also not of the branch the transaction merges
+# nor do two rebases
 statement ok
 BEGIN
 
@@ -235,6 +235,7 @@ Cannot rebase branch "other", a branch is rebased in a transaction of its own
 statement ok
 ROLLBACK
 
+# the branch a transaction merges is not rebased in it, and a dry run of the rebase plans nothing
 statement ok
 BEGIN
 
@@ -244,7 +245,50 @@ CALL ducklake_merge_branch('dl', 'dev')
 statement error
 CALL ducklake_rebase_branch('dl', 'dev')
 ----
-Cannot rebase branch "dev", a branch is rebased in a transaction of its own
+Invalid Input Error: Cannot rebase branch "dev", this transaction merges it already
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+Invalid Input Error: Cannot rebase branch "dev", this transaction merges it already
+
+statement ok
+ROLLBACK
+
+# nor is the branch a transaction rebases merged in it, with or without a dry run
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Invalid Input Error: Cannot merge branch "dev", this transaction rebases it already
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Invalid Input Error: Cannot merge branch "dev", this transaction rebases it already
 
 statement ok
 ROLLBACK
@@ -731,6 +775,32 @@ statement error
 CALL ducklake_rebase_branch('dl', 'dry')
 ----
 a single transaction can only write to a single attached database
+
+statement ok
+ROLLBACK
+
+# a union that returns its rows runs its calls in their order, a dry run of the merge behind the rebase is refused
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'dry') UNION ALL
+    SELECT * FROM ducklake_merge_branch('dl', 'dry', dry_run => true)
+----
+Invalid Input Error: Cannot merge branch "dry", this transaction rebases it already
+
+# ahead of the rebase the dry run reads its plan, the transaction holds the rebase behind the statement
+statement ok
+BEGIN
+
+query IITTI
+SELECT * FROM ducklake_merge_branch('dl', 'dry', dry_run => true) UNION ALL
+    SELECT * FROM ducklake_rebase_branch('dl', 'dry')
+----
+13	14	{tables_inserted_into=[2]}	NULL	0
+13	14	{tables_inserted_into=[2]}	NULL	0
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dry')
+----
+Invalid Input Error: Cannot rebase branch "dry", this transaction rebases it already
 
 statement ok
 ROLLBACK

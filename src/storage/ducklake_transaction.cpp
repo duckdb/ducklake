@@ -2441,6 +2441,12 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 		throw InvalidInputException("Cannot %s branch \"%s\", this transaction %ss it already", verb, committed.name,
 		                            verb);
 	}
+	// a branch this transaction holds through the other function is refused with the verb of that function
+	auto &other_branches = rebase ? state->merged_branches : state->rebased_branches;
+	if (DuckLakeBranchChain::FindBranch(other_branches, committed.branch_id)) {
+		throw InvalidInputException("Cannot %s branch \"%s\", this transaction %ss it already", verb, committed.name,
+		                            DuckLakeBranchMerge::Verb(!rebase));
+	}
 	auto child = state->FindContinuingBranch(branches, committed.branch_id);
 	if (child) {
 		if (rebase) {
