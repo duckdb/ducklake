@@ -661,4 +661,84 @@ SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FROM dev.t
 ----
 true	[1, 2, 43, 420]
 
+# the flush on dev stands in a transaction of its own, its commit is logged alone
+statement ok
+BEGIN
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	4
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the commit of the flush is one batch of the client, nothing is staged and no statement of the pass is issued
+query IIII
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_commit(%'),
+       count(*) FILTER (WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'),
+       count(*) FILTER (WHERE query LIKE '%idt2.schema_version%' OR query LIKE '%DROP TABLE%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_table_stats SET%' OR query LIKE '%ducklake_table_column_stats%')
+FROM statements('dev')
+----
+0	1	0	0
+
+# in front of the batch the attempt reads the branch rows, the id counter row and the row counter of t
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM %'),
+       count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter%'),
+       count(*) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %ducklake_table_stats WHERE %')
+FROM statements('dev')
+----
+1	1	1
+
+# the batch holds the snapshot row of branch 1, the move, the file events, the three deletes and the changes row
+query IIIIII
+SELECT count(*) FILTER (WHERE query LIKE '%BEGIN TRANSACTION; INSERT INTO %ducklake_snapshot (snapshot_id, %'
+                        AND regexp_matches(query, 'next_file_id, branch_id\) VALUES \([0-9]+, [^;]*, 1\);UPDATE ')),
+       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_file_visibility VALUES (1, 1, %'
+                        AND query LIKE '%INSERT INTO %ducklake_delete_file_visibility VALUES (1, 1, %'),
+       count(*) FILTER (WHERE query LIKE '%DELETE FROM %ducklake_inlined_data_visibility AS e WHERE e.branch_id = 1 %'),
+       count(*) FILTER (WHERE query LIKE '%DELETE FROM %{dev_table}% AS d WHERE d.%_ducklake_branch_id% = 1 AND %'),
+       count(*) FILTER (WHERE query LIKE '%DELETE FROM %ducklake_inlined_delete_1% WHERE branch_id = 1 AND begin_%'
+                        AND regexp_matches(query, 'begin_snapshot <= [0-9]+ AND file_id IN \([0-9]+\);')),
+       count(*) FILTER (WHERE query LIKE '%deleted_from_table:1,inline_flush:1%, 1);%COMMIT;%')
+FROM statements('dev')
+----
+1	1	1	1	1	1
+
+# no event of the batch and no row of its snapshot tables carries another branch
+query I
+SELECT count(*) FROM statements('dev')
+WHERE regexp_matches(query, 'ducklake_(delete_)?file_visibility VALUES [^;]*\(0, ')
+   OR regexp_matches(query, 'INSERT INTO [^ ]*ducklake_snapshot(_changes)? \([^;]*, 0\);')
+----
+0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the table of dev and the deletion rows of dev are moved, dev and main read what they read
+query II
+SELECT (SELECT count(*) FROM meta."{dev_table}"),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev})
+----
+0	0
+
+query II
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FROM dev.t
+----
+true	[1, 2, 43, 420]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[3]
+
 include test/template/branch_write_invariants.test_template
