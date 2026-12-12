@@ -9499,8 +9499,7 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 	auto &attached_chain = catalog.AttachedChain();
 	if (branch_id == attached_chain.BranchId()) {
 		// the attached branch reads its head, which a request of a REST client can leave out
-		return newest_snapshot_id == DConstants::INVALID_INDEX ? transaction.GetNewestVisibleSnapshotId()
-		                                                       : newest_snapshot_id;
+		return newest_snapshot_id == DConstants::INVALID_INDEX ? GetSnapshot()->snapshot_id : newest_snapshot_id;
 	}
 	if (branch_id == 0) {
 		// a branch attach reads main up to the snapshot its chain continues from
