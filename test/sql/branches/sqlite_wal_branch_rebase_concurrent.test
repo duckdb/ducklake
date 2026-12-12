@@ -1,5 +1,5 @@
 # name: test/sql/branches/sqlite_wal_branch_rebase_concurrent.test
-# description: on a SQLite catalog in WAL mode a rebase beside commits of main, of its branch and of branch functions
+# description: on a SQLite catalog in WAL mode commits behind the call of a rebase, writers and a reader open across it
 # group: [branches]
 
 require ducklake
@@ -48,18 +48,6 @@ include test/template/branch_write_invariants.test_template
 include test/template/branch_named_files.test_template
 
 include test/template/branch_rebase_concurrent_4.test_template
-
-include test/template/branch_write_invariants.test_template
-
-include test/template/branch_named_files.test_template
-
-include test/template/branch_rebase_concurrent_5.test_template
-
-include test/template/branch_write_invariants.test_template
-
-include test/template/branch_named_files.test_template
-
-include test/template/branch_rebase_concurrent_6.test_template
 
 include test/template/branch_write_invariants.test_template
 

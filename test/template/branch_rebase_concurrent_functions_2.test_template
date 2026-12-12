@@ -1,6 +1,6 @@
-# A compaction of main lands behind the call of a rebase, needs parts 1 to 5 and {writer_catalog}
+# A compaction of main lands behind the call of a rebase, needs part 1 and {writer_catalog}
 
-# c is snapshot 42 of main, the creation 43, the branch takes the id 26, continues from 42 and commits its snapshot 43
+# c is snapshot 25 of main, the creation 26, the branch takes the id 14, continues from 25 and commits its snapshot 26
 statement ok
 CREATE TABLE dl.c (i INTEGER)
 
@@ -17,7 +17,7 @@ INSERT INTO compacted.t VALUES (80)
 statement ok
 DETACH compacted
 
-# main writes three files of c above the fork, its snapshots 44 to 46
+# main writes three files of c above the fork, its snapshots 27 to 29
 statement ok
 INSERT INTO dl.c VALUES (1)
 
@@ -27,14 +27,14 @@ INSERT INTO dl.c VALUES (2)
 statement ok
 INSERT INTO dl.c VALUES (3)
 
-# a compaction of the three lands behind the call of a rebase as snapshot 47
+# a compaction of the three lands behind the call of a rebase as snapshot 30
 statement ok rebase
 BEGIN
 
 query II rebase
 SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'compacted')
 ----
-43	47
+26	30
 
 query III
 SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'c')
@@ -51,14 +51,14 @@ SELECT b.branch_id, b.parent_branch_snapshot, r.merge_snapshot_id, r.old_branch_
 FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot_remap r USING (branch_id) WHERE b.branch_name = 'compacted'
 GROUP BY ALL
 ----
-27	47	48	26	[43]	[48]
+15	30	31	14	[26]	[31]
 
 query IT
-SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 46
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 29
 ORDER BY snapshot_id
 ----
-47	merge_adjacent:3
-48	created_branch:"compacted",dropped_branch:"compacted"
+30	merge_adjacent:3
+31	created_branch:"compacted",dropped_branch:"compacted"
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS compacted (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -69,7 +69,7 @@ query ITT
 SELECT (SELECT id FROM compacted.current_snapshot()), (SELECT list(i ORDER BY i) FROM compacted.c),
     (SELECT list(i ORDER BY i) FROM compacted.t)
 ----
-48	[1, 2, 3]	[1, 51, 53, 80]
+31	[1, 2, 3]	[1, 51, 53, 80]
 
 statement ok
 DETACH compacted

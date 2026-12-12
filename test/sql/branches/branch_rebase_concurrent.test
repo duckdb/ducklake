@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_concurrent.test
-# description: a rebase beside commits of main, of its branch and of branch functions, in both orders of the two
+# description: commits of main and of the branch behind the call of a rebase, and writers and a reader open across it
 # group: [branches]
 
 require ducklake
@@ -42,18 +42,6 @@ include test/template/branch_write_invariants.test_template
 include test/template/branch_named_files.test_template
 
 include test/template/branch_rebase_concurrent_4.test_template
-
-include test/template/branch_write_invariants.test_template
-
-include test/template/branch_named_files.test_template
-
-include test/template/branch_rebase_concurrent_5.test_template
-
-include test/template/branch_write_invariants.test_template
-
-include test/template/branch_named_files.test_template
-
-include test/template/branch_rebase_concurrent_6.test_template
 
 include test/template/branch_write_invariants.test_template
 

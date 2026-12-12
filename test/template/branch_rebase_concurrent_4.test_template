@@ -166,3 +166,13 @@ SELECT (SELECT id FROM open.current_snapshot()), (SELECT list(i ORDER BY i) FROM
 
 statement ok
 DETACH open
+
+# no snapshot, file or remap row names a branch id whose row ended, the ids that ended hold changes rows alone
+query II
+SELECT (SELECT count(*) FROM (SELECT branch_id FROM meta.ducklake_snapshot
+                              UNION ALL SELECT branch_id FROM meta.ducklake_file_visibility
+                              UNION ALL SELECT branch_id FROM meta.ducklake_snapshot_remap) r
+        WHERE r.branch_id NOT IN (SELECT branch_id FROM meta.ducklake_branch)),
+    (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch)
+----
+0	[0, 7, 8, 10, 12]
