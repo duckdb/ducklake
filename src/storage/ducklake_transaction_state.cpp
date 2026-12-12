@@ -493,7 +493,7 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	if (new_branches.empty() && dropped_branches.empty()) {
 		return;
 	}
-	// the heads of the parents are read first, a commit of a parent behind the read fails the batch and forces a retry
+	// the parent heads are read first, a later commit of a parent forces a retry
 	auto parent_heads = ParentHeads(context);
 	// every branch change commits a snapshot, so a change these rows miss fails the snapshot insert of the attempt
 	auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchesQuery());
@@ -610,7 +610,7 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 			ThrowNameConflict(branch.name, "create branch", "created a branch with this name already");
 		}
 		auto parent_id = branch.parent_id.GetIndex();
-		// the new row of a reset is no creation, the check of its snapshot ends it in the words of a reset
+		// the new row of a reset is left to the checks of the reset
 		if (parent_id == 0 || ResetsBranch(branch.name)) {
 			continue;
 		}
@@ -653,7 +653,7 @@ DuckLakeTransactionState::ParentHeads(const DuckLakeCommitContext &context) cons
 	map<idx_t, unique_ptr<DuckLakeSnapshot>> heads;
 	for (auto &branch : new_branches) {
 		auto parent_id = branch.parent_id.GetIndex();
-		// no head is read of a parent this commit drops or resets, nor for a reset of one it found without a name
+		// no head is read of a parent this commit drops or resets, nor for a reset whose parent held no name
 		if (parent_id != 0 && !DuckLakeBranchChain::FindBranch(dropped_branches, parent_id) &&
 		    (!ResetsBranch(branch.name) || branch.parent_named)) {
 			heads.emplace(parent_id, nullptr);
@@ -674,7 +674,7 @@ DuckLakeTransactionState::ParentRecords(const vector<DuckLakeBranchInfo> &branch
 		auto branch_id = head.first;
 		auto parent = DuckLakeBranchChain::FindBranch(branches, branch_id);
 		if (!parent || parent->name.empty()) {
-			// no attach names a row that is gone or holds no name, so nothing commits on it and it takes no snapshot
+			// nothing commits on a row that is gone or holds no name, so it takes no snapshot
 			continue;
 		}
 		if (!head.second) {

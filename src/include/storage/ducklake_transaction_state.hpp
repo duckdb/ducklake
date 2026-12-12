@@ -283,7 +283,7 @@ public:
 	                                           const map<idx_t, unique_ptr<DuckLakeSnapshot>> &heads) const;
 	//! The snapshot rows of the batch for those snapshots
 	string WriteParentRecordSnapshots() const;
-	//! Their changes rows, each names the new branches that continue from its branch in the order of their creation
+	//! Their changes rows, each names the new branches under its parent in the order of the calls
 	string WriteParentRecordChanges() const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
@@ -453,7 +453,7 @@ public:
 	set<idx_t> deleted_branches;
 	//! Whether the commit attempt read a snapshot of its own for a branch it drops
 	bool dropped_branch_holds_snapshot = false;
-	//! The snapshot the commit attempt writes on each named branch it creates a branch under, by the id of the branch
+	//! The snapshot the commit attempt writes on a named parent of a new branch, by the id of the parent
 	map<idx_t, DuckLakeSnapshot> parent_records;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
 	map<TableIndex, TableIndex> committed_tables;
