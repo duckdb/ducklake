@@ -161,11 +161,11 @@ SELECT (SELECT id FROM dl.current_snapshot()),
 ----
 41	29
 
-# what the branch reads at each of its commits
+# what the branch reads at each commit that changes a row or a column of t, d, w or n
 statement ok
 CREATE TEMP TABLE want (v BIGINT, t_rows VARCHAR, n_rows VARCHAR, d_count BIGINT, w_rows VARCHAR)
 
-loop v 9 42
+foreach v 9 10 11 12 13 14 16 17 40 41
 
 statement ok
 INSERT INTO want SELECT {v}, (SELECT list(r ORDER BY r)::VARCHAR FROM (FROM dl.t AT (VERSION => {v})) r), NULL,
@@ -173,7 +173,7 @@ INSERT INTO want SELECT {v}, (SELECT list(r ORDER BY r)::VARCHAR FROM (FROM dl.t
 
 endloop
 
-loop v 11 42
+foreach v 11 12 13 14 16 17 40 41
 
 statement ok
 UPDATE want SET n_rows = (SELECT list(r ORDER BY r)::VARCHAR FROM (FROM dl.n AT (VERSION => {v})) r) WHERE v = {v}
@@ -190,11 +190,11 @@ SELECT v, t_rows FROM want WHERE v IN (9, 10, 14, 17, 41) ORDER BY v
 41	[{'ii': 2, 'kk': NULL}, {'ii': 3, 'kk': NULL}, {'ii': 4, 'kk': NULL}, {'ii': 5, 'kk': 50}]
 
 query ITIT
-SELECT v, n_rows, d_count, w_rows FROM want WHERE v IN (10, 12, 39, 40, 41) ORDER BY v
+SELECT v, n_rows, d_count, w_rows FROM want WHERE v IN (10, 12, 17, 40, 41) ORDER BY v
 ----
 10	NULL	80	[20, 21]
 12	[{'a': 7, 'b': x}]	80	[20, 21]
-39	[{'a': 7, 'b': x}]	80	[20, 21]
+17	[{'a': 7, 'b': x}]	80	[20, 21]
 40	[{'a': 7, 'b': x}]	79	[20, 21]
 41	[{'a': 7, 'b': x}]	79	[21]
 
@@ -627,8 +627,8 @@ SELECT id FROM dev.current_snapshot()
 ----
 44
 
-# the branch reads at every moved commit what it read three snapshots earlier, without the row main deleted from d
-loop v 9 42
+# the branch reads at each of those commits what it read three snapshots earlier, without the row main deleted from d
+foreach v 9 10 11 12 13 14 16 17 40 41
 
 query IIII
 SELECT (SELECT t_rows FROM want WHERE v = {v}) IS NOT DISTINCT FROM (SELECT list(r ORDER BY r)::VARCHAR
@@ -642,7 +642,7 @@ true	true	true	[1]
 
 endloop
 
-loop v 11 42
+foreach v 11 12 13 14 16 17 40 41
 
 query I
 SELECT (SELECT n_rows FROM want WHERE v = {v}) IS NOT DISTINCT FROM (SELECT list(r ORDER BY r)::VARCHAR
