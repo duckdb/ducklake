@@ -48,6 +48,16 @@ static void LoadInternal(ExtensionLoader &loader) {
 	};
 	config.AddExtensionOption("ducklake_target_file_size", "Target file size for insertion and compaction",
 	                          LogicalType::VARCHAR, Value(), set_target_file_size, SetScope::GLOBAL);
+	config.AddExtensionOption("ducklake_commit_queue",
+	                          "Queue the commits of each DuckLake catalog in this process, so they take turns instead "
+	                          "of colliding on the snapshot id and retrying. You almost always want "
+	                          "ducklake_group_commit instead: on its own the queue fixes the retries, not throughput",
+	                          LogicalType::BOOLEAN, Value::BOOLEAN(false), nullptr, SetScope::GLOBAL);
+	config.AddExtensionOption("ducklake_group_commit",
+	                          "Queue the commits of each DuckLake catalog in this process, and commit the queued "
+	                          "transactions that only append together, in one shared snapshot. Turns on "
+	                          "ducklake_commit_queue",
+	                          LogicalType::BOOLEAN, Value::BOOLEAN(false), nullptr, SetScope::GLOBAL);
 	config.AddExtensionOption(
 	    "ducklake_write_deletion_vectors",
 	    "[EXPERIMENTAL] Write Iceberg V3 deletion vectors (puffin) instead of positional delete files (parquet)",
@@ -59,6 +69,11 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                          "connections of the database, SET SESSION for the connection only",
 	                          LogicalType::BOOLEAN, Value::BOOLEAN(false), nullptr, SetScope::GLOBAL);
 
+	config.AddExtensionOption(
+	    "ducklake_debug_commit_hold",
+	    "DEBUG SETTING: the number of commits that have to wait in the commit queue of a DuckLake "
+	    "catalog before they run, for tests that need their commits to wait together",
+	    LogicalType::UBIGINT, Value::UBIGINT(0), nullptr, SetScope::GLOBAL);
 	config.AddExtensionOption("ducklake_debug_rest_commit_hold",
 	                          "DEBUG SETTING: the number of commits that have to wait in the queue of a DuckLake REST "
 	                          "server before they run, for tests that need their commits to wait together",

@@ -20,6 +20,20 @@
   ],
   "skip_tests": [
     {
+      "reason": "Quack runs the commit on its server, so the commits of the test skip the commit queue of the client",
+      "paths": [
+        "test/sql/commit_queue/commit_queue_mixed_ddl.test",
+        "test/sql/commit_queue/commit_queue_no_retries.test",
+        "test/sql/commit_queue/group_commit_branches.test",
+        "test/sql/commit_queue/group_commit_conflicts.test",
+        "test/sql/commit_queue/group_commit_conflicts_files.test",
+        "test/sql/commit_queue/group_commit_files.test",
+        "test/sql/commit_queue/group_commit_hold.test",
+        "test/sql/commit_queue/group_commit_inlined.test",
+        "test/sql/commit_queue/group_commit_two_catalogs.test"
+      ]
+    },
+    {
       "reason": "Only DuckDB catalogs drop the empty inlined data table that an ALTER supersedes",
       "paths": [
         "test/sql/alter/alter_drops_empty_inlined_tables.test"

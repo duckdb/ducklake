@@ -1,0 +1,55 @@
+# name: test/sql/commit_queue/group_commit_hold.test
+# description: commits that wait in the queue together share one snapshot, inlined rows and files alike
+# group: [commit_queue]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/group_commit_hold', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (thread INT, i INT)
+
+statement ok
+SET VARIABLE snapshots_before = (SELECT COUNT(*) FROM ducklake_snapshots('dl'))
+
+statement ok
+SET GLOBAL ducklake_max_retry_count = 0
+
+statement ok
+SET GLOBAL ducklake_group_commit = true
+
+statement ok
+SET GLOBAL ducklake_debug_commit_hold = 8
+
+# even threads inline their rows, odd threads write a file
+concurrentloop thread 0 8
+
+statement ok
+INSERT INTO dl.t SELECT {thread}, i FROM range(CASE WHEN {thread} % 2 = 0 THEN 1 ELSE 100 END) r(i)
+
+endloop
+
+statement ok
+SET GLOBAL ducklake_debug_commit_hold = 0
+
+query I
+SELECT COUNT(*) - getvariable('snapshots_before') FROM ducklake_snapshots('dl')
+----
+1
+
+query III
+SELECT COUNT(*), COUNT(DISTINCT rowid), COUNT(DISTINCT thread) FROM dl.t
+----
+404	404	8
+
+query I
+SELECT COUNT(*) FROM ducklake_list_files('dl', 't')
+----
+4

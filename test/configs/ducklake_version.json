@@ -383,6 +383,7 @@
     {
       "reason": "Creates, drops or lists branches through the branch functions, which need DuckLake 2.0",
       "paths": [
+        "test/sql/commit_queue/group_commit_branches.test",
         "test/sql/branches/branch_attach_inlined.test",
         "test/sql/branches/branch_concurrent_commits.test",
         "test/sql/branches/branch_conflict.test",

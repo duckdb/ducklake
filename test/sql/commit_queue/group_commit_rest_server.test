@@ -1,0 +1,56 @@
+# name: test/sql/commit_queue/group_commit_rest_server.test
+# description: the REST clients and the direct writers of a lake take turns in the same commit queue
+# group: [commit_queue]
+
+require ducklake
+
+require parquet
+
+require json
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{UUID}.db' AS direct (DATA_PATH '{TEST_DIR}/group_commit_rest_server', DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+CREATE TABLE direct.t (writer VARCHAR, id UUID)
+
+# with no retries, a commit that collides on the snapshot id fails, so every commit passing means that the REST server
+# and the direct writers never committed at the same time
+statement ok
+SET GLOBAL ducklake_max_retry_count = 0
+
+# the server reads the setting of the database it runs in, which here is the test's own because it serves the
+# attached lake. The REST clients group on the server and the direct writers group in the transaction manager.
+statement ok
+SET GLOBAL ducklake_group_commit = true
+
+statement ok
+SET GLOBAL ducklake_rest_group_commit = true
+
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('direct'))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS dl
+
+concurrentforeach target dl direct dl direct dl direct dl direct
+
+loop i 0 30
+
+statement ok
+INSERT INTO {target}.t VALUES ('{target}', gen_random_uuid())
+
+endloop
+
+endloop
+
+query IIII
+SELECT COUNT(*), COUNT(DISTINCT id), COUNT(DISTINCT rowid), COUNT(*) FILTER (writer = 'dl') FROM direct.t
+----
+240	240	240	120
+
+# the 240 commits share snapshots, besides the first snapshot and the CREATE TABLE
+query I
+SELECT COUNT(*) < 242 FROM ducklake_snapshots('direct')
+----
+true

@@ -1,0 +1,59 @@
+# name: test/sql/commit_queue/group_commit_conflicts.test
+# description: a group of appends next to a conflicting ALTER of the same table fails or commits as a whole
+# group: [commit_queue]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/group_commit_conflicts', DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+CREATE TABLE dl.t (thread INT, i INT)
+
+statement ok
+CREATE TABLE dl.log (thread INT, i INT)
+
+statement ok
+SET GLOBAL ducklake_group_commit = true
+
+concurrentloop thread 0 8
+
+loop i 0 20
+
+# appends conflict with an ALTER of their table that committed after they started; the conflict fails the group,
+# and its commits then run one by one
+statement maybe
+INSERT INTO dl.t (thread, i) VALUES ({thread}, {i})
+----
+
+statement maybe
+ALTER TABLE dl.t ADD COLUMN IF NOT EXISTS c_{thread}_{i} INT
+----
+
+statement ok
+INSERT INTO dl.log VALUES ({thread}, {i})
+
+endloop
+
+endloop
+
+query III
+SELECT COUNT(*) = COUNT(DISTINCT (thread, i)), COUNT(*) = COUNT(DISTINCT rowid), COUNT(*) > 0 FROM dl.t
+----
+true	true	true
+
+query I
+SELECT COUNT(*) = (SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dl' AND table_name = 't') FROM dl.t
+----
+true
+
+query II
+SELECT COUNT(*), COUNT(DISTINCT (thread, i)) FROM dl.log
+----
+160	160

@@ -339,6 +339,33 @@ public:
 	}
 	//! Moves the outcome of the commit to what an attempt reports, never back: PUBLISHED is final
 	void ReportCommitOutcome(DuckLakeCommitOutcome reported);
+
+	//===--------------------------------------------------------------------===//
+	// Commit queue and group commit, see DuckLakeTransactionManager
+	//===--------------------------------------------------------------------===//
+	//! Called by the commit queue when the commit's turn comes. If other commits of this process ran since the
+	//! transaction took its snapshot, the first attempt checks for conflicts, as a retry does, instead of colliding on
+	//! the snapshot id and waiting. It restarts the metadata transaction only if that began before the last commit.
+	void PrepareQueuedCommit(DuckLakeSnapshot start_snapshot);
+	//! Whether the commit can start a new metadata transaction for its first attempt, which undoes what the
+	//! statements of the transaction wrote to the metadata
+	bool CanRestartMetadataTransaction();
+	//! Whether the commit loop of the transaction runs in this process. A client of a REST server, or of a Quack
+	//! server that commits for it, hands its commit to the server, which queues it.
+	bool CommitsInThisProcess();
+	//! Whether the transaction only appends rows or files to tables that existed when it started, so that it can
+	//! share its snapshot with other such transactions
+	bool IsAppendOnly();
+	//! Copies the appended files and inlined rows of this transaction into a group transaction. This transaction
+	//! keeps them, so that it can still commit alone if the group fails
+	void CopyAppendsTo(DuckLakeTransaction &group);
+	//! Turns this transaction into the transaction of a group: it checks for conflicts from `start_snapshot`, the
+	//! oldest snapshot a transaction of the group started from, and leaves the files, which belong to the
+	//! transactions of the group
+	void PrepareGroupCommit(DuckLakeSnapshot start_snapshot);
+	//! The changes of this transaction were committed by `group`: release it as a commit would, without removing its
+	//! files
+	void FinishCommittedBy(DuckLakeTransaction &group);
 	bool SchemaChangesMade() const;
 	idx_t GetLocalCatalogId();
 	//! The next column id of a table that existed before the transaction, read once and kept until it ends
@@ -582,6 +609,13 @@ private:
 	unordered_map<const DuckLakeViewEntry *, unique_ptr<DuckLakeViewEntry>> transaction_views;
 	//! Copies of an earlier catalog version, kept alive for the references to them
 	vector<unique_ptr<DuckLakeViewEntry>> outdated_transaction_views;
+
+private:
+	//! See PrepareQueuedCommit
+	bool restart_metadata_transaction_first = false;
+	bool check_conflicts_first = false;
+	//! The last snapshot this process committed when the metadata transaction began, null if none
+	Value metadata_transaction_last_committed;
 };
 
 } // namespace duckdb

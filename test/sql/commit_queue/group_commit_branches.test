@@ -1,0 +1,67 @@
+# name: test/sql/commit_queue/group_commit_branches.test
+# description: an insert that also creates a branch commits alone, a group only carries the appends and would lose the branch
+# group: [commit_queue]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/group_commit_branches', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (thread INT, i INT)
+
+statement ok
+SET VARIABLE snapshots_before = (SELECT COUNT(*) FROM ducklake_snapshots('dl'))
+
+statement ok
+SET GLOBAL ducklake_max_retry_count = 0
+
+statement ok
+SET GLOBAL ducklake_group_commit = true
+
+statement ok
+SET GLOBAL ducklake_debug_commit_hold = 4
+
+# every thread creates a branch beside its insert, before we checked for branches they all grouped and lost them
+concurrentloop thread 0 4
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES ({thread}, 1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'beside_{thread}')
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+SET GLOBAL ducklake_debug_commit_hold = 0
+
+query I
+SELECT branch_name FROM ducklake_branches('dl') WHERE branch_id <> 0 ORDER BY ALL
+----
+beside_0
+beside_1
+beside_2
+beside_3
+
+query I
+SELECT COUNT(*) - getvariable('snapshots_before') FROM ducklake_snapshots('dl')
+----
+4
+
+query II
+SELECT COUNT(*), COUNT(DISTINCT thread) FROM dl.t
+----
+4	4

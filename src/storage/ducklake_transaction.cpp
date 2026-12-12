@@ -866,7 +866,10 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 	schema_pins = make_uniq<DuckLakeSchemaPinState>();
 	state = make_uniq<DuckLakeTransactionState>(db, ducklake_catalog.IsCommitInfoRequired(), new_name_maps,
 	                                            ducklake_catalog.DataPath(), ducklake_catalog.Separator());
-	start_time = timestamp_tz_t(MetaTransaction::Get(context).start_timestamp);
+	// the transaction of a commit group starts while the context commits, after its meta transaction ended
+	start_time = context.transaction.HasActiveTransaction()
+	                 ? timestamp_tz_t(MetaTransaction::Get(context).start_timestamp)
+	                 : timestamp_tz_t(Timestamp::GetCurrentTimestamp());
 }
 
 DuckLakeTransaction::~DuckLakeTransaction() {
@@ -1029,6 +1032,8 @@ Connection &DuckLakeTransaction::GetConnection() {
 }
 
 void DuckLakeTransaction::BeginMetadataTransaction() {
+	// read before BEGIN: a commit that lands in between makes a restart that wasn't needed, never a missed one
+	metadata_transaction_last_committed = ducklake_catalog.GetLastCommittedSnapshotId();
 	connection->BeginTransaction();
 	connection->context->transaction.SetInvalidationPolicy(
 	    TransactionInvalidationPolicy::SYNTACTIC_ERRORS_DO_NOT_INVALIDATE);
@@ -1647,6 +1652,135 @@ void DuckLakeTransaction::ApplyServerSideCommit(idx_t schema_version, optional_i
 	}
 }
 
+//===--------------------------------------------------------------------===//
+// Commit queue and group commit
+//===--------------------------------------------------------------------===//
+bool DuckLakeTransaction::CanRestartMetadataTransaction() {
+	// a retry repeats the options and cleanups the statements wrote, but not their expiries
+	return !ExpiredSnapshotsInMetadataTransaction() && !metadata_manager->ExecuteRetrialsServerSide();
+}
+
+void DuckLakeTransaction::PrepareQueuedCommit(DuckLakeSnapshot start_snapshot) {
+	auto last_committed = ducklake_catalog.GetLastCommittedSnapshotId();
+	if (!last_committed.IsNull() && UBigIntValue::Get(last_committed) <= start_snapshot.snapshot_id) {
+		return;
+	}
+	check_conflicts_first = true;
+	lock_guard<mutex> guard(connection_lock);
+	bool has_metadata_transaction = connection && !metadata_transaction_released;
+	auto &seen = metadata_transaction_last_committed;
+	bool began_after_last_commit =
+	    seen.IsNull() ? last_committed.IsNull()
+	                  : !last_committed.IsNull() && UBigIntValue::Get(seen) == UBigIntValue::Get(last_committed);
+	if (!has_metadata_transaction || began_after_last_commit) {
+		// the metadata transaction begins at commit time, or began after the last commit
+		return;
+	}
+	if (CanRestartMetadataTransaction()) {
+		restart_metadata_transaction_first = true;
+	}
+}
+
+bool DuckLakeTransaction::CommitsInThisProcess() {
+	return !metadata_manager->IsRemote() && !metadata_manager->ExecuteRetrialsServerSide();
+}
+
+bool DuckLakeTransaction::IsAppendOnly() {
+	if (ducklake_catalog.CatalogSnapshot() || metadata_manager->ExecuteRetrialsServerSide()) {
+		return false;
+	}
+	auto &s = *state;
+	if (SchemaChangesMade() || !s.dropped_files.empty() || !s.tables_deleted_from.empty() ||
+	    !s.tables_delete_attempted.empty() || !s.flushed_inlined_tables.empty() ||
+	    !s.flushed_inlined_file_deletions.empty() || !s.new_snapshot_tags.empty() || !s.dropped_snapshot_tags.empty() ||
+	    !s.new_branches.empty() || !s.dropped_branches.empty() || !new_name_maps.name_maps.empty() ||
+	    s.commit_info.is_commit_info_set || !expiry_filters.empty() || metadata_written ||
+	    !config_option_undo.empty() || !cleaned_up_files.empty() || metadata_manager->HasPendingChanges()) {
+		return false;
+	}
+	bool appends = false;
+	for (auto &entry : s.local_changes.Changes()) {
+		if (IsTransactionLocal(entry.first.index)) {
+			return false;
+		}
+		auto &changes = entry.second;
+		if (!changes.new_delete_files.empty() || !changes.new_inlined_data_deletes.empty() ||
+		    changes.new_inlined_file_deletes || !changes.compactions.empty()) {
+			return false;
+		}
+		for (auto &file : changes.new_data_files) {
+			if (file.flush_row_id_start.IsValid() || file.begin_snapshot.IsValid() || !file.delete_files.empty()) {
+				// a flushed file keeps its row ids and history, deletes of new rows depend on the row ids of the file
+				return false;
+			}
+		}
+		if (changes.new_inlined_data) {
+			auto &inlined = *changes.new_inlined_data;
+			if (!inlined.data || inlined.HasPreservedRowIds() || inlined.outdated_stats_table) {
+				// rows that keep their row ids are the rows of an update
+				return false;
+			}
+		}
+		appends = appends || !changes.new_data_files.empty() || changes.new_inlined_data;
+	}
+	return appends;
+}
+
+void DuckLakeTransaction::CopyAppendsTo(DuckLakeTransaction &group) {
+	auto context_ref = group.context.lock();
+	if (!context_ref) {
+		throw InternalException("DuckLake group commit without a client context");
+	}
+	for (auto &entry : state->local_changes.Changes()) {
+		auto table_id = entry.first;
+		auto &changes = entry.second;
+		if (!changes.new_data_files.empty()) {
+			group.state->local_changes.AppendFiles(table_id, changes.new_data_files);
+		}
+		if (changes.new_inlined_data) {
+			auto &inlined = *changes.new_inlined_data;
+			auto copy = make_uniq<DuckLakeInlinedData>();
+			copy->data = make_uniq<ColumnDataCollection>(*context_ref, inlined.data->Types());
+			for (auto &chunk : inlined.data->Chunks()) {
+				copy->data->Append(chunk);
+			}
+			copy->external_row_count = inlined.external_row_count;
+			copy->column_stats = inlined.column_stats;
+			group.state->local_changes.AppendInlinedData(*context_ref, table_id, std::move(copy));
+		}
+	}
+	if (requires_new_inlined_table) {
+		group.requires_new_inlined_table = true;
+	}
+}
+
+void DuckLakeTransaction::PrepareGroupCommit(DuckLakeSnapshot start_snapshot) {
+	SetSnapshot(start_snapshot);
+	// the files belong to the transactions of the group, which remove them if the group fails
+	// also checks conflicts first, from the oldest snapshot: its own metadata transaction starts at commit time
+	SetFilesOwnedByClient();
+}
+
+void DuckLakeTransaction::FinishCommittedBy(DuckLakeTransaction &group) {
+	ReportCommitOutcome(DuckLakeCommitOutcome::PUBLISHED);
+	catalog_version = group.catalog_version.load();
+	committed_snapshot = group.committed_snapshot;
+	{
+		lock_guard<mutex> guard(connection_lock);
+		if (connection) {
+			// the metadata transaction of this transaction only read
+			if (connection->context->transaction.HasActiveTransaction()) {
+				connection->Rollback();
+			}
+			connection.reset();
+		}
+	}
+	// the files are referenced by the snapshot of the group now
+	state->local_changes.Clear();
+	SetRequiresNewInlinedTable(false);
+	ClearSchemaCachePins();
+}
+
 void DuckLakeTransaction::DropEmptySupersededInlinedTablesClientSide() {
 	DuckLakeCommitContext context;
 	context.query_metadata = [&](string q) {
@@ -1948,6 +2082,13 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		ReportPostCommitError(message);
 	};
 	context.write_snapshot = ChangesMade();
+	// the queue saw other commits of this process run since the transaction took its snapshot
+	context.check_conflicts_first = check_conflicts_first;
+	context.restart_metadata_transaction_first = restart_metadata_transaction_first;
+	if (restart_metadata_transaction_first) {
+		// the first attempt rolls back the metadata transaction, which has to exist for that
+		GetConnection();
+	}
 	// a catalog that commits each statement publishes the changes when it runs the batch
 	context.publishes_with_batch = metadata_manager->CommitsEachStatement();
 	context.catalog_version = ducklake_catalog.GetDuckLakeVersion();

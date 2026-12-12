@@ -3605,9 +3605,16 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		auto attempt_dropped_file_stats = dropped_file_stats;
 		try {
 			can_retry = false;
+			bool restarted = i == 0 && context.restart_metadata_transaction_first;
+			if (restarted) {
+				// other commits ran since the metadata transaction started, a new one sees them
+				context.try_rollback();
+				context.prepare_retry();
+			}
 			context.verify_branch_writes();
-			if (i > 0 || files_owned_by_client || attempt_changes.HasRefChanges()) {
-				// a retry, a commit of catalog-wide names or one from the older snapshot of a client checks first
+			if (i > 0 || restarted || files_owned_by_client || context.check_conflicts_first ||
+			    attempt_changes.HasRefChanges()) {
+				// a retry, a commit of catalog-wide names or one from an older snapshot checks first
 				commit_stats_snapshot = CheckForConflicts(attempt_changes, context);
 				stats = &commit_stats_snapshot.stats;
 			} else {
@@ -3635,7 +3642,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			// a counter another commit moved is a conflict of the alter, which no retry resolves
 			CheckColumnCounters(context);
 			can_retry = true;
-			if (i > 0) {
+			if (i > 0 || restarted) {
 				// the rollback of the failed attempt also undid what the transaction wrote before its commit
 				context.rewrite_before_retry();
 			}
