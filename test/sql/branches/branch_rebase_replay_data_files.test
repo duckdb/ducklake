@@ -201,10 +201,11 @@ SELECT count(*) FROM ducklake_rebase_branch('dl', 'dev')
 
 # the rebase wrote one data file and one delete file and removed none
 query III
-SELECT count(*) FILTER (WHERE NOT contains(file, '-delete')), count(*) FILTER (WHERE contains(file, '-delete')),
+SELECT count(*) FILTER (WHERE NOT contains(name, '-delete')), count(*) FILTER (WHERE contains(name, '-delete')),
     (SELECT count(*) FROM (SELECT file FROM files_before
         EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
-FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') EXCEPT SELECT file FROM files_before)
+FROM (SELECT regexp_extract(file, '[^/\\]+$') AS name FROM (
+    SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') EXCEPT SELECT file FROM files_before))
 ----
 1	1	0
 
