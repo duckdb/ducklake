@@ -332,6 +332,44 @@ SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 1 AND be
 ----
 0
 
+# dev flushes through its attach of the server database, the rows of main are those in front of the call
+statement ok rest_db:rest_server_con
+SET VARIABLE main_rows = main_rows()
+
+query TTI rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	5
+
+query I rest_db:rest_server_con
+SELECT main_rows() = getvariable('main_rows')
+----
+true
+
+# no deletion row of dev is left on the data file of main, the table of dev is empty and registered
+query III rest_db:rest_server_con
+SELECT (SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1),
+       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 1)
+----
+0	0	1
+
+# the client and dev read what they read in front of the flush
+query III
+SELECT list(i ORDER BY i) FILTER (WHERE i BETWEEN 100 AND 103), count(*), count(DISTINCT rowid) FROM client.t
+----
+[101, 103]	23	23
+
+query III rest_db:rest_server_con
+SELECT list(i ORDER BY i) FILTER (WHERE i BETWEEN 100 AND 103), count(*), count(DISTINCT rowid) FROM dev.t
+----
+[100, 102, 103]	24	24
+
+query IIII rest_db:rest_server_con
+FROM dev.table_changes('t', 10, 10) ORDER BY ALL
+----
+10	1	delete	101
+
 statement ok
 DETACH client
 
