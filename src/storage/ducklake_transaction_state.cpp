@@ -690,11 +690,11 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
                                                                        const vector<DuckLakeBranchInfo> &branches,
                                                                        const DuckLakeSnapshot &target_head) const {
 	vector<DuckLakeBranchMerge> merges;
-	auto read_merge = [&](const DuckLakeBranchInfo &merged, bool rebase) {
-		auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchHeadQuery(merged.branch_id));
+	auto read_merge = [&](const DuckLakeBranchInfo &branch, bool rebase) {
+		auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchHeadQuery(branch.branch_id));
 		result->ThrowIfError("Failed to read the newest snapshot of a merged branch from DuckLake: ");
 		auto merge = DuckLakeMetadataManager::ReadBranchMerge(
-		    *DuckLakeBranchChain::FindBranch(branches, merged.branch_id), *result);
+		    *DuckLakeBranchChain::FindBranch(branches, branch.branch_id), *result);
 		merge.rebase = rebase;
 		PlanBranchMerge(merge, target_head, context.list_inlined_tables, context.conflict_query_executor);
 		ThrowMergeConflict(merge);
