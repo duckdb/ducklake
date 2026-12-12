@@ -1824,10 +1824,13 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	if (!replace && existing && existing.get() != &GetAttached()) {
 		throw BinderException("Failed to attach database: database with name %s already exists", name);
 	}
-	// no attach while the transaction holds writes of a DuckLake it opened under the name
+	// no attach while the transaction holds writes of a DuckLake it first used under the name or that carries it now
 	for (auto &db : MetaTransaction::Get(context).OpenedTransactions()) {
-		if (db.get().GetName() == name && db.get().GetCatalog().GetCatalogType() == "ducklake" &&
-		    Transaction::TryGet(context, db)->Cast<DuckLakeTransaction>().HasPendingWrites()) {
+		if (db.get().GetCatalog().GetCatalogType() != "ducklake") {
+			continue;
+		}
+		auto &transaction = Transaction::TryGet(context, db)->Cast<DuckLakeTransaction>();
+		if ((transaction.GetNameAtStart() == name || db.get().GetName() == name) && transaction.HasPendingWrites()) {
 			throw TransactionException(
 			    "Database name %s was already used by a different database in this transaction - commit or "
 			    "roll back the transaction before using the name for another database",

@@ -116,6 +116,59 @@ Database name "lake" was already used by a different database in this transactio
 statement ok
 ROLLBACK
 
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+# and one behind a rename of the alias by another connection, where the DuckLake it wrote reads its branch as old
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+statement ok
+INSERT INTO lake.t VALUES (6)
+
+statement ok con2
+ALTER DATABASE lake SET ALIAS TO old
+
+query I con2
+SELECT list(i ORDER BY i) FROM old.t
+----
+[1]
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'main')
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+# and one that renamed the alias itself, for the attach under the new name
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+statement ok
+INSERT INTO lake.t VALUES (7)
+
+statement ok
+ALTER DATABASE lake SET ALIAS TO old
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS old (BRANCH 'main')
+----
+Database name "old" was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
 # no row of a refused transaction is on main or on the branch
 statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
