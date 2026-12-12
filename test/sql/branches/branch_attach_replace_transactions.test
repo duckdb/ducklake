@@ -210,6 +210,24 @@ SELECT list(i ORDER BY i) FROM lake.t
 statement ok con1
 COMMIT
 
+# such a transaction reads the attach that another connection puts under the alias meanwhile
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+statement ok con2
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3, 4]
+
+statement ok con1
+COMMIT
+
 statement ok con1
 SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
 
