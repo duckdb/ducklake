@@ -56,4 +56,6 @@ include test/template/branch_write_inlined_retry_4.test_template
 
 include test/template/branch_write_inlined_retry_5.test_template
 
+include test/template/branch_write_inlined_retry_6.test_template
+
 include test/template/branch_write_invariants.test_template
