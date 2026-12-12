@@ -13,8 +13,7 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}
 
-# an expired snapshot, a data file dated per row and a schema change of a branch need rows by hand and are not pinned
-# column stats inserted for a table whose first rows a branch wrote are not pinned
+# an expired snapshot, a data file dated per row, a schema change of a branch and new column stats are not pinned
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
