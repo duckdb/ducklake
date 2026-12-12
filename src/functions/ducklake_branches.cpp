@@ -14,7 +14,7 @@ struct DuckLakeBranchData : public TableFunctionData {
 	string name;
 	//! The snapshot the new branch of ducklake_create_branch continues from
 	idx_t parent_branch_snapshot = DConstants::INVALID_INDEX;
-	//! The branch other than main whose chain holds the snapshot the new branch continues from, empty for main
+	//! The branch whose chain holds the snapshot the new branch continues from, empty for main
 	string from_branch;
 	//! The version or the timestamp of that snapshot, or of the snapshot ducklake_reset_branch goes back to
 	unique_ptr<BoundAtClause> at_clause;

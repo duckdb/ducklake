@@ -493,7 +493,7 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	if (new_branches.empty() && dropped_branches.empty()) {
 		return;
 	}
-	// the parents are read first, a commit of a parent behind this read takes the key that the attempt then fails on
+	// the heads of the parents are read first, a commit of a parent behind the read fails the batch and forces a retry
 	auto parent_heads = ParentHeads(context);
 	// every branch change commits a snapshot, so a change these rows miss fails the snapshot insert of the attempt
 	auto result = context.conflict_query_executor(DuckLakeMetadataManager::BranchesQuery());
@@ -614,7 +614,7 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 		if (parent_id == 0 || ResetsBranch(branch.name)) {
 			continue;
 		}
-		// a parent other than main is gone without its row, or without the name it held at the call
+		// the creation ends when its parent is gone or lost the name it held at the call
 		auto parent = DuckLakeBranchChain::FindBranch(branches, parent_id);
 		if (!parent || (parent->name.empty() && branch.parent_named)) {
 			ThrowNameConflict(branch.name, "create branch", "removed the branch it continues from");
@@ -653,7 +653,7 @@ DuckLakeTransactionState::ParentHeads(const DuckLakeCommitContext &context) cons
 	map<idx_t, unique_ptr<DuckLakeSnapshot>> heads;
 	for (auto &branch : new_branches) {
 		auto parent_id = branch.parent_id.GetIndex();
-		// a snapshot is written on no parent this commit drops or resets, and for a reset on none that held no name
+		// no head is read of a parent this commit drops or resets, nor of one that a reset found without a name
 		if (parent_id != 0 && !DuckLakeBranchChain::FindBranch(dropped_branches, parent_id) &&
 		    (!ResetsBranch(branch.name) || branch.parent_named)) {
 			heads.emplace(parent_id, nullptr);
@@ -3751,7 +3751,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				auto changes = CommitChanges(commit_state, attempt_changes, stats, context, attempt_dropped_file_stats);
 				// write the new snapshot
 				batch_queries = DuckLakeMetadataManager::InsertSnapshotSql(context.SupportsBranching());
-				// the parents take their key ahead of the id counter, the order a commit of a branch takes the two in
+				// the parent snapshots are inserted before the id counter moves, the order of a commit on a branch
 				batch_queries += WriteParentRecordSnapshots();
 				if (commit_state.read_id_counter) {
 					// the move leads the batch behind the snapshot, so commits take the rows they share in one order

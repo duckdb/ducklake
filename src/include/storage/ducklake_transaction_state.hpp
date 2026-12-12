@@ -276,9 +276,9 @@ public:
 	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;
 	//! Fails when a new branch continues from a snapshot that was expired, or dropped with its branch, meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
-	//! The newest snapshot row of each parent but main, a dropped or reset one and, for a reset, one that held no name
+	//! The newest snapshot row of each parent other than main that can take a snapshot for a new branch
 	map<idx_t, unique_ptr<DuckLakeSnapshot>> ParentHeads(const DuckLakeCommitContext &context) const;
-	//! The next snapshot of each such branch that holds a name, with the counters of its newest snapshot row
+	//! The next snapshot of each such parent that holds a name, with the counters of its newest snapshot row
 	map<idx_t, DuckLakeSnapshot> ParentRecords(const vector<DuckLakeBranchInfo> &branches,
 	                                           const map<idx_t, unique_ptr<DuckLakeSnapshot>> &heads) const;
 	//! The snapshot rows of the batch for those snapshots
