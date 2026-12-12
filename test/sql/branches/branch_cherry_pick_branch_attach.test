@@ -119,10 +119,14 @@ PREPARE pick_fixed AS SELECT * FROM ducklake_cherry_pick('dev', 'main', 5)
 statement ok
 PREPARE pick_bound AS SELECT * FROM ducklake_cherry_pick(?, ?, ?)
 
+include test/template/branch_lake_state.test_template
+
 query TTIII
 EXECUTE pick_bound('dev', 'main', 5)
 ----
 main	t	1	0	0
+
+include test/template/branch_lake_state.test_template
 
 # the same prepared call picks on the attach of main, its transaction is rolled back
 statement ok
@@ -157,7 +161,7 @@ query I
 SELECT list(first_step ORDER BY step) FROM (
     SELECT rowid AS step, min(rowid) OVER (PARTITION BY meta, files) AS first_step FROM lake_state)
 ----
-[0, 1, 1, 1, 4, 4]
+[0, 1, 1, 1, 1, 5, 5, 5]
 
 # a call behind an insert of its transaction lands in it, the rollback takes both
 statement ok
