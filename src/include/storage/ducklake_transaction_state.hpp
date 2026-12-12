@@ -276,14 +276,14 @@ public:
 	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;
 	//! Fails when a new branch continues from a snapshot that was expired, or dropped with its branch, meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
-	//! The newest snapshot row of each branch a creation continues from, but main and one this commit drops or resets
+	//! The newest snapshot row of each branch a new branch continues from, but main and one this commit drops or resets
 	map<idx_t, unique_ptr<DuckLakeSnapshot>> ParentHeads(const DuckLakeCommitContext &context) const;
 	//! The next snapshot of each such branch that holds a name, with the counters of its newest snapshot row
 	map<idx_t, DuckLakeSnapshot> ParentRecords(const vector<DuckLakeBranchInfo> &branches,
 	                                           const map<idx_t, unique_ptr<DuckLakeSnapshot>> &heads) const;
 	//! The snapshot rows of the batch for those snapshots
 	string WriteParentRecordSnapshots() const;
-	//! Their changes rows, each names the branches the commit creates under its branch in the order of the calls
+	//! Their changes rows, each names the new branches that continue from its branch in the order of their creation
 	string WriteParentRecordChanges() const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;

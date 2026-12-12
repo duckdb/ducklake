@@ -653,9 +653,8 @@ DuckLakeTransactionState::ParentHeads(const DuckLakeCommitContext &context) cons
 	map<idx_t, unique_ptr<DuckLakeSnapshot>> heads;
 	for (auto &branch : new_branches) {
 		auto parent_id = branch.parent_id.GetIndex();
-		// a snapshot is written for a creation alone, and on no parent this commit drops or resets
-		if (parent_id != 0 && !ResetsBranch(branch.name) &&
-		    !DuckLakeBranchChain::FindBranch(dropped_branches, parent_id)) {
+		// a snapshot is written on no parent this commit drops or resets
+		if (parent_id != 0 && !DuckLakeBranchChain::FindBranch(dropped_branches, parent_id)) {
 			heads.emplace(parent_id, nullptr);
 		}
 	}
@@ -672,8 +671,9 @@ DuckLakeTransactionState::ParentRecords(const vector<DuckLakeBranchInfo> &branch
 	map<idx_t, DuckLakeSnapshot> records;
 	for (auto &head : heads) {
 		auto branch_id = head.first;
-		if (DuckLakeBranchChain::FindBranch(branches, branch_id)->name.empty()) {
-			// no attach names a row without a name, so nothing commits on it and it takes no snapshot
+		auto parent = DuckLakeBranchChain::FindBranch(branches, branch_id);
+		if (!parent || parent->name.empty()) {
+			// no attach names a row that is gone or holds no name, so nothing commits on it and it takes no snapshot
 			continue;
 		}
 		if (!head.second) {
@@ -877,8 +877,7 @@ string DuckLakeTransactionState::WriteParentRecordChanges() const {
 	for (auto &record : parent_records) {
 		vector<string> changes_made;
 		for (auto &branch : new_branches) {
-			// the new row of a reset is no creation
-			if (branch.parent_id.GetIndex() == record.first && !ResetsBranch(branch.name)) {
+			if (branch.parent_id.GetIndex() == record.first) {
 				changes_made.push_back("created_branch:" + SQLQuotedIdentifier::ToString(branch.name));
 			}
 		}

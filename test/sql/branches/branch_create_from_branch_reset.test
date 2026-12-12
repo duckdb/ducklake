@@ -143,7 +143,7 @@ CALL ducklake_reset_branch('dl', 'dev', version => 5, expected_snapshot => 6)
 ----
 Branch "dev" is at snapshot 7, not the expected snapshot 6
 
-# a reset of k2 to snapshot 5 of dev is a commit of main alone, dev takes no snapshot for it
+# a reset of k2 to snapshot 5 of dev takes the next snapshot of dev, as the creation of k2 did
 statement ok
 CALL ducklake_reset_branch('dl', 'k2', version => 5)
 
@@ -160,7 +160,13 @@ SELECT snapshot_id, changes FROM dl.snapshots() ORDER BY snapshot_id DESC LIMIT 
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 4
 ----
-[5, 6, 7]
+[5, 6, 7, 8]
+
+# that snapshot is the head of dev, a reset of dev that expects the head before the reset of k2 is refused
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 5, expected_snapshot => 7)
+----
+Branch "dev" is at snapshot 8, not the expected snapshot 7
 
 # c is the last branch that continues from the first row of dev, the commit of its drop deletes that row
 statement ok
@@ -178,7 +184,7 @@ SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1
 ----
 0
 
-# k3 continues from snapshot 7 of dev, a transaction resets it to snapshot 6 of dev and creates x under dev
+# k3 continues from snapshot 8 of dev, a transaction resets it to snapshot 6 of dev and creates x under dev
 statement ok
 CALL ducklake_create_branch('dl', 'k3', from_branch => 'dev')
 
@@ -199,12 +205,26 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 ORDER BY branch_id
 ----
 9	k3	4	6
-10	x	4	8
+10	x	4	9
 
-# the snapshot dev takes for that commit names x, the branch the commit created under it, and not k3
+# dev takes one snapshot for that commit, its snapshot 10 names k3 and x in the order of the calls
 query II
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 4 AND snapshot_id > 7
 ORDER BY snapshot_id
 ----
-8	created_branch:"k3"
-9	created_branch:"x"
+8	created_branch:"k2"
+9	created_branch:"k3"
+10	created_branch:"k3",created_branch:"x"
+
+# an attach at dev lists the snapshot of a reset as it lists the snapshot of a creation
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+query II
+SELECT snapshot_id, changes FROM at_dev.snapshots() WHERE snapshot_id > 6 ORDER BY snapshot_id
+----
+7	{branches_created=[k2]}
+8	{branches_created=[k2]}
+9	{branches_created=[k3]}
+10	{branches_created=[k3, x]}
