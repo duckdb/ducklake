@@ -126,17 +126,25 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{branch} (DATA_PATH '{DATA_PATH}/{
 
 endloop
 
-query IIII
-SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT id FROM at_kid2.current_snapshot()),
-    (SELECT id FROM at_old.current_snapshot()), (SELECT id FROM at_base2.current_snapshot())
+query II
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t)
 ----
-5	6	4	2
+5	[1, 2, 10, 11]
 
-query IIII
-SELECT (SELECT list(i ORDER BY i) FROM at_kid.t), (SELECT list(i ORDER BY i) FROM at_kid2.t),
-    (SELECT list(i ORDER BY i) FROM at_old.t), (SELECT list(i ORDER BY i) FROM at_base2.t)
+query II
+SELECT (SELECT id FROM at_kid2.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid2.t)
 ----
-[1, 2, 10, 11]	[1, 2, 10, 11]	[1, 2, 10]	[1]
+6	[1, 2, 10, 11]
+
+query II
+SELECT (SELECT id FROM at_old.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_old.t)
+----
+4	[1, 2, 10]
+
+query II
+SELECT (SELECT id FROM at_base2.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_base2.t)
+----
+2	[1]
 
 # every attach lists the branch rows as they are stored
 query IIII
@@ -170,17 +178,20 @@ INSERT INTO at_kid.t VALUES (20)
 statement ok
 INSERT INTO at_dev.t VALUES (12)
 
-query III
-SELECT (SELECT list(i ORDER BY i) FROM at_kid.t), (SELECT list(i ORDER BY i) FROM at_dev.t),
-    (SELECT list(i ORDER BY i) FROM dl.t)
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t), (SELECT id FROM at_kid.current_snapshot())
 ----
-[1, 2, 10, 11, 20]	[1, 2, 10, 11, 12]	[1, 2]
+[1, 2, 10, 11, 20]	6
 
-query III
-SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT id FROM at_dev.current_snapshot()),
-    (SELECT id FROM dl.current_snapshot())
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT id FROM at_dev.current_snapshot())
 ----
-6	9	11
+[1, 2, 10, 11, 12]	9
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT id FROM dl.current_snapshot())
+----
+[1, 2]	11
 
 # a creation and an insert on the attach at dev write two attached databases, one transaction writes one
 statement ok
@@ -248,15 +259,23 @@ requires attaching it with the BRANCH option
 endloop
 
 # a version is a snapshot of the chain of the attach, the number 6 names one of main, one of dev and one of kid
-query IIIIII
+query IIII
 SELECT (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 3)),
     (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 4)),
     (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 5)),
-    (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 6)),
-    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6)),
-    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6))
+    (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 6))
 ----
-[1, 2]	[1, 2, 10]	[1, 2, 10, 11]	[1, 2, 10, 11, 20]	[1, 2, 10, 11]	[1, 2]
+[1, 2]	[1, 2, 10]	[1, 2, 10, 11]	[1, 2, 10, 11, 20]
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6)
+----
+[1, 2, 10, 11]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)
+----
+[1, 2]
 
 statement error
 SELECT * FROM at_kid.t AT (VERSION => 7)
@@ -372,11 +391,25 @@ INSERT INTO at_dev.t VALUES (14)
 statement ok
 INSERT INTO dl.t VALUES (3)
 
-query IIII
-SELECT (SELECT list(i ORDER BY i) FROM at_gk.t), (SELECT list(i ORDER BY i) FROM at_kid2.t),
-    (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(i ORDER BY i) FROM dl.t)
+query I
+SELECT list(i ORDER BY i) FROM at_gk.t
 ----
-[1, 2, 10, 11, 30, 40]	[1, 2, 10, 11, 30, 31]	[1, 2, 10, 11, 12, 13, 14]	[1, 2, 3]
+[1, 2, 10, 11, 30, 40]
+
+query I
+SELECT list(i ORDER BY i) FROM at_kid2.t
+----
+[1, 2, 10, 11, 30, 31]
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2, 10, 11, 12, 13, 14]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
 
 # gk reads each version of its chain in the branch that holds it, 6 is the snapshot the creation of kid left on dev
 query IIIII
@@ -475,10 +508,15 @@ CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
 include test/template/branch_named_files.test_template
 
 # the attaches at dev and at kid2 go on, the attach at kid ends at its next transaction
-query II
-SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(i ORDER BY i) FROM at_kid2.t)
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
 ----
-[1, 2, 10, 11, 12, 13, 14]	[1, 2, 10, 11, 30, 31]
+[1, 2, 10, 11, 12, 13, 14]
+
+query I
+SELECT list(i ORDER BY i) FROM at_kid2.t
+----
+[1, 2, 10, 11, 30, 31]
 
 statement error
 SELECT * FROM at_kid.t
@@ -536,9 +574,14 @@ SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 ----
 8
 
-query II
-SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM at_base2.t)
+query I
+SELECT list(i ORDER BY i) FROM dl.t
 ----
-[1, 2, 3]	[1]
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM at_base2.t
+----
+[1]
 
 include test/template/branch_write_invariants.test_template

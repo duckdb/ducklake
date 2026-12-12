@@ -155,7 +155,12 @@ WHERE branch_id = 1 OR snapshot_id = 9 ORDER BY branch_id, snapshot_id
 1	12	1	3	6
 
 # the attach at dev stayed open across the creations and reads every row dev committed, main reads its own
-query II con_writer
-SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(i ORDER BY i) FROM dl.t)
+query I con_writer
+SELECT list(i ORDER BY i) FROM at_dev.t
 ----
-[1, 10, 11, 12, 13, 14]	[1]
+[1, 10, 11, 12, 13, 14]
+
+query I con_writer
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1]
