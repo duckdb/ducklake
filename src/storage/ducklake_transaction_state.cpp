@@ -654,31 +654,24 @@ void DuckLakeTransactionState::CheckBranchConflicts(
 			ThrowNameConflict(branch.name, "drop branch", "dropped it already");
 		}
 	}
-	for (auto &branch : merged_branches) {
+	auto check_replayed = [&](const DuckLakeBranchInfo &branch, const char *action, const char *gone) {
 		auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
 		if (!committed) {
-			ThrowNameConflict(branch.name, "merge branch", "dropped or merged it already");
+			ThrowNameConflict(branch.name, action, gone);
 		}
 		if (!StringUtil::CIEquals(committed->name, branch.name)) {
 			// a reset took the name from the row, which stays for a branch that continues from it
-			ThrowNameConflict(branch.name, "merge branch", "reset it already");
+			ThrowNameConflict(branch.name, action, "reset it already");
 		}
 		if (continuing.find(branch.branch_id) != continuing.end()) {
-			ThrowNameConflict(branch.name, "merge branch", "created a branch that continues from it");
+			ThrowNameConflict(branch.name, action, "created a branch that continues from it");
 		}
+	};
+	for (auto &branch : merged_branches) {
+		check_replayed(branch, "merge branch", "dropped or merged it already");
 	}
 	for (auto &branch : rebased_branches) {
-		auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
-		if (!committed) {
-			ThrowNameConflict(branch.name, "rebase branch", "dropped, merged or rebased it already");
-		}
-		if (!StringUtil::CIEquals(committed->name, branch.name)) {
-			// the row a reset left without its name holds no branch to rebase
-			ThrowNameConflict(branch.name, "rebase branch", "reset it already");
-		}
-		if (continuing.find(branch.branch_id) != continuing.end()) {
-			ThrowNameConflict(branch.name, "rebase branch", "created a branch that continues from it");
-		}
+		check_replayed(branch, "rebase branch", "dropped, merged or rebased it already");
 	}
 	for (auto &branch : new_branches) {
 		if (DuckLakeBranchChain::FindBranch(branches, branch.name, dropped_branches)) {
