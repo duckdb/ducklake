@@ -1,4 +1,4 @@
-# An expiry of main behind the call and behind the commit of a rebase, on dl and meta, needs {writer_catalog}
+# An expiry of main behind the call and the commit of a rebase, needs dl and meta with limit 0 and {writer_catalog}
 
 statement ok
 SET ducklake_retry_wait_ms = 0

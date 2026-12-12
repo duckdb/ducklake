@@ -1,4 +1,4 @@
-# Attaches of a branch open across a rebase, needs reader_reads, writer_reads, {reader_catalog} and {writer_catalog}
+# Attaches open across a rebase, needs dl, meta, limit 0, reader_reads, writer_reads, {reader_catalog}, {writer_catalog}
 
 # the including file says what a transaction of each attach reads behind a commit of another connection
 query T
