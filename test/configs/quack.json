@@ -141,6 +141,7 @@
         "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_concurrent_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_delete_files_retried_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_open_attach_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_reset_concurrent_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_reset_held_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_stale_transaction_read_committed_postgres.test",
@@ -455,6 +456,12 @@
       "reason": "A call of a Quack client reads what is committed when it runs, so the one attempt of a rebase plans above a commit that landed behind its call and no attempt of it fails, test/sql/quack/branch_rebase_delete_files_retried.test covers the catalog and test/sql/branches/branch_rebase_delete_files_failed.test the files of failed attempts",
       "paths": [
         "test/sql/branches/branch_rebase_delete_files_retried.test"
+      ]
+    },
+    {
+      "reason": "A statement of a Quack client reads what is committed when it runs, so a transaction of a branch attach that is open across a rebase reads main at the old fork and its delete or update of a row the branch wrote finds no row, test/sql/quack/branch_rebase_open_attach.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_rebase_open_attach.test"
       ]
     },
     {
