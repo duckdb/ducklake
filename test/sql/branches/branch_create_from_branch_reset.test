@@ -228,3 +228,20 @@ SELECT snapshot_id, changes FROM at_dev.snapshots() WHERE snapshot_id > 6 ORDER 
 8	{branches_created=[k2]}
 9	{branches_created=[k3]}
 10	{branches_created=[k3, x]}
+
+# a second reset of dev to snapshot 4 continues from the row without a name and does not read its newest snapshot row
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%VALUES (11, %dev%, 3, 4);%'),
+    count(*) FILTER (WHERE query LIKE '%ORDER BY snapshot_id DESC LIMIT 1;%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0

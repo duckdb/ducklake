@@ -476,6 +476,8 @@ private:
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
 	//! Queues a branch that continues from the snapshot of its parent
 	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot);
+	//! Remembers the parent of a new branch when it is not main and holds a name among the rows
+	void RememberNamedParent(const vector<DuckLakeBranchInfo> &branches, idx_t parent_id);
 	//! Reads the head of the chain of a branch and returns the snapshot an AT clause names in it, else that head
 	unique_ptr<DuckLakeSnapshot> FindBranchSnapshot(const DuckLakeBranchChain &chain, const string &branch_name,
 	                                                optional_ptr<const BoundAtClause> at_clause, const char *action,

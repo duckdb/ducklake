@@ -276,7 +276,7 @@ public:
 	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;
 	//! Fails when a new branch continues from a snapshot that was expired, or dropped with its branch, meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
-	//! The newest snapshot row of each branch a new branch continues from, but main and one this commit drops or resets
+	//! The newest snapshot row of each parent but main, a dropped or reset one and, for a reset, one that held no name
 	map<idx_t, unique_ptr<DuckLakeSnapshot>> ParentHeads(const DuckLakeCommitContext &context) const;
 	//! The next snapshot of each such branch that holds a name, with the counters of its newest snapshot row
 	map<idx_t, DuckLakeSnapshot> ParentRecords(const vector<DuckLakeBranchInfo> &branches,
@@ -443,7 +443,7 @@ public:
 	vector<DuckLakeBranchInfo> dropped_branches;
 	//! The head a reset read for the branch it resets, by the id of the branch
 	map<idx_t, idx_t> reset_branch_heads;
-	//! The branches other than main that held a name when this transaction created a branch under them
+	//! The branches other than main that held a name when this transaction queued a branch that continues from them
 	set<idx_t> named_parents;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;

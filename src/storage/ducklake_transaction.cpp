@@ -2253,6 +2253,13 @@ void DuckLakeTransaction::QueueNewBranch(const string &name, idx_t parent_id, id
 	state->new_branches.push_back(std::move(branch));
 }
 
+void DuckLakeTransaction::RememberNamedParent(const vector<DuckLakeBranchInfo> &branches, idx_t parent_id) {
+	auto parent = DuckLakeBranchChain::FindBranch(branches, parent_id);
+	if (parent_id != 0 && parent && !parent->name.empty()) {
+		state->named_parents.insert(parent_id);
+	}
+}
+
 unique_ptr<DuckLakeSnapshot> DuckLakeTransaction::FindBranchSnapshot(const DuckLakeBranchChain &chain,
                                                                      const string &branch_name,
                                                                      optional_ptr<const BoundAtClause> at_clause,
@@ -2317,11 +2324,8 @@ void DuckLakeTransaction::CreateBranch(const string &name, const string &from_br
 	if (!row_now || !StringUtil::CIEquals(row_now->name, named->name)) {
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", from_branch);
 	}
-	auto parent_now = DuckLakeBranchChain::FindBranch(rows_now, fork->branch_id);
-	if (fork->branch_id != 0 && parent_now && !parent_now->name.empty()) {
-		// the commit ends the creation once this parent lost the name it holds now
-		state->named_parents.insert(fork->branch_id);
-	}
+	// the commit ends the creation once this parent lost the name it holds now
+	RememberNamedParent(rows_now, fork->branch_id);
 	QueueNewBranch(name, fork->branch_id, fork->snapshot_id);
 }
 
@@ -2419,6 +2423,8 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
 		throw InvalidInputException("Branch \"%s\" is at snapshot %d, not the expected snapshot %d", committed.name,
 		                            head->snapshot_id, expected_snapshot_id.GetIndex());
 	}
+	// the commit reads the newest snapshot row of the branch that owns the snapshot only when it holds a name now
+	RememberNamedParent(branches, target->branch_id);
 	// the new row continues from the branch that owns the snapshot, the commit retires or drops the row of the name
 	QueueNewBranch(committed.name, target->branch_id, target->snapshot_id);
 	state->reset_branch_heads[committed.branch_id] = head->snapshot_id;
