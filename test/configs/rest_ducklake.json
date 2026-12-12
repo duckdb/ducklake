@@ -1029,6 +1029,7 @@
       "paths": [
         "test/sql/branches/branch_attach_replace.test",
         "test/sql/branches/branch_attach_replace_mode.test",
+        "test/sql/branches/branch_attach_replace_moved_between.test",
         "test/sql/branches/branch_attach_replace_second_move.test",
         "test/sql/branches/branch_attach_replace_stale.test",
         "test/sql/branches/branch_attach_replace_transactions.test",
