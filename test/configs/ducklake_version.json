@@ -536,6 +536,7 @@
         "test/sql/branches/branch_inlined_tables_second_attach.test",
         "test/sql/branches/branch_write_flush.test",
         "test/sql/branches/branch_write_flush_file_deletions.test",
+        "test/sql/branches/branch_write_flush_reset.test",
         "test/sql/branches/branch_write_flush_statements.test",
         "test/sql/branches/branch_write_inlined_conflict.test",
         "test/sql/branches/branch_write_inlined_defining.test",
