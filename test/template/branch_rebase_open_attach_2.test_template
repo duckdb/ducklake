@@ -1,4 +1,4 @@
-# A reset of the rebased branch behind the rebase, needs what the first part leaves attached and open
+# A reset of the rebased branch behind the rebase, needs {writer_catalog} and what the first part leaves open
 
 # the new attach commits snapshot 8 of the branch, a writer reads that head and inserts
 statement ok
