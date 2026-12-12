@@ -86,16 +86,18 @@ endloop
 statement ok
 SET ducklake_debug_rest_commit_hold=0
 
-# the second commit arrived under the branch of dev, it is refused and its row is not in the snapshot of the first
-query II
-SELECT status, message FROM outcomes WHERE i = 1
+# the first commit came in under main and lands, a commit that comes in under the branch of dev is refused as the second
+query III
+SELECT i, status, message FROM outcomes ORDER BY i
 ----
-501	DuckLake "lake" was attached again at another branch than the one it is served at: attach it as it was served, or serve the other branch under a prefix of its own
+0	200	NULL
+1	501	DuckLake "lake" was attached again at another branch than the one it is served at: attach it as it was served, or serve the other branch under a prefix of its own
 
+# the row of the first is in the lake, the row of the second is not in its snapshot
 query I
-SELECT count(*) FROM lake.t WHERE i = 11
+SELECT list(i ORDER BY i) FROM lake.t
 ----
-0
+[10]
 
 statement ok
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))
