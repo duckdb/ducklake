@@ -176,7 +176,41 @@ SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, a) ORDER BY id
 ----
 4	[(1, 1), (2, 2), (3, 3), (4, 4), (81, 81), (90, 90)]
 
-# main took the commits of its own statements alone, the rename, late, the insert, three drops, upd2 and its drop
+# a pick of the update of upd, then tgt inserts into the table and is reset to its snapshot 3, two reasons again
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'upd', 3)
+----
+main	t	0	1	0
+
+statement ok
+INSERT INTO tgt.t VALUES (82, 82)
+
+statement ok
+CALL ducklake_reset_branch('lake', 'tgt', version => 3)
+
+# the conflict of the tables leads over the reset of the target as well
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+statement ok
+DETACH tgt
+
+# an attach of the name reads snapshot 3 without the two inserts, the row of the update holds the value of the fork
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, a) ORDER BY id) FROM tgt.t)
+----
+3	[(1, 1), (2, 2), (3, 3), (4, 4), (90, 90)]
+
+# main took the commits of its own statements alone, the rename, late, the insert, four drops, upd2 and the reset
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 7 ORDER BY snapshot_id
 ----
@@ -188,21 +222,24 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 13	{branches_dropped=[gone]}
 14	{branches_created=[upd2]}
 15	{branches_dropped=[upd2]}
+16	{branches_created=[tgt], branches_dropped=[tgt]}
 
+# the reset left the row of tgt without a name, tgt continues from its snapshot 3
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
 0	main	NULL	NULL
-1	tgt	0	2
+1	NULL	0	2
 4	upd	0	2
 6	late	0	8
+8	tgt	1	3
 
-# upd, the source of the pick that landed on late, holds its snapshot to the end beside those of tgt and late
+# upd, the source of the pick that landed on late, holds its snapshot to the end, the row without a name its three
 query IT
 SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id <> 0
 GROUP BY branch_id ORDER BY branch_id
 ----
-1	[3, 4]
+1	[3, 4, 5]
 4	[3]
 6	[9]
 
