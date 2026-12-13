@@ -941,11 +941,15 @@ SELECT count(*) - getvariable('scheduled') FROM meta.ducklake_files_scheduled_fo
 3
 
 # main and stay read their tables as before
-query III
-SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u),
-       (SELECT (count(*), sum(i)) FROM dl.f)
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
 ----
-[1, 2]	[10]	(20, 190)
+[1, 2]	[10]
+
+query II
+SELECT count(*), sum(i) FROM dl.f
+----
+20	190
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS stay (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
