@@ -18,7 +18,7 @@ SELECT ordinality AS position, regexp_replace(regexp_replace(regexp_replace(rege
     '\S+\.("?ducklake)', '\1', 'g'),
     '''[^'']*''::TIMESTAMP WITH TIME ZONE', '<time>', 'g'),
     'ducklake-[0-9a-f-]{36}', 'ducklake-<uuid>', 'g'),
-    '''[^'']*(ducklake-<uuid>[-a-z]*\.parquet)'', (true|false)', '''\1'', <relative>', 'g'),
+    '''[^'']*(ducklake-<uuid>[-a-z]*\.(parquet|puffin))'', (true|false)', '''\1'', <relative>', 'g'),
     '(''\w+'', \d+), \d+, \d+,', '\1, <size>, <footer>,', 'g') AS statement
 FROM (SELECT string_split(query, ';') AS statements FROM duckdb_logs_parsed('DuckLakeMetadata')
         WHERE contains(query, marker)),
