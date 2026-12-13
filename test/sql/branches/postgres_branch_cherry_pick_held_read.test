@@ -68,3 +68,10 @@ include test/template/branch_cherry_pick_held_read.test_template
 
 statement ok
 DETACH rc
+
+# the schemas of the two rounds hold a view in the place of the changes rows, none is left behind
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_cherry_pick_held_rr CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_cherry_pick_held_rc CASCADE')
