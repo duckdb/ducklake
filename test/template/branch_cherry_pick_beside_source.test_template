@@ -1,4 +1,4 @@
-# Picks beside a commit of the source and a drop and a reset through {other}, needs {DATA_PATH}, {branch_meta}, lake
+# Picks beside a commit, a drop and a reset of the source, needs {DUCKLAKE_CONNECTION}, {branch_meta}, {other}, lake
 
 statement ok
 CREATE TABLE lake.t (id INTEGER, a INTEGER)

@@ -1,4 +1,4 @@
-# Picks of commits that insert, delete and update on lake and meta, needs {DUCKLAKE_CONNECTION}, {pick_meta}, lake
+# Picks of inserts, updates and deletes on lake and meta, needs {DUCKLAKE_CONNECTION}, {pick_meta}, lake with inlining 0
 
 # the commits of dev are made as commits of main through an attach of their own and relabelled below
 statement ok

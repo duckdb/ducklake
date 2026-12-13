@@ -1,4 +1,4 @@
-# Picks beside other commits, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {pick_meta}, {stale_attempts}, {view_lands}
+# Picks beside other commits on lake and meta, needs {DUCKLAKE_CONNECTION}, {pick_meta}, {stale_attempts}, {view_lands}
 
 # the commits of the branches are made as commits of main through an attach of their own and relabelled below
 statement ok

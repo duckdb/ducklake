@@ -1,4 +1,4 @@
-# Picks over the chain of a branch beside main under the same numbers, needs {DUCKLAKE_CONNECTION}, {pick_meta}, lake
+# Picks over a chain where main holds the same numbers, needs {DUCKLAKE_CONNECTION}, {pick_meta}, lake with inlining 0
 
 # main inlines a row in snapshot 2 and in snapshot 3, dev continues from snapshot 3
 statement ok
