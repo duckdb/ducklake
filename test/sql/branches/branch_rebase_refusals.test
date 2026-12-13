@@ -290,6 +290,12 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
 Invalid Input Error: Cannot merge branch "dev", this transaction rebases it already
 
+# the refusal ended the transaction and the rebase it held
+statement error
+SELECT count(*) FROM dl.t
+----
+TransactionContext Error: Current transaction is aborted (please ROLLBACK)
+
 statement ok
 ROLLBACK
 
