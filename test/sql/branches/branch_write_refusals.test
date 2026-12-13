@@ -358,6 +358,26 @@ A DuckLake attached at a branch does not support flushing inlined data together 
 
 include test/template/branch_lake_state.test_template
 
+# a removal of a data file behind the flush of its transaction is refused where the transaction commits
+statement ok
+SET VARIABLE t_file = (SELECT filename FROM dev.t WHERE i = 1)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+CALL ducklake_remove_data_files('dev', 't', getvariable('t_file'))
+
+statement error
+COMMIT
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+include test/template/branch_lake_state.test_template
+
 # a second flush in one transaction is refused where it is bound
 statement ok
 BEGIN
@@ -498,7 +518,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-51	1
+52	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok
