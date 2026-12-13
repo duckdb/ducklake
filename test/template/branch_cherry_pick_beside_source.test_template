@@ -192,6 +192,12 @@ COMMIT
 ----
 <REGEX>:.*transaction\.\nThe branch "low" that DuckLake "low" is attached at was reset: detach and attach it again.*
 
+# a call behind the reset finds no snapshot 3 under the name
+statement error
+CALL ducklake_cherry_pick('lake', 'low', 3)
+----
+No snapshot found at version 3 of branch "low"
+
 # main holds what the four picks that landed wrote and no row of a writer, its own rows under the row ids they had
 query III
 SELECT rowid, id, a FROM lake.t ORDER BY rowid
