@@ -185,7 +185,7 @@ CALL disable_logging()
 query III
 SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch WHERE branch_id = 4;')),
        count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
-       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_files_scheduled_for_deletion%')
+       count(*) FILTER (WHERE query LIKE '%ducklake_files_scheduled_for_deletion%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	0	0
