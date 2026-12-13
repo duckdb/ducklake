@@ -262,16 +262,17 @@ statement ok
 SET VARIABLE attempts = (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
     WHERE query LIKE '%STRING_AGG(changes_made%')
 
-# and lists the data files and the delete files once, each listing names both rows once in the order of the calls
-query III
-SELECT count(*) FILTER (WHERE query LIKE '%f.data_file_id, f.table_id, f.path, f.path_is_relative%' ||
+# the log holds an attempt, each lists the data files and the delete files once and names both rows in call order
+query IIII
+SELECT getvariable('attempts') > 0,
+       count(*) FILTER (WHERE query LIKE '%f.data_file_id, f.table_id, f.path, f.path_is_relative%' ||
                                          'branch_id IN (8, 7)%branch_id NOT IN (8, 7)%') - getvariable('attempts'),
        count(*) FILTER (WHERE query LIKE '%f.delete_file_id, f.table_id, f.path, f.path_is_relative%' ||
                                          'branch_id IN (8, 7)%branch_id NOT IN (8, 7)%') - getvariable('attempts'),
        count(*) - 2 * getvariable('attempts')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'
 ----
-0	0	0
+true	0	0	0
 
 # the four files of the two rows are scheduled once, beside the six scheduled before
 query II
