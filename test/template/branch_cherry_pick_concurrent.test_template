@@ -666,7 +666,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error con1
 COMMIT
 ----
-Transaction conflict - attempting to delete from table with index "10" - but another transaction has inserted into it
+<REGEX>:.*attempting to delete from table with index "10" - but another transaction has inserted into it\n
 
 statement ok
 CALL disable_logging()
