@@ -1,0 +1,77 @@
+# name: test/sql/rest/rest_compaction_result_chunks.test
+# description: The result chunks of the maintenance functions on a REST attachment pass DuckDB's verification modes
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+# the verification mode is one setting for the whole process
+statement ok
+SET VARIABLE verification_mode = current_setting('debug_verification_mode')
+
+foreach mode verify_vectors verify_serialization
+
+statement ok
+SET debug_verification_mode = '{mode}'
+
+statement ok
+CREATE TABLE dl.a(i INTEGER)
+
+statement ok
+CREATE TABLE dl.b(i INTEGER)
+
+statement ok
+INSERT INTO dl.a VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.b VALUES (1), (2), (3)
+
+query III
+SELECT * FROM ducklake_flush_inlined_data('dl') ORDER BY ALL
+----
+main	a	2
+main	b	3
+
+statement ok
+INSERT INTO dl.a VALUES (3)
+
+query III
+SELECT * FROM ducklake_flush_inlined_data('dl')
+----
+main	a	1
+
+query IIII
+SELECT * FROM ducklake_merge_adjacent_files('dl')
+----
+main	a	2	1
+
+statement ok
+DELETE FROM dl.b WHERE i > 1
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('dl', delete_threshold => 0.5)
+----
+main	b	1	1
+
+query II
+SELECT (SELECT sum(i) FROM dl.a), (SELECT sum(i) FROM dl.b)
+----
+6	1
+
+statement ok
+DROP TABLE dl.a
+
+statement ok
+DROP TABLE dl.b
+
+endloop
+
+statement ok
+SET debug_verification_mode = getvariable('verification_mode')
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

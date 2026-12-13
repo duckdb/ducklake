@@ -7,6 +7,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
@@ -95,8 +96,12 @@ void DuckLakeServerSideCommit::SetRetryConfigOverride(const DuckLakeRetryConfig 
 	retry_config = retry_config_p;
 }
 
+void DuckLakeServerSideCommit::SetFilesOwnedByClient(bool files_owned_by_client_p) {
+	files_owned_by_client = files_owned_by_client_p;
+}
+
 DuckLakeServerSideCommitResult DuckLakeServerSideCommit::Run() {
-	supports_v1_1_metadata = ReadSupportsV1_1Metadata();
+	catalog_version = ReadCatalogVersion();
 	ReadCommitHeader();
 	ReadColumnTypes();
 	ReadStagedDeleteFiles();
@@ -109,23 +114,14 @@ DuckLakeServerSideCommitResult DuckLakeServerSideCommit::Run() {
 	ReadStagedCompactions();
 	ReadStagedNameMaps();
 
-	// Derive transaction_changes from local_changes the same way DuckLakeTransaction does.
-	for (auto &entry : state->local_changes.Changes()) {
-		DuckLakeTransaction::AddTableChanges(entry.first, entry.second, transaction_changes);
-	}
-	// Mirror whole-file drops into the conflict-detection set.
-	transaction_changes.tables_deleted_from.insert(state->tables_deleted_from.begin(),
-	                                               state->tables_deleted_from.end());
-	transaction_changes.tables_delete_attempted.insert(state->tables_delete_attempted.begin(),
-	                                                   state->tables_delete_attempted.end());
+	state->AddDataChanges(transaction_changes);
 	commit_tables = transaction_changes.GetChangedTables();
 
 	idx_t committed_snapshot_id = 0;
 	idx_t committed_schema_version = static_cast<idx_t>(schema_version);
 	// Run the whole commit batch (snapshot + data/stats + changes) in one transaction
 	fresh_conn.BeginTransaction();
-	state->Commit(transaction_snapshot, transaction_changes, retry_config,
-	              BuildContext(committed_snapshot_id, committed_schema_version));
+	state->Commit(transaction_changes, retry_config, BuildContext(committed_snapshot_id, committed_schema_version));
 
 	DuckLakeServerSideCommitResult result;
 	result.committed_snapshot_id = static_cast<int64_t>(committed_snapshot_id);
@@ -152,6 +148,7 @@ void DuckLakeServerSideCommit::ReadCommitHeader() {
 	}
 	state = make_uniq<DuckLakeTransactionState>(*context.db, /*require_commit_message=*/false, new_name_maps,
 	                                            std::move(data_path), std::move(separator));
+	state->files_owned_by_client = files_owned_by_client;
 	state->commit_info.author = row.GetBaseValue(0);
 	state->commit_info.commit_message = row.GetBaseValue(1);
 	state->commit_info.commit_extra_info = row.GetBaseValue(2);
@@ -214,12 +211,17 @@ void DuckLakeServerSideCommit::ReadColumnTypes() {
 	if (table_ids.empty()) {
 		return;
 	}
-	auto query = StringUtil::Format("SELECT col.table_id, col.column_id, col.column_type "
-	                                "FROM %s.ducklake_column col "
-	                                "WHERE col.end_snapshot IS NULL "
-	                                "AND col.table_id IN (%s)",
-	                                schema_id, JoinIds(table_ids));
-	auto result = RunQuery(query, "read column types");
+	// the server commits on main, so the live columns are those of main at the transaction snapshot
+	string live = "col.end_snapshot IS NULL";
+	if (SupportsRowVisibility(catalog_version)) {
+		live =
+		    DuckLakeMetadataManager::RowVisibility("col", DuckLakeMetadataManager::RowKind("column"), "{SNAPSHOT_ID}");
+	}
+	auto result = RunQuery(StringUtil::Format("SELECT col.table_id, col.column_id, col.column_type "
+	                                          "FROM {METADATA_CATALOG}.ducklake_column col "
+	                                          "WHERE %s AND col.table_id IN (%s)",
+	                                          live, JoinIds(table_ids)),
+	                       "read column types", transaction_snapshot);
 	for (auto &row : *result) {
 		column_types.emplace(make_pair(TableIndex(AsIdx(row, 0)), FieldIndex(AsIdx(row, 1))),
 		                     DuckLakeTypes::FromString(row.GetValue<string>(2)));
@@ -383,19 +385,16 @@ void DuckLakeServerSideCommit::ReadStagedDeleteFiles() {
 
 	map<pair<TableIndex, string>, vector<DuckLakeDeleteFile>> grouped;
 	for (auto &row : *result) {
+		DuckLakeDeleteFile f;
+		FillDeleteFileCommon(f, row, /*base=*/3);
+		f.row_group_count = OptIdx(row, 16);
 		if (!row.IsNull(15)) {
-			DuckLakeDeleteFile f;
-			FillDeleteFileCommon(f, row, /*base=*/3);
-			f.row_group_count = OptIdx(row, 16);
 			attached_deletes[AsIdx(row, 15)].push_back(std::move(f));
 			continue;
 		}
 		pair<TableIndex, string> key(TableIndex(AsIdx(row, 0)), row.GetValue<string>(1));
-		DuckLakeDeleteFile f;
 		f.data_file_id = DataFileIndex(AsIdx(row, 2));
 		f.data_file_path = key.second;
-		FillDeleteFileCommon(f, row, /*base=*/3);
-		f.row_group_count = OptIdx(row, 16);
 		f.overwrites_existing_delete = OptBoolFalse(row, 12);
 		if (!row.IsNull(13)) {
 			f.overwritten_delete_file.delete_file_id = DataFileIndex(AsIdx(row, 13));
@@ -542,14 +541,13 @@ shared_ptr<DuckLakeTableStats> DuckLakeServerSideCommit::GetExistingTableStats(T
 		}
 	}
 	read_tables.push_back(table_id);
-	string sql =
-	    StringUtil::Replace(DuckLakeMetadataManager::GlobalTableStatsQuery(supports_v1_1_metadata, read_tables),
-	                        "{METADATA_CATALOG}", schema_id);
-	auto result = RunQuery(sql, "read existing table stats");
+	auto result =
+	    RunQuery(DuckLakeMetadataManager::GlobalTableStatsQuery(SupportsV1_1Metadata(catalog_version), read_tables),
+	             "read existing table stats");
 	auto global_stats = DuckLakeMetadataManager::ParseGlobalTableStats(*result);
-	DuckLakeMetadataManager::FillMissingTableSizes(global_stats, [&](string query) {
-		return RunQuery(StringUtil::Replace(query, "{METADATA_CATALOG}", schema_id), "read missing table sizes");
-	});
+	DuckLakeMetadataManager::FillMissingTableSizes(
+	    global_stats, [&](string query) { return RunQuery(std::move(query), "read missing table sizes"); },
+	    DuckLakeMetadataManager::DataFileSource(SupportsFileVisibilityEvents(catalog_version), "{METADATA_CATALOG}"));
 	for (auto &read_table : read_tables) {
 		existing_table_stats[read_table] = nullptr;
 	}
@@ -559,19 +557,20 @@ shared_ptr<DuckLakeTableStats> DuckLakeServerSideCommit::GetExistingTableStats(T
 	return existing_table_stats[table_id];
 }
 
-bool DuckLakeServerSideCommit::ReadSupportsV1_1Metadata() {
-	string sql = StringUtil::Replace("SELECT value FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'version'",
-	                                 "{METADATA_CATALOG}", schema_id);
-	auto result = RunQuery(sql, "read catalog version");
+DuckLakeVersion DuckLakeServerSideCommit::ReadCatalogVersion() {
+	auto result = RunQuery("SELECT value FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'version'",
+	                       "read catalog version");
 	for (auto &row : *result) {
-		return DuckLakeVersionFromString(row.GetValue<string>(0)) >= DuckLakeVersion::V1_1;
+		return DuckLakeVersionFromString(row.GetValue<string>(0));
 	}
-	return false;
+	return DuckLakeVersion::V1_0;
 }
 
 DuckLakeSnapshot DuckLakeServerSideCommit::ReadLatestSnapshot() {
-	string sql = StringUtil::Replace(DuckLakeMetadataManager::LatestSnapshotQuery(), "{METADATA_CATALOG}", schema_id);
-	auto result = RunQuery(sql, "read latest snapshot");
+	// the server side commits on main
+	auto query = SupportsBranching(catalog_version) ? DuckLakeMetadataManager::HeadSnapshotQuery("branch_id = 0")
+	                                                : DuckLakeMetadataManager::LatestSnapshotQuery();
+	auto result = RunQuery(std::move(query), "read latest snapshot");
 	auto snapshot = DuckLakeMetadataManager::ParseSnapshot(*result);
 	if (!snapshot) {
 		throw IOException("Server-side ducklake_commit: no snapshot found");
@@ -589,10 +588,15 @@ unique_ptr<DuckLakeStats> DuckLakeServerSideCommit::BuildStatsMap(vector<DuckLak
 
 vector<Identifier> DuckLakeServerSideCommit::LookupInlinedTableNames(TableIndex table_id) {
 	vector<Identifier> names;
-	auto sql = SubstitutePlaceholders(DuckLakeMetadataManager::GetInlinedTableNamesSql(table_id), transaction_snapshot);
-	auto result = RunQuery(sql, "lookup inlined table names");
+	auto result = RunQuery(DuckLakeMetadataManager::GetInlinedTableNamesSql(
+	                           table_id, SupportsRowVisibility(catalog_version), DuckLakeBranchChain::Main()),
+	                       "lookup inlined table names", transaction_snapshot);
 	for (auto &row : *result) {
-		names.push_back(row.GetValue<Identifier>(0));
+		auto inlined_table_name = row.GetValue<Identifier>(0);
+		if (SupportsRowVisibility(catalog_version)) {
+			DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id);
+		}
+		names.push_back(inlined_table_name);
 	}
 	return names;
 }
@@ -602,13 +606,14 @@ const Identifier &DuckLakeServerSideCommit::ResolveInlinedTableName(TableIndex t
 	if (it != inlined_table_name_cache.end()) {
 		return it->second;
 	}
-	auto lookup = StringUtil::Replace(DuckLakeMetadataManager::LatestInlinedTableQuery(table_id.index),
-	                                  "{METADATA_CATALOG}", schema_id) +
-	              ";";
-	auto result = RunQuery(lookup, "lookup inlined table name");
+	auto result =
+	    RunQuery(DuckLakeMetadataManager::LatestInlinedTableQuery(table_id.index) + ";", "lookup inlined table name");
 	Identifier name;
 	for (auto &row : *result) {
 		name = row.GetValue<Identifier>(0);
+		if (SupportsRowVisibility(catalog_version)) {
+			DuckLakeMetadataManager::VerifyInlinedTableName(name, table_id);
+		}
 	}
 	return inlined_table_name_cache.emplace(table_id.index, std::move(name)).first->second;
 }
@@ -637,9 +642,9 @@ string DuckLakeServerSideCommit::BuildInlinedDataInserts(const vector<DuckLakeIn
 		for (auto &tuple : tuples) {
 			cells_per_row.push_back(tuple.size() >= 2 ? tuple.substr(1, tuple.size() - 2) : tuple);
 		}
-		batch += DuckLakeMetadataManager::FormatInlinedDataInsert(inlined_table_name, entry.row_id_start, has_preserved,
-		                                                          has_preserved ? &row_ids_it->second : nullptr,
-		                                                          cells_per_row);
+		batch += DuckLakeMetadataManager::FormatInlinedDataInsert(
+		    inlined_table_name, entry.row_id_start, has_preserved, has_preserved ? &row_ids_it->second : nullptr,
+		    cells_per_row, SupportsRowVisibility(catalog_version));
 	}
 	return batch;
 }
@@ -647,13 +652,12 @@ string DuckLakeServerSideCommit::BuildInlinedDataInserts(const vector<DuckLakeIn
 DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_snapshot_id,
                                                              idx_t &committed_schema_version) {
 	DuckLakeCommitContext ctx;
-	ctx.commit_info = state->commit_info;
 	ctx.skip_drop_empty_inlined = true;
-	ctx.supports_v1_1_metadata = supports_v1_1_metadata;
-	ctx.snapshot_and_stats_query = DuckLakeMetadataManager::SnapshotAndStatsAndChangesQuery(supports_v1_1_metadata);
-	ctx.conflict_query_executor = [this](string q) -> unique_ptr<QueryResult> {
-		auto sql = SubstitutePlaceholders(std::move(q), transaction_snapshot);
-		return fresh_conn.Query(sql);
+	ctx.catalog_version = catalog_version;
+	ctx.snapshot_and_stats_query = DuckLakeMetadataManager::SnapshotAndStatsAndChangesQuery(
+	    ctx.SupportsV1_1Metadata(), ctx.SupportsBranching(), "branch_id = 0", 0);
+	ctx.conflict_query_executor = [this](string q) {
+		return Query(std::move(q), transaction_snapshot);
 	};
 	ctx.get_snapshot = [this]() {
 		return transaction_snapshot;
@@ -673,23 +677,21 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 	ctx.prepare_retry = [this]() {
 		fresh_conn.BeginTransaction();
 	};
-	ctx.query_metadata = [this](string q) -> unique_ptr<QueryResult> {
+	ctx.query_metadata = [this](string q) {
 		// Snapshot-scoped placeholders are absent on this path; empty snapshot is a no-op.
-		DuckLakeSnapshot empty {};
-		auto sql = SubstitutePlaceholders(std::move(q), empty);
-		return fresh_conn.Query(sql);
+		return Query(std::move(q), DuckLakeSnapshot());
 	};
-	ctx.query_metadata_with_snapshot = [this](DuckLakeSnapshot snapshot, string q) -> unique_ptr<QueryResult> {
-		auto sql = SubstitutePlaceholders(std::move(q), snapshot);
-		return fresh_conn.Query(sql);
+	ctx.query_metadata_with_snapshot = [this](DuckLakeSnapshot snapshot, string q) {
+		return Query(std::move(q), snapshot);
 	};
 	ctx.write_inlined_data = [this](DuckLakeSnapshot &, const vector<DuckLakeInlinedDataInfo> &new_data,
 	                                const vector<DuckLakeTableInfo> &, const vector<DuckLakeTableInfo> &) -> string {
 		return BuildInlinedDataInserts(new_data);
 	};
-	ctx.write_inlined_file_deletes = [](const vector<DuckLakeInlinedFileDeletionInfo> &new_deletes) -> string {
+	ctx.write_inlined_file_deletes = [this](const vector<DuckLakeInlinedFileDeletionInfo> &new_deletes) -> string {
 		bool created_new_table = false;
-		return DuckLakeMetadataManager::WriteNewInlinedFileDeletesSql(new_deletes, created_new_table);
+		return DuckLakeMetadataManager::WriteNewInlinedFileDeletesSql(new_deletes, created_new_table,
+		                                                              SupportsRowVisibility(catalog_version));
 	};
 	ctx.get_table_stats = [this](TableIndex table_id) -> shared_ptr<DuckLakeTableStats> {
 		return GetExistingTableStats(table_id);
@@ -699,13 +701,13 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 	};
 	ctx.get_table_column_schema = [this](TableIndex table_id) {
 		vector<DuckLakeColumnSchemaEntry> schema;
-		auto sql =
-		    SubstitutePlaceholders(DuckLakeMetadataManager::GetTableColumnSchemaSql(table_id), transaction_snapshot);
-		auto result = RunQuery(sql, "read table column schema");
+		auto result = RunQuery(DuckLakeMetadataManager::GetTableColumnSchemaSql(
+		                           table_id, SupportsRowVisibility(catalog_version), DuckLakeBranchChain::Main()),
+		                       "read table column schema", transaction_snapshot);
 		for (auto &row : *result) {
 			// parent_column IS NULL => top-level root; otherwise a nested leaf carrying its own leaf type.
 			bool is_root = row.IsNull(3);
-			schema.push_back({FieldIndex(static_cast<idx_t>(row.GetValue<int64_t>(0))), row.GetValue<Identifier>(1),
+			schema.push_back({FieldIndex(AsIdx(row, 0)), row.GetValue<Identifier>(1),
 			                  DuckLakeTypes::FromString(row.GetValue<string>(2)), is_root});
 		}
 		return schema;
@@ -721,10 +723,10 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 		if (InlinedFileDeletionTableExists(table_id)) {
 			inlined_deletion_table = DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id);
 		}
-		auto sql = SubstitutePlaceholders(
-		    DuckLakeMetadataManager::GetNetDataFileRowCountSql(table_id, inlined_deletion_table, false, true),
-		    transaction_snapshot);
-		auto result = RunQuery(sql, "read net data file row count");
+		auto result = RunQuery(DuckLakeMetadataManager::GetNetDataFileRowCountSql(
+		                           table_id, inlined_deletion_table, SupportsFileVisibilityEvents(catalog_version),
+		                           DuckLakeBranchChain::Main(), false, true),
+		                       "read net data file row count", transaction_snapshot);
 		for (auto &row : *result) {
 			return row.GetValue<idx_t>(0);
 		}
@@ -735,7 +737,7 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 	ctx.set_catalog_version = [&committed_schema_version](idx_t v) {
 		committed_schema_version = v;
 	};
-	ctx.set_committed_snapshot_id = [&committed_snapshot_id](idx_t v) {
+	ctx.set_committed_snapshot_id = [&committed_snapshot_id](idx_t v, idx_t, idx_t) {
 		committed_snapshot_id = v;
 	};
 	return ctx;
@@ -756,8 +758,13 @@ string DuckLakeServerSideCommit::SubstitutePlaceholders(string sql, const DuckLa
 	return sql;
 }
 
-unique_ptr<QueryResult> DuckLakeServerSideCommit::RunQuery(const string &query, const char *what) {
-	auto result = fresh_conn.Query(query);
+unique_ptr<QueryResult> DuckLakeServerSideCommit::Query(string query, const DuckLakeSnapshot &snapshot) {
+	return fresh_conn.Query(SubstitutePlaceholders(std::move(query), snapshot));
+}
+
+unique_ptr<QueryResult> DuckLakeServerSideCommit::RunQuery(string query, const char *what,
+                                                           const DuckLakeSnapshot &snapshot) {
+	auto result = Query(std::move(query), snapshot);
 	result->ThrowIfError(StringUtil::Format("Server-side ducklake_commit (%s) failed: ", what));
 	return result;
 }

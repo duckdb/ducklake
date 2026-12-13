@@ -42,12 +42,14 @@ public:
 	//! File systems allow at most 255 bytes in a file name
 	static constexpr idx_t MAX_FILE_NAME_LENGTH = 255;
 
+	//! Whether a cast to or from the type reads an instant in the time zone of the session, also in a nested type
+	static bool DependsOnTimeZone(const LogicalType &type);
 	//! The value of a literal or of a cast over one, a cast of a time zone type needs the context
 	static bool TryGetLiteralValue(const ParsedExpression &expr, Value &result,
 	                               optional_ptr<ClientContext> context = nullptr);
 	//! Casts stored text to a type when the value prints as the same text
 	static bool TryReadTextAs(const Value &text, const LogicalType &type, Value &result);
-	//! The snapshot id a VERSION string reads as, such a string is never the name of a snapshot tag
+	//! The snapshot id a VERSION string reads as, such a string is never the name of a snapshot tag or a branch
 	static optional<Value> TryParseSnapshotId(const Value &version);
 	//! The expression of a literal default stored as text, for a column of the given type
 	static unique_ptr<ParsedExpression> LiteralDefaultExpression(const Value &text, const LogicalType &type);
@@ -57,6 +59,8 @@ public:
 	static string ToQuotedList(const vector<Identifier> &input, char list_separator = ',');
 	static vector<string> ParseQuotedList(const string &input, char list_separator = ',');
 	static string StatsToString(const string &text);
+	//! Strips the quotes of a SQL string literal, returns the input if it is not one
+	static string UnquoteSQLString(const string &str);
 	static string ValueToSQL(DuckLakeMetadataManager &metadata_manager, ClientContext &context, const Value &val);
 
 	static ParsedCatalogEntry ParseCatalogEntry(const string &input);
@@ -105,7 +109,7 @@ public:
 	                                           const ColumnList &columns,
 	                                           optional_ptr<const map<string, string>> table_options = nullptr);
 	//! Throws if a column conflicts with inlined data metadata columns when enabling inlining
-	static void ValidateCanEnableInlining(const ColumnList &columns, bool prefixed_inlined_columns,
+	static void ValidateCanEnableInlining(const ColumnList &columns, const DuckLakeCatalog &catalog,
 	                                      const Identifier &table_name);
 
 	//! Copy extension-registered settings from one context onto another. Core engine settings
@@ -113,10 +117,14 @@ public:
 	static void CopyExtensionSettings(ClientContext &from, ClientContext &to);
 	//! Reset the given extension settings of a context to their defaults, skipping those that are not registered
 	static void ResetExtensionSettings(ClientContext &context, const vector<string> &names);
+	//! Sets an extension setting of the session, if the extension that defines it is loaded
+	static void SetExtensionSetting(ClientContext &context, const string &name, const Value &value);
 
 	static string ParseConfigOptionValue(ClientContext &context, const string &option, const Value &val);
 	static void ValidateConfigOptionScope(const string &option, bool has_schema, bool has_table);
 	static void ValidateConfigOptionName(const string &option);
+	//! The description of a config option, NULL if DuckLake does not know the option
+	static Value GetConfigOptionDescription(const string &option);
 
 	//! Storage type of an inlined column, VARIANT becomes a Parquet Variant BLOB where VARIANT is not native
 	static LogicalType GetInlinedStorageType(DuckLakeMetadataManager &metadata_manager, const LogicalType &type);

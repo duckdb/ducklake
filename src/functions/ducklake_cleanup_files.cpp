@@ -13,20 +13,6 @@ struct CleanupBindData : public MetadataBindData {
 	explicit CleanupBindData(DuckLakeCatalog &catalog, CleanupType type) : catalog(catalog), type(type) {
 	}
 
-	string GetFilter() const {
-		if (timestamp_filter.empty()) {
-			return "";
-		}
-		switch (type) {
-		case CleanupType::OLD_FILES:
-			return StringUtil::Format("WHERE schedule_start::TIMESTAMPTZ < '%s'", timestamp_filter);
-		case CleanupType::ORPHANED_FILES:
-			return StringUtil::Format(" AND last_modified::TIMESTAMPTZ < '%s'", timestamp_filter);
-		default:
-			throw InternalException("Unknown Cleanup type for GetFilter()");
-		}
-	}
-
 	string GetFunctionName() const {
 		switch (type) {
 		case CleanupType::OLD_FILES:
@@ -53,20 +39,17 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	auto result = make_uniq<CleanupBindData>(ducklake_catalog, type);
 
-	const auto older_than_default = ducklake_catalog.GetConfigOption<string>("delete_older_than", {}, {}, "2 days");
+	const auto older_than_default = ducklake_catalog.GetConfigOption<string>("delete_older_than", {}, "2 days");
 
-	Value dry_run;
-	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "dry_run", "boolean", dry_run)) {
-		result->dry_run = BooleanValue::Get(dry_run);
-	}
+	result->dry_run = DuckLakeTableFunctionUtil::GetBooleanOption(input, "dry_run", false);
 	if (!result->dry_run) {
 		ducklake_catalog.VerifyWritable();
+		if (ducklake_catalog.OnBranch()) {
+			ducklake_catalog.ThrowUnsupportedOnBranch(type == CleanupType::OLD_FILES ? "cleaning up files"
+			                                                                         : "deleting orphaned files");
+		}
 	}
-	bool cleanup_all = false;
-	Value cleanup_all_value;
-	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "cleanup_all", "boolean", cleanup_all_value)) {
-		cleanup_all = BooleanValue::Get(cleanup_all_value);
-	}
+	bool cleanup_all = DuckLakeTableFunctionUtil::GetBooleanOption(input, "cleanup_all", false);
 	Value older_than;
 	bool has_timestamp = DuckLakeTableFunctionUtil::TryGetTimestampOption(input, "older_than", older_than);
 	if ((cleanup_all == has_timestamp && cleanup_all == true) ||
@@ -96,7 +79,7 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 			                            result->GetFunctionName());
 		}
 		auto &metadata_manager = transaction.GetMetadataManager();
-		result->files = metadata_manager.GetFilesForCleanup(result->GetFilter(), type);
+		result->files = metadata_manager.GetFilesForCleanup(result->timestamp_filter, type);
 		for (auto &file : result->files) {
 			result->rows.push_back({Value(file.path)});
 		}

@@ -1,0 +1,134 @@
+# name: test/sql/branches/postgres_branch_name_create_read_committed.test
+# description: a read by name answers the tag that one commit creates with a branch of the name between its statements
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_name_create_rc CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_name_create_rc', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+# every insert adds the id of its snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+# a tag of another name gives the scan of the tag rows a row to wait on
+statement ok
+CALL ducklake_create_tag('dl', 'other', version => 2)
+
+# nothing has the name
+statement error
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'x')
+----
+No snapshot tag with the name "x" exists, nor does a branch
+
+# the next tag listing waits in the server until it is released and returns the rows it began with
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_name_create_rc.listing_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_name_create_rc.listing_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION branch_name_create_rc.hold_first_listing() RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    IF nextval(''branch_name_create_rc.listing_began'') = 1 THEN
+        FOR tick IN 1..2400 LOOP
+            IF (SELECT is_called FROM branch_name_create_rc.listing_released) THEN
+                RETURN true;
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the tag listing was never released'';
+    END IF;
+    RETURN true;
+END $f$')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE branch_name_create_rc.ducklake_snapshot_tag
+    RENAME TO ducklake_snapshot_tag_rows')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW branch_name_create_rc.ducklake_snapshot_tag AS
+    SELECT * FROM branch_name_create_rc.ducklake_snapshot_tag_rows WHERE branch_name_create_rc.hold_first_listing()')
+
+concurrentloop threadid 0 2
+
+# the reader lists the tags ahead of the commit and the branches behind it, the name reads the tag
+onlyif threadid=0
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'x')
+----
+[2, 3]
+
+# the other thread starts once the listing of the reader waits
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM branch_name_create_rc.listing_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the reader never listed the tags'';
+END $w$')
+
+# one commit creates the tag x at snapshot 3 and the branch x at snapshot 2
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+CALL ducklake_create_tag('dl', 'x', version => 3)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_create_branch('dl', 'x', version => 2)
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_name_create_rc.listing_released''); END $r$')
+
+endloop
+
+# the tag and the branch stand side by side, the tag answers
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'x')),
+    (SELECT list(tag_name || ' ' || snapshot_id ORDER BY tag_name) FROM ducklake_tags('dl')),
+    (SELECT list(branch_name || ' ' || parent_branch_snapshot ORDER BY branch_id) FROM ducklake_branches('dl')
+        WHERE branch_id <> 0)
+----
+[2, 3]	[other 2, x 3]	[x 2]
+
+statement ok
+DETACH dl

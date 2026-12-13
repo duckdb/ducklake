@@ -1,0 +1,331 @@
+# name: test/sql/branches/branch_write_chain_check.test
+# description: a commit through a branch attach fails when the branch rows no longer give the attach its chain
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# dev and side fork from main at its head, feature forks from dev
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3), (2, 'feature', 1, 3), (3, 'side', 0, 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS feature (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'feature', DATA_INLINING_ROW_LIMIT 0)
+
+# the row of the attached branch is gone
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 1
+
+include test/template/branch_lake_state.test_template
+
+# a statement that begins behind it ends at its head read
+statement error
+INSERT INTO dev.t VALUES (10)
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+# a chain that no longer resolves answers with the text an attach gives for it
+statement error
+INSERT INTO feature.t VALUES (30)
+----
+<REGEX>:.*transaction\.\nCorrupt DuckLake - branch 1 in the chain of branch 2 does not exist.*
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# a row of another name took the id, no row holds the name and the statement ends at its head read
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'other', 0, 3)
+
+include test/template/branch_lake_state.test_template
+
+statement error
+INSERT INTO dev.t VALUES (10)
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# the row forks at another snapshot
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+include test/template/branch_lake_state.test_template
+
+statement error
+INSERT INTO dev.t VALUES (10)
+----
+<REGEX>:.*transaction\.\nBranch "dev" was dropped or changed since it was attached: detach and attach it again.*
+
+# the chain of feature caps main at another snapshot, its own row is what it was
+statement error
+INSERT INTO feature.t VALUES (30)
+----
+<REGEX>:.*transaction\.\nBranch "feature" was dropped or changed since it was attached: detach and attach it again.*
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# the row forks from another branch
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 3, 3)
+
+include test/template/branch_lake_state.test_template
+
+statement error
+INSERT INTO dev.t VALUES (10)
+----
+<REGEX>:.*transaction\.\nBranch "dev" was dropped or changed since it was attached: detach and attach it again.*
+
+# the chain of feature runs through another branch, its own row is what it was
+statement error
+INSERT INTO feature.t VALUES (30)
+----
+<REGEX>:.*transaction\.\nBranch "feature" was dropped or changed since it was attached: detach and attach it again.*
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# with the row of the attach back, in another case, both writers commit
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'DEV', 0, 3)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO feature.t VALUES (30)
+
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE branch_id <> 0 ORDER BY ALL
+----
+1	4
+2	4
+
+# ahead forks above the head of main, the snapshot it forks at does not exist
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, 'ahead', 0, 9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ahead (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ahead', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_lake_state.test_template
+
+statement error
+INSERT INTO ahead.t VALUES (40)
+----
+<REGEX>:.*\.\nCorrupt DuckLake - branch 4 forks at snapshot 9, which the branch it continues from does not hold.*
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# keyed is named like a key of a metadata table, which a catalog reports in the conflicts a commit retries
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (7, 'ducklake_dev_pkey', 0, 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS keyed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ducklake_dev_pkey', DATA_INLINING_ROW_LIMIT 0)
+
+# its row changes, the text of the chain check names the branch
+statement ok
+UPDATE meta.ducklake_branch SET parent_branch_snapshot = 2 WHERE branch_id = 7
+
+include test/template/branch_lake_state.test_template
+
+# the commit fails for good at its first attempt, without the advice to raise the retry count
+statement error
+INSERT INTO keyed.t VALUES (70)
+----
+<REGEX>:.*\.\nBranch "ducklake_dev_pkey" was dropped or changed since it was attached: detach and attach it again.*
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# the refused commits left no row, every attach reads what it committed and no row of main ever changed
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM feature.t
+----
+[1, 2, 30]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+foreach branch dev feature
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {branch}.t
+----
+true
+
+endloop
+
+# two rules for the errors of a DuckDB metadata catalog retry a commit, one finds the name of the branch nightly
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"commit_errors": [
+    {"pattern": "nightly", "retryable": true, "hint": "a hint of the rule"},
+    {"pattern": "Failed to get branches", "retryable": true}]}')
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_ruled.db' AS ruled (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_ruled_files',
+    METADATA_CATALOG 'ruled_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ruled.t (i INTEGER)
+
+statement ok
+INSERT INTO ruled_meta.ducklake_branch VALUES (1, 'nightly', 0, 1)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_ruled.db' AS nightly (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_ruled_files',
+    METADATA_CATALOG 'ruled_meta', BRANCH 'nightly', DATA_INLINING_ROW_LIMIT 0)
+
+# an error of the read of the branch rows in a commit attempt is an error of the catalog, its rule retries the commit
+statement ok con1
+SET ducklake_retry_wait_ms = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO nightly.t VALUES (1)
+
+# the next key of the branch is taken as a drop takes it, so the first attempt fails and the next one lists again
+statement ok
+INSERT INTO ruled_meta.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (2, 1)
+
+statement ok
+ALTER TABLE ruled_meta.ducklake_branch RENAME TO renamed_branch
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Exceeded the maximum retry count of 10 .*Failed to get branches from DuckLake.*
+
+statement ok
+DELETE FROM ruled_meta.ducklake_snapshot_changes WHERE branch_id = 1
+
+statement ok
+ALTER TABLE ruled_meta.renamed_branch RENAME TO ducklake_branch
+
+# what the check finds in the rows is final, no rule applies to the text that names the branch
+statement ok
+UPDATE ruled_meta.ducklake_branch SET parent_branch_snapshot = 0 WHERE branch_id = 1
+
+statement error
+INSERT INTO nightly.t VALUES (1)
+----
+<REGEX>:.*transaction\.\nBranch "nightly" was dropped or changed since it was attached: detach and attach it again.*
+
+query II
+SELECT (SELECT count(*) FROM ruled_meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_ruled_files/**'))
+----
+0	0
+
+# the row is as it was, a transaction opens on the attach and then the row goes as a drop removes it
+statement ok
+UPDATE ruled_meta.ducklake_branch SET parent_branch_snapshot = 1 WHERE branch_id = 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO nightly.t VALUES (2)
+
+statement ok
+INSERT INTO ruled_meta.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (2, 1)
+
+statement ok
+DELETE FROM ruled_meta.ducklake_branch WHERE branch_id = 1
+
+# the commit that was open across it answers that the branch was dropped, for good and without a hint of a rule
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "nightly" that DuckLake "nightly" is attached at was dropped.*
+
+query II
+SELECT (SELECT count(*) FROM ruled_meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_ruled_files/**'))
+----
+0	0
+
+# the next statement on the attach ends at its head read with the same text
+statement error
+INSERT INTO nightly.t VALUES (3)
+----
+The branch "nightly" that DuckLake "nightly" is attached at was dropped

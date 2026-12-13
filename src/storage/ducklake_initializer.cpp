@@ -15,13 +15,11 @@
 #include "storage/ducklake_initializer.hpp"
 #include "storage/ducklake_metadata_profile.hpp"
 #include "storage/ducklake_catalog.hpp"
+#include "rest/ducklake_rest_client.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "common/ducklake_version.hpp"
-#include "metadata_manager/ducklake_metadata_manager_v1_1.hpp"
-#include "metadata_manager/ducklake_metadata_manager_v2_0.hpp"
-#include "metadata_manager/postgres_metadata_manager.hpp"
-#include "metadata_manager/quack_metadata_manager.hpp"
+#include "storage/ducklake_metadata_manager.hpp"
 
 namespace duckdb {
 
@@ -71,6 +69,27 @@ string DuckLakeInitializer::GetAttachOptions() {
 
 void DuckLakeInitializer::Initialize() {
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	if (transaction.GetMetadataManager().IsRemote()) {
+		if (!options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main")) {
+			throw NotImplementedException("BRANCH attaches through a REST catalog are not supported yet");
+		}
+		catalog.ConnectREST();
+		// a remote metadata server has no metadata database to attach or migrate
+		LoadExistingDuckLake(transaction);
+		if (options.at_clause) {
+			transaction.GetSnapshot();
+		}
+		return;
+	}
+	if (!options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main")) {
+		// a type in another case would run the branch on the generic manager
+		auto &metadata_type = catalog.MetadataType();
+		auto manager_name = DuckLakeMetadataManager::BuiltInManagerName(metadata_type);
+		if (!manager_name.empty() && manager_name != metadata_type) {
+			catalog.ThrowUnsupportedOnBranch(StringUtil::Format("the metadata type \"%s\"", metadata_type),
+			                                 StringUtil::Format("spell it \"%s\"", manager_name));
+		}
+	}
 	// attach the metadata database
 	AttachMetadata(transaction);
 
@@ -99,7 +118,7 @@ void DuckLakeInitializer::Initialize() {
 			                            "new DuckLake is explicitly disabled",
 			                            options.metadata_path);
 		}
-		catalog.VerifyWritable();
+		VerifyCanChangeLayout();
 		try {
 			InitializeNewDuckLake(transaction, has_explicit_schema);
 		} catch (std::exception &ex) {
@@ -115,12 +134,39 @@ void DuckLakeInitializer::Initialize() {
 	auto &current_metadata_manager = transaction.GetMetadataManager();
 	// probe the metadata server for optional capabilities (e.g. server-side commit retries) once per attach
 	current_metadata_manager.ProbeServerCapabilities();
-	if (metadata_cache_stale) {
+	// an attach at a branch reads through the fork, which a cache kept from another attach does not
+	if (metadata_cache_stale || !options.branch_name.empty()) {
 		current_metadata_manager.ClearCache();
+	}
+	if (!options.branch_name.empty() && !catalog.SupportsBranching()) {
+		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
+	}
+	if (!options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main")) {
+		auto branches = current_metadata_manager.LoadBranches();
+		auto branch = DuckLakeBranchChain::FindBranch(branches, options.branch_name);
+		if (!branch) {
+			throw InvalidInputException("No branch with the name \"%s\" exists", options.branch_name);
+		}
+		catalog.SetAttachedChain(DuckLakeBranchChain::Resolve(branches, branch->branch_id));
+		if (!transaction.SupportsBranchWrites()) {
+			// an attach that names no access mode has the mode of the process and is read only here
+			if (options.names_access_mode && options.access_mode == AccessMode::READ_WRITE) {
+				transaction.ThrowUnsupportedBranchWrites();
+			}
+			catalog.GetAttached().SetReadOnlyDatabase();
+		}
 	}
 	if (options.at_clause) {
 		// if the user specified a snapshot try to load it to trigger an error if it does not exist
 		transaction.GetSnapshot();
+	}
+}
+
+void DuckLakeInitializer::VerifyCanChangeLayout() const {
+	catalog.VerifyWritable();
+	if (!options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main")) {
+		throw InvalidInputException(
+		    "A BRANCH attach does not create or migrate a DuckLake - attach the catalog without BRANCH first");
 	}
 }
 
@@ -248,7 +294,7 @@ void DuckLakeInitializer::InitializeNewDuckLake(DuckLakeTransaction &transaction
 		options.data_path = path + ".files";
 		InitializeDataPath();
 	}
-	SetVersionedMetadataManager(transaction, version);
+	catalog.SetDuckLakeVersion(version);
 	auto &metadata_manager = transaction.GetMetadataManager();
 	metadata_manager.InitializeDuckLake(has_explicit_schema, catalog.Encryption());
 	if (catalog.Encryption() == DuckLakeEncryption::AUTOMATIC) {
@@ -262,11 +308,18 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 	// load the data path from the existing duck lake
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto metadata = metadata_manager.LoadDuckLake();
+	// check the attach options against the stored tags before a migration commits anything
 	DuckLakeVersion resolved_version = DuckLakeVersion::UNSET;
+	DuckLakeVersion catalog_version = DuckLakeVersion::UNSET;
+	DuckLakeVersion target_version = DuckLakeVersion::UNSET;
+	string missing_step;
 	for (auto &tag : metadata.tags) {
-		if (tag.key == "version") {
-			auto catalog_version = DuckLakeVersionFromString(tag.value);
-			auto target_version = ResolveTargetVersion(catalog_version, tag.value);
+		if (tag.key == "version" && metadata_manager.IsRemote()) {
+			// the server takes care of migrating the metadata
+			resolved_version = DuckLakeVersionFromString(tag.value);
+		} else if (tag.key == "version") {
+			catalog_version = DuckLakeVersionFromString(tag.value);
+			target_version = ResolveTargetVersion(catalog_version, tag.value);
 			if (catalog_version > target_version) {
 				// catalog is newer than the requested version, no FWC
 				throw InvalidInputException(
@@ -281,10 +334,66 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 				    tag.value, DuckLakeVersionToString(target_version));
 			}
 			if (catalog_version < target_version) {
-				catalog.VerifyWritable();
+				VerifyCanChangeLayout();
 				metadata_cache_stale = true;
 			}
-			migrating = catalog_version < target_version;
+			if (catalog_version == DuckLakeVersion::V2_0_DEV1 && target_version == DuckLakeVersion::V2_0_DEV1) {
+				// one dev version, so the shape of the catalog tells which of its steps are missing
+				missing_step = metadata_manager.MissingV2_0Step();
+				if (!missing_step.empty() && !options.automatic_migration) {
+					throw InvalidInputException(
+					    "DuckLake catalog version is %s, but the catalog lacks %s. To "
+					    "automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.",
+					    tag.value, missing_step);
+				}
+				if (!missing_step.empty()) {
+					VerifyCanChangeLayout();
+					metadata_cache_stale = true;
+				}
+			}
+			if (catalog_version == DuckLakeVersion::V1_1 && target_version == DuckLakeVersion::V1_1 &&
+			    !metadata_manager.HasV1_1Layout()) {
+				// the batches of the migration to 2.0 commit with the version still 1.1
+				throw InvalidInputException(
+				    "DuckLake catalog version is %s, but a migration to 2.0-dev1 has begun on it. To "
+				    "automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.",
+				    tag.value);
+			}
+		}
+		if (tag.key == "data_path") {
+			if (options.data_path.empty()) {
+				options.data_path = metadata_manager.LoadPath(tag.value);
+				InitializeDataPath();
+			} else {
+				// the client of a REST catalog can have another view of the data path than the server
+				bool is_rest = catalog.MetadataType() == "rest";
+				if (is_rest && options.data_path != metadata_manager.LoadPath(tag.value)) {
+					catalog.GetRESTClient().SetPathMapping(options.data_path, metadata_manager.LoadPath(tag.value));
+				}
+				// verify that they match if override_data_path is not set to true
+				if (metadata_manager.StorePath(options.data_path) != tag.value && !options.override_data_path &&
+				    !is_rest) {
+					throw InvalidConfigurationException(
+					    "DATA_PATH parameter \"%s\" does not match existing data path in the catalog \"%s\".\nYou can "
+					    "override the DATA_PATH by setting OVERRIDE_DATA_PATH to True.",
+					    options.data_path, tag.value);
+				}
+			}
+		}
+		if (tag.key == "encrypted") {
+			if (tag.value == "true") {
+				catalog.SetEncryption(DuckLakeEncryption::ENCRYPTED);
+			} else if (tag.value == "false") {
+				catalog.SetEncryption(DuckLakeEncryption::UNENCRYPTED);
+			} else {
+				throw NotImplementedException("Encrypted should be either true or false");
+			}
+		}
+	}
+	for (auto &tag : metadata.tags) {
+		if (tag.key == "version" && !metadata_manager.IsRemote()) {
+			// every check passed, migrate the catalog to the target version
+			migrating = catalog_version < target_version || !missing_step.empty();
 			if (catalog_version == DuckLakeVersion::V0_1) {
 				metadata_manager.MigrateV01();
 				catalog_version = DuckLakeVersion::V0_2;
@@ -309,7 +418,7 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 				metadata_manager.MigrateV04();
 				catalog_version = DuckLakeVersion::V1_0;
 			}
-			if (catalog_version >= target_version) {
+			if (catalog_version >= target_version && missing_step.empty()) {
 				migrating = false;
 				resolved_version = catalog_version;
 				continue;
@@ -319,8 +428,11 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 				catalog_version = DuckLakeVersion::V1_1;
 			}
 			if (catalog_version == DuckLakeVersion::V1_1 && catalog_version < target_version) {
-				metadata_manager.MigrateV11();
+				metadata_manager.MigrateV11(false);
 				catalog_version = DuckLakeVersion::V2_0_DEV1;
+			}
+			if (catalog_version == DuckLakeVersion::V2_0_DEV1 && !missing_step.empty()) {
+				metadata_manager.MigrateV11(true);
 			}
 			migrating = false;
 			if (catalog_version != target_version) {
@@ -331,29 +443,6 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 			}
 			resolved_version = catalog_version;
 		}
-		if (tag.key == "data_path") {
-			if (options.data_path.empty()) {
-				options.data_path = metadata_manager.LoadPath(tag.value);
-				InitializeDataPath();
-			} else {
-				// verify that they match if override_data_path is not set to true
-				if (metadata_manager.StorePath(options.data_path) != tag.value && !options.override_data_path) {
-					throw InvalidConfigurationException(
-					    "DATA_PATH parameter \"%s\" does not match existing data path in the catalog \"%s\".\nYou can "
-					    "override the DATA_PATH by setting OVERRIDE_DATA_PATH to True.",
-					    options.data_path, tag.value);
-				}
-			}
-		}
-		if (tag.key == "encrypted") {
-			if (tag.value == "true") {
-				catalog.SetEncryption(DuckLakeEncryption::ENCRYPTED);
-			} else if (tag.value == "false") {
-				catalog.SetEncryption(DuckLakeEncryption::UNENCRYPTED);
-			} else {
-				throw NotImplementedException("Encrypted should be either true or false");
-			}
-		}
 		options.config_options[tag.key] = tag.value;
 	}
 	for (auto &entry : metadata.schema_settings) {
@@ -362,9 +451,8 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 	for (auto &entry : metadata.table_settings) {
 		options.table_options[entry.table_id][entry.tag.key] = entry.tag.value;
 	}
-	// set correct version metadata manager
 	if (resolved_version != DuckLakeVersion::UNSET) {
-		SetVersionedMetadataManager(transaction, resolved_version);
+		catalog.SetDuckLakeVersion(resolved_version);
 	}
 }
 
@@ -386,36 +474,6 @@ DuckLakeVersion DuckLakeInitializer::ResolveTargetVersion(DuckLakeVersion catalo
 	throw InvalidInputException("DuckLake catalog version mismatch: catalog version is %s, but the extension requires "
 	                            "version %s. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.",
 	                            catalog_version_str, DuckLakeVersionToString(DUCKLAKE_LATEST_VERSION));
-}
-
-//! The versioned manager for the metadata backend of the transaction
-template <template <class> class MANAGER>
-static unique_ptr<DuckLakeMetadataManager> MakeVersionedManager(DuckLakeTransaction &transaction) {
-	auto &current = transaction.GetMetadataManager();
-	if (dynamic_cast<QuackMetadataManager *>(&current)) {
-		return make_uniq<MANAGER<QuackMetadataManager>>(transaction);
-	}
-	if (dynamic_cast<PostgresMetadataManager *>(&current)) {
-		return make_uniq<MANAGER<PostgresMetadataManager>>(transaction);
-	}
-	return make_uniq<MANAGER<DuckLakeMetadataManager>>(transaction);
-}
-
-void DuckLakeInitializer::SetVersionedMetadataManager(DuckLakeTransaction &transaction, DuckLakeVersion version) {
-	catalog.SetDuckLakeVersion(version);
-	if (version == DuckLakeVersion::V1_0) {
-		// base metadata managers are already V1.0, nop
-		return;
-	}
-	unique_ptr<DuckLakeMetadataManager> new_manager;
-	if (version == DuckLakeVersion::V1_1) {
-		new_manager = MakeVersionedManager<DuckLakeMetadataManagerV1_1>(transaction);
-	} else if (version == DuckLakeVersion::V2_0_DEV1) {
-		new_manager = MakeVersionedManager<DuckLakeMetadataManagerV2_0>(transaction);
-	} else {
-		throw InternalException("SetVersionedMetadataManager: unsupported version");
-	}
-	transaction.SetMetadataManager(std::move(new_manager));
 }
 
 } // namespace duckdb

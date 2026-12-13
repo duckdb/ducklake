@@ -9,7 +9,7 @@
 namespace duckdb {
 
 static void ValidateCanEnableInlining(const DuckLakeCatalog &catalog, DuckLakeTableEntry &table) {
-	DuckLakeUtil::ValidateCanEnableInlining(table.GetColumns(), catalog.SupportsV1_1Metadata(), table.name);
+	DuckLakeUtil::ValidateCanEnableInlining(table.GetColumns(), catalog, table.name);
 }
 
 static void ValidateTablesWithoutOverride(const DuckLakeCatalog &catalog,
@@ -18,11 +18,11 @@ static void ValidateTablesWithoutOverride(const DuckLakeCatalog &catalog,
 		auto &table = table_ref.get();
 		SchemaIndex override_scope_id;
 		if (global_scope) {
-			override_scope_id = table.ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId();
+			override_scope_id = table.GetSchemaId();
 		}
 		string override_val;
-		if (catalog.TryGetScopedConfigOption("data_inlining_row_limit", override_val, override_scope_id,
-		                                     table.GetTableId(), &table.GetTableOptions()) &&
+		DuckLakeOptionScope scope(override_scope_id, table.GetTableId(), &table.GetTableOptions());
+		if (catalog.TryGetScopedConfigOption("data_inlining_row_limit", override_val, scope) &&
 		    std::stoull(override_val) == 0) {
 			continue;
 		}
@@ -97,8 +97,7 @@ static unique_ptr<FunctionData> DuckLakeSetOptionBind(ClientContext &context, Ta
 		}
 	}
 
-	return_types.push_back(LogicalType::BOOLEAN);
-	names.push_back("Success");
+	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
 	return make_uniq<DuckLakeSetOptionData>(catalog, std::move(config_option));
 }
 

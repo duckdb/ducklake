@@ -1,0 +1,228 @@
+# name: test/sql/branches/branch_write_attach.test
+# description: an attach at a branch takes the access mode of its ATTACH and never creates a DuckLake
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev and dev2 fork from main at the insert
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2), (2, 'dev2', 0, 2)
+
+# a branch attach is read write by default, beside a writable attach of main on the same metadata catalog
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', READ_WRITE, DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT database_name, readonly FROM duckdb_databases() WHERE database_name IN ('dl', 'dev', 'dev2') ORDER BY 1
+----
+dev	false
+dev2	false
+dl	false
+
+# main and two branches are written in one connection, no write of a branch touches a row of main
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev2.t VALUES (20)
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10, 11]
+
+query I
+SELECT list(i ORDER BY i) FROM dev2.t
+----
+[1, 20]
+
+foreach lake dl dev dev2
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+endloop
+
+# a transaction writes one attached database
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement error
+INSERT INTO dev.t VALUES (12)
+----
+a single transaction can only write to a single attached database
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH dev2
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+# the other attach order, the branch before main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10, 11, 12]
+
+statement ok
+DETACH dl
+
+statement ok
+DETACH dev
+
+# READ_ONLY keeps a branch attach read only
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', READ_ONLY, DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev'
+----
+true
+
+statement error
+INSERT INTO dev.t VALUES (13)
+----
+Cannot execute statement of type "INSERT" on database "dev" which is attached in read-only mode!
+
+statement ok
+DETACH dev
+
+# and so does a snapshot the attach is pinned at
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', SNAPSHOT_VERSION 3, DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev'
+----
+true
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10]
+
+statement ok
+DETACH dev
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', SNAPSHOT_VERSION 3, READ_WRITE)
+----
+SNAPSHOT_VERSION / SNAPSHOT_TIME can only be used in read-only mode
+
+# a metadata manager is found by its exact name, a branch attach that spells its type in another case is refused
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', META_TYPE 'QUACK',
+    BRANCH 'dev')
+----
+A DuckLake attached at a branch does not support the metadata type "QUACK" yet: spell it "quack"
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', META_TYPE 'Rest',
+    BRANCH 'dev', READ_ONLY)
+----
+A DuckLake attached at a branch does not support the metadata type "Rest" yet: spell it "rest"
+
+# a branch attach of a lake that does not exist creates none
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_missing.db' AS missing (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_missing',
+    BRANCH 'dev')
+----
+A BRANCH attach does not create or migrate a DuckLake - attach the catalog without BRANCH first
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_missing.db' AS missing
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'missing'
+----
+0
+
+statement ok
+DETACH missing
+
+# main as a branch name is a plain attach and creates the lake
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_missing.db' AS missing (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_missing',
+    BRANCH 'main', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE missing.t AS SELECT 42 AS i
+
+query I
+SELECT i FROM missing.t
+----
+42

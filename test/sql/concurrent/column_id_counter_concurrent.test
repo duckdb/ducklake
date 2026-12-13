@@ -1,0 +1,32 @@
+# name: test/sql/concurrent/column_id_counter_concurrent.test
+# description: threads of main and of two branches by hand number columns and no column id stands twice
+# group: [concurrent]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# commits that number columns of other tables share no row, so main is not retried and every commit by hand lands
+set variable unshared_retry_count 0
+
+set variable own_tables_minimum 192
+
+include test/template/column_id_counter_state.test_template
+
+include test/template/gate_wait.test_template
+
+include test/template/column_id_counter_concurrent_setup.test_template
+
+include test/template/column_id_counter_concurrent_threads.test_template
+
+include test/template/column_id_counter_concurrent_checks.test_template

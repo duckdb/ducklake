@@ -1,0 +1,34 @@
+# name: test/sql/retry/id_counter_conflict.test
+# description: a commit of main that read the id counter row before a branch moved it fails at its move and retries
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a DuckDB file fails the update of a row a later commit changed, Postgres under repeatable read reports the same
+statement ok
+SET VARIABLE conflict_text = (SELECT CASE WHEN type = 'postgres'
+    THEN 'could not serialize access due to concurrent update' ELSE 'Conflict on update!' END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+# on a DuckDB file the file rows are appended before the batch, so a file id another file holds fails on its key
+statement ok
+SET VARIABLE file_conflict_text = (SELECT CASE WHEN type = 'postgres'
+    THEN 'could not serialize access due to concurrent update'
+    ELSE 'Duplicate key "data_file_id: 3" violates primary key constraint' END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable conflict_text <variable:conflict_text>
+
+set variable file_conflict_text <variable:file_conflict_text>
+
+include test/template/id_counter_conflict.test_template

@@ -29,6 +29,8 @@ struct DuckLakeOptions {
 	string data_path;
 	bool override_data_path = false;
 	AccessMode access_mode = AccessMode::AUTOMATIC;
+	//! Whether the ATTACH names its access mode
+	bool names_access_mode = false;
 	OnCreateConflict on_conflict = OnCreateConflict::ERROR_ON_CONFLICT;
 	DuckLakeEncryption encryption = DuckLakeEncryption::AUTOMATIC;
 	bool create_if_not_exists = true;
@@ -41,6 +43,8 @@ struct DuckLakeOptions {
 	map<TableIndex, option_map_t> table_options;
 	idx_t busy_timeout = 5000;
 	DuckLakeVersion ducklake_version = DuckLakeVersion::UNSET;
+	//! The branch the catalog is attached at, empty for main
+	string branch_name;
 };
 
 } // namespace duckdb

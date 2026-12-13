@@ -27,6 +27,7 @@ DuckLakeViewEntry::DuckLakeViewEntry(const DuckLakeViewEntry &parent, CreateView
     : DuckLakeViewEntry(parent.catalog, parent.schema, info, parent.GetViewId(), parent.GetViewUUID(), parent.query_sql,
                         local_change) {
 	oid = parent.oid;
+	dialect = parent.dialect;
 }
 
 unique_ptr<CatalogEntry> DuckLakeViewEntry::AlterEntry(ClientContext &context, AlterInfo &info) {
@@ -56,6 +57,14 @@ unique_ptr<CatalogEntry> DuckLakeViewEntry::AlterEntry(ClientContext &context, A
 	default:
 		throw NotImplementedException("Unsupported ALTER type for VIEW");
 	}
+}
+
+unique_ptr<CatalogEntry> DuckLakeViewEntry::Alter(ClientContext &context, DuckLakeTransaction &transaction,
+                                                  AlterInfo &info) {
+	if (info.type == AlterType::SET_COLUMN_COMMENT) {
+		return Alter(transaction, info.Cast<SetColumnCommentInfo>());
+	}
+	return AlterEntry(context, info);
 }
 
 unique_ptr<CatalogEntry> DuckLakeViewEntry::Alter(DuckLakeTransaction &transaction, SetColumnCommentInfo &info) {
@@ -120,12 +129,15 @@ unique_ptr<CatalogEntry> DuckLakeViewEntry::Copy(ClientContext &context) const {
 	D_ASSERT(!internal);
 	auto create_info = GetInfo();
 
-	return make_uniq<DuckLakeViewEntry>(catalog, schema, create_info->Cast<CreateViewInfo>(), view_id, view_uuid,
-	                                    query_sql, local_change);
+	return make_uniq<DuckLakeViewEntry>(*this, create_info->Cast<CreateViewInfo>(), local_change);
 }
 // LCOV_EXCL_STOP
 
 unique_ptr<SelectStatement> DuckLakeViewEntry::ParseSelectStatement() const {
+	if (!IsDuckDBDialect(dialect)) {
+		throw BinderException("View %s has no definition that DuckDB can run, the catalog has one of the dialect %s",
+		                      SQLIdentifier::ToString(name.GetIdentifierName()), dialect);
+	}
 	auto parser = Parser::GetBuiltinParser();
 	// switcharoo of generic {DUCKLAKE_CATALOG}. with actual catalog name
 	auto resolved_sql = DuckLakeUtil::ReplaceSkippingQuotes(query_sql, "{DUCKLAKE_CATALOG}.", catalog.GetName() + ".");
