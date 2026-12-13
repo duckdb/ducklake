@@ -401,7 +401,7 @@ public:
 	//! The versioned catalog kinds, the companion of a kind is ducklake_<kind>_visibility
 	static const vector<RowVisibilityKind> &RowVisibilityKinds();
 	static const RowVisibilityKind &RowKind(const string &kind);
-	//! Refuses a payload whose name does not carry its registration, the registrar is the branch of the row, 0 for main
+	//! Refuses a name that does not carry its registration, for registrar 0, main, only another table or a branch part
 	static void VerifyInlinedTableName(const Identifier &inlined_table_name, TableIndex table_id, idx_t registrar,
 	                                   optional_idx schema_version = optional_idx());
 	//! The table id of an inlined data table, named ducklake_inlined_data_<table id>_<schema version>[_<branch id>]
