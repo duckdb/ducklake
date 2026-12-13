@@ -1,4 +1,4 @@
-# Gates the reads of the inlined data tables of a PostgreSQL catalog, sets arm, arm_again, began, release, needs pg
+# Gates the reads of the inlined data tables on PostgreSQL, sets arm, arm_again, began, release, needs pg and {read}
 
 # a read of the inlined data tables that an arming counts down to waits in the server for the next release
 statement ok
