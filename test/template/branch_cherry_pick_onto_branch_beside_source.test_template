@@ -1,4 +1,4 @@
-# Picks onto a branch beside its source, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, {view_lands}, lake
+# Picks onto a branch beside its source on lake and meta, needs {branch_meta}, {view_lands}, lake with inlining 0
 
 # the setting is global, a commit of any connection is sent again without a wait
 statement ok
