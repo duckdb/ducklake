@@ -31,14 +31,15 @@ CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.read_released')
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE main.read_arm AS SELECT 0::BIGINT AS k')
 
-# a view in the place of the table, the armed read of it waits in the server for the next release, a minute at most
+# a view in the place of the table, a read notes the releases, is counted and, armed, waits a minute for the next one
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN;
     ALTER TABLE main.ducklake_inlined_data_tables RENAME TO ducklake_inlined_data_tables_rows;
     CREATE VIEW main.ducklake_inlined_data_tables AS SELECT * FROM main.ducklake_inlined_data_tables_rows
-    WHERE (WITH RECURSIVE w(i, released, releases) AS (
-        SELECT 0, nextval(''main.read_began'') <> (SELECT k FROM main.read_arm),
-            COALESCE((SELECT last_value FROM duckdb_sequences() WHERE sequence_name = ''read_released''), 0)
+    WHERE (WITH RECURSIVE seen AS MATERIALIZED (SELECT COALESCE(max(last_value), 0) AS releases
+        FROM duckdb_sequences() WHERE sequence_name = ''read_released''),
+    w(i, released, releases) AS (
+        SELECT 0, nextval(''main.read_began'') <> (SELECT k FROM main.read_arm), releases FROM seen
         UNION ALL
         SELECT w.i + 1, w.releases < COALESCE((SELECT max(s.last_value) FROM duckdb_sequences() s
             WHERE s.sequence_name = ''read_released'' AND w.i >= 0), 0), w.releases

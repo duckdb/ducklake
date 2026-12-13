@@ -14,14 +14,14 @@ CALL postgres_execute('pg', 'SELECT nextval(''read_released'')')
 statement ok
 CALL postgres_execute('pg', 'ALTER TABLE ducklake_inlined_data_tables RENAME TO ducklake_inlined_data_tables_rows')
 
+# a read notes the releases before it is counted, the release of a read that waits follows its count
 statement ok
 CALL postgres_execute('pg', 'CREATE FUNCTION hold_read() RETURNS SETOF ducklake_inlined_data_tables_rows
 LANGUAGE plpgsql VOLATILE AS $f$
 DECLARE
-    releases BIGINT;
+    releases BIGINT := (SELECT last_value FROM read_released);
 BEGIN
     IF nextval(''read_began'') = 0 THEN
-        releases := (SELECT last_value FROM read_released);
         FOR tick IN 1..2400 LOOP
             IF (SELECT last_value > releases FROM read_released) THEN
                 RETURN;
