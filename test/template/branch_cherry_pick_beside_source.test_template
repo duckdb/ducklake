@@ -1,4 +1,4 @@
-# Picks beside a commit, a drop and a reset of the source, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, lake
+# Picks beside a commit of the source and a drop and a reset through {other}, needs {DATA_PATH}, {branch_meta}, lake
 
 statement ok
 CREATE TABLE lake.t (id INTEGER, a INTEGER)
@@ -101,7 +101,7 @@ CALL ducklake_cherry_pick('lake', 'gone', 3)
 main	t	1	0	0
 
 statement ok
-CALL ducklake_drop_branch('lake', 'gone')
+CALL ducklake_drop_branch('{other}', 'gone')
 
 statement error con1
 COMMIT
@@ -118,7 +118,7 @@ CALL ducklake_cherry_pick('lake', 'own', 4)
 main	t	0	0	1
 
 statement ok
-CALL ducklake_reset_branch('lake', 'own', version => 3)
+CALL ducklake_reset_branch('{other}', 'own', version => 3)
 
 statement ok con1
 COMMIT
@@ -133,7 +133,7 @@ CALL ducklake_cherry_pick('lake', 'low', 3)
 main	t	1	0	0
 
 statement ok
-CALL ducklake_reset_branch('lake', 'low', version => 2)
+CALL ducklake_reset_branch('{other}', 'low', version => 2)
 
 statement error con1
 COMMIT

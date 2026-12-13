@@ -16,6 +16,9 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
+# the attach that inlines picks with the metadata catalog of lake
+set variable pick_meta meta
+
 # a call reads what is committed when it runs, no attempt of a pick reads before a commit that landed
 set variable stale_attempts 0
 

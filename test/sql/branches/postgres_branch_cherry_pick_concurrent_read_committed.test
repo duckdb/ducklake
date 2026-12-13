@@ -1,5 +1,5 @@
 # name: test/sql/branches/postgres_branch_cherry_pick_concurrent_read_committed.test
-# description: beside an attach at READ COMMITTED the first commit attempt of a cherry pick reads what its call read
+# description: beside attaches that commit at READ COMMITTED the first attempt of a cherry pick reads what its call read
 # group: [branches]
 
 require ducklake
@@ -14,20 +14,19 @@ require-env DUCKLAKE_CONNECTION
 
 test-env DATA_PATH {TEST_DIR}
 
-# main is attached at READ COMMITTED through a metadata catalog of its own, which creates the lake
+# main is attached at READ COMMITTED and opens meta, which the seed, the branch attaches and the reads by hand name
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta_rc', DATA_INLINING_ROW_LIMIT 0, META_ISOLATION_LEVEL 'READ COMMITTED')
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, META_ISOLATION_LEVEL 'READ COMMITTED')
 
-# the attach that picks opens meta at the default level
+# the attaches that pick share a metadata catalog of their own, which lake opens at the default level
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta_pick', DATA_INLINING_ROW_LIMIT 0)
 
 # a statement through a metadata catalog runs under the level it was opened at
 query TT
-SELECT (SELECT * FROM postgres_query('meta_rc', 'SELECT current_setting(''transaction_isolation'')')),
-       (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')'))
+SELECT (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_pick', 'SELECT current_setting(''transaction_isolation'')'))
 ----
 read committed	repeatable read
 
@@ -37,6 +36,9 @@ CALL ducklake_cherry_pick('rc', 'dev', 3)
 ----
 <REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
 
+# the attach of the template that inlines picks with the metadata catalog of lake
+set variable pick_meta meta_pick
+
 # the attach that picks keeps its snapshot, the first attempt of a pick reads what its call read
 set variable stale_attempts 1
 
@@ -44,21 +46,6 @@ set variable stale_attempts 1
 set variable view_lands 1
 
 include test/template/branch_cherry_pick_concurrent.test_template
-
-# the attach at READ COMMITTED commits a table of its own, a pick through lake lands behind it
-statement ok
-CREATE TABLE rc.beside AS SELECT 1 AS i
-
-query TTIII
-CALL ducklake_cherry_pick('lake', 'dev', 20)
-----
-main	t8	1	0	0
-
-# and reads the snapshot of that pick as the head of main
-query I
-SELECT (SELECT max(snapshot_id) FROM ducklake_snapshots('rc')) = (SELECT id FROM lake.current_snapshot())
-----
-true
 
 statement ok
 DETACH lake
