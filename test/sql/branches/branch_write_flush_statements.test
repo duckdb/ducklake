@@ -217,13 +217,13 @@ FROM attach_statements('dev')
 ----
 2	0	4
 
-# what the catalog adds, the listings of the deletion tables on Postgres and through Quack
+# what the catalog adds, on Postgres and through Quack one listing of the deletion tables for each table in scope
 query I
 SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
            WHEN 'duckdb' THEN listings = 0
            WHEN 'sqlite' THEN listings = 0
-           WHEN 'postgres' THEN listings > 0
-           WHEN 'quack' THEN listings > 0 END
+           WHEN 'postgres' THEN listings = 3
+           WHEN 'quack' THEN listings = 3 END
 FROM (SELECT count(*) FILTER (WHERE query LIKE '%FROM pg_catalog.pg_tables WHERE %inlined%'
                               OR query LIKE '%FROM duckdb_tables() WHERE %starts_with(table_name, %inlined%')
                  AS listings
