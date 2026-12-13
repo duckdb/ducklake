@@ -210,6 +210,8 @@ SELECT count(*), sum(i) FROM dl.t
 ----
 22	2018
 
+include test/template/branch_write_invariants.test_template
+
 statement ok
 DETACH dl0
 
