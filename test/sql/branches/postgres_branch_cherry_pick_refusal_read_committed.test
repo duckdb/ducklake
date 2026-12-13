@@ -73,7 +73,7 @@ include test/template/branch_lake_state.test_template
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 3)
 ----
-A DuckLake whose metadata catalog reads at READ COMMITTED does not support cherry picking yet: attach it with
+Not implemented Error: A DuckLake whose metadata catalog reads at READ COMMITTED does not support cherry picking yet
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 4)

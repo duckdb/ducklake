@@ -695,9 +695,9 @@ static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableF
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	if (transaction.GetMetadataManager().MetadataCatalogIsReadCommitted()) {
 		// a file listing of the commit is several statements there, each reads the rows of its own moment
-		throw InvalidInputException("A DuckLake whose metadata catalog reads at READ COMMITTED does not support cherry "
-		                            "picking yet: attach it with a METADATA_CATALOG of its own and no "
-		                            "META_ISOLATION_LEVEL to cherry pick");
+		throw NotImplementedException("A DuckLake whose metadata catalog reads at READ COMMITTED does not support "
+		                              "cherry picking yet: attach it with a METADATA_CATALOG of its own and no "
+		                              "META_ISOLATION_LEVEL to cherry pick");
 	}
 	auto branch_name = DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch");
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(input.inputs[2]);
