@@ -238,6 +238,67 @@ CALL ducklake_reset_branch('lake', 'own2', version => 3)
 statement ok con1
 COMMIT
 
+# main holds a second table, gone3 and gone4 continue from snapshot 2 of main and insert a row in their snapshot 3
+statement ok
+CREATE TABLE lake.side (id INTEGER)
+
+foreach name gone3 gone4
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+INSERT INTO gone3.t VALUES (32, 32)
+
+statement ok
+INSERT INTO gone4.t VALUES (33, 33)
+
+# gone3 is dropped behind the call and main inserts into its second table, the attempt behind that commit ends
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'gone3', 3)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_drop_branch('lake', 'gone3')
+
+statement ok
+INSERT INTO lake.side VALUES (1)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 3 of branch gone3 - but another transaction has removed the snapshot\n
+
+# gone4 is dropped behind the call and dev, neither its target nor its source, inserts, the pick ends as well
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'gone4', 3)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_drop_branch('lake', 'gone4')
+
+statement ok
+INSERT INTO dev.t VALUES (12, 12)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 3 of branch gone4 - but another transaction has removed the snapshot\n
+
 # tgt holds its three inserts behind the picks that landed, the row of own2 and no row of a pick that ended
 query IIT
 SELECT (SELECT id FROM tgt.current_snapshot()) - getvariable('tgt_head'), getvariable('tgt_head') - 2 * {view_lands},
@@ -251,7 +312,7 @@ SELECT count(*) - count(DISTINCT rowid), count(*) - 6 - 2 * {view_lands} FROM tg
 ----
 0	0
 
-# main took the commits of its own statements alone, the drops and the resets
+# main took the commits of its own statements alone, drops, resets, two branches and its second table with a row
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 10 ORDER BY snapshot_id
 ----
@@ -261,6 +322,12 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 14	{branches_dropped=[gone2]}
 15	{branches_created=[low2], branches_dropped=[low2]}
 16	{branches_created=[own2], branches_dropped=[own2]}
+17	{tables_created=[main.side]}
+18	{branches_created=[gone3]}
+19	{branches_created=[gone4]}
+20	{branches_dropped=[gone3]}
+21	{tables_inserted_into=[2]}
+22	{branches_dropped=[gone4]}
 
 query I
 SELECT list(id ORDER BY id) FROM lake.t
@@ -286,7 +353,7 @@ query IT
 SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id NOT IN (0, 1)
 GROUP BY branch_id ORDER BY branch_id
 ----
-2	[3, 4, 5, 6]
+2	[3, 4, 5, 6, 7]
 4	[3, 4]
 8	[3, 4]
 
