@@ -130,23 +130,7 @@ CREATE MACRO delete_file_path(delete_files, data_file, table_name) AS (
     SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/' || table_name || '/' || max(path)
     FROM meta.ducklake_delete_file WHERE list_contains(delete_files, delete_file_id) AND data_file_id = data_file)
 
-# a table is counted by its name on the server, the listing of a client can differ from it
-statement ok
-SET VARIABLE table_count_begin = (SELECT CASE type
-    WHEN 'postgres' THEN $t$SELECT * FROM postgres_query('meta', 'SELECT count(*) FROM pg_tables
-        WHERE schemaname = current_schema() AND tablename = ''$t$
-    WHEN 'quack' THEN
-        $t$SELECT * FROM quack_query_by_name('meta', 'SELECT count(*) FROM duckdb_tables() WHERE table_name = ''$t$
-    ELSE $t$SELECT count(*) FROM duckdb_tables() WHERE database_name = 'meta' AND table_name = '$t$ END
-    FROM duckdb_databases() WHERE database_name = 'meta')
-
-statement ok
-SET VARIABLE table_count_end = (SELECT CASE WHEN type IN ('postgres', 'quack') THEN $t$''')$t$ ELSE $t$'$t$ END
-    FROM duckdb_databases() WHERE database_name = 'meta')
-
-set variable table_count_begin <variable:table_count_begin>
-
-set variable table_count_end <variable:table_count_end>
+include test/template/table_count_by_name.test_template
 
 # what a scan and a merge call of main log for b, the statements that name its deletion table and the listings
 statement ok

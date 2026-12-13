@@ -38,6 +38,8 @@ set variable create_retries <variable:create_retries>
 
 set variable create_text <variable:create_text>
 
+include test/template/table_count_by_name.test_template
+
 include test/template/branch_write_inlined_file_delete_conflict.test_template
 
 include test/template/branch_write_invariants.test_template

@@ -32,6 +32,8 @@ set variable create_fails true
 
 set variable create_retries 1
 
+include test/template/table_count_by_name.test_template
+
 include test/template/branch_write_inlined_file_delete_conflict.test_template
 
 include test/template/branch_write_invariants.test_template

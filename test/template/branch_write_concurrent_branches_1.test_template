@@ -43,22 +43,6 @@ CREATE TABLE dl.x (i INTEGER) WITH (data_inlining_row_limit = 10)
 statement ok
 INSERT INTO dl.x SELECT range FROM range(100)
 
-# a table is counted by its name on the server, the listing of a client can differ from it
-statement ok
-SET VARIABLE table_count_begin = (SELECT CASE type
-    WHEN 'postgres' THEN $t$SELECT * FROM postgres_query('meta', 'SELECT count(*) FROM pg_tables
-        WHERE schemaname = current_schema() AND tablename = ''$t$
-    ELSE $t$SELECT count(*) FROM duckdb_tables() WHERE database_name = 'meta' AND table_name = '$t$ END
-    FROM duckdb_databases() WHERE database_name = 'meta')
-
-statement ok
-SET VARIABLE table_count_end = (SELECT CASE WHEN type = 'postgres' THEN $t$''')$t$ ELSE $t$'$t$ END
-    FROM duckdb_databases() WHERE database_name = 'meta')
-
-set variable table_count_begin <variable:table_count_begin>
-
-set variable table_count_end <variable:table_count_end>
-
 # each branch continues from the head of main at its creation
 loop b 1 5
 

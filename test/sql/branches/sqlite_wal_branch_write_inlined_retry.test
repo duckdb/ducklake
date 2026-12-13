@@ -24,19 +24,9 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 SET VARIABLE own_key_text = 'database is locked'
 
-# a table is counted by its name in the listing of the catalog file
-statement ok
-SET VARIABLE table_count_begin =
-    $t$SELECT count(*) FROM duckdb_tables() WHERE database_name = 'meta' AND table_name = '$t$
-
-statement ok
-SET VARIABLE table_count_end = $t$'$t$
+include test/template/table_count_by_name.test_template
 
 set variable own_key_text <variable:own_key_text>
-
-set variable table_count_begin <variable:table_count_begin>
-
-set variable table_count_end <variable:table_count_end>
 
 include test/template/branch_write_inlined_retry_1.test_template
 
