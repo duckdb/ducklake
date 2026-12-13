@@ -152,6 +152,8 @@ static Value ChangesMadeToValue(const string &changes_made) {
 	PushIDChangeList(change_keys, change_values, other_changes.tables_compacted, "compacted_table");
 	PushNameChangeList(change_keys, change_values, other_changes.created_snapshot_tags, "tags_created");
 	PushNameChangeList(change_keys, change_values, other_changes.dropped_snapshot_tags, "tags_dropped");
+	PushNameChangeList(change_keys, change_values, other_changes.created_branches, "branches_created");
+	PushNameChangeList(change_keys, change_values, other_changes.dropped_branches, "branches_dropped");
 	if (!other_changes.expired_snapshots.empty()) {
 		vector<Value> expired;
 		for (auto &snapshot_id : other_changes.expired_snapshots) {
@@ -236,8 +238,8 @@ static unique_ptr<FunctionData> DuckLakeSnapshotsBind(ClientContext &context, Ta
 		result->snapshots =
 		    RemoteSnapshotsToCollection(context, metadata_manager.GetAllSnapshots(), newest_snapshot_id);
 	} else {
-		auto query_result =
-		    metadata_manager.ReadSnapshots(StringUtil::Format("snapshot_id <= %llu", newest_snapshot_id));
+		auto query_result = metadata_manager.ReadSnapshots(
+		    StringUtil::Format("snapshot_id <= %llu%s", newest_snapshot_id, metadata_manager.BranchLineageFilter()));
 		result->snapshots = query_result->TakeCollection();
 	}
 	DuckLakeSnapshotsFunction::GetSnapshotTypes(return_types, names);

@@ -1,0 +1,129 @@
+# Threads of a branch attach and threads of main commit at once on dl and meta, the wrapper sets the retry count
+
+statement ok
+SET ducklake_retry_wait_ms = 10
+
+statement ok
+SET ducklake_retry_backoff = 1.0
+
+# file 0 of t holds the row id 0
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (0)
+
+# a table for each thread of dev, a delete beside an insert into one table is a conflict of a lineage
+statement ok
+CREATE TABLE dl.d2 (i INTEGER)
+
+statement ok
+CREATE TABLE dl.d3 (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the id counter row and the row counter of t before the threads
+query III
+SELECT next_catalog_id, next_file_id, (SELECT next_row_id FROM meta.ducklake_table_stats) FROM meta.ducklake_id_counter
+----
+4	1	1
+
+# the threads of a round end before the next round starts, so a round starts with no commit open
+loop round 0 8
+
+concurrentloop threadid 0 4
+
+# two threads commit on main, a table takes a catalog id and an insert a file id and a row id
+onlyif threadid<2
+statement ok
+CREATE TABLE dl.m_{threadid}_{round} (i INTEGER)
+
+onlyif threadid<2
+statement ok
+INSERT INTO dl.t VALUES ({threadid} * 100 + {round} + 1)
+
+# two threads commit on dev, an insert takes a file id and row ids, a delete of one of two rows of a file a file id
+onlyif threadid>1
+statement ok
+INSERT INTO dev.t VALUES ({threadid} * 1000 + {round})
+
+onlyif threadid>1
+statement ok
+INSERT INTO dev.d{threadid} VALUES ({round} * 2), ({round} * 2 + 1)
+
+onlyif threadid>1
+statement ok
+DELETE FROM dev.d{threadid} WHERE i = {round} * 2
+
+endloop
+
+endloop
+
+# every commit of main landed
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dl.t
+----
+17	17
+
+query I
+SELECT count(*) FROM meta.ducklake_table WHERE branch_id = 0
+----
+19
+
+# every commit of dev landed, it reads the row of its fork and its sixteen rows of t, each with its own row id
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dev.t
+----
+17	17
+
+foreach tbl d2 d3
+
+query III
+SELECT count(*), count(DISTINCT rowid), count(*) FILTER (WHERE i % 2 = 1) FROM dev.{tbl}
+----
+8	8	8
+
+endloop
+
+# dev added 32 data files and holds a delete file on each of the sixteen of its own tables
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND NOT is_delete),
+       (SELECT count(DISTINCT data_file_id) FROM meta.ducklake_delete_file JOIN meta.ducklake_delete_file_visibility
+        USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete)
+----
+32	16
+
+# the id counter row is its value before the threads plus the ids the commits took, a failed attempt took none
+query II
+SELECT next_catalog_id - 4, next_file_id - 1 FROM meta.ducklake_id_counter
+----
+16	64
+
+# the row counter of t lies behind the rows of both lineages, its count is the one of main, dev wrote the other rows
+query IIII
+SELECT table_id, record_count, next_row_id, file_size_bytes > 0 FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	17	33	true
+2	0	16	false
+3	0	16	false
+
+# main holds the snapshots and the changes of its own commits alone, without a hole, and each names its change
+query IIII
+SELECT count(*), max(snapshot_id), (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 0),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND changes_made IS NULL)
+FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+38	37	38	0
+
+# the snapshots of dev follow its fork without a hole, each with its changes
+query IIII
+SELECT count(*), min(snapshot_id), max(snapshot_id),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1)
+FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+48	5	52	48

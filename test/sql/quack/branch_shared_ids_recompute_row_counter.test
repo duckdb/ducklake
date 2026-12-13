@@ -1,0 +1,210 @@
+# name: test/sql/quack/branch_shared_ids_recompute_row_counter.test
+# description: commits of a Quack client and its server that recompute table stats keep the row counter a branch moved
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# file 0 of t holds the row ids 0 and 1, file 1 the row ids 2 and 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3), (4)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+# the files the two commits of dev add, two rows each
+loop k 1 3
+
+statement ok
+COPY (SELECT i::INTEGER AS i FROM (VALUES ({k}0), ({k}1)) v(i)) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_{k}.parquet'
+    (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+SET VARIABLE size_dev_{k} = (SELECT file_size_bytes
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_{k}.parquet'))
+
+endloop
+
+# a transaction of main drops the whole file 0, so its commit recomputes the stats of t, and creates a tag
+statement ok con1
+BEGIN
+
+query I con1
+DELETE FROM dl.t WHERE i <= 2
+----
+2
+
+statement ok con1
+CALL ducklake_create_tag('dl', 'first', version => 3)
+
+# dev commits a file with the row ids 4 and 5 in one call of the server, it read the pair 2 and 2 and the row counter 4
+statement ok
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (4, NOW(), 1, 2, 3, 1);
+UPDATE main.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 2 AND next_file_id = 2 THEN ''2'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT), next_file_id = 3;
+UPDATE main.ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 4 THEN ''6'' ELSE ''Transaction conflict - another commit moved the row id counter of table 1'' END AS BIGINT) WHERE table_id=1;
+INSERT INTO main.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count, file_size_bytes, row_id_start) VALUES (2, 1, ''{TEST_DIR}/{BASE_TEST_NAME}_dev_1.parquet'', false, ''parquet'', 2, ' || getvariable('size_dev_1') || ', 4);
+INSERT INTO main.ducklake_file_visibility VALUES (1, 1, 2, 4, false);
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (4, ''inserted_into_table:1'', NULL, NULL, NULL, 1);
+COMMIT;')
+
+statement ok con1
+COMMIT
+
+# a commit with a tag runs on the client, it read the id counter row when it committed and forced a file id behind dev
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 0
+ORDER BY snapshot_id DESC LIMIT 1
+----
+4	1	2	4
+
+# the recomputed stats count the rows of file 1, main left the row counter where dev moved it
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	2	6
+
+# the next insert of main takes its row ids behind those of dev
+statement ok
+INSERT INTO dl.t VALUES (5), (6)
+
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+2	3
+3	4
+6	5
+7	6
+
+# a second session of the server, it holds the next batch of dev open. dev read the pair 2 and 5 and the row counter 8
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta2')
+
+statement ok
+CALL quack_query_by_name('meta2', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (5, NOW(), 1, 2, 6, 1);
+UPDATE main.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 2 AND next_file_id = 5 THEN ''2'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT), next_file_id = 6;
+UPDATE main.ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 8 THEN ''10'' ELSE ''Transaction conflict - another commit moved the row id counter of table 1'' END AS BIGINT) WHERE table_id=1;
+INSERT INTO main.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count, file_size_bytes, row_id_start) VALUES (5, 1, ''{TEST_DIR}/{BASE_TEST_NAME}_dev_2.parquet'', false, ''parquet'', 2, ' || getvariable('size_dev_2') || ', 8);
+INSERT INTO main.ducklake_file_visibility VALUES (1, 1, 5, 5, false);
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (5, ''inserted_into_table:1'', NULL, NULL, NULL, 1);')
+
+# the query log of the server shows the statements of the commits it runs
+statement ok
+CALL quack_query_by_name('meta', 'CALL enable_logging(''QueryLog'', storage => ''memory'')')
+
+# the first retry of a commit waits 4000 to 8000 ms
+statement ok
+SET ducklake_retry_wait_ms = 8000
+
+concurrentloop threadid 0 2
+
+# main drops the whole file 1 in a commit the server runs, its first attempt meets the open batch at its move
+onlyif threadid=0
+query I
+DELETE FROM dl.t WHERE i <= 4
+----
+2
+
+# dev commits while the server waits for its retry
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(2000)
+
+onlyif threadid=1
+statement ok
+CALL quack_query_by_name('meta2', 'COMMIT;')
+
+endloop
+
+statement ok
+RESET ducklake_retry_wait_ms
+
+# the server made two attempts, each read the id counter row. The first named the pair dev had not committed yet
+query I
+SELECT * FROM quack_query_by_name('meta', 'SELECT regexp_extract(message, ''next_catalog_id = \d+ AND next_file_id = \d+ THEN ''''\d+'''''') FROM duckdb_logs WHERE type = ''QueryLog'' AND message LIKE ''UPDATE %ducklake_id_counter SET%'' ORDER BY timestamp')
+----
+next_catalog_id = 2 AND next_file_id = 5 THEN '2'
+next_catalog_id = 2 AND next_file_id = 6 THEN '2'
+
+query I
+SELECT * FROM quack_query_by_name('meta', 'SELECT count(*) FROM duckdb_logs WHERE type = ''QueryLog'' AND message LIKE ''SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter;''')
+----
+2
+
+# the recompute of the attempt that landed numbers no row, its statement leaves the row counter out
+query I
+SELECT * FROM quack_query_by_name('meta', 'SELECT regexp_replace(message, ''file_size_bytes=\d+'', ''file_size_bytes=N'') FROM duckdb_logs WHERE type = ''QueryLog'' AND message LIKE ''UPDATE %ducklake_table_stats SET record_count=%''')
+----
+UPDATE "main".ducklake_table_stats SET record_count=2, file_size_bytes=N WHERE table_id=1;
+
+statement ok
+CALL quack_query_by_name('meta', 'CALL disable_logging()')
+
+# the retry of the server read the row dev left, its recompute forced the file id behind the file of dev
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 0
+ORDER BY snapshot_id DESC LIMIT 1
+----
+6	1	2	7
+
+# the stats the server recomputed count the rows of the file main holds, the row counter is where dev moved it
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	2	10
+
+# the next insert of main takes its row id behind those of dev
+statement ok
+INSERT INTO dl.t VALUES (7)
+
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+6	5
+7	6
+10	7
+
+# the file ids and the row ids each file took with the branch that added it
+query IIII
+SELECT v.branch_id, f.data_file_id, f.row_id_start, f.record_count FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility v ON v.data_file_id = f.data_file_id AND NOT v.is_delete::BOOLEAN
+ORDER BY f.data_file_id
+----
+0	0	0	2
+0	1	2	2
+1	2	4	2
+0	4	6	2
+1	5	8	2
+0	7	10	1
+
+# main holds its own snapshots only
+query II
+SELECT branch_id, count(*) FROM meta.ducklake_snapshot GROUP BY branch_id ORDER BY branch_id
+----
+0	8
+1	2
+
+statement ok
+DETACH dl2
+
+statement ok
+DETACH dl

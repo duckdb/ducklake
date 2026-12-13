@@ -1,0 +1,326 @@
+# name: test/sql/alter/column_id_statements.test
+# description: main reads its next column id from the column id counter row on 2.0-dev1 and over the column ids on 1.1
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# a 1.1 catalog has no column id counter
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v11.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v11_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t(i INTEGER, s STRUCT(a INTEGER))
+
+# a file without field ids, and a file with the field ids the table has after the changes below
+statement ok
+COPY (SELECT 1::INTEGER AS i, {'a': 2::INTEGER, 'b': 3::INTEGER, 'c': 4::INTEGER} AS s, 5::INTEGER AS j)
+TO '{TEST_DIR}/{BASE_TEST_NAME}_plain.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT 10::INTEGER AS i, {'a': 20::INTEGER, 'b': 30::INTEGER, 'c': 40::INTEGER} AS s, 50::INTEGER AS j)
+TO '{TEST_DIR}/{BASE_TEST_NAME}_ids.parquet'
+(FORMAT PARQUET, FIELD_IDS {i: 1, s: {__duckdb_field_id: 2, a: 3, b: 5, c: 6}, j: 4})
+
+statement ok
+CREATE TEMP MACRO next_column_id_read() AS
+    'MAX\(column_id\) AS column_id FROM \S+ducklake_column WHERE table_id=\d+' ||
+    '\s+UNION ALL\s+SELECT MAX\(column_id\) AS column_id FROM \S+ducklake_file_column_stats WHERE table_id=\d+' ||
+    '\s+\) AS column_ids'
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a created table numbers its columns without a read
+statement ok
+CREATE TABLE dl.u AS SELECT 1 AS k
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN s.b INTEGER
+
+statement ok
+ALTER TABLE dl.t ALTER s TYPE STRUCT(a INTEGER, b INTEGER, c INTEGER)
+
+# the first added file of a schema version reads the next column id, also when it holds no field id
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_plain.parquet')
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_ids.parquet')
+
+statement ok
+CALL disable_logging()
+
+# every read of the next column id is the statement over every column id of the table
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%MAX(column_id)%' AND NOT regexp_matches(query, next_column_id_read())
+----
+0
+
+# one read for each of the three changes and one for the first added file, none for the second
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(column_id)%'
+----
+4
+
+# the ids are dense
+query II
+SELECT DISTINCT column_id, column_name FROM meta.ducklake_column WHERE table_id = 1 ORDER BY column_id
+----
+1	i
+2	s
+3	a
+4	j
+5	b
+6	c
+
+query IIIII
+SELECT i, s.a, s.b, s.c, j FROM dl.t ORDER BY i
+----
+1	2	3	4	5
+10	20	30	40	50
+
+# no statement of the 1.1 catalog named the column id counter
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_column_id_counter')
+----
+0
+
+statement ok
+DETACH dl
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the same statements on a 2.0-dev1 catalog
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE dl.t(i INTEGER, s STRUCT(a INTEGER))
+
+# the read of the row of a table, of a statement and of a commit attempt
+statement ok
+CREATE TEMP MACRO column_counter_read() AS
+    'SELECT table_id, next_column_id FROM \S+ducklake_column_id_counter WHERE table_id IN \(1\);'
+
+# the number each move of the log starts from and ends at, a Postgres batch is a literal that doubles the quotes
+statement ok
+CREATE TEMP MACRO logged_moves() AS TABLE
+SELECT regexp_extract(replace(query, '''''', ''''), 'SET next_column_id = CAST\(CASE WHEN next_column_id = ' ||
+    '(\d+ THEN ''\d+'') ELSE ''Transaction conflict - another commit moved the column id counter of table 1'' ' ||
+    'END AS BIGINT\) WHERE table_id = 1;', 1) AS move
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_column_id_counter SET') ORDER BY timestamp
+
+statement ok
+CREATE TEMP MACRO logged_reads() AS (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE regexp_matches(query, column_counter_read()))
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a created table numbers its columns without a read and writes its row
+statement ok
+CREATE TABLE dl.u AS SELECT 1 AS k
+
+query II
+SELECT logged_reads(), (SELECT count(*) FROM logged_moves())
+----
+0	0
+
+# an added column, an added field and a nested type change read the row for the statement and in their one attempt
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+query I
+SELECT logged_reads()
+----
+2
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN s.b INTEGER
+
+statement ok
+ALTER TABLE dl.t ALTER s TYPE STRUCT(a INTEGER, b INTEGER, c INTEGER)
+
+query I
+SELECT logged_reads()
+----
+6
+
+# an added file reads the row in every transaction, also when it holds no field id, and its commit reads none
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_plain.parquet')
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_ids.parquet')
+
+query I
+SELECT logged_reads()
+----
+8
+
+# two columns added in one transaction share the read of the first and the read of the attempt
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN k INTEGER
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN l INTEGER
+
+statement ok
+COMMIT
+
+query I
+SELECT logged_reads()
+----
+10
+
+# a table created and altered in one transaction numbers on its entry and reads nothing
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+ALTER TABLE dl.v ADD COLUMN j INTEGER
+
+statement ok
+ALTER TABLE dl.v ADD COLUMN s STRUCT(a INTEGER)
+
+statement ok
+COMMIT
+
+query I
+SELECT logged_reads()
+----
+10
+
+# a column added in a transaction that inserts
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN m INTEGER
+
+statement ok
+INSERT INTO dl.t (i, m) VALUES (99, 100)
+
+statement ok
+COMMIT
+
+query I
+SELECT logged_reads()
+----
+12
+
+# a field that exists is found behind the read and a nested type change that adds no field reads as well
+statement ok
+ALTER TABLE dl.t ADD COLUMN IF NOT EXISTS s.b INTEGER
+
+statement ok
+ALTER TABLE dl.t ALTER s TYPE STRUCT(a BIGINT, b INTEGER, c INTEGER)
+
+# neither numbers, so their commits read nothing and move nothing
+query I
+SELECT logged_reads()
+----
+14
+
+# the statements that need no number issue no read
+statement ok
+ALTER TABLE dl.t ADD COLUMN IF NOT EXISTS j INTEGER
+
+statement ok
+ALTER TABLE dl.t RENAME COLUMN m TO n
+
+statement ok
+ALTER TABLE dl.t ALTER j TYPE BIGINT
+
+statement ok
+ALTER TABLE dl.t DROP COLUMN n
+
+statement ok
+INSERT INTO dl.t (i) VALUES (101)
+
+statement ok
+DROP TABLE dl.v
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT logged_reads()
+----
+14
+
+# the five commits that numbered a column of t moved its row, each from the number its transaction read
+query I
+SELECT move FROM logged_moves()
+----
+4 THEN '5'
+5 THEN '6'
+6 THEN '7'
+7 THEN '9'
+9 THEN '10'
+
+# the statements that name the counter are the reads of the row of t, the five moves and the rows of two created tables
+query III
+SELECT count(*), count(*) FILTER (WHERE contains(query, 'ducklake_column_id_counter SET')),
+    count(*) FILTER (WHERE contains(query, 'ducklake_column_id_counter (table_id, next_column_id) VALUES '))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_column_id_counter')
+----
+21	5	2
+
+# no statement of the 2.0-dev1 catalog read the next column id over the column ids of the table
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(column_id)%'
+----
+0
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	10
+2	2
+3	5
+
+# the ids are dense
+query II
+SELECT DISTINCT column_id, column_name FROM meta.ducklake_column WHERE table_id = 1 ORDER BY column_id, column_name
+----
+1	i
+2	s
+3	a
+4	j
+5	b
+6	c
+7	k
+8	l
+9	m
+9	n
+
+query IIIII
+SELECT i, s.a, s.b, s.c, j FROM dl.t ORDER BY i
+----
+1	2	3	4	5
+10	20	30	40	50
+99	NULL	NULL	NULL	NULL
+101	NULL	NULL	NULL	NULL

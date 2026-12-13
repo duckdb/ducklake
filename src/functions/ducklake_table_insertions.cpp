@@ -78,11 +78,12 @@ static void DuckLakeChangesExecute(ClientContext &context, TableFunctionInput &d
 static TableFunctionSet GetChangesFunctions(const char *name, table_function_bind_t bind) {
 	TableFunctionSet set(name);
 	// a tag mixes only with a snapshot id, so a quoted timestamp next to a timestamp stays a timestamp
-	vector<pair<LogicalType, LogicalType>> bound_types {{LogicalType::BIGINT, LogicalType::BIGINT},
+	// HUGEINT for a snapshot id, the type that the integer types up to 64 bits cast to, also the unsigned ones
+	vector<pair<LogicalType, LogicalType>> bound_types {{LogicalType::HUGEINT, LogicalType::HUGEINT},
 	                                                    {LogicalType::TIMESTAMP_TZ, LogicalType::TIMESTAMP_TZ},
 	                                                    {LogicalType::VARCHAR, LogicalType::VARCHAR},
-	                                                    {LogicalType::BIGINT, LogicalType::VARCHAR},
-	                                                    {LogicalType::VARCHAR, LogicalType::BIGINT}};
+	                                                    {LogicalType::HUGEINT, LogicalType::VARCHAR},
+	                                                    {LogicalType::VARCHAR, LogicalType::HUGEINT}};
 	for (auto &types : bound_types) {
 		set.AddFunction(TableFunction(FunctionSignature()
 		                                  .AddPositionalOnly("catalog", LogicalType::VARCHAR)

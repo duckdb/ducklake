@@ -77,6 +77,15 @@ maps the paths between its data path and the data path of the server (`DataPath`
 sees its own data path. Paths outside of the data path are not mapped. Data files are read and written by the
 client directly, so the data path has to be accessible from both the client and the server.
 
+### Branches
+
+A server serves the `main` branch of its DuckLake. A catalog that is attached at a branch is not served, and when
+the served catalog is attached again at a branch while the server runs, every request fails with a `501` until it
+is attached at `main` again. A client cannot attach with a `BRANCH` other than `main`. Branches are created and
+dropped on the DuckLake that the server serves. A client lists them with `ducklake_branches` (`GET /v1/branches`)
+and reads `main`, a snapshot tag or a branch by its name wherever it names a version; a branch that holds a
+snapshot of its own is not read through the server.
+
 ### Commit scheduling
 
 The requests of `commit_transaction` and `group_commit_transaction` for the same attached catalog wait in one queue within the server process and run one at a time. The queue is shared across URL prefixes and listeners that serve that catalog. The metadata transaction of a commit starts when it is its turn, so it sees earlier publications.
@@ -282,13 +291,31 @@ Parameters in the URL (the other fields of the request are the JSON body):
 | `cached_metadata_version` | query | `uint64` | The schema version of the latest catalog the client has loaded. If the snapshot has a different schema version, its catalog is returned. |
 | `cached_data_version` | query | `uint64` | The next file id of the snapshot of the latest statistics the client has loaded. If the snapshot has a different next file id, its statistics are returned. |
 | `unit` | query | [`AtUnit`](#atunit) | The unit of the value of the `AT` clause. |
-| `value` | query | `string` | The snapshot id or the name of a snapshot tag (for `version`), or the timestamp (for `timestamp`). |
+| `value` | query | `string` | The snapshot id or the name of a snapshot tag or branch (for `version`), or the timestamp (for `timestamp`). |
 | `bound` | query | [`SnapshotBound`](#snapshotbound) | Whether a timestamp finds the last snapshot before or the first snapshot after it. |
 | `newest_snapshot_id` | query | `uint64` | The newest snapshot that the clause can find, snapshots committed after a client's transaction started are not visible to it. |
 
 Request: no body.
 
 Response: [`SnapshotData`](#snapshotdata).
+
+### `list_branches`
+
+Returns the branches of the DuckLake.
+
+The list is the one of `ducklake_branches` on the DuckLake that the server serves, `main` and every branch that was
+created and not dropped. A DuckLake before 2.0 has no branches and answers an empty list. The request reads the
+branches in a transaction of its own, so a client transaction that lists twice can get two lists.
+
+`GET /v1/branches`
+
+Request: no body.
+
+Response:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branches` | list of [`BranchInfo`](#branchinfo) (default `[]`) | The branches, ordered by their ids. |
 
 ### `list_snapshots`
 
@@ -566,7 +593,7 @@ Request:
 |-------|------|-------------|
 | `placeholder_id` | `int64` | See `create_schema`. |
 | `schema_id` | `int64` | The schema of the macro, see `create_table`. |
-| `macro` | [`MacroInfo`](#macroinfo) | The macro (its ids are ignored). |
+| `macro` | [`MacroInfo`](#macroinfo) | The macro (its ids are ignored). The dialect of its implementations is only `duckdb` for now. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
 
@@ -746,6 +773,17 @@ The unit of an `AT` clause.
 |-------|-------------|
 | `version` | A snapshot id. |
 | `timestamp` | A timestamp. |
+
+### `BranchInfo`
+
+A branch of the DuckLake.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch_id` | `uint64` | The id of the branch, `0` for `main`. |
+| `branch_name` | `string` | The name of the branch. |
+| `parent_id` | `uint64` (optional) | The id of the branch that the branch continues from, absent for `main`. |
+| `parent_branch_snapshot` | `uint64` (optional) | The snapshot of that branch that the branch continues from, absent for `main`. It is a snapshot id of the lineage of that branch. |
 
 ### `CatalogEntryType`
 
@@ -930,7 +968,7 @@ A delete file written by a client, which replaces the previous delete file of it
 | Field | Type | Description |
 |-------|------|-------------|
 | `data_file_id` | `uint64` (optional) | The data file whose rows are deleted. If it has a delete file at the snapshot of the transaction, the new delete file replaces that file: it has the deletes of the old delete file as well. |
-| `data_file_path` | `path` (default `""`) | The path of the data file. |
+| `data_file_path` | `path` (default `""`) | The path of the data file. A delete file of a `delete_data` request needs it. |
 | `path` | `path` | The path of the delete file. |
 | `format` | [`FileFormat`](#fileformat) (default `"parquet"`) | The format of the delete file. |
 | `delete_count` | `uint64` | The number of deleted rows. |
@@ -1427,8 +1465,8 @@ A snapshot of the DuckLake, which identifies the state of the catalog to read.
 |-------|------|-------------|
 | `snapshot_id` | `uint64` | The id of the snapshot. |
 | `schema_version` | `uint64` | The schema version of the snapshot, which changes with every change of the catalog. |
-| `next_catalog_id` | `uint64` | The next free id of a catalog entry. |
-| `next_file_id` | `uint64` | The next free id of a file. |
+| `next_catalog_id` | `uint64` | The id counter the snapshot recorded for catalog entries. |
+| `next_file_id` | `uint64` | The id counter the snapshot recorded for files. |
 
 ### `SnapshotBound`
 
@@ -1470,7 +1508,7 @@ A snapshot, with its commit information.
 | `snapshot_id` | `uint64` | The id of the snapshot. |
 | `snapshot_time` | `timestamp` | When the snapshot was committed. |
 | `schema_version` | `uint64` | The schema version of the snapshot. |
-| `next_file_id` | `uint64` | The next free file id of the snapshot. |
+| `next_file_id` | `uint64` | The id counter the snapshot recorded for files. |
 | `changes_made` | `string` (default `""`) | The changes of the snapshot, as in `ducklake_snapshot_changes`. |
 | `author` | `text` (optional) | The author of the commit. |
 | `commit_message` | `text` (optional) | The commit message. |

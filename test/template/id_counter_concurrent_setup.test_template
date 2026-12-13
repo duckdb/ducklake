@@ -1,0 +1,22 @@
+# Setup of the concurrent commits test on dl and meta with inlining limit 0
+
+# a commit of main can lose against every other commit, the count bounds its retries at a short constant wait
+statement ok
+SET ducklake_max_retry_count = 200
+
+statement ok
+SET ducklake_retry_wait_ms = 10
+
+statement ok
+SET ducklake_retry_backoff = 1.0
+
+# file 0 of t holds the row id 0
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (0)
+
+# dev and qa fork main at its head
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2), (2, 'qa', 0, 2)

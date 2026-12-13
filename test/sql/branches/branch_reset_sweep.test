@@ -1,0 +1,645 @@
+# name: test/sql/branches/branch_reset_sweep.test
+# description: a commit that changes branch rows deletes every row without a name that no named branch continues from
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t holds four inlined rows, f a file of a hundred rows and one inlined deletion
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+statement ok
+CREATE TABLE dl.f (i INTEGER)
+
+statement ok
+INSERT INTO dl.f SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.f WHERE i = 3
+
+query I
+SELECT table_name FROM meta.ducklake_inlined_data_tables ORDER BY table_name
+----
+ducklake_inlined_data_1_1
+ducklake_inlined_data_2_2
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_2
+----
+1
+
+# up has the id 1 and continues from snapshot 5 of main, nothing commits on a branch yet, it holds 6 and 7 by hand
+statement ok
+CALL ducklake_create_branch('dl', 'up')
+
+loop k 6 8
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 5
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 1)
+
+endloop
+
+# no function creates a branch on a branch yet, low continues from snapshot 7 of up and holds 8 to 10 by hand
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'low', 1, 7)
+
+loop k 8 11
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 2
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 5
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 2)
+
+endloop
+
+# the snapshot 8 of low inlines a row of t, its snapshot 9 deletes the row 5 of the file of f
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+    VALUES (100, 8, 80, 2)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_2 (file_id, row_id, begin_snapshot, branch_id)
+    SELECT data_file_id, 5, 9, 2 FROM meta.ducklake_data_file
+
+# the reset of low to its own snapshot 9 leaves its row without the name, the name stands under the id 3
+statement ok
+CALL ducklake_reset_branch('dl', 'low', version => 9)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	up	0	5
+2	NULL	1	7
+3	low	2	9
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low')
+
+query III
+SELECT (SELECT id FROM at_low.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_low.t),
+    (SELECT count(*) FROM at_low.f)
+----
+9	[1, 2, 3, 4, 80]	98
+
+# low continues from up through the row without a name, the refusal of a drop of up names low
+statement error
+CALL ducklake_drop_branch('dl', 'up')
+----
+Cannot drop branch "up", branch "low" continues from it
+
+# a transaction that drops low drops up as well, its listing shows the row without a name until the commit
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'low')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'up')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+2	(empty)	1	7
+
+statement ok
+ROLLBACK
+
+query I
+SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch
+----
+[0, 1, 2, 3]
+
+# the drop of low deletes the row of the id 3 and sweeps the row of the id 2, from which no named branch continues
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'low')
+
+statement ok
+CALL disable_logging()
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	up	0	5
+
+# the batch names both ids in the filters of a drop, takes the key of the id 3 alone and updates no row
+query IIIII
+SELECT len(regexp_extract_all(query, 'branch_id"? = 3\b')), len(regexp_extract_all(query, 'branch_id"? = 2\b')),
+    query LIKE '%ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (10, 3);%',
+    regexp_matches(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \(\d+, 2\)'),
+    regexp_matches(query, '\bUPDATE\b')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+44	44	true	false	false
+
+# the changes rows of the swept id stay, the key the reset took above its head stands once
+query III
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 2),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 3),
+    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id IN (2, 3))
+----
+[8, 9, 10, 11]	[10]	0
+
+# the inlined row and the inlined deletion of the swept id went with it
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1 WHERE _ducklake_branch_id = 2),
+    (SELECT count(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = 2)
+----
+0	0
+
+# the commit records the drop of the name and no entry for the swept row
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 8
+----
+{branches_dropped=[low]}
+
+statement error
+SELECT id FROM at_low.current_snapshot()
+----
+The branch "low" that DuckLake "at_low" is attached at was dropped
+
+statement ok
+DETACH at_low
+
+# no branch continues from up any more, a later commit drops it
+statement ok
+CALL ducklake_drop_branch('dl', 'up')
+
+query I
+SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch
+----
+[0]
+
+# dev takes the id 4, one above the highest id a changes row holds, and holds the snapshots 10 to 12 by hand
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+loop k 10 13
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 4
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 5
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 4)
+
+endloop
+
+# the reset of dev to its snapshot 11 moves the name to the id 5, which holds the snapshots 12 and 13 by hand
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 11)
+
+loop k 12 14
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 5
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 5
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 5)
+
+endloop
+
+# kid continues from snapshot 10 of the id 4 by hand, a second reset of dev moves the name to the id 9
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (8, 'kid', 4, 10)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 12)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	NULL	0	9
+5	NULL	4	11
+8	kid	4	10
+9	dev	5	12
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid')
+
+query II
+SELECT (SELECT id FROM at_kid.current_snapshot()),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_kid.snapshots())
+----
+10	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+
+# the drop of dev takes the row of the id 5 with the name and keeps the row of the id 4, from which kid continues
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	NULL	0	9
+8	kid	4	10
+
+query IIII
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 4),
+    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id IN (5, 9)),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 5),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 9)
+----
+[10, 11, 12]	0	[12, 13, 14]	[13]
+
+# the open attach of kid reads on through the row that stays
+query II
+SELECT (SELECT id FROM at_kid.current_snapshot()),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_kid.snapshots())
+----
+10	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+
+# a reset of kid to snapshot 9 of main, from which the row of the id 4 continues, takes that row as well
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 9)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+10	kid	0	9
+
+# the row of the id 8 took the key of a drop, the row of the id 4 keeps the changes rows it held
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 4),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 8)
+----
+[10, 11, 12, 13]	[11]
+
+statement error
+SELECT id FROM at_kid.current_snapshot()
+----
+The branch "kid" that DuckLake "at_kid" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH at_kid
+
+# a row by hand as a build without the sweep leaves it behind a reset and a drop of the name, with rows of its own
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (20, NULL, 0, 9)
+
+loop k 10 12
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 20
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 5
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 20)
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (12, 20)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+    VALUES (101, 10, 90, 20)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_2 (file_id, row_id, begin_snapshot, branch_id)
+    SELECT data_file_id, 6, 11, 20 FROM meta.ducklake_data_file
+
+# the next creation sweeps that row, fresh takes the id above it
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_create_branch('dl', 'fresh')
+
+statement ok
+CALL disable_logging()
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+10	kid	0	9
+21	fresh	0	14
+
+# the creation lists the inlined tables as a drop does, deletes by the swept id and takes no key for it
+query IIII
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_tables%'),
+    sum(len(regexp_extract_all(query, 'branch_id"? = 20\b'))),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES')),
+    count(*) FILTER (WHERE query LIKE '%ducklake_branch (branch_id, branch_name, parent_id, ' ||
+        'parent_branch_snapshot) VALUES (21, %fresh%, 0, 14);%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	44	0	1
+
+query IIII
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 20),
+    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 20),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_1_1 WHERE _ducklake_branch_id = 20),
+    (SELECT count(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = 20)
+----
+[10, 11, 12]	0	0	0
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 15
+----
+{branches_created=[fresh]}
+
+# a row by hand without a name that holds a snapshot and no changes row, no changes row holds an id above 21
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (22, NULL, 0, 9)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 10, NOW(), schema_version, next_catalog_id, next_file_id, 22
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 5
+
+# the drop of fresh sweeps it, nothing of the id 22 is left
+statement ok
+CALL ducklake_drop_branch('dl', 'fresh')
+
+query III
+SELECT (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch),
+    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 22),
+    (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes)
+----
+[0, 10]	0	21
+
+# the next branch takes the id 22 again, the one id that comes twice is that of a row without a changes row
+statement ok
+CALL ducklake_create_branch('dl', 'again')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+10	kid	0	9
+22	again	0	16
+
+# a row by hand without a name that holds a key row is swept with the drop of again, its id is not given out again
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (23, NULL, 0, 9)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (10, 23)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'again')
+
+statement ok
+CALL ducklake_create_branch('dl', 'next')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+10	kid	0	9
+24	next	0	18
+
+# sub continues from top by hand and holds two snapshots, a row by hand without a name holds a key and no other row
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (29, NULL, 0, 9), (30, 'top', 0, 9), (31, 'sub', 30, 9)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (10, 29)
+
+loop k 10 12
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 31
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 5
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 31)
+
+endloop
+
+# the reset of sub to its own snapshot leaves its row without the name and sweeps the row of the id 29 in one commit
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'sub', version => 10)
+
+statement ok
+CALL disable_logging()
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id >= 29
+ORDER BY branch_id
+----
+30	top	0	9
+31	NULL	30	9
+32	sub	31	10
+
+# its one batch updates the row of the id 31 ahead of the deletes of a drop by the id 29 and takes the key of 31 alone
+query IIIII
+SELECT len(regexp_extract_all(query, 'branch_id"? = 29\b')), len(regexp_extract_all(query, '\bUPDATE\b')),
+    regexp_matches(query, 'branch_name = NULL WHERE branch_id = 31;.*ducklake_branch WHERE branch_id = 29;' ||
+        '.*VALUES \(32, ', 's'),
+    query LIKE '%ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (12, 31);%',
+    regexp_matches(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \(\d+, 29\)')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+44	1	true	true	false
+
+# the swept row leaves the key it held, the row of the id 31 holds its two commits and the key above its head
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 29),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 31)
+----
+[10]	[10, 11, 12]
+
+# one commit drops sub and top, the row without a name between them goes with them
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'sub')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'top')
+
+statement ok
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+10	kid	0	9
+24	next	0	18
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 21
+----
+{branches_dropped=[sub, top]}
+
+# each dropped row took its key and the swept row none, the row of the id 31 holds the key of its reset
+query I
+SELECT list(branch_id || ' ' || snapshot_id ORDER BY branch_id, snapshot_id) FROM meta.ducklake_snapshot_changes
+WHERE branch_id >= 30
+----
+[30 10, 31 10, 31 11, 31 12, 32 11]
+
+# rows by hand, two rows without a name that continue from each other and one that continues from itself
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (40, NULL, 41, 9), (41, NULL, 40, 9), (42, NULL, 42, 9), (43, 'hang', 40, 9)
+
+# the drop of next sweeps the row that continues from itself, hang keeps the two it continues from
+statement ok
+CALL ducklake_drop_branch('dl', 'next')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+10	kid	0	9
+40	NULL	41	9
+41	NULL	40	9
+43	hang	40	9
+
+# the drop of hang takes both of them
+statement ok
+CALL ducklake_drop_branch('dl', 'hang')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+10	kid	0	9
+
+# kid holds a snapshot 10 by hand that ends the second inlined row of t, a row without a name ends the first
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 10, NOW(), schema_version, next_catalog_id, next_file_id, 10
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 5
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (10, NULL, NULL, NULL, NULL, 10)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (25, NULL, 0, 9)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 10, NOW(), schema_version, next_catalog_id, next_file_id, 25
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 5
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility (table_id, row_id, row_branch_id, row_snapshot, branch_id,
+    end_snapshot) VALUES (1, 1, 0, 2, 10, 10), (1, 0, 0, 2, 25, 10)
+
+# one commit creates last and flushes t, the end of kid follows its row into the file, the end of the swept row not
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'last')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok
+COMMIT
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1
+----
+1	10	10
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+10	kid	0	9
+44	last	0	23
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 25),
+    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 25)
+----
+0	0
+
+# main reads its rows from the file of the flush, a new attach of kid reads them without the row it ended
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM dl.f)
+----
+[1, 2, 3, 4]	99
+
+query II
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t)
+----
+10	[1, 3, 4]
+
+statement ok
+DETACH at_kid
+
+# by hand the row of main has no name, the drops of last and of kid leave no named branch that continues from it
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = NULL WHERE branch_id = 0
+
+statement ok
+CALL ducklake_drop_branch('dl', 'last')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+# the row of main is no row a sweep takes, main reads what it read
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	NULL	NULL	NULL
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM dl.f)
+----
+[1, 2, 3, 4]	99
+
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = 'main' WHERE branch_id = 0
+
+# every branch row names a parent that exists
+query I
+SELECT count(*) FROM meta.ducklake_branch
+WHERE parent_id IS NOT NULL AND parent_id NOT IN (SELECT branch_id FROM meta.ducklake_branch)
+----
+0
+
+statement ok
+DETACH dl

@@ -1,0 +1,258 @@
+# name: test/sql/branches/postgres_branch_reset_read_committed.test
+# description: under READ COMMITTED a reset beside drops, resets and commits of its branch and beside an open batch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+# the reads of an attempt see a commit of the branch that landed behind the call, a reset ends without a batch
+set variable reset_batches 0
+
+include test/template/branch_reset_commit_concurrent.test_template
+
+# a new catalog in place of the first
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA public CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA public')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_drop_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_reset_drop_concurrent.test_template
+
+# the lake of the template is attached again for a reset whose new row continues from a branch its transaction drops
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_drop_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_reset_dropped_parent.test_template
+
+# a new catalog for the batches that stay open
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA public CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA public')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_open_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/open_batch_hold.test_template
+
+include test/template/gate_wait.test_template
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+# dev has the id 1 and continues from snapshot 2 of main, it holds the snapshots 3 to 5 by hand
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+loop k 3 6
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 1)
+
+endloop
+
+# the batch of a reset of dev to its snapshot 4 by hand is open and holds snapshot 4 of main while a drop of dev commits
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 0 FROM ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 3; UPDATE ducklake_branch SET branch_name = NULL WHERE branch_id = 1; INSERT INTO ducklake_branch (branch_id, branch_name, parent_id, parent_branch_snapshot) VALUES (2, ''dev'', 1, 4); INSERT INTO ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (6, 1); INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (4, ''created_branch:"dev",dropped_branch:"dev"'', NULL, NULL, NULL, 0)', prepare=FALSE)
+
+# the reset tells the drop with a file that its batch is open and commits once the batch of the drop waits for it
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_drop.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_drop.csv', 1, {wait})
+
+endloop
+
+# the drop waits at the snapshot key of main, fails when the reset commits and ends at the row without its name
+onlyif threadid=1
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+attempting to drop branch with name dev - but another transaction has created a branch that continues from it
+
+endloop
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	dev	1	4
+
+# dev holds the snapshots 5 to 7 under the id 2
+loop k 5 8
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 2
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 2)
+
+endloop
+
+# the batch of a reset of dev to its snapshot 6 is open and holds snapshot 5 of main while main commits an insert
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) SELECT 5, NOW(), schema_version, next_catalog_id, next_file_id, 0 FROM ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 4; UPDATE ducklake_branch SET branch_name = NULL WHERE branch_id = 2; INSERT INTO ducklake_branch (branch_id, branch_name, parent_id, parent_branch_snapshot) VALUES (3, ''dev'', 2, 6); INSERT INTO ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (8, 2); INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (5, ''created_branch:"dev",dropped_branch:"dev"'', NULL, NULL, NULL, 0)', prepare=FALSE)
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_insert.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_insert.csv', 1, {wait})
+
+endloop
+
+# the insert waits at the snapshot key of main, fails when the reset commits and lands as the snapshot behind it
+onlyif threadid=1
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+endloop
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 4 ORDER BY snapshot_id
+----
+4	{branches_created=[dev], branches_dropped=[dev]}
+5	{branches_created=[dev], branches_dropped=[dev]}
+6	{tables_inserted_into=[1]}
+
+# dev holds the snapshots 7 and 8 under the id 3
+loop k 7 9
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 3
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 3)
+
+endloop
+
+# the batch of a reset of dev to its snapshot 7 is open and holds snapshot 7 of main while a second reset of dev commits
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) SELECT 7, NOW(), schema_version, next_catalog_id, next_file_id, 0 FROM ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 6; UPDATE ducklake_branch SET branch_name = NULL WHERE branch_id = 3; INSERT INTO ducklake_branch (branch_id, branch_name, parent_id, parent_branch_snapshot) VALUES (4, ''dev'', 3, 7); INSERT INTO ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (9, 3); INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (7, ''created_branch:"dev",dropped_branch:"dev"'', NULL, NULL, NULL, 0)', prepare=FALSE)
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_reset.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_reset.csv', 1, {wait})
+
+endloop
+
+# the second reset waits at the snapshot key of main, fails when the first commits and ends at the row without its name
+onlyif threadid=1
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 7)
+----
+Transaction conflict - attempting to reset branch with name dev - but another transaction has reset it already
+
+endloop
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	NULL	1	4
+3	NULL	2	6
+4	dev	3	7
+
+# each of the three resets is one snapshot of main, the drop and the second reset left none
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+[0, 1, 2, 3, 4, 5, 6, 7]
+
+statement ok
+DETACH dl

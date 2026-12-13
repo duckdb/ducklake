@@ -1,0 +1,64 @@
+# name: test/sql/transaction/commit_unknown_publication_conflict_words.test
+# description: a commit that may have been published keeps its error and its files when its message names a conflict
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the metadata catalog is named with the conflict text of a guarded counter, and a failed checkpoint names it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'Transaction conflict - another commit moved the id counter', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+SET ducklake_max_retry_count = 0
+
+# the commit skips the WAL for a checkpoint
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 0
+
+# a commit checkpoints once the WAL of the metadata holds an entry written behind the attach
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+# the checkpoint fails behind the header that publishes the commit
+statement ok
+SET debug_checkpoint_abort = 'before_truncate'
+
+# the message of the checkpoint stands right behind the sentence of the unknown publication, without a retry advice
+statement error
+INSERT INTO dl.t VALUES (2)
+----
+Failed to commit DuckLake transaction.
+It is unknown whether the transaction was committed, its commit was sent and failed without a rejection: Failed to commit: Checkpoint failed for database "Transaction conflict - another commit moved the id counter"
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+# the attach is made again on the metadata as the disk holds it
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'Transaction conflict - another commit moved the id counter', DATA_INLINING_ROW_LIMIT 0)
+
+# the commit is in the metadata and its data file stands, the table reads both rows
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+[1, 2]	true
