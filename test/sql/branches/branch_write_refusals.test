@@ -683,6 +683,106 @@ JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE f.table_id = (SE
 ----
 1	2	true
 
+# dev inlines one more row into w, which the flush behind a failed call moves
+statement ok
+INSERT INTO dev.w VALUES (4)
+
+query III
+SELECT _ducklake_row_id, i, _ducklake_branch_id FROM meta."{dev_w}" ORDER BY ALL
+----
+3	4	1
+
+include test/template/branch_lake_state.test_template
+
+# a flush that names a table that does not exist fails where its scope is resolved, which ends the transaction
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_flush_inlined_data('dev', table_name => 'no_such_table')
+----
+Table with name no_such_table does not exist!
+
+# the read behind it answers as it does behind any error, the failed call left the transaction without a flush
+statement error
+SELECT count(*) FROM dev.w
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+# the failed call left the metadata catalog, the data path and the row in the table of dev as they were
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+2	1
+
+query III
+SELECT _ducklake_row_id, i, _ducklake_branch_id FROM meta."{dev_w}" ORDER BY ALL
+----
+3	4	1
+
+# where a catalog error leaves a transaction open a read and a flush behind the failed call pass
+statement ok
+SET default_transaction_invalidation_policy='SYNTACTIC_ERRORS_DO_NOT_INVALIDATE';
+
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_flush_inlined_data('dev', table_name => 'no_such_table')
+----
+Table with name no_such_table does not exist!
+
+query I
+SELECT count(*) FROM dev.w
+----
+4
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	w	1
+
+statement ok
+COMMIT
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+query T
+SELECT current_setting('default_transaction_invalidation_policy')
+----
+ALL_ERRORS_INVALIDATE_TRANSACTION
+
+# the commit landed, the row stands in a second file of dev and its table is empty
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
+ORDER BY snapshot_id DESC LIMIT 1
+----
+13	inline_flush:5
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dev.w
+----
+4	4
+
+query I
+SELECT count(*) FROM meta."{dev_w}"
+----
+0
+
+query III
+SELECT v.branch_id, f.record_count, f.partial_max IS NOT NULL FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE f.table_id = (SELECT table_id FROM meta.ducklake_table
+    WHERE table_name = 'w') ORDER BY ALL
+----
+1	1	true
+1	2	true
+
 statement ok
 DETACH dev
 

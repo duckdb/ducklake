@@ -489,11 +489,12 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 	auto schema = DuckLakeTableFunctionUtil::GetStringOption(input, "schema_name");
 	auto table = DuckLakeTableFunctionUtil::GetStringOption(input, "table_name");
 	vector<unique_ptr<LogicalOperator>> flushes;
+	auto tables_in_scope = DuckLakeBaseMetadataFunction::GetTablesInScope(context, ducklake_catalog, schema, table);
 	if (on_branch) {
-		// set before the first write, a transaction that flushes on a branch holds nothing else
+		// set before the first listing and write, a transaction that flushes on a branch holds nothing else
 		transaction.MarkBranchFlush();
 	}
-	for (auto &table_ref : DuckLakeBaseMetadataFunction::GetTablesInScope(context, ducklake_catalog, schema, table)) {
+	for (auto &table_ref : tables_in_scope) {
 		auto &table_entry = table_ref.get();
 		if (!ducklake_catalog.AutoCompactEnabled(table_entry)) {
 			continue;
