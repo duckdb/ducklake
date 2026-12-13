@@ -258,6 +258,20 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
 ----
 6	[4, 5, 6, 7, 8, 9]
 
+# behind its head an attempt reads by the id of its branch alone between its two reads of the inlined data tables
+query T
+SELECT DISTINCT regexp_replace(steps, '(by branch id, )+', 'by branch id, ', 'g') FROM (
+    SELECT string_agg(step, ', ' ORDER BY timestamp) AS steps FROM (
+        SELECT timestamp, CASE WHEN query LIKE '%MAX(schema_version) FROM %' THEN 'head'
+                WHEN query LIKE '%FROM %ducklake_inlined_data_tables;%' THEN 'inlined tables'
+                WHEN query LIKE '%ducklake_snapshot_remap%' THEN 'batch'
+                WHEN regexp_matches(query, 'branch_id = ' || getvariable('old_id') || '\b')
+                    AND query NOT LIKE '%snapshot_id <= %' THEN 'by branch id' END AS step,
+            count(*) FILTER (WHERE query LIKE '%MAX(schema_version) FROM %') OVER (ORDER BY timestamp) AS attempt
+        FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl') WHERE step IS NOT NULL GROUP BY attempt)
+----
+head, inlined tables, by branch id, inlined tables, batch
+
 # each commit of the branch landed behind the two reads of every attempt before it and ahead of the held one
 query T
 SELECT list((SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') l WHERE l.catalog = 'dl'
