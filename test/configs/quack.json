@@ -117,6 +117,7 @@
         "test/sql/branches/postgres_branch_read_committed.test",
         "test/sql/branches/postgres_branch_rebase_held_listing.test",
         "test/sql/branches/postgres_branch_rebase_held_read.test",
+        "test/sql/branches/postgres_branch_rebase_held_read_read_committed.test",
         "test/sql/branches/postgres_branch_reset_held_listing.test",
         "test/sql/branches/postgres_branch_reset_open_attach_read_committed.test",
         "test/sql/branches/postgres_branch_reset_read_committed.test",
