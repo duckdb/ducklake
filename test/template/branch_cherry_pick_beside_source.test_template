@@ -1,4 +1,4 @@
-# Picks and writers beside changes of the source, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, lake
+# Picks and writers beside changes of the source, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, lake, meta
 
 statement ok
 CREATE TABLE lake.t (id INTEGER, a INTEGER)
@@ -314,6 +314,14 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 3	NULL	0	2
 5	own	3	3
 6	low	0	2
+
+# no writer that ended left a snapshot, dev holds its four and the row own left without a name its two
+query IT
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id <> 0
+GROUP BY branch_id ORDER BY branch_id
+----
+1	[3, 4, 5, 6]
+3	[3, 4]
 
 # no commit that ended left a file, the files of the dropped rows and four replaced delete files await their removal
 statement ok
