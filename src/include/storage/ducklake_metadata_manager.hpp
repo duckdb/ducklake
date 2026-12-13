@@ -92,7 +92,7 @@ struct DuckLakeInlinedColNames {
 	bool has_branch_id;
 	Identifier row_id = "row_id";
 	Identifier begin_snapshot = "begin_snapshot";
-	//! The end column before 2.0, the name the row sources give the end of main from 2.0 on
+	//! The end column before 2.0, the name a row source gives the end of its branch from 2.0 on
 	Identifier end_snapshot = "end_snapshot";
 	//! The birth branch of a version from 2.0 on
 	Identifier branch_id = "branch_id";
