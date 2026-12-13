@@ -3,7 +3,7 @@
 statement ok con2
 RESET SESSION ducklake_max_retry_count
 
-# the snapshots and the changes rows of main in front of the rounds
+# the snapshots of main in front of the rounds
 statement ok
 SET VARIABLE main_rows = (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0)
 

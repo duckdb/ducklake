@@ -198,7 +198,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {kid} (DATA_PATH '{DATA_PATH}/{BASE_T
 
 endloop
 
-# each child commits until its head stands at 12, above its fork and above every date the flush of dev moves
+# each child commits until its head stands at 12, above its fork and at or above every date the flush of dev moves
 statement ok
 INSERT INTO k9.z VALUES (1)
 
@@ -1016,7 +1016,7 @@ endloop
 statement ok
 CALL truncate_duckdb_logs()
 
-# dev inlines rows of two snapshots into the partitioned table and the sorted table it inherits and ends one of each
+# dev inlines rows of two snapshots into the partitioned table and the sorted table it inherits and ends rows of each
 statement ok
 INSERT INTO dev.p VALUES (1, 10), (2, 20), (1, 11), (2, 21), (3, 30)
 

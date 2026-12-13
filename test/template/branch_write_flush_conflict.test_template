@@ -579,7 +579,7 @@ FROM (SELECT rowid, * FROM kept) WHERE round < 29 GROUP BY round ORDER BY round
 27	1	-1	1
 28	1	-1	1
 
-# without a retry the later commit fails behind a commit of main that took an id and lands behind one that took none
+# without a retry the later commit fails behind a commit that took an id and lands behind one that took none
 skipif catalog=sqlite
 skipif catalog=quack
 query IIII

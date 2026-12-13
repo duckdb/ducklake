@@ -288,7 +288,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     DATA_INLINING_ROW_LIMIT 10)
 
-# the snapshot row of the delete stores the pair of the snapshot it continues, the flush of main took two file ids
+# the snapshot row of the delete stores the pair of the snapshot it continues, the flush of main took one file id
 query IIIII
 SELECT branch_id, snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot ORDER BY ALL
 ----

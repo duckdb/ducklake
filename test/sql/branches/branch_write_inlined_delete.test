@@ -996,7 +996,7 @@ WHERE b.step = 'before' AND a.step = 'after'
 ----
 26	0
 
-# the ends of dev on the versions of its tables left the companion, its tables are empty and registered
+# the ends of dev on the versions of its tables left the companion, its tables are empty
 query I
 SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 1 AND row_branch_id = 1
 ----

@@ -95,8 +95,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', AUTOMATI
 ----
 Cannot migrate this DuckLake catalog: inlined data table ducklake_inlined_data_1_1_7 is registered for table 1
 
-# the catalog put right reads the live row again
-# a Quack catalog keeps the metadata database of a refused attach
+# the catalog put right reads the live row again, a Quack catalog keeps the metadata database of a refused attach
 statement ok
 DETACH DATABASE IF EXISTS meta
 

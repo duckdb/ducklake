@@ -539,7 +539,7 @@ ORDER BY ALL
 46	deleted_from_table:5
 47	deleted_from_table:7
 
-# one delete file of dev stands on each data file it deleted from, with its count, its highest date and its begin
+# one delete file of dev stands on each live data file it deleted from, with its count, its highest date and its begin
 query TIIII
 SELECT t.table_name, d.data_file_id, d.delete_count, d.partial_max, v.snapshot_id
 FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)

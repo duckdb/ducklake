@@ -211,7 +211,7 @@ onlyif round>7
 statement ok
 DELETE FROM dl.t WHERE i = 1019 - {round}
 
-# in the even rounds below 6 and in the rounds 9 and 10 con2 commits first, in the other rounds con1 commits first
+# in the rounds 0, 2, 5, 9 and 10 con2 commits first, in the other rounds con1 commits first
 onlyif round=0
 statement ok con2
 COMMIT
