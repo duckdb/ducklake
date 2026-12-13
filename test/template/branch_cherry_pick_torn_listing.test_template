@@ -1,4 +1,4 @@
-# Picks an update of dev through dl while dev commits inside scan {read} of the delete files, behind hold and lake
+# A pick through dl while dev commits inside scan {read} of its delete files, needs rc, pg, {schema}, hold and lake
 
 # its snapshot 4 updates five rows, their old versions in the delete file and their new versions in a file of its own
 statement ok

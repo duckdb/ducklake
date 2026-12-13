@@ -1,4 +1,4 @@
-# Picks an update of dev through dl while dev commits inside each of its deletion listings, behind the hold and the lake
+# A pick through dl while dev commits inside each deletion listing of its feed, needs rc, pg, {schema}, hold and lake
 
 # its snapshot 4 updates five rows, their old versions in the delete file and their new versions in a file of its own
 statement ok

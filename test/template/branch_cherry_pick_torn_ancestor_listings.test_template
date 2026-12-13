@@ -1,4 +1,4 @@
-# Picks a delete of dev through dl while rc deletes from two flushed files of main inside two scans, behind the hold
+# A pick through dl while rc deletes from two flushed files of main inside two scans, needs rc, pg, {schema} and hold
 
 # two data files of main hold rows of several snapshots, inlined inserts that were each flushed
 statement ok

@@ -1,4 +1,4 @@
-# Picks an insert of dev through dl while dev commits inside the one listing of its feed, behind the hold and the lake
+# A pick of an insert through dl while dev commits inside its one listing, needs rc, pg, {schema}, hold and lake
 
 # its snapshot 4 inserts five rows and deletes one of them, which leaves a delete file of that snapshot on its file
 statement ok

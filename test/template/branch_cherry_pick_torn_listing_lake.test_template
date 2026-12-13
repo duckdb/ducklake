@@ -1,4 +1,4 @@
-# Twenty rows of main in one file and the branch dev with a delete file on it, needs rc and {schema}
+# Twenty rows of main in one file and the branch dev with a delete file on it, needs rc, {schema}, {DUCKLAKE_CONNECTION}
 
 # the attach at READ COMMITTED writes the rows of main and creates the branch
 statement ok

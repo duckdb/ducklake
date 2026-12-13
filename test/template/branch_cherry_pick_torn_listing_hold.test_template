@@ -1,4 +1,4 @@
-# Holds scans of the delete files of {schema} in the server by a plan, needs pg and a lake at {schema}
+# Holds scans of the delete files of {schema} in the server by a plan of reads, needs pg and a lake at {schema}
 
 # the scans of the scanner over the delete files are counted, a plan names the ones that wait and their release
 statement ok
