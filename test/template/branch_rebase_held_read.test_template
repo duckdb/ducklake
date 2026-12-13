@@ -16,6 +16,13 @@ INSERT INTO dl.n SELECT r, r FROM range(20) x(r)
 statement ok
 DELETE FROM dl.n WHERE i = 0
 
+# main holds that deletion inlined and wrote no delete file
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = 0),
+    (SELECT count(*) FROM meta.ducklake_delete_file)
+----
+1	0
+
 # no commit of a branch touches o
 statement ok
 CREATE TABLE dl.o (i INTEGER)
