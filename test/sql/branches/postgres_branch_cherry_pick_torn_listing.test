@@ -1,0 +1,137 @@
+# name: test/sql/branches/postgres_branch_cherry_pick_torn_listing.test
+# description: beside an attach at READ COMMITTED a cherry pick lands its commit while commits land inside its listings
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+# a commit of the branch lands inside the deletion listing of the new versions
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS pick_torn_e CASCADE')
+
+# main is attached at READ COMMITTED, the attach that picks opens a metadata catalog of its own at the default level
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_e_files',
+    METADATA_SCHEMA 'pick_torn_e', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'pick_torn_e', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT * FROM postgres_query('__ducklake_metadata_rc', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('__ducklake_metadata_dl', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read
+
+set variable schema pick_torn_e
+
+set variable read 9
+
+include test/template/branch_cherry_pick_torn_listing_hold.test_template
+
+include test/template/branch_cherry_pick_torn_listing_lake.test_template
+
+include test/template/branch_cherry_pick_torn_listing.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA pick_torn_e CASCADE')
+
+# inside the deletion listing of the inserted rows
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS pick_torn_g CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_g_files',
+    METADATA_SCHEMA 'pick_torn_g', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'pick_torn_g', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema pick_torn_g
+
+set variable read 13
+
+include test/template/branch_cherry_pick_torn_listing_hold.test_template
+
+include test/template/branch_cherry_pick_torn_listing_lake.test_template
+
+include test/template/branch_cherry_pick_torn_listing.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA pick_torn_g CASCADE')
+
+# four commits of the branch land, one inside each deletion listing
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS pick_torn_four CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_four_files',
+    METADATA_SCHEMA 'pick_torn_four', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'pick_torn_four', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema pick_torn_four
+
+include test/template/branch_cherry_pick_torn_listing_hold.test_template
+
+include test/template/branch_cherry_pick_torn_listing_lake.test_template
+
+include test/template/branch_cherry_pick_torn_listings.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA pick_torn_four CASCADE')
+
+# the picked commit inserted rows and deleted one of them, a commit of the branch lands inside its one listing
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS pick_torn_x CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_x_files',
+    METADATA_SCHEMA 'pick_torn_x', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'pick_torn_x', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema pick_torn_x
+
+include test/template/branch_cherry_pick_torn_listing_hold.test_template
+
+include test/template/branch_cherry_pick_torn_listing_lake.test_template
+
+include test/template/branch_cherry_pick_torn_insert_listing.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA pick_torn_x CASCADE')
+
+# two commits of main through the attach at READ COMMITTED land inside two listings, each on a flushed file of main
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS pick_torn_main CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_main_files',
+    METADATA_SCHEMA 'pick_torn_main', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'pick_torn_main', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema pick_torn_main
+
+include test/template/branch_cherry_pick_torn_listing_hold.test_template
+
+include test/template/branch_cherry_pick_torn_ancestor_listings.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA pick_torn_main CASCADE')
