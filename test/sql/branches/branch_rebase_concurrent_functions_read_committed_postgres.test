@@ -63,7 +63,7 @@ BEGIN
             IF (SELECT is_called FROM rebase_{hold}_released) THEN
                 RETURN NEW;
             END IF;
-            PERFORM pg_sleep(0.5);
+            PERFORM pg_sleep(0.05);
         END LOOP;
         RAISE EXCEPTION ''the statement of the rebase was never released'';
     END IF;
@@ -116,7 +116,7 @@ BEGIN
         IF (SELECT is_called FROM rebase_main_key_began) THEN
             RETURN;
         END IF;
-        PERFORM pg_sleep(0.5);
+        PERFORM pg_sleep(0.05);
     END LOOP;
     RAISE EXCEPTION ''the rebase never wrote its snapshot row'';
 END $w$')
@@ -181,7 +181,7 @@ BEGIN
         IF (SELECT is_called FROM rebase_counter_began) THEN
             RETURN;
         END IF;
-        PERFORM pg_sleep(0.5);
+        PERFORM pg_sleep(0.05);
     END LOOP;
     RAISE EXCEPTION ''the rebase never moved the id counter row'';
 END $w$')
@@ -250,7 +250,7 @@ BEGIN
         IF (SELECT is_called FROM rebase_old_key_began) THEN
             RETURN;
         END IF;
-        PERFORM pg_sleep(0.5);
+        PERFORM pg_sleep(0.05);
     END LOOP;
     RAISE EXCEPTION ''the rebase never wrote its snapshot row'';
 END $w$')
