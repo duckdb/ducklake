@@ -75,7 +75,7 @@ void DuckLakeInitializer::Initialize() {
 		LoadExistingDuckLake(transaction);
 		ResolveAttachedChain(transaction.GetMetadataManager());
 		if (catalog.OnBranch()) {
-			// a REST client at a branch reads only until its server takes the commits of a branch
+			// a REST client at a branch is read only
 			if (options.names_access_mode && options.access_mode == AccessMode::READ_WRITE) {
 				catalog.ThrowUnsupportedOnBranch("writes through a REST catalog");
 			}

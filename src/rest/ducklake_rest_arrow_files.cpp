@@ -227,7 +227,6 @@ string_t Str(const string &value) {
 	return string_t(value.c_str(), NumericCast<uint32_t>(value.size()));
 }
 
-//! Writes the members of a file to their columns
 void WriteFileMembers(const DuckLakeFileData &file, VectorWriter<string_t> &path, VectorWriter<string_t> &key,
                       VectorWriter<uint64_t> &size, VectorWriter<uint64_t> &footer, VectorWriter<string_t> &format,
                       VectorWriter<uint64_t> &row_count, VectorWriter<uint64_t> &row_group_count) {
