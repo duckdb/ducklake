@@ -73,7 +73,7 @@ SELECT list(i ORDER BY i) FROM dl.t
 statement ok
 DETACH dl
 
-# a registration of main whose name carries a branch part is refused by a migrating attach, a pending companion migrates
+# a registration of main whose name carries a branch part is refused by a migrating attach
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS meta
 

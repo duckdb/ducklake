@@ -66,7 +66,7 @@ SELECT i FROM dev.t ORDER BY i
 ----
 Transaction conflict - the inlined data of table "t" kept moving to files while it was read
 
-# the id counter row lies above the file id and the record the fixture wrote by hand
+# the id counter row lies above the file id and at the record the fixture wrote by hand
 statement ok
 UPDATE meta.ducklake_id_counter SET next_file_id = 1001
 
