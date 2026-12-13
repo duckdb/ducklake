@@ -42,13 +42,22 @@ set variable branch_meta meta_branches
 
 include test/template/branch_cherry_pick_beside_source.test_template
 
-include test/template/branch_write_invariants.test_template
+# the attach at READ COMMITTED commits a table of its own, a pick through lake lands behind it
+statement ok
+CREATE TABLE rc.beside AS SELECT 1 AS i
 
-# the attach at READ COMMITTED reads the head the picks of lake left
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	1	0	0
+
+# and reads the snapshot of that pick as the head of main
 query I
 SELECT (SELECT max(snapshot_id) FROM ducklake_snapshots('rc')) = (SELECT id FROM lake.current_snapshot())
 ----
 true
+
+include test/template/branch_write_invariants.test_template
 
 statement ok
 DETACH lake
