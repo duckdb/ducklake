@@ -259,7 +259,7 @@ UPDATE dev.t SET a = 33 WHERE id = 3
 statement error
 EXECUTE pick_update
 ----
-it updates row 2 of table "t", which the attached branch holds with other values
+snapshot 9 of branch "main": it updates row 2 of table "t", which the attached branch holds with other values
 
 # once the row holds the old value the same statement lands, as snapshot 10 of dev
 statement ok
@@ -274,7 +274,7 @@ main	t	0	1	0
 statement error
 EXECUTE pick_update
 ----
-it updates row 2 of table "t", which the attached branch holds with other values
+snapshot 9 of branch "main": it updates row 2 of table "t", which the attached branch holds with other values
 
 query IIII
 SELECT (SELECT id FROM dev.current_snapshot()), rowid, id, a FROM dev.t WHERE id = 3
