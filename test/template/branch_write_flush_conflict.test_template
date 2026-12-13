@@ -786,6 +786,19 @@ LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id) WHERE 
 
 endloop
 
+statement ok
+SET VARIABLE dev2_c8 = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 2)
+
+set variable dev2_c8 <variable:dev2_c8>
+
+# the one row in the table dev2 registered carries its branch and is born above its fork
+query III
+SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> 2),
+       count(*) FILTER (WHERE _ducklake_begin_snapshot <= 100)
+FROM meta."{dev2_c8}"
+----
+1	0	0
+
 foreach attach kid dev2 dev0 dev
 
 statement ok
