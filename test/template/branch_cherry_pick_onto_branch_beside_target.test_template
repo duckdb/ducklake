@@ -121,12 +121,23 @@ COMMIT
 statement ok
 DETACH tgt2
 
-# a pick of an update, then tgt inserts into the table and the source is dropped, two reasons for the commit to end
+# upd2 has the id 7, it continues from snapshot 2 of main and updates another row in its snapshot 3
+statement ok
+CALL ducklake_create_branch('lake', 'upd2', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS upd2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'upd2', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE upd2.t SET a = 20 WHERE id = 2
+
+# a pick of its update, then tgt inserts into the table and upd2 is dropped, two reasons for the commit to end
 statement ok con1
 BEGIN
 
 query TTIII con1
-CALL ducklake_cherry_pick('tgt', 'upd', 3)
+CALL ducklake_cherry_pick('tgt', 'upd2', 3)
 ----
 main	t	0	1	0
 
@@ -134,7 +145,7 @@ statement ok
 INSERT INTO tgt.t VALUES (81, 81)
 
 statement ok
-CALL ducklake_drop_branch('lake', 'upd')
+CALL ducklake_drop_branch('lake', 'upd2')
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -154,7 +165,7 @@ CALL disable_logging()
 # every attempt reads the changes of tgt, the one that reads its insert ends there and reads no picked snapshot
 query II
 SELECT count(*) FILTER (WHERE query LIKE '%STRING_AGG(changes_made%') - 1,
-    count(*) FILTER (WHERE query LIKE '%(branch_id = 4 AND snapshot_id = 3) OR (branch_id = 0 AND snapshot_id = 2)%')
+    count(*) FILTER (WHERE query LIKE '%(branch_id = 7 AND snapshot_id = 3) OR (branch_id = 0 AND snapshot_id = 2)%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 {stale_attempts}	{stale_attempts}
@@ -165,7 +176,7 @@ SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, a) ORDER BY id
 ----
 4	[(1, 1), (2, 2), (3, 3), (4, 4), (81, 81), (90, 90)]
 
-# main took the commits of its own statements alone, the rename, the branch late, the insert and the four drops
+# main took the commits of its own statements alone, the rename, late, the insert, three drops, upd2 and its drop
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 7 ORDER BY snapshot_id
 ----
@@ -175,14 +186,25 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 11	{branches_dropped=[tgt3]}
 12	{branches_dropped=[tgt2]}
 13	{branches_dropped=[gone]}
-14	{branches_dropped=[upd]}
+14	{branches_created=[upd2]}
+15	{branches_dropped=[upd2]}
 
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
 0	main	NULL	NULL
 1	tgt	0	2
+4	upd	0	2
 6	late	0	8
+
+# upd, the source of the pick that landed on late, holds its snapshot to the end beside those of tgt and late
+query IT
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id <> 0
+GROUP BY branch_id ORDER BY branch_id
+----
+1	[3, 4]
+4	[3]
+6	[9]
 
 # no pick that ended left a file, a file is a data file, a delete file or one a drop scheduled
 statement ok
