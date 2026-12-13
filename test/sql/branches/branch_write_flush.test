@@ -477,7 +477,7 @@ WHERE data_file NOT LIKE '%' || getvariable('flushed_path')
 
 endloop
 
-# a child written behind the flush continues from 10 and reads what dev reads at 10
+# late continues from 10 behind the flush, only a row written by hand names a parent other than main
 statement ok
 INSERT INTO meta.ducklake_branch VALUES ({dev} + 4, 'late', {dev}, 10)
 
@@ -499,6 +499,7 @@ statement ok
 SET VARIABLE dev_at_10 = (SELECT value FROM reads
     WHERE step = 'before' AND lake = 'dev' AND read = 'at' AND version = 10)
 
+# late reads what dev reads at 10
 query IIT
 SELECT count(*), count(DISTINCT rowid), list(i ORDER BY i)::VARCHAR = getvariable('dev_at_10') FROM late.t
 ----
@@ -1322,6 +1323,7 @@ SET VARIABLE ended_row = (SELECT rowid FROM dev.t WHERE i = 46)
 
 set variable ended_row <variable:ended_row>
 
+# ender is a child of dev, only a row written by hand names a parent other than main
 statement ok
 INSERT INTO meta.ducklake_branch VALUES ({dev} + 5, 'ender', {dev}, 28)
 
