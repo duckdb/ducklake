@@ -10,8 +10,8 @@ CREATE TABLE lake.t (id INTEGER, a INTEGER)
 statement ok
 INSERT INTO lake.t VALUES (1, 1), (2, 2), (3, 3), (4, 4)
 
-# tgt and six sources continue from snapshot 2 of main and commit through an attach of their own
-foreach name tgt dev gone own low gone2 low2
+# tgt and seven sources continue from snapshot 2 of main and commit through an attach of their own
+foreach name tgt dev gone own low gone2 low2 own2
 
 statement ok
 CALL ducklake_create_branch('lake', '{name}', version => 2)
@@ -43,12 +43,18 @@ INSERT INTO own.t VALUES (40, 40)
 statement ok
 DELETE FROM own.t WHERE id = 4
 
-# gone2 and low2 insert a row in their snapshot 3
+# gone2 and low2 insert a row in their snapshot 3, own2 inserts a row in its snapshots 3 and 4
 statement ok
 INSERT INTO gone2.t VALUES (31, 31)
 
 statement ok
 INSERT INTO low2.t VALUES (51, 51)
+
+statement ok
+INSERT INTO own2.t VALUES (41, 41)
+
+statement ok
+INSERT INTO own2.t VALUES (42, 42)
 
 # the source commits an insert behind the call of a pick onto tgt, which lands as snapshot 3 of tgt
 statement ok con1
@@ -214,35 +220,54 @@ COMMIT
 ----
 <REGEX>:.*attempting to cherry pick snapshot 3 of branch low2 - but another transaction has removed the snapshot\n
 
-# tgt holds its two inserts behind the picks that landed and no row of a pick that ended
+# tgt commits behind the call and own2 is reset to its snapshot 3, the attempt behind it reads the kept row and lands
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'own2', 4)
+----
+main	t	1	0	0
+
+statement ok
+INSERT INTO tgt.t VALUES (81, 81)
+
+statement ok
+CALL ducklake_reset_branch('lake', 'own2', version => 3)
+
+statement ok con1
+COMMIT
+
+# tgt holds its three inserts behind the picks that landed, the row of own2 and no row of a pick that ended
 query IIT
 SELECT (SELECT id FROM tgt.current_snapshot()) - getvariable('tgt_head'), getvariable('tgt_head') - 2 * {view_lands},
     (SELECT list(id ORDER BY id) FROM tgt.t WHERE id NOT IN (30, 50))
 ----
-2	5	[1, 2, 61, 71]
+4	5	[1, 2, 42, 61, 71, 81]
 
 # no row id stands twice among the rows tgt reads
 query II
-SELECT count(*) - count(DISTINCT rowid), count(*) - 4 - 2 * {view_lands} FROM tgt.t
+SELECT count(*) - count(DISTINCT rowid), count(*) - 6 - 2 * {view_lands} FROM tgt.t
 ----
 0	0
 
 # main took the commits of its own statements alone, the drops and the resets
 query IT
-SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 9 ORDER BY snapshot_id
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 10 ORDER BY snapshot_id
 ----
-10	{branches_dropped=[gone]}
-11	{branches_created=[own], branches_dropped=[own]}
-12	{branches_created=[low], branches_dropped=[low]}
-13	{branches_dropped=[gone2]}
-14	{branches_created=[low2], branches_dropped=[low2]}
+11	{branches_dropped=[gone]}
+12	{branches_created=[own], branches_dropped=[own]}
+13	{branches_created=[low], branches_dropped=[low]}
+14	{branches_dropped=[gone2]}
+15	{branches_created=[low2], branches_dropped=[low2]}
+16	{branches_created=[own2], branches_dropped=[own2]}
 
 query I
 SELECT list(id ORDER BY id) FROM lake.t
 ----
 [1, 2, 3, 4]
 
-# own left its row without a name, a reset to the fork gave low and low2 a row without a commit
+# own and own2 left their row without a name, a reset to the fork gave low and low2 a row without a commit
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
@@ -250,9 +275,11 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 1	tgt	0	2
 2	dev	0	2
 4	NULL	0	2
-8	own	4	3
-9	low	0	2
-10	low2	0	2
+8	NULL	0	2
+9	own	4	3
+10	low	0	2
+11	low2	0	2
+12	own2	8	3
 
 # the source of every pick that landed on every catalog holds its snapshots to the end
 query IT
@@ -261,12 +288,13 @@ GROUP BY branch_id ORDER BY branch_id
 ----
 2	[3, 4, 5, 6]
 4	[3, 4]
+8	[3, 4]
 
-# tgt holds the snapshots of its three picks that landed on every catalog, of its two inserts and of the other two
+# tgt holds the snapshots of its four picks that landed on every catalog, of its three inserts and of the other two
 query I
 SELECT count(*) - 2 * {view_lands} FROM meta.ducklake_snapshot WHERE branch_id = 1
 ----
-5
+7
 
 # no pick that ended left a file, a file is a data file, a delete file or one a drop, a reset or a delete scheduled
 statement ok
