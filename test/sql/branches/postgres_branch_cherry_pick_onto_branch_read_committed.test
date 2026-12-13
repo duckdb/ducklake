@@ -24,7 +24,7 @@ set variable branch_meta meta_branch
 # a pick keeps the snapshot of its transaction, its first attempt behind a commit of its branch meets the key
 set variable stale_attempts 1
 
-# and behind a commit of main that takes no key of its branch it reads what its call read and lands it
+# and behind a drop of its source it reads what its call read and lands it
 set variable view_lands 1
 
 include test/template/branch_cherry_pick_onto_branch.test_template

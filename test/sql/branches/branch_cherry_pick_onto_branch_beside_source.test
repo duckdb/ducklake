@@ -17,7 +17,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
 # the attaches of the branches share the metadata catalog of main
 set variable branch_meta meta
 
-# a transaction keeps its snapshot, behind a commit of main that takes no key of its branch a pick lands what it read
+# a transaction keeps its snapshot, the first attempt of a pick reads what its call read and lands it
 set variable view_lands 1
 
 include test/template/branch_cherry_pick_onto_branch_beside_source.test_template
