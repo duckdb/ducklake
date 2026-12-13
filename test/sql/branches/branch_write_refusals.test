@@ -307,8 +307,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 0	main	NULL	NULL
 1	dev	0	8
 
-# maintenance
-# a flush behind a change of its transaction is refused where it is bound
+# maintenance, a flush behind a change of its transaction is refused where it is bound
 statement ok
 BEGIN
 

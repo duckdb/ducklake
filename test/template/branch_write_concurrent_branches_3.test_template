@@ -92,8 +92,7 @@ SELECT branch_id, count(*) FROM meta.ducklake_snapshot_changes GROUP BY ALL ORDE
 3	60
 4	60
 
-# the delete file of a branch holds the row main deleted and its ten, added at its first delete, dated at its tenth
-# its delete file on the file of x holds its twenty deletion rows, added at the first of them
+# a branch holds eleven deletes on the file of d and twenty on the file of x, each file added at its first delete
 query IIIII
 SELECT v.branch_id, d.data_file_id, d.delete_count, d.partial_max, v.snapshot_id FROM meta.ducklake_delete_file d
 JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE NOT v.is_delete ORDER BY ALL

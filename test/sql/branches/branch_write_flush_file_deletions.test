@@ -161,8 +161,7 @@ DELETE FROM dl0.h4 WHERE i = 402
 statement ok
 DELETE FROM dl.h4 WHERE i = 403
 
-# the commits of dev, each names the history it belongs to
-# h1, deletion rows of two snapshots on a data file without a delete file
+# the commits of dev by history, h1 holds deletion rows of two snapshots on a data file without a delete file
 statement ok
 DELETE FROM dev.h1 WHERE i = 100
 
