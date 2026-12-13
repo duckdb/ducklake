@@ -1,4 +1,4 @@
-# A compaction of main lands behind the call of a rebase, needs part 1 and {writer_catalog}
+# A compaction of main lands behind the call of a rebase, needs branch_rebase_concurrent_functions_1, {writer_catalog}
 
 # c is snapshot 25 of main, the creation 26, the branch takes the id 14, continues from 25 and commits its snapshot 26
 statement ok
