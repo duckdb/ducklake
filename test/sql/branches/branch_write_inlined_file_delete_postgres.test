@@ -195,4 +195,30 @@ WHERE regexp_replace(query, '\s+', ' ', 'g') LIKE '%ducklake_snapshot_changes c 
 ----
 1
 
+# a failed batch whose server text names a deletion table without the words of a lost creation is not sent again
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE named_attempts;
+CREATE FUNCTION name_deletion_table() RETURNS trigger AS $$
+BEGIN
+	PERFORM nextval(''named_attempts'');
+	RAISE EXCEPTION ''ducklake_inlined_delete_1 is busy'';
+END $$ LANGUAGE plpgsql;
+CREATE TRIGGER name_deletion_table BEFORE INSERT ON ducklake_snapshot
+FOR EACH ROW EXECUTE FUNCTION name_deletion_table()', prepare = false)
+
+statement error
+DELETE FROM dev.x WHERE i = 5
+----
+<REGEX>:.*ducklake_inlined_delete_1 is busy.*
+
+query I
+SELECT last_value FROM postgres_query('meta', 'SELECT last_value FROM named_attempts')
+----
+1
+
+statement ok
+CALL postgres_execute('meta', 'DROP TRIGGER name_deletion_table ON ducklake_snapshot;
+DROP FUNCTION name_deletion_table();
+DROP SEQUENCE named_attempts', prepare = false)
+
 include test/template/branch_write_invariants.test_template
