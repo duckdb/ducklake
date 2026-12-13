@@ -37,6 +37,35 @@ SELECT (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transacti
 ----
 read committed	repeatable read
 
+# params takes the level in lower case through the parameters of its metadata catalog
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS params (METADATA_CATALOG 'meta_params',
+    METADATA_PARAMETERS MAP {'isolation_level': 'read committed'}, DATA_INLINING_ROW_LIMIT 0)
+
+# hand names no level on a metadata catalog that was attached by hand at READ COMMITTED
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta_hand (ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS hand (METADATA_CATALOG 'meta_hand', DATA_INLINING_ROW_LIMIT 0)
+
+# two attaches name the other levels of the scanner on a metadata catalog of their own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS repeatable (METADATA_CATALOG 'meta_repeatable',
+    META_ISOLATION_LEVEL 'REPEATABLE READ', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS serializable (METADATA_CATALOG 'meta_serializable',
+    META_ISOLATION_LEVEL 'SERIALIZABLE', DATA_INLINING_ROW_LIMIT 0)
+
+query TTTT
+SELECT (SELECT * FROM postgres_query('meta_params', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_hand', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_repeatable', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_serializable', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	read committed	repeatable read	serializable
+
 statement ok
 CREATE TABLE lake.t (id INTEGER, a INTEGER)
 
@@ -88,6 +117,18 @@ A DuckLake whose metadata catalog reads at READ COMMITTED does not support cherr
 
 statement error
 CALL ducklake_cherry_pick('shared', 'dev', 4)
+----
+<REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
+
+# so is the attach whose level comes through the parameters of its metadata catalog
+statement error
+CALL ducklake_cherry_pick('params', 'dev', 3)
+----
+<REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
+
+# and the attach on the metadata catalog that was attached by hand at the level
+statement error
+CALL ducklake_cherry_pick('hand', 'dev', 4)
 ----
 <REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
 
@@ -208,6 +249,22 @@ main	t	1	0	0
 
 statement ok
 ROLLBACK
+
+# an attach that names REPEATABLE READ or SERIALIZABLE reads one state in a transaction and picks, each is rolled back
+foreach level repeatable serializable
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('{level}', 'dev', 4)
+----
+main	t	0	1	1
+
+statement ok
+ROLLBACK
+
+endloop
 
 include test/template/branch_lake_state.test_template
 
