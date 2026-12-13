@@ -167,6 +167,54 @@ SELECT list(i ORDER BY i) FROM dl.t WHERE i < 10
 ----
 [1, 2, 3]
 
+# a name of main with a third part 0 is no name of this build, the check passes it and the read refuses it
+statement ok
+DETACH dl
+
+statement ok
+DETACH DATABASE IF EXISTS meta
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_1_1 RENAME TO ducklake_inlined_data_1_1_0
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name='ducklake_inlined_data_1_1_0' WHERE schema_version=1
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 100)
+
+statement error
+SELECT list(i ORDER BY i) FROM dl.t WHERE i < 10
+----
+inlined data table ducklake_inlined_data_1_1_0 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only
+
+statement ok
+DETACH dl
+
+statement ok
+DETACH DATABASE IF EXISTS meta
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_1_1_0 RENAME TO ducklake_inlined_data_1_1
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name='ducklake_inlined_data_1_1' WHERE schema_version=1
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 100)
+
 # dev continues from the head of main, a first commit of dev would stand one snapshot above it
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
