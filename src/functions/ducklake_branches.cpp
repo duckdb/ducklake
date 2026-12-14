@@ -27,7 +27,6 @@ static void RefuseBranchAttach(const DuckLakeCatalog &catalog) {
 	}
 }
 
-
 static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
