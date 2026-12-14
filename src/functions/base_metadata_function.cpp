@@ -185,10 +185,13 @@ void DuckLakeTableFunctionUtil::RefuseRemoteCatalog(ClientContext &context, Duck
 	}
 }
 
-DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input) {
+DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
+                                                             bool rest_commit_carries_change) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	RefuseRemoteCatalog(context, catalog);
-	if (!catalog.SupportsBranching()) {
+	if (!rest_commit_carries_change) {
+		RefuseRemoteCatalog(context, catalog);
+	}
+	if (!DuckLakeTransaction::Get(context, catalog).SupportsBranches()) {
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
 	}
 	return catalog;
