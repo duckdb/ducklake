@@ -1,0 +1,105 @@
+# name: test/sql/branches/branch_attach_replace_stale.test
+# description: ATTACH OR REPLACE takes an attach whose branch was dropped to the branch of that name or to main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 2)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# the attach names no mode, a read only attach of a DuckDB file catalog does not stand beside its writable attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS d (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok con1
+USE d
+
+query II con1
+SELECT current_database(), (SELECT list(i ORDER BY i) FROM t)
+----
+d	[1]
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'd')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+# the attach of the dropped branch is the default database of the connection, which does not detach it
+statement error con1
+SELECT list(i ORDER BY i) FROM t
+----
+is attached at was
+
+statement error con1
+DETACH d
+----
+Cannot detach database "d" because it is the default database
+
+# the statement that names the dropped branch fails as the attach does, the attached database stays
+statement error con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS d (METADATA_CATALOG 'meta', BRANCH 'dev')
+----
+No branch with the name "dev" exists
+
+query I
+SELECT database_oid = getvariable('oid') FROM duckdb_databases() WHERE database_name = 'd'
+----
+true
+
+# a new branch of the name is another branch, the attach stays at the dropped one
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 4)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement error con1
+SELECT list(i ORDER BY i) FROM t
+----
+is attached at was
+
+# the statement with the same name attaches anew, at the branch that holds the name now
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS d (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II con1
+SELECT current_database(), (SELECT list(i ORDER BY i) FROM t)
+----
+d	[1, 2]
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement error con1
+SELECT list(i ORDER BY i) FROM t
+----
+is attached at was
+
+# the statement without a branch takes the alias to main
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS d (METADATA_CATALOG 'meta')
+
+query II con1
+SELECT current_database(), (SELECT list(i ORDER BY i) FROM t)
+----
+d	[1, 2, 3]
