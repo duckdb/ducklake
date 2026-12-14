@@ -25,6 +25,7 @@
       "paths": [
         "test/sql/add_files/add_files_stats_exactness.test",
         "test/sql/attach/attach_ducklake_version.test",
+        "test/sql/branches/branch_attach_replace_old_catalog.test",
         "test/sql/branches/branch_version_gate.test",
         "test/sql/migration/v11_dev1_to_v11.test",
         "test/sql/migration/v20_dev1_new_catalog.test",
@@ -48,6 +49,7 @@
     {
       "reason": "Snapshot tags need DuckLake 2.0 and are not available when ducklake_default_version is pinned to 1.0",
       "paths": [
+        "test/sql/migration/v20_dev1_missing_tag_expiry.test",
         "test/sql/cleanup/expire_retry_keeps_tagged_files.test",
         "test/sql/settings/set_option_concurrent_insert_expiry.test",
         "test/sql/tags/tags_basic.test",
@@ -390,6 +392,14 @@
       "reason": "Creates, drops or lists branches through the branch functions, which need DuckLake 2.0",
       "paths": [
         "test/sql/branches/branch_attach_inlined.test",
+        "test/sql/branches/branch_attach_replace.test",
+        "test/sql/branches/branch_attach_replace_mode.test",
+        "test/sql/branches/branch_attach_replace_moved_between.test",
+        "test/sql/branches/branch_attach_replace_second_move.test",
+        "test/sql/branches/branch_attach_replace_stale.test",
+        "test/sql/branches/branch_attach_replace_statements.test",
+        "test/sql/branches/branch_attach_replace_transactions.test",
+        "test/sql/branches/branch_attach_replace_written.test",
         "test/sql/branches/branch_concurrent_commits.test",
         "test/sql/branches/branch_conflict.test",
         "test/sql/branches/branch_create_beside_cleanup.test",
@@ -463,6 +473,7 @@
         "test/sql/branches/sqlite_wal_branch_create_beside_merge.test",
         "test/sql/branches/sqlite_wal_branch_drop_writer.test",
         "test/sql/branches/sqlite_wal_branch_drop_writer_expired_fork.test",
+        "test/sql/rest/rest_branch_attach_replace.test",
         "test/sql/rest/rest_branch_create_beside_expiry.test",
         "test/sql/rest/rest_branch_listing.test",
         "test/sql/rest/rest_branch_names.test",

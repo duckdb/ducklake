@@ -2,6 +2,7 @@
 #include "duckdb/main/attached_database.hpp"
 
 #include "duckdb/main/settings.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 
 namespace duckdb {
 
@@ -28,6 +29,9 @@ Transaction &DuckLakeTransactionManager::StartTransaction(ClientContext &context
 		transaction->GetSnapshot();
 		get_snapshot = true;
 	}
+	// a name the transaction used for another database is refused before DuckDB records this transaction
+	auto attached = db.shared_from_this();
+	MetaTransaction::Get(context).UseDatabase(attached);
 	auto &result = *transaction;
 	lock_guard<mutex> l(open_transactions->lock);
 	open_transactions->transactions[result] = std::move(transaction);
