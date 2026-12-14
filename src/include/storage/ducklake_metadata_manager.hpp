@@ -481,6 +481,8 @@ public:
 	unique_ptr<QueryResult> Execute(string &&query);
 	unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &&query);
 	unique_ptr<QueryResult> Query(string &&query);
+	//! Reads at the head of the catalog rather than in the view of the transaction
+	unique_ptr<QueryResult> QueryAtHead(string query);
 
 protected:
 	void SubstituteCatalogPlaceholders(string &query) const;
@@ -976,6 +978,13 @@ public:
 	static vector<DuckLakeBranchInfo> ReadBranches(QueryResult &result);
 	//! Every branch of the catalog
 	virtual vector<DuckLakeBranchInfo> LoadBranches();
+	//! The statement that reads the steps of a side, oldest first
+	static string BranchStepsQuery(const DuckLakeBranchSide &side);
+	static vector<DuckLakeBranchStep> ReadBranchSteps(QueryResult &result);
+	//! Counts the snapshot ids of the side that have no snapshot row
+	static DuckLakeExpiredBranchSteps ExpiredBranchSteps(const DuckLakeBranchSide &side,
+	                                                     const vector<DuckLakeBranchStep> &steps);
+	unique_ptr<QueryResult> QueryBranchSteps(const DuckLakeBranchSide &side);
 	//! Fails for an attach whose branch was reset or dropped, allow_missing passes a dropped branch whose row is gone
 	void VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches, bool allow_missing = false) const;
 	//! The statement that reads the newest snapshot a branch holds itself, NULL when it holds none
