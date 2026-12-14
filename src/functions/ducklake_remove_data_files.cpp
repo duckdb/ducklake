@@ -36,16 +36,27 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 	auto normalize = [&](const string &p) {
 		return fs.ConvertSeparators(p);
 	};
+	// the files of each path in list order
+	unordered_map<string, vector<idx_t>> committed_by_path;
+	for (idx_t file_idx = 0; file_idx < committed_files.size(); file_idx++) {
+		committed_by_path[normalize(committed_files[file_idx].file.path)].push_back(file_idx);
+	}
+	unordered_map<string, idx_t> local_by_path;
+	for (idx_t file_idx = 0; file_idx < local_files.size(); file_idx++) {
+		local_by_path.emplace(normalize(local_files[file_idx].file_name), file_idx);
+	}
 	// the local files are listed once, so a path removed by this call is not a data file of the table anymore
 	set<string> removed_paths;
 	for (auto &input_path : bind_data.paths) {
 		auto path = normalize(input_path);
 		bool found = false;
 		bool removed = removed_paths.find(path) != removed_paths.end();
-		if (!removed) {
-			for (auto &file : committed_files) {
+		auto committed_entry = committed_by_path.find(path);
+		if (!removed && committed_entry != committed_by_path.end()) {
+			for (auto file_idx : committed_entry->second) {
+				auto &file = committed_files[file_idx];
 				// a committed file dropped earlier in the transaction can be registered again as a local file
-				if (normalize(file.file.path) != path || transaction.FileIsDropped(file.file.path)) {
+				if (transaction.FileIsDropped(file.file.path)) {
 					continue;
 				}
 				// the file keeps serving older snapshots, it is only ended at the commit snapshot
@@ -57,17 +68,15 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 		if (found) {
 			continue;
 		}
-		for (auto &file : local_files) {
-			if (removed || normalize(file.file_name) != path) {
-				continue;
-			}
+		auto local_entry = local_by_path.find(path);
+		if (!removed && local_entry != local_by_path.end()) {
+			auto &file = local_files[local_entry->second];
 			removed_paths.insert(path);
 			if (!transaction.TryDropTransactionLocalFile(table_id, file.file_name)) {
 				throw InvalidInputException("Cannot remove file \"%s\" - it holds rows flushed from earlier snapshots",
 				                            input_path);
 			}
 			found = true;
-			break;
 		}
 		if (!found) {
 			throw InvalidInputException("File \"%s\" is not a data file of table \"%s\" - ducklake_list_files lists "

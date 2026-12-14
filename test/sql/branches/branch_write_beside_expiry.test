@@ -1,0 +1,17 @@
+# name: test/sql/branches/branch_write_beside_expiry.test
+# description: writes of a branch on files main ended commit beside an expiry and a cleanup of main, in both orders
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_write_beside_expiry.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
