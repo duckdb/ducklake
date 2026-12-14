@@ -1,0 +1,89 @@
+# name: test/sql/branches/branch_table_info_ended_file.test
+# description: the table info of a branch counts no delete file of a data file the branch ended
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+statement ok
+DETACH dl
+
+# the delete is inlined into the metadata
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# dev forks after the delete and ends the data file at its own snapshot 4
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 1)
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility SELECT 1, table_id, data_file_id, 4, TRUE
+    FROM meta.ducklake_file_visibility WHERE branch_id = 0 AND is_delete = FALSE
+
+# the flush of main writes a delete file for the data file, dated at the delete before the fork
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query I
+SELECT COUNT(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 0 AND is_delete = FALSE
+    AND snapshot_id <= 3
+----
+1
+
+query III
+SELECT table_name, file_count, delete_file_count FROM ducklake_table_info('dl')
+----
+t	1	1
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT COUNT(*) FROM dl.t
+----
+0
+
+query I
+SELECT COUNT(*) FROM ducklake_list_files('dl', 't')
+----
+0
+
+# the branch holds no data file of the table, so it counts no delete file either
+query III
+SELECT table_name, file_count, delete_file_count FROM ducklake_table_info('dl')
+----
+t	0	0
+
+statement ok
+DETACH dl

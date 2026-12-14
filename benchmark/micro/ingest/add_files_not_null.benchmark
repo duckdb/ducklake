@@ -6,3 +6,4 @@ template benchmark/ingest/add_files_small_files.benchmark.in
 lake_prefix=add_files_not_null
 title=DuckLake Add Files Not Null
 constraint=NOT NULL
+files=1000
