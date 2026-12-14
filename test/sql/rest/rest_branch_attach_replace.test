@@ -1,0 +1,123 @@
+# name: test/sql/rest/rest_branch_attach_replace.test
+# description: ATTACH OR REPLACE with a BRANCH on a REST client and on the DuckLake that a REST server serves
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT 42 AS i
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev', version => 1)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (43)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS c
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'c')
+
+# a client attaches at no branch but main, the statement fails as the attach does and the client stays
+statement error
+ATTACH OR REPLACE 'ducklake:rest:{rest_server}' AS c (BRANCH 'dev')
+----
+BRANCH attaches through a REST catalog are not supported yet
+
+query II
+SELECT database_oid = getvariable('oid'), (SELECT list(i ORDER BY i) FROM c.t)
+FROM duckdb_databases() WHERE database_name = 'c'
+----
+true	[42, 43]
+
+# the statement that names main attaches the client anew
+statement ok
+ATTACH OR REPLACE 'ducklake:rest:{rest_server}' AS c (BRANCH 'main')
+
+query II
+SELECT database_oid <> getvariable('oid'), (SELECT list(i ORDER BY i) FROM c.t)
+FROM duckdb_databases() WHERE database_name = 'c'
+----
+true	[42, 43]
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'c')
+
+# without a branch the statement keeps the client
+statement ok
+ATTACH OR REPLACE 'ducklake:rest:{rest_server}' AS c
+
+query I
+SELECT database_oid = getvariable('oid') FROM duckdb_databases() WHERE database_name = 'c'
+----
+true
+
+# a transaction that read the client is refused the statement
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM c.t
+----
+[42, 43]
+
+statement error
+ATTACH OR REPLACE 'ducklake:rest:{rest_server}' AS c (BRANCH 'main')
+----
+Database name "c" was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+query II
+SELECT database_oid = getvariable('oid'), (SELECT list(i ORDER BY i) FROM c.t)
+FROM duckdb_databases() WHERE database_name = 'c'
+----
+true	[42, 43]
+
+statement ok rest_db:rest_server_con
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'rest_lake')
+
+# the served DuckLake attached anew at a branch is refused by every request
+statement ok rest_db:rest_server_con
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (BRANCH 'dev')
+
+query II rest_db:rest_server_con
+SELECT database_oid <> getvariable('oid'), (SELECT list(i ORDER BY i) FROM rest_lake.t)
+FROM duckdb_databases() WHERE database_name = 'rest_lake'
+----
+true	[42]
+
+query II
+SELECT status, response::VARCHAR LIKE '%Serving a branch of a DuckLake through REST is not supported yet%'
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '')
+----
+501	true
+
+statement error
+SELECT list(i ORDER BY i) FROM c.t
+----
+Serving a branch of a DuckLake through REST is not supported yet
+
+# attached anew at main it is served again, the client reads and commits
+statement ok rest_db:rest_server_con
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake
+
+statement ok
+INSERT INTO c.t VALUES (44)
+
+query I
+SELECT list(i ORDER BY i) FROM c.t
+----
+[42, 43, 44]
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM rest_lake.t
+----
+[42, 43, 44]
+
+statement ok
+DETACH c
+
+include test/template/rest_teardown.test_template
