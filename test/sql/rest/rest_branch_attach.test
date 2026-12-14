@@ -193,14 +193,20 @@ SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT readonly FROM duckdb_data
 ----
 [43]	true
 
-# with the URL of the attachment and another branch the attachment is kept
+# with the URL of the attachment and another branch the catalog at the branch refuses, the attachment stays
 statement ok
-ATTACH OR REPLACE 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'other')
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'dev')
 
-query I
-SELECT list(i ORDER BY i) FROM dev.t
+statement error
+ATTACH OR REPLACE 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'other')
 ----
-[43]
+The DuckLake REST server serves branch "dev" under "rest_lake_dev", not branch "other": a branch is served under a prefix of its own
+
+query II
+SELECT database_oid = getvariable('oid'), (SELECT list(i ORDER BY i) FROM dev.t)
+FROM duckdb_databases() WHERE database_name = 'dev'
+----
+true	[43]
 
 # the prefix of main is served again at the branch, the next table of files fails the client of main
 statement ok rest_db:rest_server_con
