@@ -1061,6 +1061,7 @@
         "test/sql/branches/branch_write_inlined_tables.test",
         "test/sql/branches/branch_write_inlined_two_branches.test",
         "test/sql/branches/branch_write_inlined_update.test",
+        "test/sql/branches/branch_write_orphans_open_transaction.test",
         "test/sql/migration/v20_branch_inlined_tables_migration.test"
       ]
     },
