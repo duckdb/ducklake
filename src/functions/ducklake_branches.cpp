@@ -47,7 +47,6 @@ static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFu
 		}
 	}
 	if (StringUtil::CIEquals(result->from_branch, "main")) {
-		// main is the attached branch
 		result->from_branch.clear();
 	}
 	if (result->from_branch.empty()) {
