@@ -1,0 +1,105 @@
+# name: test/sql/branches/branch_write_remove_partial_file.test
+# description: a branch removes a data file main flushed across its fork, the end is its own and main reads every row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# main inlines six rows in front of the fork of dev and six behind it
+statement ok
+INSERT INTO dl.t SELECT range FROM range(6)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(6, 12)
+
+# the flush writes one file of twelve rows, added at the snapshot of its oldest row
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query III
+SELECT f.record_count, v.snapshot_id, f.partial_max
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+----
+12	2	4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev reads the rows up to its fork through that file
+query III
+SELECT count(*), max(i), count(DISTINCT filename) FROM dev.t
+----
+6	5	1
+
+statement ok
+SET VARIABLE removed = (SELECT data_file FROM ducklake_list_files('dev', 't'))
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+CALL ducklake_remove_data_files('dev', 't', [getvariable('removed')])
+
+query I
+SELECT count(*) FROM dev.t
+----
+0
+
+query I
+SELECT count(*) FROM dl.t
+----
+12
+
+# the end is one delete event of dev
+query II
+SELECT count(*), count(*) FILTER (branch_id = 0) FROM meta.ducklake_file_visibility WHERE is_delete
+----
+1	0
+
+statement ok
+INSERT INTO dev.t VALUES (100)
+
+include test/template/branch_lake_state.test_template
+
+# no commit of dev changed a row of main
+query II
+SELECT count(DISTINCT main), count(DISTINCT table_stats) FROM lake_state
+----
+1	1
+
+statement ok
+INSERT INTO dl.t VALUES (200)
+
+# the cleanup and the orphan removal of main keep the file
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+statement ok
+CALL ducklake_delete_orphaned_files('dl', cleanup_all => true)
+
+query II
+SELECT count(*), max(i) FROM dl.t
+----
+13	200
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[100]
+
+include test/template/branch_write_invariants.test_template
