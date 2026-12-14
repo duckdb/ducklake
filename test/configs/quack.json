@@ -449,6 +449,12 @@
       "paths": [
         "test/sql/branches/branch_cherry_pick_concurrent.test"
       ]
+    },
+    {
+      "reason": "Closes the external access of the session, which a Quack client needs to reach its server, test/sql/quack/branch_cherry_pick_failed_call_flush.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_failed_call_files.test"
+      ]
     }
   ]
 }
