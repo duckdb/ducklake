@@ -1067,7 +1067,8 @@
         "test/sql/branches/branch_write_inlined_attach_replace_pending.test",
         "test/sql/branches/branch_write_flush_attach_replace_mark.test",
         "test/sql/branches/branch_write_inlined_attach_replace_beside.test",
-        "test/sql/migration/v20_branch_inlined_tables_tag_expiry_migration.test"
+        "test/sql/migration/v20_branch_inlined_tables_tag_expiry_migration.test",
+        "test/sql/branches/branch_write_inlined_attach_replace_written.test"
       ]
     },
     {
