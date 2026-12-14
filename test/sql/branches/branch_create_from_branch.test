@@ -501,6 +501,22 @@ SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT changes FROM at_dev.s
 ----
 14	{branches_created=[kid]}
 
+# a transaction writes on gk, the dry runs of the cleanups of main list the file of kid and no other
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO at_gk.t VALUES (41)
+
+query II
+SELECT (SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true)),
+    (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+----
+1	0
+
+statement ok
+ROLLBACK
+
 # a cleanup removes the file of kid and no file that a branch names
 statement ok
 CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
