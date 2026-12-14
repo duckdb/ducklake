@@ -1,0 +1,15 @@
+# name: test/sql/branches/branch_write_orphans_other_connection.test
+# description: an orphan removal through main keeps the files a branch attach wrote in an open transaction elsewhere
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_write_orphans_other_connection.test_template
+
+include test/template/branch_write_invariants.test_template
