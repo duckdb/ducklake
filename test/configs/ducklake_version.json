@@ -602,7 +602,9 @@
         "test/sql/quack/quack_main_beside_branch_tables.test",
         "test/sql/rest/rest_main_beside_branch_inlined.test",
         "test/sql/branches/branch_write_inlined_attach_replace_pending.test",
-        "test/sql/branches/branch_write_flush_attach_replace_mark.test"
+        "test/sql/branches/branch_write_flush_attach_replace_mark.test",
+        "test/sql/branches/branch_write_inlined_attach_replace_beside.test",
+        "test/sql/branches/sqlite_wal_branch_write_inlined_attach_replace_beside.test"
       ]
     }
   ]

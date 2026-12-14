@@ -268,7 +268,8 @@
         "test/sql/branches/branch_write_inlined_reset_writer.test",
         "test/sql/branches/branch_write_inlined_retry.test",
         "test/sql/branches/branch_write_inlined_two_branches.test",
-        "test/sql/branches/branch_write_orphans_other_connection.test"
+        "test/sql/branches/branch_write_orphans_other_connection.test",
+        "test/sql/branches/branch_write_inlined_attach_replace_beside.test"
       ]
     }
   ]

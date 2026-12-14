@@ -1,0 +1,25 @@
+# name: test/sql/branches/sqlite_wal_branch_write_inlined_attach_replace_beside.test
+# description: on a SQLite catalog in WAL mode a name moved by another connection beside an open writer of a branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips a file that meets an error about a lock, here such an error fails the file
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the catalog file keeps the journal mode of the attach that creates it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/branch_write_inlined_attach_replace_beside.test_template
+
+include test/template/branch_write_invariants.test_template
