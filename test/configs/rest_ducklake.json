@@ -1071,7 +1071,8 @@
         "test/sql/branches/branch_write_inlined_attach_replace_written.test",
         "test/sql/branches/branch_write_flush_delete_file_sizes.test",
         "test/sql/branches/branch_name_maps_inlined.test",
-        "test/sql/branches/branch_write_inlined_attach_replace_stale.test"
+        "test/sql/branches/branch_write_inlined_attach_replace_stale.test",
+        "test/sql/branches/branch_write_inlined_attach_replace_reads.test"
       ]
     },
     {
