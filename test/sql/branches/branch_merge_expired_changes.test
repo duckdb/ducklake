@@ -40,6 +40,11 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
+query T
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[0, 1, 2, 3, 4, 5]
+
 statement ok
 SET VARIABLE removed = (SELECT data_file FROM ducklake_list_files('dl', 't'))
 
@@ -55,26 +60,35 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev
 ----
 4	7	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
 
-# by hand, what a release before 2.0 left of an expiry: the changes row of the insert is gone
+# an expiry keeps the changes row of the snapshot it removes, at 7: the removal still meets the insert
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [5])
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	8	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# by hand, what a release before 2.0 left of that expiry: the changes row is gone with the snapshot row
 statement ok
 DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5 AND branch_id = 0
 
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-Cannot merge branch "dev", main holds no changes row for 1 of its 3 snapshots since snapshot 3
+Cannot merge branch "dev", main holds no changes row for 1 of its 4 snapshots since snapshot 3
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-Cannot merge branch "dev", main holds no changes row for 1 of its 3 snapshots since snapshot 3
+Cannot merge branch "dev", main holds no changes row for 1 of its 4 snapshots since snapshot 3
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
 
-# late continues from 6, above the snapshot without a changes row, and merges behind a commit of main
+# late continues from 7, above the snapshot without a changes row, and merges behind a commit of main
 statement ok
 CALL ducklake_create_branch('dl', 'late')
 
@@ -94,12 +108,12 @@ INSERT INTO dl.z VALUES (1)
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'late')
 ----
-7	9
+8	10
 
 query I
-SELECT count(*) FROM dl.t
+SELECT list(i ORDER BY i) FROM dl.t
 ----
-13
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 100]
 
 statement ok
 DETACH dl

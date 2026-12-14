@@ -1355,7 +1355,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	}
 	auto committed = target_head.snapshot_id - fork;
 	if (others.size() != committed) {
-		// a release before 2.0 deleted the changes of the snapshots it expired, such a commit cannot be compared
+		// a snapshot of main without its changes row cannot be compared with the branch
 		throw InvalidInputException("Cannot merge branch \"%s\", main holds no changes row for %d of its %d snapshots "
 		                            "since snapshot %d, which the branch continues from, so what they changed cannot "
 		                            "be compared with the branch",
