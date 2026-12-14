@@ -63,17 +63,17 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta_branches', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# 11 updates row 7 of a and of b, 12 updates row 8 of a and of c
-foreach tbl,k b,7 c,8
+# 11 updates row 7 of a and of b, 12 updates the rows 8 to 27 of a and row 8 of c
+foreach tbl,first,last b,7,7 c,8,27
 
 statement ok
 BEGIN
 
 statement ok
-UPDATE src.a SET v = 'upd' WHERE i = {k}
+UPDATE src.a SET v = 'upd' WHERE i BETWEEN {first} AND {last}
 
 statement ok
-UPDATE src.{tbl} SET v = 'upd' WHERE i = {k}
+UPDATE src.{tbl} SET v = 'upd' WHERE i = {first}
 
 statement ok
 COMMIT
@@ -100,6 +100,15 @@ CREATE TABLE rows_before AS FROM rows_now()
 statement ok
 CREATE MACRO rows_changed() AS ((SELECT count(*) FROM (FROM rows_now() EXCEPT FROM rows_before))
     + (SELECT count(*) FROM (FROM rows_before EXCEPT FROM rows_now())))
+
+# the files of a, one of main and a data file and a delete file of each commit of dev
+statement ok
+CREATE MACRO files_of_a() AS (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/a/**'))
+
+query I
+SELECT files_of_a()
+----
+5
 
 # other is a second attach of main, the gate holds an armed read of a table in the server until its release
 include test/template/branch_cherry_pick_quack_read_gate.test_template
@@ -220,19 +229,19 @@ CALL ducklake_cherry_pick('lake', 'dev', 12)
 ----
 Catalog Error: Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_3_3 does not exist
 
-# the transaction stays open and holds what the steps of a wrote
+# the transaction stays open and holds what the steps of a wrote, a data file and a delete file
 onlyif threadid=0
-query III
-SELECT rowid, i, v FROM lake.a WHERE i = 8
+query IITI
+SELECT rowid, i, v, files_of_a() FROM lake.a WHERE i = 8
 ----
-8	8	upd
+8	8	upd	7
 
 # the commit is refused with this message and takes back what the call wrote
 onlyif threadid=0
 statement error
 COMMIT
 ----
-Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
+<REGEX>:.*commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back\n
 
 onlyif threadid=1
 statement ok
@@ -265,10 +274,11 @@ ORDER BY snapshot_id
 12	inline_flush:2
 13	inline_flush:3
 
-query I
-SELECT rows_changed()
+# the refused commit removed the two files the call wrote for a
+query II
+SELECT rows_changed(), files_of_a()
 ----
-0
+0	5
 
 # the server holds no inlined row of a and every file under the data path is one that a row of the catalog names
 query I
@@ -294,7 +304,7 @@ SELECT count(*) - getvariable('file_rows') FROM glob('{DATA_PATH}/{BASE_TEST_NAM
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 12)
 ----
-main	a	0	1	0
+main	a	0	20	0
 main	c	0	1	0
 
 query TTIII
@@ -307,16 +317,17 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 13
 ORDER BY snapshot_id
 ----
-14	inlined_insert:1,inlined_insert:3,inlined_delete:1,inlined_delete:3
+14	inserted_into_table:1,deleted_from_table:1,inlined_insert:3,inlined_delete:3
 15	inlined_insert:1,inlined_insert:2,inlined_delete:1,inlined_delete:2
 
-query TIIT
-FROM rows_now() EXCEPT FROM rows_before ORDER BY ALL
+# main reads the new versions of the two commits under the row ids of their rows
+query TIIIT
+SELECT tbl, count(*), min(i), max(i), bool_and(row_id = i AND v = 'upd')
+FROM (FROM rows_now() EXCEPT FROM rows_before) GROUP BY tbl ORDER BY tbl
 ----
-a	7	7	upd
-a	8	8	upd
-b	7	7	upd
-c	8	8	upd
+a	21	7	27	true
+b	1	7	7	true
+c	1	8	8	true
 
 include test/template/branch_write_invariants.test_template
 
