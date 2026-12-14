@@ -38,6 +38,8 @@ struct DuckLakeMetadataProfile {
 	set<LogicalTypeId> natively_unsupported_types;
 	//! The type a column of the metadata tables is created with
 	map<LogicalTypeId, string> column_type_overrides;
+	//! The type of a TIMESTAMP WITH TIME ZONE column that DuckLake adds to its own tables, if not the inlined one
+	string metadata_timestamp_tz_type;
 	//! The longest name in bytes that the metadata database keeps without truncating it
 	idx_t max_identifier_length = NumericLimits<idx_t>::Maximum();
 	idx_t max_column_count = NumericLimits<idx_t>::Maximum();

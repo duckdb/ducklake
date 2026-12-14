@@ -98,6 +98,8 @@ private:
 				value.IterateObject([&](const string &name, JSONValue column_type) {
 					profile.column_type_overrides[GetTypeId(name)] = GetString(name, column_type);
 				});
+			} else if (key == "metadata_timestamp_tz_type") {
+				profile.metadata_timestamp_tz_type = GetString(key, value);
 			} else {
 				throw InvalidInputException("unknown field \"types.%s\"", key);
 			}
@@ -209,9 +211,10 @@ DuckLakeMetadataProfiles &DuckLakeMetadataProfiles::Get(DatabaseInstance &db) {
 //! The profile of Postgres metadata databases, until the postgres extension registers its own.
 //! Postgres has no unnamed composite types, unsigned or 128-bit integers, or GEOMETRY without PostGIS, narrower date
 //! and timestamp ranges, microsecond TIME, another bytea text format and no NUL bytes in text, so such values are
-//! stored as text or BYTEA. Its NOW() is the start of the metadata transaction, so commits use clock_timestamp().
-//! postgres_scanner finds a table it has not cached, Postgres misplans several inlined stats joins, and a commit that
-//! changes options updates the version row so that of two concurrent ones the later fails or waits.
+//! stored as text or BYTEA, while DuckLake's own TIMESTAMPTZ columns keep the type. Its NOW() is the start of the
+//! metadata transaction, so commits use clock_timestamp(). postgres_scanner finds a table it has not cached, Postgres
+//! misplans several inlined stats joins, and a commit that changes options updates the version row so that of two
+//! concurrent ones the later fails or waits.
 const char *const POSTGRES_PROFILE = R"json({
 	"types": {
 		"natively_unsupported": ["STRUCT", "MAP", "LIST", "UBIGINT", "HUGEINT", "UHUGEINT", "TIME_NS", "DATE",
@@ -224,7 +227,8 @@ const char *const POSTGRES_PROFILE = R"json({
 			"DATE": "VARCHAR", "TIMESTAMP": "VARCHAR", "TIMESTAMP WITH TIME ZONE": "VARCHAR",
 			"TIMESTAMPTZ_NS": "VARCHAR", "TIMESTAMP_S": "VARCHAR", "TIMESTAMP_MS": "VARCHAR",
 			"TIMESTAMP_NS": "VARCHAR"
-		}
+		},
+		"metadata_timestamp_tz_type": "TIMESTAMPTZ"
 	},
 	"max_identifier_length": 63,
 	"max_column_count": 1600,

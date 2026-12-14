@@ -171,6 +171,9 @@ string DuckLakeMetadataManager::ConfigOptionLockSql() const {
 
 string DuckLakeMetadataManager::TimestampTzColumnType() const {
 	auto &profile = GetMetadataProfile();
+	if (!profile.metadata_timestamp_tz_type.empty()) {
+		return profile.metadata_timestamp_tz_type;
+	}
 	auto entry = profile.column_type_overrides.find(LogicalTypeId::TIMESTAMP_TZ);
 	if (entry != profile.column_type_overrides.end()) {
 		return entry->second;
