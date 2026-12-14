@@ -210,14 +210,14 @@ SELECT rowid, i, v, new_files() FROM lake.t WHERE i = 7
 statement error
 COMMIT
 ----
-<REGEX>:.*Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back\n
+<REGEX>:.*commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back\n
 
 query IIII
 FROM main_state()
 ----
 9	0	0	0
 
-# the call for s alone ends in the read of its one step and writes nothing
+# the call for s alone ends in the read of its one step, the transaction holds no change of t and no file of main
 statement ok
 BEGIN
 
@@ -231,7 +231,26 @@ SELECT rows_changed(), new_files()
 ----
 0	0
 
-# the call for t alone lands whole behind it
+# the commit of a transaction that holds this call and nothing else is refused as well
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
+
+query IIII
+FROM main_state()
+----
+9	0	0	0
+
+# the call for t alone lands whole behind the same failed call
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 8)
 ----
