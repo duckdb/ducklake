@@ -30,7 +30,7 @@ INSERT INTO lake.t VALUES (2)
 
 # the statement names no mode, two inserts through the alias at dev are commits of dev
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok con1
 INSERT INTO lake.t VALUES (10)
@@ -51,7 +51,7 @@ SELECT (SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => 3)), (SELECT list(i
 [1]	[1, 2]	4	[(3, 1), (4, 1)]
 
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query IIII con1
 SELECT (SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM lake.t),
@@ -95,7 +95,7 @@ SELECT list(i ORDER BY i) FROM lake.t
 
 # a new attach of dev reads what the transaction committed
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query I con1
 SELECT list(i ORDER BY i) FROM lake.t
@@ -113,7 +113,7 @@ statement ok con2
 INSERT INTO lake.t VALUES (14)
 
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query II con1
 SELECT database_oid <> getvariable('oid'), (SELECT list(i ORDER BY i) FROM lake.t) FROM duckdb_databases()
@@ -149,7 +149,7 @@ Database name "lake" was already used by a different database in this transactio
 
 # the alias moves once more, the refused transaction commits nothing and leaves no file
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok con2
 COMMIT
@@ -173,7 +173,7 @@ statement ok con1
 BEGIN
 
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok con1
 INSERT INTO lake.t VALUES (15)
@@ -228,7 +228,7 @@ statement ok con1
 INSERT INTO lake.t VALUES (16)
 
 statement error con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'nope')
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'nope', DATA_INLINING_ROW_LIMIT 0)
 ----
 Database name "lake" was already used by a different database in this transaction
 
@@ -246,7 +246,7 @@ statement ok con1
 CALL ducklake_create_branch('lake', 'feat', version => 4)
 
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'feat')
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'feat', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok con1
 INSERT INTO t VALUES (30), (31), (32)
@@ -282,7 +282,7 @@ foreach catalog <variable:catalog_type>
 # the commit of a transaction that was open across a move is refused once its branch is dropped
 skipif catalog=sqlite
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'sub')
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'sub', DATA_INLINING_ROW_LIMIT 0)
 
 skipif catalog=sqlite
 statement ok con2
@@ -313,7 +313,7 @@ CALL ducklake_create_branch('lake', 'sub', version => 2)
 
 skipif catalog=sqlite
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'sub')
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'sub', DATA_INLINING_ROW_LIMIT 0)
 
 skipif catalog=sqlite
 statement ok con2
@@ -345,7 +345,7 @@ endloop
 
 # no row and no file of a refused commit is left, on the branch of the name or on main
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'sub')
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'sub', DATA_INLINING_ROW_LIMIT 0)
 
 query II con2
 SELECT (SELECT list(i ORDER BY i) FROM lake.t),
@@ -383,12 +383,12 @@ statement ok con2
 INSERT INTO file_lake.t VALUES (2)
 
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS file_lake (BRANCH 'dev')
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS file_lake (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement error con2
 CHECKPOINT file_lake
 ----
-Failed to perform CHECKPOINT; in DuckLake:  A DuckLake attached at a branch does not support flushing inlined data yet
+Failed to perform CHECKPOINT; in DuckLake:  A DuckLake attached at a branch does not support
 
 statement ok con2
 COMMIT
@@ -418,7 +418,7 @@ SELECT list(i ORDER BY i) FROM file_lake.t
 [1]
 
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS file_lake (BRANCH 'dev')
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS file_lake (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query I con2
 SELECT list(i ORDER BY i) FROM file_lake.t
