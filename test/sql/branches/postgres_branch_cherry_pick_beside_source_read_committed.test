@@ -39,7 +39,7 @@ CALL ducklake_cherry_pick('rc', 'dev', 3)
 # the branches commit through a metadata catalog of their own, which reads at the default level
 set variable branch_meta meta_branches
 
-# the attach at READ COMMITTED drops and resets the branches behind the call of a pick
+# the attach at READ COMMITTED makes the commits of main beside an open pick, a drop, two resets and an insert
 set variable other rc
 
 include test/template/branch_cherry_pick_beside_source.test_template

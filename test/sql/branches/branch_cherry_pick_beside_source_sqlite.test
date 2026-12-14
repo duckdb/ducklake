@@ -24,7 +24,7 @@ set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
 # the branches attach with the metadata catalog of lake
 set variable branch_meta meta
 
-# the attach that picks drops and resets the branches itself
+# the attach that picks makes the commits of main beside an open pick itself
 set variable other lake
 
 include test/template/branch_cherry_pick_beside_source.test_template

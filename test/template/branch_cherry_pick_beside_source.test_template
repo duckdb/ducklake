@@ -243,7 +243,7 @@ CALL ducklake_drop_branch('lake', 'one')
 
 # main commits to its second table behind the calls, an attempt that read before that commit is sent again
 statement ok
-INSERT INTO lake.side VALUES (1)
+INSERT INTO {other}.side VALUES (1)
 
 statement ok
 CALL truncate_duckdb_logs()
