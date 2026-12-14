@@ -20,7 +20,6 @@
 
 namespace duckdb {
 class ClientContext;
-class Context;
 class ColumnDataCollection;
 class DataChunk;
 class ColumnList;
@@ -115,9 +114,6 @@ public:
 
 	//! Copy extension-registered settings from one context onto another. Core engine settings
 	//! are not copied, and settings that change the types read are turned off.
-	//! The extension settings that are set on the connection
-	static vector<pair<idx_t, Value>> GetExtensionSettings(Context &from);
-	static void ApplyExtensionSettings(const vector<pair<idx_t, Value>> &settings, ClientContext &to);
 	static void CopyExtensionSettings(ClientContext &from, ClientContext &to);
 	//! Reset the given extension settings of a context to their defaults, skipping those that are not registered
 	static void ResetExtensionSettings(ClientContext &context, const vector<string> &names);
@@ -139,8 +135,7 @@ public:
 	static string InlinedStorageExpression(DuckLakeMetadataManager &metadata_manager, string expression,
 	                                       const LogicalType &type);
 	//! Formats inlined rows as comma separated cell literals in storage types
-	static vector<string> InlinedDataToSQL(ClientContext &context, DuckLakeTransaction &transaction,
-	                                       ColumnDataCollection &data);
+	static vector<string> InlinedDataToSQL(DuckLakeTransaction &transaction, ColumnDataCollection &data);
 };
 
 } // namespace duckdb

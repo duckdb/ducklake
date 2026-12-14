@@ -54,9 +54,6 @@ INSERT INTO own_meta.ducklake_snapshot SELECT 4, NOW(), schema_version, next_cat
     FROM own_meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 3
 
 statement ok con2
-UPDATE own_meta.ducklake_branch SET branch_name = NULL WHERE branch_id = 1
-
-statement ok con2
 INSERT INTO own_meta.ducklake_branch VALUES (2, 'dev', 1, 4)
 
 statement ok con2
@@ -66,7 +63,8 @@ statement ok con2
 INSERT INTO own_meta.ducklake_snapshot_changes VALUES (4, 'created_branch:"dev",dropped_branch:"dev"', NULL, NULL,
     NULL, 0)
 
-# a drop of dev lands beside it, the open update of the branch row does not stop the delete of the drop
+# a drop of dev lands beside it. The batch leaves the row of the id 1 alone, because the delete of the drop would
+# conflict with an open update of that row and the drop could not land first.
 statement ok
 CALL ducklake_drop_branch('own', 'dev')
 

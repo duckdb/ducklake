@@ -207,7 +207,8 @@ unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot(BoundAtClause &at_
                                                               idx_t newest_snapshot_id) {
 	auto value = at_clause.GetValue();
 	if (at_clause.Unit() == "timestamp") {
-		value = value.CastAs(*transaction.GetConnection().context, LogicalType::TIMESTAMP_TZ);
+		auto context = transaction.context.lock();
+		value = value.CastAs(*context, LogicalType::TIMESTAMP_TZ);
 	}
 	RESTGetSnapshotAtRequest request;
 	request.unit = StringUtil::Lower(at_clause.Unit().GetIdentifierName());
@@ -432,8 +433,7 @@ RESTMetadataManager::GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLak
 }
 
 unique_ptr<QueryResult> RESTMetadataManager::ToQueryResult(RESTRowSet rows) {
-	// the rows stand in for a result of the metadata connection
-	auto &context = transaction.GetConnection().context;
+	auto context = transaction.context.lock();
 	vector<Identifier> names;
 	for (auto &column : rows.columns) {
 		names.emplace_back(column.name);
@@ -492,9 +492,8 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadCachedInlinedRows(RESTInlinedRo
 	// scans of the table can read the rows at the same time
 	lock_guard<mutex> read_guard(rows_ptr->read_lock);
 	auto &rows = rows_ptr->rows;
-	// the columns to read are column names, optionally cast to the type to read them as, which the other catalogs
-	// resolve on the metadata connection
-	auto context = transaction.GetConnection().context;
+	// the columns to read are column names, optionally cast to the type to read them as
+	auto context = transaction.context.lock();
 	vector<idx_t> column_indexes;
 	vector<LogicalType> types;
 	for (auto &column : columns_to_read) {
@@ -639,8 +638,7 @@ vector<DuckLakeInlinedTableInfo> RESTMetadataManager::GetInlinedDataTables(const
 	return {std::move(inlined_table)};
 }
 
-vector<DuckLakeSnapshotInfo> RESTMetadataManager::GetAllSnapshots(ClientContext &,
-                                                                  const DuckLakeSnapshotFilter &filter) {
+vector<DuckLakeSnapshotInfo> RESTMetadataManager::GetAllSnapshots(const DuckLakeSnapshotFilter &filter) {
 	// the chain restriction of the filter stays unsent, the server applies the lineage of its catalog
 	RESTListSnapshotsRequest request;
 	request.exclude_latest = filter.exclude_latest;
@@ -688,7 +686,7 @@ vector<DuckLakeBranchInfo> RESTMetadataManager::LoadBranches() {
 	return GetClient().ListBranches(RESTListBranchesRequest()).branches;
 }
 
-vector<DuckLakeFileForCleanup> RESTMetadataManager::GetOldFilesForCleanup(ClientContext &, const string &older_than) {
+vector<DuckLakeFileForCleanup> RESTMetadataManager::GetOldFilesForCleanup(const string &older_than) {
 	ThrowMaintenanceOnServer("cleaning up files");
 }
 
@@ -951,7 +949,7 @@ static bool IsSkippedAdd(CatalogEntry &entry, const AlterInfo &info) {
 	return false;
 }
 
-void RESTMetadataManager::OnAlterEntry(ClientContext &context, CatalogEntry &entry, const AlterInfo &info) {
+void RESTMetadataManager::OnAlterEntry(CatalogEntry &entry, const AlterInfo &info) {
 	if (IsSkippedAdd(entry, info)) {
 		return;
 	}
@@ -966,7 +964,8 @@ void RESTMetadataManager::OnAlterEntry(ClientContext &context, CatalogEntry &ent
 	} else {
 		request.entry_id = ToRequestId(entry.Cast<DuckLakeViewEntry>().GetViewId().index);
 	}
-	request.alter = DuckLakeRESTCatalogChanges::WriteAlter(context, info);
+	auto context = transaction.context.lock();
+	request.alter = DuckLakeRESTCatalogChanges::WriteAlter(*context, info);
 }
 
 void RESTMetadataManager::OnDropEntry(CatalogEntry &entry) {
@@ -1135,7 +1134,7 @@ vector<RESTDroppedFile> RESTMetadataManager::GetDroppedFiles(TableIndex table_id
 	return entry->second;
 }
 
-void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLakeTransaction &flush_transaction,
+void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_transaction,
                                                  DuckLakeSnapshot transaction_snapshot,
                                                  const TransactionChangeInformation &transaction_changes,
                                                  const DuckLakeRetryConfig &retry_config) {
@@ -1159,7 +1158,10 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 	request.retry->retry_backoff = retry_config.retry_backoff;
 	// a group commit lets the server publish the transaction in a snapshot that it shares with other transactions
 	bool group_commit = false;
-	context.TryGetCurrentSetting("ducklake_rest_group_commit", group_commit);
+	auto context = transaction.context.lock();
+	if (context) {
+		context->TryGetCurrentSetting("ducklake_rest_group_commit", group_commit);
+	}
 	RESTCommitTransactionResponse response;
 	try {
 		response = group_commit ? GetClient().GroupCommitTransaction(request) : GetClient().CommitTransaction(request);

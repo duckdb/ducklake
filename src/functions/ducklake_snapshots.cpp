@@ -236,7 +236,7 @@ static unique_ptr<FunctionData> DuckLakeSnapshotsBind(ClientContext &context, Ta
 	auto newest_snapshot_id = transaction.GetNewestVisibleSnapshotId();
 	if (metadata_manager.IsRemote()) {
 		result->snapshots =
-		    RemoteSnapshotsToCollection(context, metadata_manager.GetAllSnapshots(context), newest_snapshot_id);
+		    RemoteSnapshotsToCollection(context, metadata_manager.GetAllSnapshots(), newest_snapshot_id);
 	} else {
 		auto query_result = metadata_manager.ReadSnapshots(
 		    StringUtil::Format("snapshot_id <= %llu%s", newest_snapshot_id, metadata_manager.BranchLineageFilter()));

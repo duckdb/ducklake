@@ -4,7 +4,6 @@
 #include "common/ducklake_types.hpp"
 
 #include "duckdb/common/type_visitor.hpp"
-#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "storage/ducklake_insert.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
@@ -514,7 +513,7 @@ OperatorFinalResultType DuckLakeInlineData::OperatorFinalize(Pipeline &pipeline,
 	                              catalog.GetTableSchemaVersions(transaction, table.GetTableId()).last_change))) {
 		transaction.SetRequiresNewInlinedTable(true);
 	}
-	transaction.AppendInlinedData(context, table.GetTableId(), std::move(result));
+	transaction.AppendInlinedData(table.GetTableId(), std::move(result));
 	return OperatorFinalResultType::FINISHED;
 }
 

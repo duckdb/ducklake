@@ -859,15 +859,14 @@ LocalTableChangeIterationHelper LocalTableChanges::Changes() const {
 }
 
 DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, TransactionManager &manager,
-                                         Context &context, MetaTransaction &meta_transaction)
-    : Transaction(manager, context), ducklake_catalog(ducklake_catalog), db(context.GetDatabase()),
-      extension_settings(DuckLakeUtil::GetExtensionSettings(context)),
+                                         ClientContext &context)
+    : Transaction(manager, context), ducklake_catalog(ducklake_catalog), db(*context.db),
       local_catalog_id(DuckLakeConstants::TRANSACTION_LOCAL_ID_START), catalog_version(0) {
 	metadata_manager = DuckLakeMetadataManager::Create(*this);
 	schema_pins = make_uniq<DuckLakeSchemaPinState>();
 	state = make_uniq<DuckLakeTransactionState>(db, ducklake_catalog.IsCommitInfoRequired(), new_name_maps,
 	                                            ducklake_catalog.DataPath(), ducklake_catalog.Separator());
-	start_time = timestamp_tz_t(meta_transaction.start_timestamp);
+	start_time = timestamp_tz_t(MetaTransaction::Get(context).start_timestamp);
 }
 
 DuckLakeTransaction::~DuckLakeTransaction() {
@@ -900,7 +899,7 @@ void DuckLakeTransaction::UndoConfigOptions() {
 	config_option_undo.clear();
 }
 
-void DuckLakeTransaction::Commit(ClientContext &context) {
+void DuckLakeTransaction::Commit() {
 	if (connection) {
 		GetConnection();
 	}
@@ -918,7 +917,7 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 	}
 	try {
 		if (ChangesMade() || !ConfigOptionLockSql().empty()) {
-			FlushChanges(context);
+			FlushChanges();
 		} else if (!state->flushed_inlined_tables.empty()) {
 			// flushes of only empty inlined tables drop the superseded tables
 			GetConnection().Commit();
@@ -998,7 +997,10 @@ Connection &DuckLakeTransaction::GetConnection() {
 		connection = make_uniq<Connection>(db);
 		connection->context->GetContext().GetRegisteredState().GetOrCreate<DuckLakeInternalConnectionState>(
 		    DuckLakeInternalConnectionState::KEY);
-		DuckLakeUtil::ApplyExtensionSettings(extension_settings, *connection->context);
+		auto caller_context = context.lock();
+		if (caller_context) {
+			DuckLakeUtil::CopyExtensionSettings(*caller_context, *connection->context);
+		}
 		if (!metadata_manager->IsRemote()) {
 			DuckLakeUtil::ResetExtensionSettings(*connection->context,
 			                                     ducklake_catalog.MetadataProfile().reset_settings);
@@ -1563,14 +1565,14 @@ idx_t DuckLakeRetryConfig::WaitMs(idx_t attempt, idx_t remaining_ms, double mult
 	return (idx_t)ClampValue<double>(wait_ms, 0.0, (double)MinValue(remaining_ms, MAX_WAIT_MS));
 }
 
-void DuckLakeTransaction::FlushChanges(ClientContext &context) {
+void DuckLakeTransaction::FlushChanges() {
 	if (!ChangesMade() && ConfigOptionLockSql().empty()) {
 		// LCOV_EXCL_START
 		return;
 		// LCOV_EXCL_STOP
 	}
-	state->local_changes.RecomputeOutdatedStats(context);
-	auto retry_config = DuckLakeRetryConfig::FromContext(context);
+	state->local_changes.RecomputeOutdatedStats(*context.lock());
+	auto retry_config = DuckLakeRetryConfig::FromContext(*context.lock());
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
 		// a commit on a branch writes data files, delete files and file events alone
@@ -1595,15 +1597,13 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 	if (metadata_manager->CanSkipSnapshotFetch(transaction_changes)) {
 		lock_guard<mutex> guard(snapshot_lock);
 		auto transaction_snapshot = snapshot ? *snapshot : DuckLakeSnapshot();
-		metadata_manager->FlushChangesServerSide(context, *this, transaction_snapshot, transaction_changes,
-		                                         retry_config);
+		metadata_manager->FlushChangesServerSide(*this, transaction_snapshot, transaction_changes, retry_config);
 	} else {
 		auto transaction_snapshot = GetSnapshot();
 		if (metadata_manager->ExecuteRetrialsServerSide()) {
-			metadata_manager->FlushChangesServerSide(context, *this, transaction_snapshot, transaction_changes,
-			                                         retry_config);
+			metadata_manager->FlushChangesServerSide(*this, transaction_snapshot, transaction_changes, retry_config);
 		} else {
-			RunCommitLoop(context, transaction_snapshot, transaction_changes, retry_config);
+			RunCommitLoop(transaction_snapshot, transaction_changes, retry_config);
 		}
 	}
 	forget_columns_with_values();
@@ -1669,7 +1669,7 @@ void DuckLakeTransaction::ReportPostCommitError(const string &message) {
 	DUCKDB_LOG_WARNING(db, StringUtil::Format("DuckLake post-commit cleanup failed: %s", message));
 }
 
-void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeSnapshot transaction_snapshot,
+void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
                                         const TransactionChangeInformation &transaction_changes,
                                         const DuckLakeRetryConfig &retry_config) {
 	vector<unique_ptr<SQLStatement>> inlined_inserts;
@@ -1823,7 +1823,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	context.write_inlined_tables = [&](DuckLakeSnapshot snapshot, const vector<DuckLakeTableInfo> &tables,
 	                                   const set<TableIndex> &replaced_tables) {
-		return metadata_manager->WriteNewInlinedTables(client_context, snapshot, tables, replaced_tables);
+		return metadata_manager->WriteNewInlinedTables(snapshot, tables, replaced_tables);
 	};
 	context.write_inlined_file_deletes = [&](const vector<DuckLakeInlinedFileDeletionInfo> &new_deletes) {
 		return metadata_manager->WriteNewInlinedFileDeletesSqlBatch(new_deletes);
@@ -1831,8 +1831,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.write_inlined_data = [&](DuckLakeSnapshot &snapshot, const vector<DuckLakeInlinedDataInfo> &new_data,
 	                                 const vector<DuckLakeTableInfo> &new_tables,
 	                                 const vector<DuckLakeTableInfo> &new_inlined_data_tables_result) {
-		return metadata_manager->WriteNewInlinedData(client_context, snapshot, new_data, new_tables,
-		                                             new_inlined_data_tables_result, inlined_inserts);
+		return metadata_manager->WriteNewInlinedData(snapshot, new_data, new_tables, new_inlined_data_tables_result,
+		                                             inlined_inserts);
 	};
 	// a commit reads the stats of the tables it changes in one query, not of the whole lake
 	auto commit_tables = transaction_changes.GetChangedTables();
@@ -2416,7 +2416,7 @@ vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTagsInternal(boo
 		for (auto &tag : state->new_snapshot_tags) {
 			filter.snapshot_ids.push_back(tag.second.snapshot_id);
 		}
-		for (auto &snapshot : metadata_manager.GetAllSnapshots(*GetConnection().context, filter)) {
+		for (auto &snapshot : metadata_manager.GetAllSnapshots(filter)) {
 			snapshot_times[snapshot.id] = Value::TIMESTAMPTZ(snapshot.time);
 		}
 	}
@@ -2455,9 +2455,7 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshotsInternal(con
 		lineage_filter.branch_id = ducklake_catalog.AttachedBranchId();
 	}
 	vector<DuckLakeSnapshotInfo> result;
-	// not every caller of the expiry and tag checks has a client context, the metadata connection has the session
-	// settings of the transaction
-	for (auto &snapshot : GetMetadataManager().GetAllSnapshots(*GetConnection().context, lineage_filter)) {
+	for (auto &snapshot : GetMetadataManager().GetAllSnapshots(lineage_filter)) {
 		if (protected_snapshots.find(snapshot.id) == protected_snapshots.end()) {
 			result.push_back(std::move(snapshot));
 		}
@@ -2889,13 +2887,14 @@ vector<DuckLakeDataFile> DuckLakeTransaction::GetTransactionLocalFiles(TableInde
 	return state->local_changes.GetTransactionLocalFiles(table_id);
 }
 
-shared_ptr<DuckLakeInlinedData> DuckLakeTransaction::GetTransactionLocalInlinedData(ClientContext &context,
-                                                                                    TableIndex table_id) const {
-	return state->local_changes.GetTransactionLocalInlinedData(context, table_id);
+shared_ptr<DuckLakeInlinedData> DuckLakeTransaction::GetTransactionLocalInlinedData(TableIndex table_id) const {
+	auto context_ref = context.lock();
+	return state->local_changes.GetTransactionLocalInlinedData(*context_ref, table_id);
 }
 
-bool DuckLakeTransaction::TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path) {
-	return state->local_changes.TryDropTransactionLocalFile(context, table_id, path);
+bool DuckLakeTransaction::TryDropTransactionLocalFile(TableIndex table_id, const string &path) {
+	auto context_ref = context.lock();
+	return state->local_changes.TryDropTransactionLocalFile(*context_ref, table_id, path);
 }
 
 void DuckLakeTransaction::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {
@@ -2905,9 +2904,9 @@ void DuckLakeTransaction::AppendFiles(TableIndex table_id, vector<DuckLakeDataFi
 	state->local_changes.AppendFiles(table_id, std::move(files));
 }
 
-void DuckLakeTransaction::AppendInlinedData(ClientContext &context, TableIndex table_id,
-                                            unique_ptr<DuckLakeInlinedData> new_data) {
-	state->local_changes.AppendInlinedData(context, table_id, std::move(new_data));
+void DuckLakeTransaction::AppendInlinedData(TableIndex table_id, unique_ptr<DuckLakeInlinedData> new_data) {
+	auto context_ref = context.lock();
+	state->local_changes.AppendInlinedData(*context_ref, table_id, std::move(new_data));
 }
 
 void DuckLakeTransaction::SetRequiresNewInlinedTable(bool requires_new) {
@@ -2928,22 +2927,22 @@ void DuckLakeTransaction::AddNewInlinedDeletes(TableIndex table_id, const Identi
 	state->local_changes.AddNewInlinedDeletes(table_id, table_name, std::move(new_deletes));
 }
 
-void DuckLakeTransaction::DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table,
-                                                     set<idx_t> new_deletes) {
-	state->local_changes.DeleteFromLocalInlinedData(context, table, std::move(new_deletes));
+void DuckLakeTransaction::DeleteFromLocalInlinedData(DuckLakeTableEntry &table, set<idx_t> new_deletes) {
+	auto context_ref = context.lock();
+	state->local_changes.DeleteFromLocalInlinedData(*context_ref, table, std::move(new_deletes));
 }
 
-void DuckLakeTransaction::AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id,
-                                                      const LogicalType &new_column_type, FieldIndex new_field_index,
-                                                      const Value &default_value) {
-	state->local_changes.AddColumnToLocalInlinedData(context, table_id, new_column_type, new_field_index,
+void DuckLakeTransaction::AddColumnToLocalInlinedData(TableIndex table_id, const LogicalType &new_column_type,
+                                                      FieldIndex new_field_index, const Value &default_value) {
+	auto context_ref = context.lock();
+	state->local_changes.AddColumnToLocalInlinedData(*context_ref, table_id, new_column_type, new_field_index,
 	                                                 default_value);
 }
 
-void DuckLakeTransaction::RemoveColumnFromLocalInlinedData(ClientContext &context, TableIndex table_id,
-                                                           LogicalIndex removed_column_index,
+void DuckLakeTransaction::RemoveColumnFromLocalInlinedData(TableIndex table_id, LogicalIndex removed_column_index,
                                                            const DuckLakeFieldId &field_id) {
-	state->local_changes.RemoveColumnFromLocalInlinedData(context, table_id, removed_column_index, field_id);
+	auto context_ref = context.lock();
+	state->local_changes.RemoveColumnFromLocalInlinedData(*context_ref, table_id, removed_column_index, field_id);
 }
 
 optional_ptr<DuckLakeInlinedDataDeletes> DuckLakeTransaction::GetInlinedDeletes(TableIndex table_id,
@@ -2955,8 +2954,9 @@ void DuckLakeTransaction::AddNewInlinedFileDeletes(TableIndex table_id, idx_t fi
 	state->local_changes.AddNewInlinedFileDeletes(table_id, file_id, std::move(new_deletes));
 }
 
-void DuckLakeTransaction::AddDeletes(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files) {
-	state->local_changes.AddDeletes(context, table_id, std::move(files));
+void DuckLakeTransaction::AddDeletes(TableIndex table_id, vector<DuckLakeDeleteFile> files) {
+	auto context_ref = context.lock();
+	state->local_changes.AddDeletes(*context_ref, table_id, std::move(files));
 }
 
 bool DuckLakeTransaction::AddCompaction(TableIndex table_id, DuckLakeCompactionEntry entry) {
@@ -3001,9 +3001,10 @@ void DuckLakeTransaction::GetLocalInlinedFileDeletesForFile(TableIndex table_id,
 	state->local_changes.GetLocalInlinedFileDeletesForFile(table_id, file_id, result);
 }
 
-void DuckLakeTransaction::TransactionLocalDelete(ClientContext &context, TableIndex table_id,
-                                                 const string &data_file_path, DuckLakeDeleteFile delete_file) {
-	state->local_changes.TransactionLocalDelete(context, table_id, data_file_path, std::move(delete_file));
+void DuckLakeTransaction::TransactionLocalDelete(TableIndex table_id, const string &data_file_path,
+                                                 DuckLakeDeleteFile delete_file) {
+	auto context_ref = context.lock();
+	state->local_changes.TransactionLocalDelete(*context_ref, table_id, data_file_path, std::move(delete_file));
 }
 
 DuckLakeTransaction &DuckLakeTransaction::Get(ClientContext &context, Catalog &catalog) {
@@ -3055,16 +3056,17 @@ static void DropLocalEntry(map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>> &loc
 	}
 }
 
-void DuckLakeTransaction::DropTable(ClientContext &context, DuckLakeTableEntry &table) {
+void DuckLakeTransaction::DropTable(DuckLakeTableEntry &table) {
 	catalog_version = ducklake_catalog.GetNewUncommittedCatalogVersion();
 	auto table_id = table.GetTableId();
 	if (table.IsTransactionLocal()) {
 		DropLocalEntry(state->new_tables, table.GetSchemaId(), table.name);
 		// if we have written any files for this table - clean them up
+		auto context_ref = context.lock();
 		if (state->files_owned_by_client) {
 			state->local_changes.Forget(table_id);
 		} else {
-			state->local_changes.CleanupFiles(context, table_id);
+			state->local_changes.CleanupFiles(*context_ref, table_id);
 		}
 	}
 
@@ -3144,7 +3146,7 @@ bool DuckLakeTransaction::FileIsDropped(const string &path) const {
 	return state->dropped_files.find(path) != state->dropped_files.end();
 }
 
-void DuckLakeTransaction::DropEntry(ClientContext &context, CatalogEntry &entry) {
+void DuckLakeTransaction::DropEntry(CatalogEntry &entry) {
 	if (ducklake_catalog.OnBranch()) {
 		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes");
 	}
@@ -3152,7 +3154,7 @@ void DuckLakeTransaction::DropEntry(ClientContext &context, CatalogEntry &entry)
 	metadata_manager->OnDropEntry(entry);
 	switch (entry.type) {
 	case CatalogType::TABLE_ENTRY:
-		DropTable(context, entry.Cast<DuckLakeTableEntry>());
+		DropTable(entry.Cast<DuckLakeTableEntry>());
 		break;
 	case CatalogType::VIEW_ENTRY:
 		DropView(entry.Cast<DuckLakeViewEntry>());

@@ -13,7 +13,6 @@
 
 namespace duckdb {
 
-class ClientContext;
 class DuckLakeTransaction;
 enum class DeleteFileSource : uint8_t;
 struct DuckLakeRetryConfig;
@@ -53,7 +52,7 @@ public:
 class DuckLakeStagedCommit {
 public:
 	//! Build the full SQL batch from transaction state.
-	string Build(ClientContext &context, DuckLakeTransaction &transaction, const DuckLakeSnapshot &transaction_snapshot,
+	string Build(DuckLakeTransaction &transaction, const DuckLakeSnapshot &transaction_snapshot,
 	             const DuckLakeRetryConfig &retry_config) const;
 };
 

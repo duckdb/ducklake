@@ -172,7 +172,7 @@ bool DuckLakeMetadataManager::CanSkipSnapshotFetch(const TransactionChangeInform
 }
 
 // LCOV_EXCL_START
-void DuckLakeMetadataManager::FlushChangesServerSide(ClientContext &, DuckLakeTransaction &, DuckLakeSnapshot,
+void DuckLakeMetadataManager::FlushChangesServerSide(DuckLakeTransaction &, DuckLakeSnapshot,
                                                      const TransactionChangeInformation &,
                                                      const DuckLakeRetryConfig &) {
 	// LCOV_EXCL_STOP
@@ -4338,8 +4338,13 @@ string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableE
 	if (!partition_data || DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id)) {
 		return string();
 	}
-	// folding the constants does not depend on the settings of the connection, so the metadata connection is used
-	auto &context = *transaction.GetConnection().context;
+	auto context_ptr = transaction.context.lock();
+	if (!context_ptr) {
+		// LCOV_EXCL_START
+		return string();
+		// LCOV_EXCL_STOP
+	}
+	auto &context = *context_ptr;
 	auto table_id = table.GetTableId();
 	string result;
 
@@ -5541,9 +5546,7 @@ void DuckLakeMetadataManager::SubstituteCatalogPlaceholders(string &query, const
 	auto &ducklake_catalog = transaction.GetCatalog();
 	auto catalog_identifier = SQLQuotedIdentifier::ToString(ducklake_catalog.MetadataDatabaseName());
 	auto catalog_literal = SQLString::ToString(ducklake_catalog.MetadataDatabaseName().GetIdentifierName());
-	// the metadata schema is unset until the metadata catalog is attached and its default schema is known
-	auto &metadata_schema = ducklake_catalog.MetadataSchemaName();
-	auto schema_literal = SQLString::ToString(metadata_schema.IsSet() ? metadata_schema.GetIdentifierName() : string());
+	auto schema_literal = SQLString::ToString(ducklake_catalog.MetadataSchemaName().GetIdentifierName());
 	auto metadata_path = SQLString::ToString(ducklake_catalog.MetadataPath());
 	auto data_path = SQLString::ToString(ducklake_catalog.DataPath());
 
@@ -6010,10 +6013,12 @@ Identifier DuckLakeMetadataManager::GetInlinedTableQueries(DuckLakeSnapshot comm
 	return inlined_table_name;
 }
 
-string DuckLakeMetadataManager::WriteNewInlinedTables(ClientContext &context, DuckLakeSnapshot commit_snapshot,
+string DuckLakeMetadataManager::WriteNewInlinedTables(DuckLakeSnapshot commit_snapshot,
                                                       const vector<DuckLakeTableInfo> &new_tables,
                                                       const set<TableIndex> &replaced_tables) {
 	auto &catalog = transaction.GetCatalog();
+	auto context_ref = transaction.context.lock();
+	auto &context = *context_ref;
 	vector<string> inlined_tables;
 	string inlined_table_queries;
 	string drop_queries;
@@ -6264,17 +6269,17 @@ string DuckLakeMetadataManager::WriteNewViews(const vector<DuckLakeViewInfo> &ne
 	return InsertValuesSql(table_name, view_values);
 }
 
-static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLakeTransaction &transaction,
-                                                  const DuckLakeSnapshot &snapshot,
+static unique_ptr<SQLStatement> InlinedDataInsert(DuckLakeTransaction &transaction, const DuckLakeSnapshot &snapshot,
                                                   const DuckLakeInlinedDataInfo &entry, const Identifier &table_name) {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto &catalog = transaction.GetCatalog();
+	auto context = transaction.context.lock();
 	auto &data = *entry.data->data;
 	auto types = data.Types();
 	types.push_back(LogicalType::BIGINT);
-	auto input = make_uniq<ColumnDataCollection>(context, types);
+	auto input = make_uniq<ColumnDataCollection>(*context, types);
 	DataChunk input_chunk;
-	input_chunk.Initialize(context, types);
+	input_chunk.Initialize(*context, types);
 	idx_t row_offset = 0;
 	idx_t next_row_id = entry.row_id_start;
 	for (auto &chunk : data.Chunks()) {
@@ -6325,7 +6330,7 @@ static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLa
 	return std::move(statement);
 }
 
-string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, DuckLakeSnapshot &commit_snapshot,
+string DuckLakeMetadataManager::WriteNewInlinedData(DuckLakeSnapshot &commit_snapshot,
                                                     const vector<DuckLakeInlinedDataInfo> &new_data,
                                                     const vector<DuckLakeTableInfo> &new_tables,
                                                     const vector<DuckLakeTableInfo> &new_inlined_data_tables_result,
@@ -6429,12 +6434,11 @@ string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, Duck
 			needs_encoding |= DuckLakeUtil::GetInlinedStorageType(*this, type) != type;
 		}
 		if (needs_encoding || InsertsInlinedRowsAfterBatch(entry.data->data->Count())) {
-			inlined_inserts.push_back(
-			    InlinedDataInsert(context, transaction, commit_snapshot, entry, inlined_table_name));
+			inlined_inserts.push_back(InlinedDataInsert(transaction, commit_snapshot, entry, inlined_table_name));
 			continue;
 		}
 		const bool has_preserved_row_ids = entry.data->HasPreservedRowIds();
-		auto cells_per_row = DuckLakeUtil::InlinedDataToSQL(context, transaction, *entry.data->data);
+		auto cells_per_row = DuckLakeUtil::InlinedDataToSQL(transaction, *entry.data->data);
 		batch_query += FormatInlinedDataInsert(inlined_table_name, entry.row_id_start, has_preserved_row_ids,
 		                                       has_preserved_row_ids ? &entry.data->row_ids : nullptr, cells_per_row,
 		                                       transaction.GetCatalog().SupportsRowVisibility());
@@ -6889,7 +6893,7 @@ shared_ptr<DuckLakeInlinedData> DuckLakeMetadataManager::TransformInlinedData(Qu
                                                                               const Identifier &inlined_table_name) {
 	CheckInlinedDataReadError(result, inlined_table_name);
 
-	auto &context = *transaction.GetConnection().context;
+	auto context = transaction.context.lock();
 	auto &result_types = result.GetTypes();
 	if (result_types.size() != expected_types.size()) {
 		// LCOV_EXCL_START
@@ -6905,7 +6909,7 @@ shared_ptr<DuckLakeInlinedData> DuckLakeMetadataManager::TransformInlinedData(Qu
 			                            inlined_table_name, expected_types[i], i + 1, result_types[i]);
 		}
 	}
-	auto data = make_uniq<ColumnDataCollection>(context, expected_types);
+	auto data = make_uniq<ColumnDataCollection>(*context, expected_types);
 	while (auto chunk = result.Fetch()) {
 		data->Append(*chunk);
 	}
@@ -8913,15 +8917,15 @@ ORDER BY snapshot_id ASC
 	return res;
 }
 
-vector<DuckLakeSnapshotInfo> DuckLakeMetadataManager::GetAllSnapshots(ClientContext &context,
-                                                                      const DuckLakeSnapshotFilter &filter) {
+vector<DuckLakeSnapshotInfo> DuckLakeMetadataManager::GetAllSnapshots(const DuckLakeSnapshotFilter &filter) {
 	auto res = ReadSnapshots(SnapshotFilterSql(filter));
+	auto context = transaction.context.lock();
 	vector<DuckLakeSnapshotInfo> snapshots;
 
 	for (auto &row : *res) {
 		DuckLakeSnapshotInfo snapshot_info;
 		snapshot_info.id = row.GetValue<idx_t>(0);
-		snapshot_info.time = row.GetBaseValue(1).CastAs(context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
+		snapshot_info.time = row.GetBaseValue(1).CastAs(*context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
 		snapshot_info.schema_version = row.GetValue<idx_t>(2);
 		snapshot_info.change_info.changes_made = row.IsNull(3) ? string() : row.GetValue<string>(3);
 		snapshot_info.author = row.GetBaseValue(4);
@@ -8933,8 +8937,7 @@ vector<DuckLakeSnapshotInfo> DuckLakeMetadataManager::GetAllSnapshots(ClientCont
 	return snapshots;
 }
 
-vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOldFilesForCleanup(ClientContext &context,
-                                                                              const string &older_than) {
+vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOldFilesForCleanup(const string &older_than) {
 	string query = R"(
 SELECT data_file_id, path, path_is_relative, schedule_start
 FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
@@ -8944,12 +8947,13 @@ FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
 	}
 	auto res = Query(query);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
+	auto context = transaction.context.lock();
 	vector<DuckLakeFileForCleanup> result;
 	for (auto &row : *res) {
 		DuckLakeFileForCleanup info;
 		info.id = DataFileIndex(row.GetValue<idx_t>(0));
 		info.path = FromRelativePath(ReadPath(row, 1));
-		info.time = row.GetBaseValue(3).CastAs(context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
+		info.time = row.GetBaseValue(3).CastAs(*context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
 		result.push_back(std::move(info));
 	}
 	return result;
@@ -9083,11 +9087,10 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	return result;
 }
 
-vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetFilesForCleanup(ClientContext &context,
-                                                                           const string &older_than, CleanupType type) {
+vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetFilesForCleanup(const string &older_than, CleanupType type) {
 	switch (type) {
 	case CleanupType::OLD_FILES:
-		return GetOldFilesForCleanup(context, older_than);
+		return GetOldFilesForCleanup(older_than);
 	case CleanupType::ORPHANED_FILES:
 		return GetOrphanFilesForCleanup(older_than);
 	default:
@@ -9402,9 +9405,7 @@ ORDER BY tag.begin_snapshot ASC, tag.tag_name ASC;)",
 	                                time_column, time_join, live_tags);
 	auto result = Query(query);
 	result->ThrowIfError("Failed to get snapshot tags from DuckLake: ");
-	// snapshot resolution, one of the readers of the tags, has no client context, the metadata connection has the
-	// session settings of the transaction
-	auto context = transaction.GetConnection().context;
+	auto context = transaction.context.lock();
 	vector<DuckLakeSnapshotTagInfo> tags;
 	for (auto &row : *result) {
 		DuckLakeSnapshotTagInfo tag;

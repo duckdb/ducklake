@@ -70,8 +70,7 @@ public:
 	unique_ptr<CatalogEntry> Alter(ClientContext &context, DuckLakeTransaction &transaction, AlterInfo &info);
 
 private:
-	unique_ptr<CatalogEntry> Alter(ClientContext &context, DuckLakeTransaction &transaction,
-	                               SetColumnCommentInfo &info);
+	unique_ptr<CatalogEntry> Alter(DuckLakeTransaction &transaction, SetColumnCommentInfo &info);
 	unique_ptr<SelectStatement> ParseSelectStatement() const;
 
 private:

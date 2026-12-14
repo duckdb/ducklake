@@ -668,7 +668,7 @@ PhysicalOperator &DuckLakeInsert::PlanCopyForInsert(ClientContext &context, Phys
 	copy.SetEstimatedCardinality(1);
 	copy.ResolveOperatorTypes();
 	if (copy_input.ordered_input && !copy.partition_output && !copy.per_thread_output) {
-		// the rows are sorted: the copy keeps their order across the files it rotates
+		// the rows are sorted, so the copy keeps their order across the files it rotates
 		copy.preserve_order = PreserveOrderType::PRESERVE_ORDER;
 	}
 	return planner.CreatePlan(copy, *plan);
@@ -884,8 +884,8 @@ PhysicalOperator &DuckLakeCatalog::PlanCreateTableAs(ClientContext &context, Phy
 	auto field_data = DuckLakeFieldData::FromColumns(columns, context);
 	unique_ptr<DuckLakePartition> partition_data;
 	if (!create_info.partition_keys.empty()) {
-		partition_data = DuckLakeTableEntry::BuildPartitionData(context, duck_transaction, columns, *field_data,
-		                                                        create_info.partition_keys);
+		partition_data =
+		    DuckLakeTableEntry::BuildPartitionData(duck_transaction, columns, *field_data, create_info.partition_keys);
 	}
 	auto sort_data = DuckLakeTableEntry::BuildSortData(duck_transaction, columns, create_info.sort_keys);
 	auto table_options = DuckLakeTableEntry::ParseTableOptions(

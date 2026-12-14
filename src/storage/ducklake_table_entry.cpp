@@ -605,8 +605,8 @@ static bool FieldsMatch(optional_ptr<SPEC> current, const SPEC &requested) {
 }
 
 unique_ptr<DuckLakePartition>
-DuckLakeTableEntry::BuildPartitionData(ClientContext &context, DuckLakeTransaction &transaction,
-                                       const ColumnList &columns, DuckLakeFieldData &field_data,
+DuckLakeTableEntry::BuildPartitionData(DuckLakeTransaction &transaction, const ColumnList &columns,
+                                       DuckLakeFieldData &field_data,
                                        const vector<unique_ptr<ParsedExpression>> &partition_keys) {
 	// Returns a non-null (possibly empty) partition; empty is the shape RESET PARTITIONED BY needs at commit.
 	auto partition_data = make_uniq<DuckLakePartition>();
@@ -615,10 +615,13 @@ DuckLakeTableEntry::BuildPartitionData(ClientContext &context, DuckLakeTransacti
 	for (idx_t expr_idx = 0; expr_idx < partition_keys.size(); expr_idx++) {
 		auto &expr = *partition_keys[expr_idx];
 		auto partition_field = GetPartitionField(transaction.GetCatalog(), columns, field_data, expr);
-		// a spec that writes cannot bind would make every later insert fail
-		auto &partition_column = *field_data.GetByFieldIndex(partition_field.field_id);
-		DuckLakePartitionUtils::VerifyTransformSupportsType(context, partition_field, partition_column.Name(),
-		                                                    partition_column.Type());
+		auto context = transaction.context.lock();
+		if (context) {
+			// a spec that writes cannot bind would make every later insert fail
+			auto &partition_column = *field_data.GetByFieldIndex(partition_field.field_id);
+			DuckLakePartitionUtils::VerifyTransformSupportsType(*context, partition_field, partition_column.Name(),
+			                                                    partition_column.Type());
+		}
 		// Reject duplicate keys: same (field_id, transform). (year(ts), month(ts)) is fine, (a, a) is not.
 		for (auto &existing : partition_data->fields) {
 			if (existing.field_id == partition_field.field_id && existing.transform == partition_field.transform) {
@@ -632,11 +635,10 @@ DuckLakeTableEntry::BuildPartitionData(ClientContext &context, DuckLakeTransacti
 	return partition_data;
 }
 
-unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
-                                                        SetPartitionedByInfo &info) {
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, SetPartitionedByInfo &info) {
 	auto create_info = GetInfo();
 	auto &table_info = create_info->Cast<CreateTableInfo>();
-	auto partition_data = BuildPartitionData(context, transaction, GetColumns(), GetFieldData(), info.partition_keys);
+	auto partition_data = BuildPartitionData(transaction, GetColumns(), GetFieldData(), info.partition_keys);
 	if (FieldsMatch(GetPartitionData(), *partition_data)) {
 		return nullptr;
 	}
@@ -833,7 +835,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 			                              info.new_column.Name());
 		}
 		auto &field_id = new_table.GetFieldData().GetByRootIndex(new_col.Physical());
-		transaction.AddColumnToLocalInlinedData(context, GetTableId(), new_col.Type(), field_id.GetFieldIndex(),
+		transaction.AddColumnToLocalInlinedData(GetTableId(), new_col.Type(), field_id.GetFieldIndex(),
 		                                        field_id.GetColumnData().initial_default);
 	}
 
@@ -847,8 +849,7 @@ void ColumnChangeInfo::DropField(const DuckLakeFieldId &field_id) {
 	}
 }
 
-unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
-                                                        RemoveColumnInfo &info) {
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, RemoveColumnInfo &info) {
 	auto create_info = GetInfo();
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 	auto removed_index = GetColumnIndex(info.removed_column, info.if_column_exists);
@@ -885,7 +886,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 		}
 	}
 	if (transaction.HasTransactionInlinedData(GetTableId())) {
-		transaction.RemoveColumnFromLocalInlinedData(context, GetTableId(), removed_index, field_id);
+		transaction.RemoveColumnFromLocalInlinedData(GetTableId(), removed_index, field_id);
 	}
 
 	for (idx_t c_idx = 0; c_idx < table_info.constraints.size(); c_idx++) {
@@ -1113,8 +1114,7 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 	return make_uniq<DuckLakeFieldId>(std::move(column_data), source_id.Name(), target);
 }
 
-unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
-                                                        ChangeColumnTypeInfo &info) {
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, ChangeColumnTypeInfo &info) {
 	if (info.column_path.size() > 1) {
 		throw NotImplementedException("Changing the type of a nested field is not yet supported");
 	}
@@ -1139,12 +1139,11 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 		col.SetDefaultValue(std::move(new_default));
 	}
 	table_info.columns.SetAllowDuplicates(false);
-	return AlterColumnType(context, transaction, table_info, col, std::move(new_field_id), std::move(change_info),
-	                       next_id);
+	return AlterColumnType(transaction, table_info, col, std::move(new_field_id), std::move(change_info), next_id);
 }
 
-unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterColumnType(ClientContext &context, DuckLakeTransaction &transaction,
-                                                             CreateTableInfo &info, ColumnDefinition &col,
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterColumnType(DuckLakeTransaction &transaction, CreateTableInfo &info,
+                                                             ColumnDefinition &col,
                                                              unique_ptr<DuckLakeFieldId> new_root_id,
                                                              unique_ptr<ColumnChangeInfo> change_info,
                                                              optional_idx next_column_id_p) {
@@ -1160,9 +1159,12 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterColumnType(ClientContext &cont
 	if (!partition) {
 		return std::move(result);
 	}
-	for (auto &field : partition->fields) {
-		auto &new_field = *result->GetFieldId(field.field_id);
-		DuckLakePartitionUtils::VerifyTransformSupportsType(context, field, new_field.Name(), new_field.Type());
+	auto context = transaction.context.lock();
+	if (context) {
+		for (auto &field : partition->fields) {
+			auto &new_field = *result->GetFieldId(field.field_id);
+			DuckLakePartitionUtils::VerifyTransformSupportsType(*context, field, new_field.Name(), new_field.Type());
+		}
 	}
 	if (BucketTypeChanged(*partition, *this, *result)) {
 		// files written before the change keep the buckets of the old type under the old spec
@@ -1184,8 +1186,7 @@ static void AddNewColumns(const DuckLakeFieldId &field_id, vector<DuckLakeNewCol
 	}
 }
 
-unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
-                                                        AddFieldInfo &info) {
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, AddFieldInfo &info) {
 	auto create_info = GetInfo();
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 	auto change_info = make_uniq<ColumnChangeInfo>();
@@ -1205,15 +1206,16 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 
 	// existing rows read the initial value of the field, which only a literal default gives
 	// nested types reject any default when the field id is built
+	auto context = transaction.context.lock();
 	Value literal_default;
 	if (info.new_field.HasDefaultValue() && !DuckLakeTypes::IsNested(info.new_field.Type()) &&
-	    !DuckLakeUtil::TryGetLiteralValue(info.new_field.DefaultValue(), literal_default, context)) {
+	    !DuckLakeUtil::TryGetLiteralValue(info.new_field.DefaultValue(), literal_default, context.get())) {
 		throw NotImplementedException("We cannot add a struct field with a non-literal default value. Use a literal "
 		                              "default, or add the field without a default and UPDATE the existing rows");
 	}
 
 	// generate a new field id for the column
-	auto child_field_id = DuckLakeFieldId::FieldIdFromColumn(info.new_field, next_field_id, context, false,
+	auto child_field_id = DuckLakeFieldId::FieldIdFromColumn(info.new_field, next_field_id, context.get(), false,
 	                                                         transaction.TakeInitialDefault());
 
 	ValidateAddedFieldsCanSkipStats(parent_id, *child_field_id);
@@ -1224,12 +1226,10 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	auto &col = table_info.columns.GetColumnMutable(info.column_path[0]);
 	auto new_root_id = GetFieldId(col.Physical()).AddField(info.column_path, std::move(child_field_id));
 	CheckSupportedType(info.new_field.Type());
-	return AlterColumnType(context, transaction, table_info, col, std::move(new_root_id), std::move(change_info),
-	                       next_field_id);
+	return AlterColumnType(transaction, table_info, col, std::move(new_root_id), std::move(change_info), next_field_id);
 }
 
-unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
-                                                        RemoveFieldInfo &info) {
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, RemoveFieldInfo &info) {
 	auto create_info = GetInfo();
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 
@@ -1262,11 +1262,10 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 
 	auto &col = table_info.columns.GetColumnMutable(info.column_path[0]);
 	auto new_root_id = GetFieldId(col.Physical()).RemoveField(info.column_path);
-	return AlterColumnType(context, transaction, table_info, col, std::move(new_root_id), std::move(change_info));
+	return AlterColumnType(transaction, table_info, col, std::move(new_root_id), std::move(change_info));
 }
 
-unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
-                                                        RenameFieldInfo &info) {
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, RenameFieldInfo &info) {
 	auto create_info = GetInfo();
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 
@@ -1292,11 +1291,10 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 
 	auto &col = table_info.columns.GetColumnMutable(info.column_path[0]);
 	auto new_root_id = GetFieldId(col.Physical()).RenameField(info.column_path, info.new_name);
-	return AlterColumnType(context, transaction, table_info, col, std::move(new_root_id), std::move(change_info));
+	return AlterColumnType(transaction, table_info, col, std::move(new_root_id), std::move(change_info));
 }
 
-unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
-                                                        SetDefaultInfo &info) {
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, SetDefaultInfo &info) {
 	if (info.column_path.size() > 1) {
 		throw NotImplementedException("Setting a default value on a nested field is not yet supported");
 	}
@@ -1308,10 +1306,11 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	// ADD COLUMN with an expression default arrives as ADD COLUMN, UPDATE and SET DEFAULT
 	bool new_column = AddedColumn(field_index);
 
+	auto context = transaction.context.lock();
 	auto result =
 	    make_uniq<DuckLakeTableEntry>(*this, table_info, LocalChange(LocalChangeType::SET_DEFAULT, field_index));
 	auto &new_col = result->GetColumnByFieldId(field_index);
-	result->field_data = DuckLakeFieldData::SetDefault(*field_data, field_index, new_col, context, new_column);
+	result->field_data = DuckLakeFieldData::SetDefault(*field_data, field_index, new_col, *context, new_column);
 	return std::move(result);
 }
 
@@ -1495,7 +1494,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterEntry(ClientContext &context, 
 	case AlterTableType::RENAME_TABLE:
 		return AlterTable(transaction, info.Cast<RenameTableInfo>());
 	case AlterTableType::SET_PARTITIONED_BY:
-		return AlterTable(context, transaction, info.Cast<SetPartitionedByInfo>());
+		return AlterTable(transaction, info.Cast<SetPartitionedByInfo>());
 	case AlterTableType::SET_NOT_NULL:
 		return AlterTable(context, transaction, info.Cast<SetNotNullInfo>());
 	case AlterTableType::DROP_NOT_NULL:
@@ -1505,17 +1504,17 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterEntry(ClientContext &context, 
 	case AlterTableType::ADD_COLUMN:
 		return AlterTable(context, transaction, info.Cast<AddColumnInfo>());
 	case AlterTableType::REMOVE_COLUMN:
-		return AlterTable(context, transaction, info.Cast<RemoveColumnInfo>());
+		return AlterTable(transaction, info.Cast<RemoveColumnInfo>());
 	case AlterTableType::ALTER_COLUMN_TYPE:
-		return AlterTable(context, transaction, info.Cast<ChangeColumnTypeInfo>());
+		return AlterTable(transaction, info.Cast<ChangeColumnTypeInfo>());
 	case AlterTableType::ADD_FIELD:
-		return AlterTable(context, transaction, info.Cast<AddFieldInfo>());
+		return AlterTable(transaction, info.Cast<AddFieldInfo>());
 	case AlterTableType::REMOVE_FIELD:
-		return AlterTable(context, transaction, info.Cast<RemoveFieldInfo>());
+		return AlterTable(transaction, info.Cast<RemoveFieldInfo>());
 	case AlterTableType::RENAME_FIELD:
-		return AlterTable(context, transaction, info.Cast<RenameFieldInfo>());
+		return AlterTable(transaction, info.Cast<RenameFieldInfo>());
 	case AlterTableType::SET_DEFAULT:
-		return AlterTable(context, transaction, info.Cast<SetDefaultInfo>());
+		return AlterTable(transaction, info.Cast<SetDefaultInfo>());
 	case AlterTableType::SET_SORTED_BY:
 		return AlterTable(transaction, info.Cast<SetSortedByInfo>());
 	case AlterTableType::SET_TABLE_OPTIONS:

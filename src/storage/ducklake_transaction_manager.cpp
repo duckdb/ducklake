@@ -9,11 +9,12 @@ DuckLakeTransactionManager::DuckLakeTransactionManager(AttachedDatabase &db_p, D
     : TransactionManager(db_p), ducklake_catalog(ducklake_catalog) {
 }
 
-Transaction &DuckLakeTransactionManager::StartTransaction(Context &context, MetaTransaction &meta_transaction) {
-	auto transaction = make_shared_ptr<DuckLakeTransaction>(ducklake_catalog, *this, context, meta_transaction);
+Transaction &DuckLakeTransactionManager::StartTransaction(ClientContext &context) {
+	auto transaction = make_shared_ptr<DuckLakeTransaction>(ducklake_catalog, *this, context);
 	transaction->Start();
 	if (Settings::Get<ImmediateTransactionModeSetting>(context) && get_snapshot && ducklake_catalog.IsInitialized() &&
-	    !context.GetRegisteredState().Get<DuckLakeInternalConnectionState>(DuckLakeInternalConnectionState::KEY)) {
+	    !context.GetContext().GetRegisteredState().Get<DuckLakeInternalConnectionState>(
+	        DuckLakeInternalConnectionState::KEY)) {
 		get_snapshot = false;
 		// no snapshot loaded yet for this transaction - load it
 		transaction->GetSnapshot();
@@ -40,7 +41,7 @@ ErrorData DuckLakeTransactionManager::CommitTransaction(ClientContext &context, 
 	auto &ducklake_transaction = transaction.Cast<DuckLakeTransaction>();
 	ErrorData error;
 	try {
-		ducklake_transaction.Commit(context);
+		ducklake_transaction.Commit();
 	} catch (std::exception &ex) {
 		error = ErrorData(ex);
 	} catch (...) {
@@ -59,7 +60,7 @@ void DuckLakeTransactionManager::GetWrittenFiles(vector<string> &result) {
 	}
 }
 
-void DuckLakeTransactionManager::RollbackTransaction(ClientContext &, Transaction &transaction) {
+void DuckLakeTransactionManager::RollbackTransaction(Transaction &transaction) {
 	auto &ducklake_transaction = transaction.Cast<DuckLakeTransaction>();
 	try {
 		ducklake_transaction.Rollback();
