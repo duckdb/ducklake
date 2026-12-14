@@ -836,6 +836,7 @@ static void RESTCompactionExecute(ClientContext &context, TableFunctionInput &da
 	auto &data = data_p.bind_data->Cast<RESTCompactionBindData>();
 	auto &state = data_p.global_state->Cast<DuckLakeRunOnceState>();
 	if (state.executed) {
+		DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);
 		return;
 	}
 	state.executed = true;
@@ -844,22 +845,17 @@ static void RESTCompactionExecute(ClientContext &context, TableFunctionInput &da
 		                            "open transaction: commit the changes first");
 	}
 	auto response = data.catalog.get().GetRESTClient().Compact(data.request);
-	idx_t count = 0;
 	for (auto &result : response.results) {
-		if (count >= STANDARD_VECTOR_SIZE) {
-			break;
-		}
-		output.SetValue(0, count, Value(result.schema_name));
-		output.SetValue(1, count, Value(result.table_name));
+		vector<Value> row {Value(result.schema_name), Value(result.table_name)};
 		if (data.flush) {
-			output.SetValue(2, count, Value::BIGINT(NumericCast<int64_t>(result.rows_flushed.GetIndex())));
+			row.push_back(Value::BIGINT(NumericCast<int64_t>(result.rows_flushed.GetIndex())));
 		} else {
-			output.SetValue(2, count, Value::BIGINT(NumericCast<int64_t>(result.files_processed.GetIndex())));
-			output.SetValue(3, count, Value::BIGINT(NumericCast<int64_t>(result.files_created.GetIndex())));
+			row.push_back(Value::BIGINT(NumericCast<int64_t>(result.files_processed.GetIndex())));
+			row.push_back(Value::BIGINT(NumericCast<int64_t>(result.files_created.GetIndex())));
 		}
-		count++;
+		state.rows.push_back(std::move(row));
 	}
-	output.SetCardinality(count);
+	DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);
 }
 
 unique_ptr<LogicalOperator> BindRESTCompaction(TableFunctionBindInput &input, TableIndex bind_index,
@@ -925,6 +921,9 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	ducklake_catalog.VerifyWritable();
+	if (ducklake_catalog.OnBranch()) {
+		ducklake_catalog.ThrowUnsupportedOnBranch("compacting files");
+	}
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
 	if (ducklake_catalog.IsREST()) {
 		auto kind = type == CompactionType::MERGE_ADJACENT_TABLES ? RESTCompactionKind::MERGE_ADJACENT

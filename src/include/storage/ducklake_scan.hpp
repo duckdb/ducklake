@@ -29,6 +29,8 @@ public:
 
 	static unique_ptr<FunctionData> BindDuckLakeScan(ClientContext &context, const TableFunction &function);
 	static unique_ptr<FunctionData> BindDuckLakeScan(ClientContext &context, BoundTableFunction &function);
+	//! Take late materialization off a scan of a branch whose metadata catalog commits each statement
+	static void RestrictLateMaterialization(BaseTableFunction &function, DuckLakeTransaction &transaction);
 
 	static CopyFunctionCatalogEntry &GetCopyFunction(ClientContext &context, const Identifier &name);
 };

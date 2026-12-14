@@ -1,0 +1,206 @@
+# name: test/sql/branches/branchless_file_event_list_texts.test
+# description: a commit of main and a commit of a branch write the add events of 1500 files in one statement
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# a table main writes before a branch exists, one it writes beside the branch and one the branch writes
+statement ok
+BEGIN
+
+foreach name main_alone main_beside dev_own
+
+statement ok
+CREATE TABLE dl.{name} (k INTEGER, v INTEGER)
+
+statement ok
+ALTER TABLE dl.{name} SET PARTITIONED BY (k)
+
+endloop
+
+statement ok
+COMMIT
+
+# the statements of an attach that insert add events into a table and the tuples they hold
+statement ok
+CREATE MACRO event_inserts(attach, event_table) AS TABLE
+SELECT count(*) AS statements, coalesce(sum(len(regexp_extract_all(statement, 'FALSE\)'))), 0) AS tuples
+FROM (SELECT unnest(regexp_extract_all(query, 'INSERT INTO \S+\.' || event_table || ' VALUES [^;]*;')) AS statement
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach)
+
+# a Postgres catalog writes the rows of a data file as text, a DuckDB or SQLite catalog appends them
+statement ok
+CREATE MACRO text_file_rows() AS (SELECT (catalog_type = 'postgres')::INTEGER FROM ducklake_settings('dl'))
+
+# an insert of 1500 files of two rows each
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+INSERT INTO dl.main_alone SELECT range % 1500, range FROM range(3000)
+
+statement ok
+CALL disable_logging()
+
+# where the rows of a data file are text the add events of the 1500 files are one statement, else none
+query II
+SELECT statements - text_file_rows(), tuples - 1500 * text_file_rows()
+FROM event_inserts('dl', 'ducklake_file_visibility')
+----
+0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a delete of one row of every file
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+DELETE FROM dl.main_alone WHERE v < 1500
+
+statement ok
+CALL disable_logging()
+
+# the add events of the 1500 delete files are one statement
+query II
+SELECT statements, tuples FROM event_inserts('dl', 'ducklake_delete_file_visibility')
+----
+1	1500
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# dev forks from main at the creation of the tables
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 1)
+
+# the same insert of main beside the branch row
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+INSERT INTO dl.main_beside SELECT range % 1500, range FROM range(3000)
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT statements - text_file_rows(), tuples - 1500 * text_file_rows()
+FROM event_inserts('dl', 'ducklake_file_visibility')
+----
+0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the same delete of main beside the branch row
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+DELETE FROM dl.main_beside WHERE v < 1500
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT statements, tuples FROM event_inserts('dl', 'ducklake_delete_file_visibility')
+----
+1	1500
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the same insert through an attach of dev, its files take the ids behind those of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+INSERT INTO dev.dev_own SELECT range % 1500, range FROM range(3000)
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT statements - text_file_rows(), tuples - 1500 * text_file_rows()
+FROM event_inserts('dev', 'ducklake_file_visibility')
+----
+0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the same delete through the attach of dev
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+DELETE FROM dev.dev_own WHERE v < 1500
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT statements, tuples FROM event_inserts('dev', 'ducklake_delete_file_visibility')
+----
+1	1500
+
+# the ids of the files of dev have as many digits as those of main
+query IIII
+SELECT (SELECT min(data_file_id) FROM meta.ducklake_file_visibility WHERE branch_id = 1),
+       (SELECT max(data_file_id) FROM meta.ducklake_file_visibility WHERE branch_id = 1),
+       (SELECT min(delete_file_id) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1),
+       (SELECT max(delete_file_id) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1)
+----
+6000	7499	7500	8999
+
+# dev reads the row its delete left in each of its files, main reads none of them
+query IIIII
+SELECT count(*), sum(v), min(v), count(DISTINCT rowid), (SELECT count(*) FROM dl.dev_own) FROM dev.dev_own
+----
+1500	3374250	1500	1500	0
+
+# every file has one add event, of the branch that wrote it and dated by a snapshot of that branch
+query IIII
+SELECT branch_id, count(*), count(DISTINCT data_file_id), count(*) FILTER (WHERE is_delete)
+FROM meta.ducklake_file_visibility JOIN meta.ducklake_snapshot USING (branch_id, snapshot_id)
+GROUP BY ALL ORDER BY ALL
+----
+0	3000	3000	0
+1	1500	1500	0
+
+query IIII
+SELECT branch_id, count(*), count(DISTINCT delete_file_id), count(*) FILTER (WHERE is_delete)
+FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_snapshot USING (branch_id, snapshot_id)
+GROUP BY ALL ORDER BY ALL
+----
+0	3000	3000	0
+1	1500	1500	0
+
+# each delete file is on a data file of the branch that wrote it and holds one deleted row of its two
+query IIIII
+SELECT e.branch_id, count(*), count(DISTINCT d.data_file_id), sum(d.delete_count), sum(f.record_count)
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility e USING (delete_file_id)
+JOIN meta.ducklake_data_file f USING (data_file_id)
+JOIN meta.ducklake_file_visibility a ON a.data_file_id = d.data_file_id AND a.branch_id = e.branch_id
+GROUP BY ALL ORDER BY ALL
+----
+0	3000	3000	3000	6000
+1	1500	1500	1500	3000
+
+include test/template/branch_write_invariants.test_template

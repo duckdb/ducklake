@@ -1,0 +1,55 @@
+# A drop of a branch and a reset that continues from it, needs dl and meta as branch_reset_drop_concurrent leaves them
+
+# last has the id 34 and continues from snapshot 22 of main, it holds the snapshots 23 and 24 by hand
+loop k 23 25
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 34
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 34)
+
+endloop
+
+# the drop finds no branch that continues from last
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'last')
+
+# no function creates a branch on a branch yet, another connection writes sub on snapshot 24 of last by hand
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (40, 'sub', 34, 24)
+
+# the reset reads the row of sub, its new row continues from the branch its transaction drops
+statement ok con1
+CALL ducklake_reset_branch('dl', 'sub', version => 23)
+
+query IIII con1
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_id IS NULL OR branch_id >= 34
+----
+NULL	sub	34	23
+
+statement error con1
+COMMIT
+----
+attempting to drop branch with name last - but another transaction has created a branch that continues from it
+
+# the commit wrote nothing, every branch row names a parent that exists
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id >= 34
+----
+34	last	0	22
+40	sub	34	24
+
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 34)
+----
+23	[23, 24]
+
+statement ok
+DETACH dl
