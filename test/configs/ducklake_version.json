@@ -576,6 +576,7 @@
         "test/sql/branches/branch_write_inlined_reset_writer.test",
         "test/sql/branches/branch_write_inlined_retry.test",
         "test/sql/branches/branch_write_inlined_since.test",
+        "test/sql/branches/branch_write_inlined_since_chain.test",
         "test/sql/branches/branch_write_inlined_statements.test",
         "test/sql/branches/branch_write_inlined_statements_postgres.test",
         "test/sql/branches/branch_write_inlined_tables.test",
