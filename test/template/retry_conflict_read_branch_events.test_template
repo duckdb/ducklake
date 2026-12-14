@@ -1,0 +1,319 @@
+# Retried commits of main beside file events of dev on dl and meta with inlining limit 0, needs {DUCKLAKE_CONNECTION}
+
+statement ok
+SET immediate_transaction_mode=true
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# file k of t holds the rows 10k to 10k + 9
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+loop k 0 5
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range({k} * 10, {k} * 10 + 10)
+
+endloop
+
+query III
+SELECT table_id, data_file_id, row_id_start FROM meta.ducklake_data_file ORDER BY data_file_id
+----
+1	0	0
+1	1	10
+1	2	20
+1	3	30
+1	4	40
+
+# the head of main is snapshot 6 with the file counter 5
+query II
+SELECT snapshot_id, next_file_id FROM meta.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1
+----
+6	5
+
+# dev forks main at its head and holds the snapshots 7 and 100 of its own, main stays below 100 here
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 6)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 7, NOW(), schema_version, next_catalog_id, 1001, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 6 AND branch_id = 0
+
+# the second snapshot of dev stores the file counter after its second delete file
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 100, NOW(), schema_version, next_catalog_id, 1002, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 6 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (7, 'deleted_from_table:1', NULL, NULL, NULL, 1),
+    (100, 'deleted_from_table:1', NULL, NULL, NULL, 1)
+
+# at 7 dev deleted the first row of file 2 with the delete file 1000, above the file counter of main
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, 0::BIGINT AS pos, 7::BIGINT AS _ducklake_internal_snapshot_id)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_delete_7.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes) SELECT 1000, 1, 2, '{TEST_DIR}/{BASE_TEST_NAME}_dev_delete_7.parquet', false,
+    'parquet', 1, file_size_bytes FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_delete_7.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility VALUES (1, 1, 1000, 7, false)
+
+# at 100 dev ended file 1
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1, 100, true)
+
+# at 100 dev deleted the first row of file 3 with the delete file 1001
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, 0::BIGINT AS pos, 100::BIGINT AS _ducklake_internal_snapshot_id)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_delete_100.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes) SELECT 1001, 1, 3, '{TEST_DIR}/{BASE_TEST_NAME}_dev_delete_100.parquet', false,
+    'parquet', 1, file_size_bytes FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_delete_100.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility VALUES (1, 1, 1001, 100, false)
+
+# the conflict reads that name both event tables directly, the aggregating ones and those whose filters end in branch 0
+statement ok
+CREATE MACRO conflict_reads() AS TABLE
+SELECT count(*) FILTER (WHERE query NOT LIKE '%GROUP BY%'
+        AND query LIKE '%delete^_file^_visibility%(snapshot^_id > % OR delete^_file^_id >= %' ESCAPE '^'
+        AND query LIKE '%ducklake^_file^_visibility%WHERE is^_delete AND snapshot^_id > %' ESCAPE '^') AS direct,
+    count(*) FILTER (WHERE query LIKE '%delete^_file^_id >= %' ESCAPE '^' AND query LIKE '%GROUP BY%') AS aggregated,
+    count(*) FILTER (WHERE query LIKE '%OR delete^_file^_id >= %) AND branch^_id = 0%' ESCAPE '^'
+        AND query LIKE '%WHERE is^_delete AND snapshot^_id > % AND branch^_id = 0%' ESCAPE '^') AS of_main
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+# dev ended file 1 above the snapshot of the transaction, the retried delete of a row of the file commits
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM dl.t WHERE i = 5
+
+statement ok con2
+DELETE FROM dl.t WHERE i = 15
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i IN (5, 15)) FROM dl.t
+----
+48	0
+
+# the one conflict read of the retry read the events of main alone
+query III
+SELECT direct, aggregated, of_main FROM conflict_reads()
+----
+1	0	1
+
+# its delete file filter compared with the snapshot and the file counter the transaction read
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%(snapshot^_id > 6 OR delete^_file^_id >= 5) AND branch^_id = 0%' ESCAPE '^'
+    AND query LIKE '%WHERE is^_delete AND snapshot^_id > 6 AND branch^_id = 0%' ESCAPE '^'
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# main passed snapshot 7, the delete file of dev on file 2 lies above the file counter of the transaction alone
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM dl.t WHERE i = 6
+
+statement ok con2
+DELETE FROM dl.t WHERE i = 25
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i IN (6, 25)) FROM dl.t
+----
+46	0
+
+# the one conflict read of the retry read the events of main alone
+query III
+SELECT direct, aggregated, of_main FROM conflict_reads()
+----
+1	0	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the delete file of dev on file 3 lies above the snapshot and the file counter of the transaction
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM dl.t WHERE i = 7
+
+statement ok con2
+DELETE FROM dl.t WHERE i = 35
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i IN (7, 35)) FROM dl.t
+----
+44	0
+
+# the one conflict read of the retry read the events of main alone
+query III
+SELECT direct, aggregated, of_main FROM conflict_reads()
+----
+1	0	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# main lists a delete file of its own on each of the four files it deleted from, none of dev
+query II
+SELECT count(delete_file), count(*) FILTER (WHERE contains(delete_file, '_dev_delete_'))
+FROM ducklake_list_files('dl', 't')
+----
+4	0
+
+# main reads the rows dev deleted, nine of the file dev ended and the two its delete files cover
+query II
+SELECT count(*) FILTER (WHERE i BETWEEN 10 AND 19), count(*) FILTER (WHERE i IN (20, 30)) FROM dl.t
+----
+9	2
+
+# a concurrent delete of a row of file 4, the retried rewrite of the files 0, 2 and 3 commits
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM dl.t WHERE i = 45
+
+statement ok con2
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.05)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i = 45) FROM dl.t
+----
+43	0
+
+# the one conflict read of the retry read the events of main alone
+query III
+SELECT direct, aggregated, of_main FROM conflict_reads()
+----
+1	0	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the rewrite ended the three files, file 1 keeps its identity for the event of dev
+query I
+SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND is_delete = TRUE
+----
+[0, 2, 3]
+
+# a second delete of a row of file 1 is refused by the delete file main put on it
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM dl.t WHERE i = 16
+
+statement ok con2
+DELETE FROM dl.t WHERE i = 17
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*Transaction conflict.*deleted from it.*
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i IN (16, 17)) FROM dl.t
+----
+42	1
+
+# the one conflict read of the retry read the events of main alone
+query III
+SELECT direct, aggregated, of_main FROM conflict_reads()
+----
+1	0	1
+
+statement ok
+CALL disable_logging()
+
+# the commits of main left the events of dev in place
+query III
+SELECT data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE branch_id = 1
+----
+1	100	true
+
+query III
+SELECT delete_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1
+ORDER BY delete_file_id
+----
+1000	7	false
+1001	100	false
+
+# dev reads the fork without the file it ended and without the two rows its delete files cover
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i BETWEEN 10 AND 19 OR i IN (20, 30)) FROM dev.t
+----
+38	0
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl

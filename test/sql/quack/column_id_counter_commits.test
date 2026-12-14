@@ -1,0 +1,223 @@
+# name: test/sql/quack/column_id_counter_commits.test
+# description: on a Quack catalog an ALTER of main reads the column id counter row a branch moved and moves it
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CREATE TABLE dl.f (i INTEGER)
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	2
+2	2
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+# the reads of the row of t in the log of the client and the batches that move it
+statement ok
+CREATE MACRO logged_reads() AS (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE query LIKE '%SELECT table^_id, next^_column^_id FROM %ducklake^_column^_id^_counter WHERE table^_id IN (1);%'
+    ESCAPE '^')
+
+statement ok
+CREATE MACRO logged_moves() AS (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE contains(query, 'ducklake_column_id_counter SET'))
+
+# no commit of main below may need a second attempt
+statement ok
+SET ducklake_max_retry_count = 0
+
+# dev adds a column to t in one call of the server, it read its head 3 and the row 2 of t
+statement ok
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) SELECT 4, NOW(), 3, next_catalog_id, next_file_id, 1 FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 3;
+UPDATE main.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 2 THEN ''3'' ELSE ''Transaction conflict - another commit moved the column id counter of table 1'' END AS BIGINT) WHERE table_id = 1;
+INSERT INTO main.ducklake_column (column_id, begin_snapshot, table_id, column_order, column_name, column_type, initial_default, default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, branch_id) VALUES (2, 4, 1, 2, ''d1'', ''int32'', NULL, NULL, true, NULL, ''literal'', ''duckdb'', 1);
+INSERT INTO main.ducklake_schema_versions (begin_snapshot, schema_version, table_id, branch_id) VALUES (4, 3, 1, 1);
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (4, ''altered_table:1'', NULL, NULL, NULL, 1);
+COMMIT;')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# an ALTER of main on the client loop reads the moved row, numbers behind the column of dev and moves the row
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+CALL disable_logging()
+
+# the statement and its one attempt read the row, the batch moved it from the number they read
+query II
+SELECT logged_reads(), logged_moves()
+----
+2	1
+
+query I
+SELECT regexp_extract(replace(query, '''''', ''''),
+    'SET next_column_id = CAST\(CASE WHEN (next_column_id = \d+ THEN ''\d+'') ELSE', 1)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_column_id_counter SET')
+----
+next_column_id = 3 THEN '4'
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query III
+SELECT column_id, column_name, branch_id FROM meta.ducklake_column WHERE table_id = 1 ORDER BY column_id
+----
+1	i	0
+2	d1	1
+3	j	0
+
+# a transaction of main adds a column, dev adds one while it is open, it read the row 4
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE dl.t ADD COLUMN k INTEGER
+
+statement ok
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) SELECT 5, NOW(), 4, next_catalog_id, next_file_id, 1 FROM main.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 4;
+UPDATE main.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 4 THEN ''5'' ELSE ''Transaction conflict - another commit moved the column id counter of table 1'' END AS BIGINT) WHERE table_id = 1;
+INSERT INTO main.ducklake_column (column_id, begin_snapshot, table_id, column_order, column_name, column_type, initial_default, default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, branch_id) VALUES (4, 5, 1, 3, ''d2'', ''int32'', NULL, NULL, true, NULL, ''literal'', ''duckdb'', 1);
+INSERT INTO main.ducklake_schema_versions (begin_snapshot, schema_version, table_id, branch_id) VALUES (5, 4, 1, 1);
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (5, ''altered_table:1'', NULL, NULL, NULL, 1);
+COMMIT;')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# each call of the client loop reads what is committed, so the first attempt reads the moved row and sends no batch
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "1" - but another transaction has altered it
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT logged_reads(), logged_moves()
+----
+1	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a transaction of main that read the catalog before dev commits reads the moved row in its ALTER and lands
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+2
+
+statement ok
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) SELECT 6, NOW(), 5, next_catalog_id, next_file_id, 1 FROM main.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 5;
+UPDATE main.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 5 THEN ''6'' ELSE ''Transaction conflict - another commit moved the column id counter of table 1'' END AS BIGINT) WHERE table_id = 1;
+INSERT INTO main.ducklake_column (column_id, begin_snapshot, table_id, column_order, column_name, column_type, initial_default, default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, branch_id) VALUES (5, 6, 1, 4, ''d3'', ''int32'', NULL, NULL, true, NULL, ''literal'', ''duckdb'', 1);
+INSERT INTO main.ducklake_schema_versions (begin_snapshot, schema_version, table_id, branch_id) VALUES (6, 5, 1, 1);
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (6, ''altered_table:1'', NULL, NULL, NULL, 1);
+COMMIT;')
+
+statement ok con1
+ALTER TABLE dl.t ADD COLUMN k INTEGER
+
+statement ok con1
+COMMIT
+
+query III
+SELECT column_id, column_name, branch_id FROM meta.ducklake_column WHERE table_id = 1 ORDER BY column_id
+----
+1	i	0
+2	d1	1
+3	j	0
+4	d2	1
+5	d3	1
+6	k	0
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	7
+2	2
+
+statement ok
+COPY (SELECT 7 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+# the query log of the server shows the statements it runs for the client and for the commits it runs itself
+statement ok
+CALL quack_query_by_name('meta', 'CALL enable_logging(''QueryLog'', storage => ''memory'')')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# an added file reads the row of its table through the client, its commit is staged and runs on the server
+statement ok
+CALL ducklake_add_data_files('dl', 'f', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet')
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL quack_query_by_name('meta', 'CALL disable_logging()')
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_column_id_counter')
+----
+1
+
+# the one statement of the server that names the counter is the read the client sent
+query I
+SELECT * FROM quack_query_by_name('meta', 'SELECT trim(regexp_replace(message, ''\s+'', '' '', ''g'')) FROM duckdb_logs WHERE type = ''QueryLog'' AND message LIKE ''%ducklake_column_id_counter%'' AND message NOT LIKE ''%duckdb_logs%'' ORDER BY timestamp')
+----
+SELECT table_id, next_column_id FROM "main".ducklake_column_id_counter WHERE table_id IN (2);
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	7
+2	2
+
+query I
+SELECT i FROM dl.f
+----
+7
+
+statement ok
+RESET ducklake_max_retry_count
+
+# no column id stands twice in a table
+query I
+SELECT count(*) FROM (SELECT table_id, column_id FROM (SELECT DISTINCT table_id, column_id, branch_id
+    FROM meta.ducklake_column) ids GROUP BY table_id, column_id HAVING count(*) > 1) doubles
+----
+0
+
+statement ok
+DETACH dl

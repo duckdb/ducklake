@@ -1,0 +1,352 @@
+# name: test/sql/rest/rest_column_id_counter_window.test
+# description: a REST client keeps the number its transaction read first, a row moved behind it parts client and server
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+include test/template/rest_column_id_counter_statements.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.c AS SELECT 1 AS k, 'x' AS v
+
+# the transaction of the client is open when dev forks main at its head, the snapshot the commits by hand continue
+statement ok
+BEGIN
+
+query II
+SELECT k, v FROM dl.c
+----
+1	x
+
+query IIII rest_db:rest_server_con
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+ORDER BY snapshot_id DESC LIMIT 1
+----
+1	1	2	1
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (1, 'dev', 0, 1)
+
+# dev adds a column to c by hand on the catalog of the server in front of the ALTER, it moves the row of c to 4
+statement ok rest_db:rest_server_con
+BEGIN;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) VALUES (2, NOW(), 2, 2, 1, 1);
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 3 THEN '4' ELSE 'Transaction conflict - another commit moved the column id counter of table 1' END AS BIGINT) WHERE table_id = 1;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column VALUES (3, 2, 1, 3, 'y', 'int32', NULL, NULL, true, NULL,
+    'literal', 'duckdb', 1);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions VALUES (2, 2, 1, 1);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (2, 'altered_table:1', NULL, NULL, NULL, 1);
+COMMIT;
+
+# the ALTER is the first statement that reads the number, so client and server number the column behind that of dev
+statement ok
+ALTER TABLE dl.c ADD COLUMN w INTEGER
+
+statement ok
+INSERT INTO dl.c VALUES (2, 'y', 42)
+
+statement ok
+COMMIT
+
+query III
+SELECT k, v, w FROM dl.c ORDER BY k
+----
+1	x	NULL
+2	y	42
+
+# the next ALTER of the client asks for the number of c and numbers its column 5
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.c ADD COLUMN u INTEGER
+
+# dev adds a second column to c by hand between the ALTER and its COMMIT, it takes the number 5
+statement ok rest_db:rest_server_con
+BEGIN;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) VALUES (3, NOW(), 3, 2, 1, 1);
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 5 THEN '6' ELSE 'Transaction conflict - another commit moved the column id counter of table 1' END AS BIGINT) WHERE table_id = 1;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column VALUES (5, 3, 1, 4, 'z', 'int32', NULL, NULL, true, NULL,
+    'literal', 'duckdb', 1);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions VALUES (3, 3, 1, 1);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (3, 'altered_table:1', NULL, NULL, NULL, 1);
+COMMIT;
+
+# the client writes its file with the number it read and commits, the server numbers the column again from the row
+statement ok
+INSERT INTO dl.c VALUES (3, 'z', 43, 44)
+
+statement ok
+COMMIT
+
+# FIXME: the commit lands and the value of the new column reads as NULL, the file holds it under the number of dev
+query IIII
+SELECT k, v, w, u FROM dl.c ORDER BY k
+----
+1	x	NULL	NULL
+2	y	42	NULL
+3	z	43	NULL
+
+query IIII rest_db:rest_server_con
+SELECT k, v, w, u FROM rest_lake.c ORDER BY k
+----
+1	x	NULL	NULL
+2	y	42	NULL
+3	z	43	NULL
+
+query II
+SELECT name, field_id FROM parquet_schema('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/main/c/*.parquet') WHERE name = 'u'
+----
+u	5
+
+# the server gave the column of the client the number 6 and stored the statistics of its file under 5
+query III rest_db:rest_server_con
+SELECT column_id, column_name, branch_id FROM __ducklake_metadata_rest_lake.ducklake_column WHERE table_id = 1
+ORDER BY column_id
+----
+1	k	0
+2	v	0
+3	y	1
+4	w	0
+5	z	1
+6	u	0
+
+query III rest_db:rest_server_con
+SELECT column_id, min_value, max_value FROM __ducklake_metadata_rest_lake.ducklake_file_column_stats
+WHERE data_file_id = 2 ORDER BY column_id
+----
+1	3	3
+2	z	z
+4	43	43
+5	44	44
+
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter
+----
+1	7
+
+# a statement that reads the number and numbers nothing keeps it as well, here a file added in front of an ALTER
+statement ok
+COPY (SELECT 4 AS k, 'q' AS v, 45 AS w, 46 AS u) TO '{TEST_DIR}/{BASE_TEST_NAME}_c.parquet' (FORMAT PARQUET)
+
+query I
+SELECT count(*) FROM dl.c
+----
+3
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dl', 'c', '{TEST_DIR}/{BASE_TEST_NAME}_c.parquet')
+
+# the file asked for the head and for one catalog
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+2	1	0	0
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# dev adds a third column to c by hand behind that read, it takes the number 7
+statement ok rest_db:rest_server_con
+BEGIN;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) VALUES (4, NOW(), 4, 2, 1, 1);
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 7 THEN '8' ELSE 'Transaction conflict - another commit moved the column id counter of table 1' END AS BIGINT) WHERE table_id = 1;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column VALUES (7, 4, 1, 5, 'p', 'int32', NULL, NULL, true, NULL,
+    'literal', 'duckdb', 1);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions VALUES (4, 4, 1, 1);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (4, 'altered_table:1', NULL, NULL, NULL, 1);
+COMMIT;
+
+statement ok
+ALTER TABLE dl.c ADD COLUMN t INTEGER
+
+statement ok
+INSERT INTO dl.c VALUES (5, 'r', 47, 48, 49)
+
+statement ok
+COMMIT
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the ALTER asked for nothing, the commit of the server read the row of c and moved it
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+0	0	2	1
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# FIXME: the column went on from the number the file read, its value reads as NULL
+query IIIII
+SELECT k, v, w, u, t FROM dl.c ORDER BY k
+----
+1	x	NULL	NULL	NULL
+2	y	42	NULL	NULL
+3	z	43	NULL	NULL
+4	q	45	46	NULL
+5	r	47	48	NULL
+
+# two columns of one transaction, dev adds a fourth column to c by hand between their ALTERs and takes the number 9
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.c ADD COLUMN a INTEGER
+
+statement ok rest_db:rest_server_con
+BEGIN;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) VALUES (5, NOW(), 5, 2, 1, 1);
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 9 THEN '10' ELSE 'Transaction conflict - another commit moved the column id counter of table 1' END AS BIGINT) WHERE table_id = 1;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column VALUES (9, 5, 1, 6, 'q', 'int32', NULL, NULL, true, NULL,
+    'literal', 'duckdb', 1);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions VALUES (5, 5, 1, 1);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (5, 'altered_table:1', NULL, NULL, NULL, 1);
+COMMIT;
+
+statement ok
+ALTER TABLE dl.c ADD COLUMN b INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO dl.c VALUES (6, 's', 50, 51, 52, 1, 1000)
+
+statement ok
+COMMIT
+
+# FIXME: the first column reads the value of the second and the second its default, 1 and 1000 were inserted
+query III
+SELECT k, a, b FROM dl.c WHERE k >= 5 ORDER BY k
+----
+5	NULL	7
+6	1000	7
+
+query III rest_db:rest_server_con
+SELECT k, a, b FROM rest_lake.c WHERE k >= 5 ORDER BY k
+----
+5	NULL	7
+6	1000	7
+
+# the server numbered each column one behind the number the file of the transaction that added it holds it under
+query II rest_db:rest_server_con
+SELECT column_id, column_name FROM __ducklake_metadata_rest_lake.ducklake_column
+WHERE table_id = 1 AND branch_id = 0 AND column_id > 6 ORDER BY column_id
+----
+8	t
+10	a
+11	b
+
+query II
+SELECT name, min(field_id) FROM parquet_schema('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/main/c/*.parquet')
+WHERE name IN ('t', 'a', 'b') GROUP BY name ORDER BY 2
+----
+t	7
+a	9
+b	10
+
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter
+----
+1	12
+
+# a table whose rows are inlined, dev2 forks main at its head, the snapshot its commit by hand continues
+statement ok
+CREATE TABLE dl.i (k INTEGER, v VARCHAR)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'i')
+
+statement ok
+INSERT INTO dl.i VALUES (1, 'x')
+
+query IIII rest_db:rest_server_con
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
+----
+7	7	3	8
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (2, 'dev2', 0, 7)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.i ADD COLUMN a INTEGER
+
+statement ok
+ALTER TABLE dl.i ADD COLUMN b INTEGER
+
+# dev2 adds a column to i by hand between the ALTERs and the COMMIT, it takes the number 3
+statement ok rest_db:rest_server_con
+BEGIN;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) VALUES (8, NOW(), 8, 3, 8, 2);
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 3 THEN '4' ELSE 'Transaction conflict - another commit moved the column id counter of table 2' END AS BIGINT) WHERE table_id = 2;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column VALUES (3, 8, 2, 3, 'y', 'int32', NULL, NULL, true, NULL,
+    'literal', 'duckdb', 2);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions VALUES (8, 8, 2, 2);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (8, 'altered_table:2', NULL, NULL, NULL, 2);
+COMMIT;
+
+# the client sends its row inlined, the server stores its values by position and its statistics by number
+statement ok
+INSERT INTO dl.i VALUES (2, 'y', 1, 1000)
+
+statement ok
+COMMIT
+
+# the aggregates read the two values that were inserted
+query IIII
+SELECT min(a), max(a), min(b), max(b) FROM dl.i
+----
+1	1	1000	1000
+
+# FIXME: a filter on the first new column finds no row, its statistics are those of the second, 1 was inserted
+query II
+SELECT (SELECT count(*) FROM dl.i WHERE a = 1), (SELECT count(*) FROM dl.i WHERE b = 1000)
+----
+0	1
+
+query II rest_db:rest_server_con
+SELECT (SELECT count(*) FROM rest_lake.i WHERE a = 1), (SELECT count(*) FROM rest_lake.i WHERE b = 1000)
+----
+0	1
+
+# the server numbered the columns 4 and 5, the bounds the client sent under 4 are those of its second column
+query IIII rest_db:rest_server_con
+SELECT c.column_id, c.column_name, s.min_value, s.max_value FROM __ducklake_metadata_rest_lake.ducklake_column c
+LEFT JOIN __ducklake_metadata_rest_lake.ducklake_table_column_stats s
+    ON s.table_id = c.table_id AND s.column_id = c.column_id
+WHERE c.table_id = 2 AND c.branch_id = 0 ORDER BY c.column_id
+----
+1	k	1	2
+2	v	x	y
+4	a	1000	1000
+5	b	NULL	NULL
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

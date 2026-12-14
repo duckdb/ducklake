@@ -1,0 +1,68 @@
+# name: test/sql/branches/branch_feed_expired_rewrite_snapshot.test
+# description: the change feed of main reports an expired rewrite while a branch holds a snapshot with its id
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t(i INTEGER)
+
+# main inserts file 0 at 2, deletes a row at 3, rewrites file 0 into file 2 at 4 and inserts file 3 at 5
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+statement ok
+CALL ducklake_rewrite_data_files('lake', 't', delete_threshold => 0)
+
+statement ok
+INSERT INTO lake.t VALUES (4)
+
+# main expires its rewrite snapshot, file 0 goes and the marker of the rewrite stays in the snapshot changes
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [2, 3, 4])
+
+query I
+SELECT data_file_id FROM meta.ducklake_data_file ORDER BY data_file_id
+----
+2
+3
+
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 4 AND branch_id = 0
+----
+rewrite_delete:1
+
+# dev forks main at 1 and holds a snapshot 4 of its own
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 1 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 1)
+
+# the snapshot of dev is no rewrite snapshot of main, whose feed reports what the rewrite wrote
+query IIII
+FROM lake.table_changes('t', 1, 5) ORDER BY ALL
+----
+4	1	insert	2
+5	2	insert	4
+
+statement ok
+DETACH lake

@@ -1,0 +1,654 @@
+# name: test/sql/transaction/commit_unknown_publication_files.test
+# description: a commit that was sent and failed without a rejection keeps the files it wrote
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the files of the data path in front of a statement, and the names of the files that came behind it
+statement ok
+CREATE TEMP TABLE files_before (file VARCHAR)
+
+statement ok
+CREATE TEMP MACRO new_files() AS TABLE
+SELECT regexp_extract(file, '[^/\\]+$') AS name FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+WHERE file NOT IN (SELECT file FROM files_before)
+
+# an INSERT whose commit of the metadata is not durable
+statement ok
+INSERT INTO dl.t VALUES (10)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# the commit skips the WAL for a checkpoint that fails, so it is in memory alone and the database is invalidated
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 0
+
+# a commit checkpoints once the WAL of the metadata holds an entry written behind the attach
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_header_non_fatal'
+
+# the statement fails with the message of the metadata database
+statement error
+INSERT INTO dl.t VALUES (11)
+----
+Failed to commit: Checkpoint failed for database "meta"
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+# the data file of the statement stays in the data path
+query I
+SELECT count(*) FROM new_files()
+----
+1
+
+# the attach is made again on the metadata as the disk holds it
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the commit is not in the metadata, the table reads the rows it held in front of the statement
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+[1, 2, 3, 10]	true
+
+# no row of the metadata names the file, it is the one orphan of the lake
+query II
+SELECT count(*), count(*) FILTER (WHERE regexp_extract(path, '[^/\\]+$') IN (SELECT name FROM new_files()))
+FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+1	1
+
+statement ok
+CALL ducklake_delete_orphaned_files('dl', cleanup_all => true)
+
+query I
+SELECT count(*) FROM new_files()
+----
+0
+
+# a DELETE of a row of a data file whose commit of the metadata is not durable
+statement ok
+INSERT INTO dl.t VALUES (20)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 0
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_header_non_fatal'
+
+# the sentence of the unknown publication stands in front of the message of the metadata database
+statement error
+DELETE FROM dl.t WHERE i = 2
+----
+its commit was sent and failed without a rejection: Failed to commit: Checkpoint failed for database "meta"
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+# the delete file of the statement stays in the data path
+query I
+SELECT count(*) FROM new_files()
+----
+1
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the table keeps the row
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+[1, 2, 3, 10, 20]	true
+
+query II
+SELECT count(*), count(*) FILTER (WHERE regexp_extract(path, '[^/\\]+$') IN (SELECT name FROM new_files()))
+FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+1	1
+
+statement ok
+CALL ducklake_delete_orphaned_files('dl', cleanup_all => true)
+
+query I
+SELECT count(*) FROM new_files()
+----
+0
+
+# an INSERT whose commit of the metadata is durable and whose checkpoint fails
+statement ok
+INSERT INTO dl.t VALUES (30)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# the commit is written to the WAL in front of the checkpoint that fails
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 9999999999
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_header_non_fatal'
+
+statement error
+INSERT INTO dl.t VALUES (31)
+----
+Transaction COMMIT succeeded and is durable
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+query I
+SELECT count(*) FROM new_files()
+----
+1
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the commit is in the metadata, the table reads the row of the statement from its file
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+[1, 2, 3, 10, 20, 30, 31]	true
+
+# the metadata names the file, the lake has no orphan
+query II
+SELECT (SELECT count(*) FROM new_files()),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+----
+1	0
+
+# a DELETE whose commit of the metadata is durable and whose checkpoint fails
+statement ok
+INSERT INTO dl.t VALUES (40)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 9999999999
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_header_non_fatal'
+
+statement error
+DELETE FROM dl.t WHERE i = 2
+----
+Transaction COMMIT succeeded and is durable
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+query I
+SELECT count(*) FROM new_files()
+----
+1
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the table reads without the row
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+[1, 3, 10, 20, 30, 31, 40]	true
+
+query II
+SELECT (SELECT count(*) FROM new_files()),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+----
+1	0
+
+# the attach of the flushes names an inlining limit above its inserts
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# a flush of inlined rows whose commit of the metadata is not durable
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+INSERT INTO dl.t VALUES (50), (51)
+
+# the rows of the INSERT are inlined, neither the data path nor the table holds a new file
+query II
+SELECT (SELECT count(*) FROM new_files()), (SELECT count(*) FROM ducklake_list_files('dl', 't'))
+----
+0	6
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 0
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_header_non_fatal'
+
+# the sentence stands behind the prefix of a failed commit
+statement error
+CALL ducklake_flush_inlined_data('dl')
+----
+Failed to commit DuckLake transaction.
+It is unknown whether the transaction was committed, its commit was sent and failed without a rejection:
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+# the data file of the flush stays in the data path
+query I
+SELECT count(*) FROM new_files()
+----
+1
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# the flush is not in the metadata, the table reads its inlined rows as before and lists no new file
+query TTI
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*), (SELECT count(*) FROM ducklake_list_files('dl', 't'))
+FROM dl.t
+----
+[1, 3, 10, 20, 30, 31, 40, 50, 51]	true	6
+
+query II
+SELECT count(*), count(*) FILTER (WHERE regexp_extract(path, '[^/\\]+$') IN (SELECT name FROM new_files()))
+FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+1	1
+
+statement ok
+CALL ducklake_delete_orphaned_files('dl', cleanup_all => true)
+
+query I
+SELECT count(*) FROM new_files()
+----
+0
+
+# a flush of inlined rows whose commit of the metadata is durable and whose checkpoint fails
+statement ok
+INSERT INTO dl.t VALUES (60)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 9999999999
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_header_non_fatal'
+
+statement error
+CALL ducklake_flush_inlined_data('dl')
+----
+Transaction COMMIT succeeded and is durable
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+query I
+SELECT count(*) FROM new_files()
+----
+1
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# the flush is in the metadata, the table reads the rows once and from the file of the flush
+query TTI
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*), (SELECT count(*) FROM ducklake_list_files('dl', 't'))
+FROM dl.t
+----
+[1, 3, 10, 20, 30, 31, 40, 50, 51, 60]	true	7
+
+query II
+SELECT (SELECT count(*) FROM new_files()),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+----
+1	0
+
+# the attach of the next statements names no inlining, each of them writes a file
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# an INSERT whose commit of the metadata lands while its checkpoint fails
+statement ok
+INSERT INTO dl.t VALUES (70)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# the commit skips the WAL, the checkpoint that carries it writes its header and fails behind it
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 0
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_truncate'
+
+# the statement fails with the message of the metadata database
+statement error
+INSERT INTO dl.t VALUES (71)
+----
+Failed to commit: Checkpoint failed for database "meta"
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the commit is in the metadata, the table scans and reads the row of the statement from its file
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+[1, 3, 10, 20, 30, 31, 40, 50, 51, 60, 70, 71]	true
+
+# the file of the statement is in the data path and the metadata names it, the lake has no orphan
+query II
+SELECT (SELECT count(*) FROM new_files()),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+----
+1	0
+
+# a DELETE whose commit of the metadata lands while its checkpoint fails
+statement ok
+INSERT INTO dl.t VALUES (80), (81)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 0
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_truncate'
+
+# the sentence of the unknown publication stands in front of the message of the metadata database
+statement error
+DELETE FROM dl.t WHERE i = 81
+----
+its commit was sent and failed without a rejection: Failed to commit: Checkpoint failed for database "meta"
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the table scans and reads without the row
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+[1, 3, 10, 20, 30, 31, 40, 50, 51, 60, 70, 71, 80]	true
+
+query II
+SELECT (SELECT count(*) FROM new_files()),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+----
+1	0
+
+# the attach of the next flush names an inlining limit above its inserts
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# a flush of inlined rows whose commit of the metadata lands while its checkpoint fails
+statement ok
+INSERT INTO dl.t VALUES (90)
+
+statement ok
+INSERT INTO dl.t VALUES (91), (92)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 0
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_truncate'
+
+# the statement fails with the message of the metadata database
+statement error
+CALL ducklake_flush_inlined_data('dl')
+----
+Failed to commit: Checkpoint failed for database "meta"
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# the flush is in the metadata, the table scans and reads the rows of both INSERTs once from the file of the flush
+query TTI
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*), (SELECT count(*) FROM ducklake_list_files('dl', 't'))
+FROM dl.t
+----
+[1, 3, 10, 20, 30, 31, 40, 50, 51, 60, 70, 71, 80, 90, 91, 92]	true	11
+
+# the file of the flush is in the data path and the metadata names it, the lake has no orphan
+query II
+SELECT (SELECT count(*) FROM new_files()),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+----
+1	0
+
+# the name of the metadata catalog of the next attach holds a word for which the commit loop retries a failed commit
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'unique_meta', DATA_INLINING_ROW_LIMIT 0)
+
+# an INSERT whose commit of the metadata lands while its checkpoint fails with a message that holds that name
+statement ok
+INSERT INTO dl.t VALUES (100)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 0
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_truncate'
+
+# the message holds the prefix of a failed commit, the name of the metadata catalog and the error of the checkpoint
+statement error
+INSERT INTO dl.t VALUES (101)
+----
+<REGEX>:.*Failed to commit DuckLake transaction\..*"unique_meta".*Checkpoint aborted before truncate.*
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'unique_meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the commit is in the metadata, the table scans and reads the row of the statement from its file
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+[1, 3, 10, 20, 30, 31, 40, 50, 51, 60, 70, 71, 80, 90, 91, 92, 100, 101]	true
+
+# the file of the statement is in the data path and the metadata names it, the lake has no orphan
+query II
+SELECT (SELECT count(*) FROM new_files()),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+----
+1	0
+
+# a DELETE whose commit of the metadata lands under that name while its checkpoint fails
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 0
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_truncate'
+
+# the sentence of the unknown publication stands in front of the message that holds that name
+statement error
+DELETE FROM dl.t WHERE i = 91
+----
+its commit was sent and failed without a rejection: Failed to commit: Checkpoint failed for database "unique_meta"
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'unique_meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the table scans and reads without the row
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+[1, 3, 10, 20, 30, 31, 40, 50, 51, 60, 70, 71, 80, 90, 92, 100, 101]	true
+
+# the delete file of the statement is in the data path and the metadata names it, the lake has no orphan
+query II
+SELECT (SELECT count(*) FROM new_files()),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+----
+1	0

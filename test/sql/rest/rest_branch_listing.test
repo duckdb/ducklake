@@ -1,0 +1,199 @@
+# name: test/sql/rest/rest_branch_listing.test
+# description: A REST client lists the branches of the served DuckLake, GET /v1/branches answers what the server lists
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT 42 AS i
+
+# Dev continues from the snapshot of the table, its creation is snapshot 2
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'Dev', version => 1)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+# a client lists what the attach of the server lists
+query IIII rest_db:rest_server_con
+FROM ducklake_branches('rest_lake')
+----
+0	main	NULL	NULL
+1	Dev	0	1
+
+query IIII
+FROM ducklake_branches('client')
+----
+0	main	NULL	NULL
+1	Dev	0	1
+
+# a branch the server creates shows in the next listing
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'other', version => 2)
+
+query IIII
+FROM ducklake_branches('client')
+----
+0	main	NULL	NULL
+1	Dev	0	1
+2	other	0	2
+
+# every listing asks the server, also inside a transaction of the client that holds its snapshot
+statement ok
+BEGIN
+
+query I
+SELECT i FROM client.t
+----
+42
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'Dev')
+
+query IIII
+FROM ducklake_branches('client')
+----
+0	main	NULL	NULL
+2	other	0	2
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'late', version => 4)
+
+query IIII
+FROM ducklake_branches('client')
+----
+0	main	NULL	NULL
+2	other	0	2
+3	late	0	4
+
+statement ok
+COMMIT
+
+query IIII rest_db:rest_server_con
+FROM ducklake_branches('rest_lake')
+----
+0	main	NULL	NULL
+2	other	0	2
+3	late	0	4
+
+# the request answers under the bare path and under the prefix of the catalog, main has no parent members
+query III
+SELECT status, json_array_length(response->'$.branches'), response->'$.branches[0]'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/branches', '')
+----
+200	3	{"branch_id":0,"branch_name":"main"}
+
+query II
+SELECT status, response->'$.branches[1]'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake/branches', '')
+----
+200	{"branch_id":2,"branch_name":"other","parent_id":0,"parent_branch_snapshot":2}
+
+# the server lists the request for its clients
+query II
+SELECT status, json_contains(response->'$.endpoints', '"GET /v1/branches"')
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config', '')
+----
+200	true
+
+# a served DuckLake attached again at a branch answers 501, attached at main again it lists its branches
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (BRANCH 'other')
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/branches', '')
+----
+501	Serving a branch of a DuckLake through REST is not supported yet
+
+statement error
+FROM ducklake_branches('client')
+----
+Serving a branch of a DuckLake through REST is not supported yet
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake
+
+query IIII
+FROM ducklake_branches('client')
+----
+0	main	NULL	NULL
+2	other	0	2
+3	late	0	4
+
+# a DuckLake before 2.0 has no branches, its server answers an empty list and its client lists no row
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS old_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_old_files',
+    DUCKLAKE_VERSION '1.1')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE old_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('old_lake',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable old_server <variable:rest_server_con:old_listen_uri>
+
+query II
+SELECT status, response FROM ducklake_rest_request('{old_server}', 'GET', '/v1/old_lake/branches', '')
+----
+200	{"branches":[]}
+
+statement ok
+ATTACH 'ducklake:rest:{old_server}' AS old_client
+
+query I
+SELECT count(*) FROM ducklake_branches('old_client')
+----
+0
+
+# the lake of the relay is a client of that server
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{old_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+# the server migrates the DuckLake and creates a branch
+statement ok rest_db:rest_server_con
+DETACH old_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS old_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_old_files',
+    AUTOMATIC_MIGRATION TRUE)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('old_lake', 'dev', version => 0)
+
+# the client and the relay attached before the migration list the branch, each asks its server
+query IIII
+FROM ducklake_branches('old_client')
+----
+0	main	NULL	NULL
+1	dev	0	0
+
+query II
+SELECT status, response->'$.branches[1]' FROM ducklake_rest_request('{relay_server}', 'GET', '/v1/branches', '')
+----
+200	{"branch_id":1,"branch_name":"dev","parent_id":0,"parent_branch_snapshot":0}
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+statement ok
+DETACH old_client
+
+statement ok
+DETACH client
+
+include test/template/rest_teardown.test_template

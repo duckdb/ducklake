@@ -1,0 +1,101 @@
+# name: test/sql/add_files/add_files_name_map_fetched_twice.test
+# description: A load skips a fetched name map that is loaded, also after a name map for the same columns was unloaded
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE lake.t(i INTEGER, j INTEGER)
+
+# three files with the same two columns and without field ids
+loop k 1 4
+
+statement ok
+COPY (SELECT {k}::INTEGER AS i, {k}0::INTEGER AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_{k}.parquet' (FORMAT PARQUET)
+
+endloop
+
+# the first file takes the name map 0
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet')
+
+# a second name map for the same two columns, written by hand with the id 1000
+statement ok
+INSERT INTO meta.ducklake_column_mapping VALUES (1000, 1, 'map_by_name')
+
+statement ok
+INSERT INTO meta.ducklake_name_mapping VALUES (1000, 0, 'i', 1, NULL, false), (1000, 1, 'j', 2, NULL, false)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the load of this add holds both name maps, the first alone stands for their columns in the compatibility set
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_2.parquet')
+
+# by hand the files name the second name map and the row of the first goes, the cleanup of an expiry unloads the first
+statement ok
+UPDATE meta.ducklake_data_file SET mapping_id = 1000 WHERE mapping_id = 0
+
+statement ok
+DELETE FROM meta.ducklake_column_mapping WHERE mapping_id = 0
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [1])
+
+query I
+SELECT count(*) FROM meta.ducklake_name_mapping WHERE mapping_id = 0
+----
+0
+
+# this load fetches the name map 1000 again and skips it, the compatibility set is empty, so the file takes a new one
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_3.parquet')
+
+query II
+SELECT data_file_id, mapping_id FROM meta.ducklake_data_file ORDER BY data_file_id
+----
+1	1000
+2	1000
+4	3
+
+# the type of the loaded name map 1000 is made unreadable by hand, a load that converted its row again would fail
+statement ok
+UPDATE meta.ducklake_column_mapping SET type = 'unreadable' WHERE mapping_id = 1000
+
+# the read loads the new name map and fetches the name map 1000 a third time
+query II
+SELECT i, j FROM lake.t ORDER BY i
+----
+1	10
+2	20
+3	30
+
+statement ok
+UPDATE meta.ducklake_column_mapping SET type = 'map_by_name' WHERE mapping_id = 1000
+
+statement ok
+CALL disable_logging()
+
+# the three loads ask for the name maps from 0, 2 and 3 on, the file counter the head recorded at the load before
+query TI
+SELECT regexp_extract(query, 'WHERE mapping_id >= \d+') AS load, count(*)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_name_mapping USING (mapping_id)%'
+GROUP BY ALL ORDER BY ALL
+----
+WHERE mapping_id >= 0	1
+WHERE mapping_id >= 2	1
+WHERE mapping_id >= 3	1
+
+statement ok
+DETACH lake

@@ -1,0 +1,37 @@
+# Appends to dev_rows the rows of each table with a branch column that name the branch 1, under the stage of the test
+
+foreach table branch snapshot snapshot_changes schema_versions file_visibility delete_file_visibility
+
+statement ok
+INSERT INTO dev_rows SELECT getvariable('stage'), 'ducklake_{table}', count(*) FROM meta.ducklake_{table}
+WHERE branch_id = 1
+
+endloop
+
+foreach table schema table view column partition_info sort_info
+
+statement ok
+INSERT INTO dev_rows SELECT getvariable('stage'), 'ducklake_{table}', count(*) FROM meta.ducklake_{table}
+WHERE branch_id = 1
+
+endloop
+
+foreach table macro tag column_tag view_column_tag
+
+statement ok
+INSERT INTO dev_rows SELECT getvariable('stage'), 'ducklake_{table}', count(*) FROM meta.ducklake_{table}
+WHERE branch_id = 1
+
+endloop
+
+foreach kind schema table view column partition sort macro tag column_tag view_column_tag snapshot_tag inlined_data
+
+statement ok
+INSERT INTO dev_rows SELECT getvariable('stage'), 'ducklake_{kind}_visibility', count(*)
+FROM meta.ducklake_{kind}_visibility WHERE branch_id = 1 OR row_branch_id = 1
+
+endloop
+
+statement ok
+INSERT INTO dev_rows SELECT getvariable('stage'), 'ducklake_snapshot_tag', count(*) FROM meta.ducklake_snapshot_tag
+WHERE branch_id = 1 OR snapshot_branch_id = 1

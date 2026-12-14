@@ -1,0 +1,160 @@
+# A commit of main with branch functions behind a commit by hand of the branch it drops, on dl and meta
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok con1
+SET ducklake_retry_wait_ms = 1
+
+# main inserts a row, creates a branch, drops dev and adds a column in one transaction
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (3)
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'b1')
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok con1
+ALTER TABLE dl.t ADD COLUMN x INTEGER
+
+# dev commits two rows of t beside it, it reads the id counter row and the row counter of t
+statement ok
+BEGIN
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	1
+
+query II
+SELECT table_id, next_row_id FROM meta.ducklake_table_stats WHERE table_id IN (1)
+----
+1	2
+
+# its snapshot with the pair it ends at, the move, the guarded row counter and its changes, without its file rows
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (3, NOW(), 1, 2, 2, 1)
+
+statement ok
+UPDATE meta.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 2 AND next_file_id = 1 THEN '2' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 2
+
+statement ok
+UPDATE meta.ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 2 THEN '4' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (3, 'inserted_into_table:1', NULL, NULL, NULL, 1)
+
+statement ok
+COMMIT
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the transaction of main began before dev moved the row, its first attempt fails and the second lands
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# each attempt reads the head of dev, the highest branch id, the id counter row and the row counter of t once
+query IIII
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE branch_id = 1;%'),
+    count(*) FILTER (WHERE query LIKE '%SELECT MAX(branch_id) FROM %ducklake_snapshot_changes;%'),
+    count(*) FILTER (WHERE query LIKE '%SELECT next^_catalog^_id, next^_file^_id FROM %ducklake^_id^_counter;%'
+        ESCAPE '^'),
+    count(*) FILTER (WHERE query LIKE '%SELECT table^_id, next^_row^_id%FROM %ducklake^_table^_stats%' ESCAPE '^')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	2	2	2
+
+# each attempt checks the column id counter of t once
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%SELECT table^_id, next^_column^_id FROM %ducklake^_column^_id^_counter WHERE%' ESCAPE '^'
+----
+2
+
+# a batch moves the id counter row and the column id counter, then writes the stats row of t, then the key of dev
+query I
+SELECT bool_and(strpos(query, 'ducklake_id_counter SET') BETWEEN 1 AND strpos(query, 'ducklake_column_id_counter SET')
+        AND strpos(query, 'ducklake_column_id_counter SET') < strpos(query, 'ducklake_table_stats SET')
+        AND strpos(query, 'ducklake_table_stats SET')
+            < strpos(query, 'ducklake_snapshot_changes (snapshot_id, branch_id)'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+true
+
+# the batch that lands takes the key above the commit of dev
+query I
+SELECT max(regexp_extract(query, '\(snapshot_id, branch_id\) VALUES \((\d+), 1\);', 1)::BIGINT)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
+----
+4
+
+# dev is gone with its snapshot, b1 takes the id above it and continues from the snapshot the transaction began at
+query III
+SELECT branch_id, branch_name, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id <> 0
+----
+2	b1	3
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1)
+----
+0	[3, 4]
+
+# the file and the row of main take the ids behind those of dev, the head of main records the pair it ended at
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	3
+
+query IIII
+SELECT s.snapshot_id, s.next_catalog_id, s.next_file_id,
+    s.next_catalog_id = c.next_catalog_id AND s.next_file_id = c.next_file_id
+FROM meta.ducklake_snapshot s, meta.ducklake_id_counter c WHERE s.branch_id = 0 ORDER BY s.snapshot_id DESC LIMIT 1
+----
+4	2	3	true
+
+query I
+SELECT data_file_id FROM meta.ducklake_data_file ORDER BY data_file_id
+----
+0
+2
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	3	5
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter
+----
+1	3
+
+query III
+SELECT rowid, i, x FROM dl.t ORDER BY rowid
+----
+0	1	NULL
+1	2	NULL
+4	3	NULL
+
+statement ok
+DETACH dl
