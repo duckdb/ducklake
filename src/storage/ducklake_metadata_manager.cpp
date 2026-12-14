@@ -7840,7 +7840,7 @@ static string ScheduledDeletionTupleWithSize(idx_t file_id, const DuckLakePath &
 
 //! Schedules files with the size of their rows, so it runs ahead of the statements that delete those rows
 static string ScheduleFilesSql(const vector<string> &scheduled_deletions, bool file_size_column, const char *file_table,
-                               const char *id_column, const string &id_list) {
+                               const char *id_column) {
 	if (!file_size_column) {
 		return DuckLakeMetadataManager::InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions);
 	}
@@ -7850,13 +7850,9 @@ INSERT INTO {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
     (data_file_id, path, path_is_relative, schedule_start, file_size_bytes)
 SELECT s.data_file_id, s.path, s.path_is_relative, s.schedule_start, f.file_size_bytes
 FROM (VALUES %s) s(data_file_id, path, path_is_relative, schedule_start)
-LEFT JOIN (
-    SELECT %s AS file_id, file_size_bytes
-    FROM {METADATA_CATALOG}.%s
-    WHERE %s IN (%s)
-) f ON f.file_id = s.data_file_id;
+LEFT JOIN {METADATA_CATALOG}.%s f ON f.%s = s.data_file_id;
 )",
-		                          tuples, id_column, file_table, id_column, id_list);
+		                          tuples, file_table, id_column);
 	});
 }
 
@@ -7894,7 +7890,7 @@ DuckLakeMetadataManager::DeleteOverwrittenDeleteFiles(const vector<DuckLakeOverw
 		scheduled_deletions.push_back(ScheduledDeletionTuple(file.delete_file_id.index, resolved_paths[i]));
 	}
 	auto id_list = GenerateIDList(deleted_file_ids);
-	return ScheduleFilesSql(scheduled_deletions, file_events, "ducklake_delete_file", "delete_file_id", id_list) +
+	return ScheduleFilesSql(scheduled_deletions, file_events, "ducklake_delete_file", "delete_file_id") +
 	       DeleteDeleteFilesSql(id_list, file_events);
 }
 
@@ -7924,7 +7920,7 @@ string DuckLakeMetadataManager::DropBranchFiles(const DuckLakeBranchFiles &files
 		}
 		auto id_list = GenerateIDList(file_ids);
 		// a catalog with branches always has the size column, and the size comes from the rows we delete below
-		batch_query += ScheduleFilesSql(scheduled_deletions, true, tables[0].c_str(), id_column.c_str(), id_list);
+		batch_query += ScheduleFilesSql(scheduled_deletions, true, tables[0].c_str(), id_column.c_str());
 		for (auto &table : tables) {
 			batch_query +=
 			    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s IN (%s);\n", table, id_column, id_list);
@@ -9234,8 +9230,7 @@ string DuckLakeMetadataManager::WriteMergeAdjacent(const vector<DuckLakeCompacte
 	vector<string> tables_to_delete_from {"ducklake_data_file", "ducklake_file_column_stats", "ducklake_delete_file",
 	                                      "ducklake_file_partition_value", "ducklake_file_variant_stats"};
 	// add the files we clear to the deletion schedule while their rows still have the size
-	auto batch_query =
-	    ScheduleFilesSql(scheduled_deletions, file_events, "ducklake_data_file", "data_file_id", deleted_file_ids);
+	auto batch_query = ScheduleFilesSql(scheduled_deletions, file_events, "ducklake_data_file", "data_file_id");
 	if (file_events) {
 		tables_to_delete_from.push_back("ducklake_file_visibility");
 		// the delete file rows go away below, their events first
