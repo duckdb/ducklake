@@ -1050,6 +1050,11 @@ void DuckLakeRESTCommit::CreateView(RESTCreateViewRequest &parameters) {
 }
 
 void DuckLakeRESTCommit::CreateMacro(RESTCreateMacroRequest &parameters) {
+	for (const auto &implementation : parameters.macro.implementations) {
+		if (implementation.dialect != "duckdb") {
+			throw NotImplementedException("Unsupported macro dialect \"%s\"", implementation.dialect);
+		}
+	}
 	CheckPlaceholderId(parameters.placeholder_id);
 	auto schema_path = GetSchemaPath(parameters.schema_id);
 	auto &schema = GetSchema(schema_path);
@@ -1192,6 +1197,11 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 		// a delete file replaces the delete file that its data file has
 		set<idx_t> data_file_ids;
 		for (auto &file : parameters.delete_files) {
+			// the transaction keeps its delete files by the path of their data file
+			if (file.data_file_path.empty()) {
+				throw InvalidInputException("Delete file \"%s\" needs the path of its data file in data_file_path",
+				                            file.file_name);
+			}
 			if (file.data_file_id.IsValid() && !DuckLakeTransaction::IsTransactionLocal(file.data_file_id.index)) {
 				data_file_ids.insert(file.data_file_id.index);
 			}

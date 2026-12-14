@@ -593,7 +593,7 @@ Request:
 |-------|------|-------------|
 | `placeholder_id` | `int64` | See `create_schema`. |
 | `schema_id` | `int64` | The schema of the macro, see `create_table`. |
-| `macro` | [`MacroInfo`](#macroinfo) | The macro (its ids are ignored). |
+| `macro` | [`MacroInfo`](#macroinfo) | The macro (its ids are ignored). The dialect of its implementations is only `duckdb` for now. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
 
@@ -968,7 +968,7 @@ A delete file written by a client, which replaces the previous delete file of it
 | Field | Type | Description |
 |-------|------|-------------|
 | `data_file_id` | `uint64` (optional) | The data file whose rows are deleted. If it has a delete file at the snapshot of the transaction, the new delete file replaces that file: it has the deletes of the old delete file as well. |
-| `data_file_path` | `path` (default `""`) | The path of the data file. |
+| `data_file_path` | `path` (default `""`) | The path of the data file. A delete file of a `delete_data` request needs it. |
 | `path` | `path` | The path of the delete file. |
 | `format` | [`FileFormat`](#fileformat) (default `"parquet"`) | The format of the delete file. |
 | `delete_count` | `uint64` | The number of deleted rows. |

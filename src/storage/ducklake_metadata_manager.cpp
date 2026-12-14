@@ -1445,6 +1445,67 @@ vector<DuckLakeBranchInfo> DuckLakeMetadataManager::LoadBranches() {
 	return ReadBranches(*result);
 }
 
+string DuckLakeMetadataManager::BranchStepsQuery(const DuckLakeBranchSide &side) {
+	// an expiry deletes the snapshot row of a snapshot and keeps its changes row
+	return StringUtil::Format(R"(
+SELECT snapshot_id, snapshot_time, schema_version, changes_made, author, commit_message, commit_extra_info, branch_id,
+       s.snapshot_id IS NOT NULL
+FROM {METADATA_CATALOG}.ducklake_snapshot s
+FULL JOIN {METADATA_CATALOG}.ducklake_snapshot_changes USING (snapshot_id, branch_id)
+WHERE %s
+ORDER BY snapshot_id ASC;)",
+	                          side.Predicate());
+}
+
+vector<DuckLakeBranchStep> DuckLakeMetadataManager::ReadBranchSteps(QueryResult &result) {
+	vector<DuckLakeBranchStep> steps;
+	for (auto &row : result) {
+		DuckLakeBranchStep step;
+		step.snapshot_id = row.GetValue<idx_t>(0);
+		step.has_snapshot = row.GetValue<bool>(8);
+		steps.push_back(step);
+	}
+	return steps;
+}
+
+//! Counts the ids above one snapshot up to another as expired
+static void CountExpiredSteps(DuckLakeExpiredBranchSteps &expired, idx_t after_snapshot, idx_t last_snapshot) {
+	if (after_snapshot >= last_snapshot) {
+		return;
+	}
+	if (expired.count == 0) {
+		expired.first_snapshot = after_snapshot + 1;
+	}
+	expired.count += last_snapshot - after_snapshot;
+	expired.last_snapshot = last_snapshot;
+}
+
+DuckLakeExpiredBranchSteps DuckLakeMetadataManager::ExpiredBranchSteps(const DuckLakeBranchSide &side,
+                                                                       const vector<DuckLakeBranchStep> &steps) {
+	// the set orders the ids, a result can arrive out of order
+	set<idx_t> present;
+	for (auto &step : steps) {
+		if (step.has_snapshot) {
+			present.insert(step.snapshot_id);
+		}
+	}
+	// the ids of a chain are contiguous, so an id of the side without a snapshot row was expired
+	DuckLakeExpiredBranchSteps expired;
+	idx_t below = side.after_snapshot;
+	for (auto snapshot_id : present) {
+		CountExpiredSteps(expired, below, snapshot_id - 1);
+		below = snapshot_id;
+	}
+	CountExpiredSteps(expired, below, side.last_snapshot);
+	return expired;
+}
+
+unique_ptr<QueryResult> DuckLakeMetadataManager::QueryBranchSteps(const DuckLakeBranchSide &side) {
+	auto result = Query(BranchStepsQuery(side));
+	result->ThrowIfError("Failed to get the snapshot changes of a branch from DuckLake: ");
+	return result;
+}
+
 void DuckLakeMetadataManager::VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches,
                                                    bool allow_missing) const {
 	auto &catalog = transaction.GetCatalog();

@@ -2444,6 +2444,11 @@ vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
 	return result;
 }
 
+vector<DuckLakeBranchInfo> DuckLakeTransaction::GetDroppedBranches() {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return state->dropped_branches;
+}
+
 vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTags() {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	return GetSnapshotTagsInternal();
@@ -2735,8 +2740,16 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteStatement(unique_ptr<SQLStat
 
 void DuckLakeTransaction::ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed) {
 	auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+	auto &catalog_name = ducklake_catalog.GetName().GetIdentifierName();
 
-	DUCKDB_LOG(db, DuckLakeMetadataLogType, ducklake_catalog.GetName().GetIdentifierName(), query, elapsed_ms);
+	auto caller_context = context.lock();
+	if (caller_context) {
+		DUCKDB_LOG(*caller_context, DuckLakeMetadataLogType, catalog_name, query, elapsed_ms);
+	} else {
+		// LCOV_EXCL_START
+		DUCKDB_LOG(db, DuckLakeMetadataLogType, catalog_name, query, elapsed_ms);
+		// LCOV_EXCL_STOP
+	}
 
 	auto &cb = ducklake_catalog.GetQueryCallback();
 	if (cb) {
