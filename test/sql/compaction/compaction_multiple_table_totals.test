@@ -16,16 +16,16 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/compacti
 loop k 0 2
 
 statement ok
-CREATE TABLE lake.t${k}(i INTEGER)
+CREATE TABLE lake.t{k}(i INTEGER)
 
 statement ok
-INSERT INTO lake.t${k} VALUES (${k} * 10), (${k} * 10 + 1)
+INSERT INTO lake.t{k} VALUES ({k} * 10), ({k} * 10 + 1)
 
 statement ok
-INSERT INTO lake.t${k} SELECT ${k} * 10 + range FROM range(2, 6)
+INSERT INTO lake.t{k} SELECT {k} * 10 + range FROM range(2, 6)
 
 statement ok
-DELETE FROM lake.t${k} WHERE i IN (${k} * 10, ${k} * 10 + 2)
+DELETE FROM lake.t{k} WHERE i IN ({k} * 10, {k} * 10 + 2)
 
 endloop
 
@@ -90,7 +90,7 @@ SELECT count(*), min(i), max(i) FROM lake.t1
 loop k 0 2
 
 statement ok
-INSERT INTO lake.t${k} VALUES (${k} * 10 + 6)
+INSERT INTO lake.t{k} VALUES ({k} * 10 + 6)
 
 endloop
 
