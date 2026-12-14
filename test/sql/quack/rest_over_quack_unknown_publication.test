@@ -47,6 +47,12 @@ SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/**')
 ----
 2
 
+# the lake names the kept file, the cleanup on the served lake lists no orphan
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('direct', cleanup_all => true, dry_run => true)
+----
+0
+
 # the table scans through the Quack attach and through the REST attach and holds the row once
 foreach lake direct dl
 
@@ -209,5 +215,11 @@ CALL quack_query_by_name('meta', 'DROP MACRO TABLE ducklake_commit')
 # the client kept its file
 query I
 SELECT count(*) - getvariable('files') FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/**')
+----
+1
+
+# no row of the lake names the kept file, it is the one orphan the cleanup on the served lake lists
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('direct', cleanup_all => true, dry_run => true)
 ----
 1
