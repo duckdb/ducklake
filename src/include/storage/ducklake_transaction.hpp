@@ -392,6 +392,8 @@ public:
 	void VerifyNoBoundPick(ClientContext &context);
 	//! Notes that the running query bound a function, fails in the statement of a cherry pick
 	void BindWithoutPick(ClientContext &context, const string &function_name);
+	//! Notes that the steps of a cherry pick begin to run, the transaction commits only once the pick is recorded
+	void BeginPick();
 	//! Records a pick, whose commit takes the author, message and extra info of the picked commit if it has none
 	void AddPickedCommit(const DuckLakePickedCommit &commit);
 	//! Whether this transaction picked a commit, whose snapshots every attempt of its commit reads

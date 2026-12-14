@@ -900,6 +900,12 @@ void DuckLakeTransaction::UndoConfigOptions() {
 }
 
 void DuckLakeTransaction::Commit() {
+	if (state->picks_in_flight > 0) {
+		// a pick of this transaction began to run and was not recorded
+		Rollback();
+		throw TransactionException(
+		    "Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back");
+	}
 	if (connection) {
 		GetConnection();
 	}
@@ -987,6 +993,7 @@ void DuckLakeTransaction::Rollback() {
 	state->dropped_branches.clear();
 	state->reset_branch_heads.clear();
 	state->picked_commits.clear();
+	state->picks_in_flight = 0;
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
@@ -2491,9 +2498,15 @@ void DuckLakeTransaction::BindWithoutPick(ClientContext &context, const string &
 	state->queries_without_pick[function_name] = context.transaction.GetActiveQuery();
 }
 
+void DuckLakeTransaction::BeginPick() {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	state->picks_in_flight++;
+}
+
 void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	state->picked_commits.push_back(commit);
+	state->picks_in_flight--;
 	lock_guard<mutex> info_guard(commit_info_lock);
 	if (state->commit_info.is_commit_info_set) {
 		return;
