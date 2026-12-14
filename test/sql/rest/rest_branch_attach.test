@@ -202,6 +202,12 @@ ATTACH OR REPLACE 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'other')
 ----
 The DuckLake REST server serves branch "dev" under "rest_lake_dev", not branch "other": a branch is served under a prefix of its own
 
+# without a branch the statement is an attach as well, which the catalog at the branch refuses
+statement error
+ATTACH OR REPLACE 'ducklake:rest:{rest_server_dev}' AS dev
+----
+The DuckLake REST server serves branch "dev" under "rest_lake_dev", not main: attach it with BRANCH 'dev'
+
 query II
 SELECT database_oid = getvariable('oid'), (SELECT list(i ORDER BY i) FROM dev.t)
 FROM duckdb_databases() WHERE database_name = 'dev'
