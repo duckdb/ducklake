@@ -18,6 +18,12 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
 
+# main at READ COMMITTED is refused a pick, the template picks through the attaches of the branches
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+<REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
+
 # an attach of a branch writes on a metadata catalog of its own, which reads at the default level
 set variable branch_meta meta_branch
 
