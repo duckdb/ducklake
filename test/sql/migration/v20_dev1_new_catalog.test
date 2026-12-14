@@ -1,5 +1,5 @@
 # name: test/sql/migration/v20_dev1_new_catalog.test
-# description: a new catalog is created at 2.0-dev1 with the snapshot tag table and the catalog mutex row
+# description: a new catalog is created at 2.0-dev1 with the snapshot tag table, the catalog mutex row and mapping_id as primary key of ducklake_column_mapping
 # group: [migration]
 
 require ducklake
@@ -287,3 +287,11 @@ query I
 SELECT * FROM dl.t
 ----
 42
+
+statement ok
+INSERT INTO meta.ducklake_column_mapping VALUES (1000, 0, 'map_by_name')
+
+statement error
+INSERT INTO meta.ducklake_column_mapping VALUES (1000, 0, 'map_by_name')
+----
+<REGEX>:.*(PRIMARY KEY|primary key|UNIQUE|unique|duplicate).*

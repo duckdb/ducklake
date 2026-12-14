@@ -1,0 +1,88 @@
+# name: test/sql/migration/v11_mapping_id_primary_key.test
+# description: mapping_id is the primary key of ducklake_column_mapping from 2.0-dev1 on, also after migrating a 1.1 catalog
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/v11_mapping_id_pk_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+statement ok
+COPY (SELECT 42 AS i, 'x' AS s) TO '{DATA_PATH}/v11_mapping_id_pk_added.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/v11_mapping_id_pk_added.parquet')
+
+statement ok
+SET VARIABLE added_mapping_id = (SELECT mapping_id FROM meta.ducklake_column_mapping)
+
+# a 1.1 catalog does not reject a second mapping with the same id
+statement ok
+INSERT INTO meta.ducklake_column_mapping VALUES (getvariable('added_mapping_id'), 0, 'map_by_name')
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/v11_mapping_id_pk_files', METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+----
+appears more than once in ducklake_column_mapping (table_id 0, 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/v11_mapping_id_pk_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1')
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+1.1
+
+statement ok
+DELETE FROM meta.ducklake_column_mapping WHERE table_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_column_mapping VALUES (NULL, 0, 'map_by_name')
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/v11_mapping_id_pk_files', METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+----
+ducklake_column_mapping has rows without a mapping_id (table_id 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/v11_mapping_id_pk_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1')
+
+statement ok
+DELETE FROM meta.ducklake_column_mapping WHERE mapping_id IS NULL
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/v11_mapping_id_pk_files', METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+2.0-dev1
+
+# the added file still reads through its name map
+query IT
+SELECT * FROM dl.t
+----
+42	x
+
+statement error
+INSERT INTO meta.ducklake_column_mapping VALUES (getvariable('added_mapping_id'), 0, 'map_by_name')
+----
+<REGEX>:.*(PRIMARY KEY|primary key|UNIQUE|unique|duplicate).*

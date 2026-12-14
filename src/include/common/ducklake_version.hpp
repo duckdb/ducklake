@@ -44,6 +44,10 @@ inline bool SupportsFileVisibilityEvents(DuckLakeVersion version) {
 inline bool SupportsRowVisibility(DuckLakeVersion version) {
 	return version >= DuckLakeVersion::V2_0_DEV1;
 }
+//! Whether mapping_id is the primary key of the column mapping table, the layout of 2.0
+inline bool SupportsColumnMappingKey(DuckLakeVersion version) {
+	return version >= DuckLakeVersion::V2_0_DEV1;
+}
 
 DuckLakeVersion DuckLakeVersionFromString(const string &version_str);
 //! The versions this build attaches without a migration, the releases and the version it writes

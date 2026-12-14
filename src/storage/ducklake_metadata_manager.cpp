@@ -397,6 +397,17 @@ string DuckLakeMetadataManager::GetSnapshotChangesTableStatement() {
 	       "changes_made VARCHAR, author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR);";
 }
 
+string DuckLakeMetadataManager::GetColumnMappingTableStatement() {
+	if (transaction.GetCatalog().SupportsColumnMappingKey()) {
+		return "CREATE TABLE {METADATA_CATALOG}.ducklake_column_mapping(" + KeyedColumnMappingTableColumns() + ");";
+	}
+	return "CREATE TABLE {METADATA_CATALOG}.ducklake_column_mapping(mapping_id BIGINT, table_id BIGINT, type VARCHAR);";
+}
+
+string DuckLakeMetadataManager::KeyedColumnMappingTableColumns() {
+	return "mapping_id BIGINT PRIMARY KEY, table_id BIGINT, type VARCHAR";
+}
+
 string DuckLakeMetadataManager::BranchedSnapshotTableColumns() {
 	// branch_id comes last so the readers of the 1.x columns keep their positions
 	return "snapshot_id BIGINT, snapshot_time TIMESTAMPTZ, schema_version BIGINT, next_catalog_id BIGINT, "
@@ -921,8 +932,7 @@ string DuckLakeMetadataManager::GetCreateTableStatements() {
 	                     "path VARCHAR, path_is_relative BOOLEAN, schedule_start TIMESTAMPTZ);");
 	statements.push_back("CREATE TABLE {METADATA_CATALOG}.ducklake_inlined_data_tables(table_id BIGINT, table_name "
 	                     "VARCHAR, schema_version BIGINT);");
-	statements.push_back(
-	    "CREATE TABLE {METADATA_CATALOG}.ducklake_column_mapping(mapping_id BIGINT, table_id BIGINT, type VARCHAR);");
+	statements.push_back(GetColumnMappingTableStatement());
 	statements.push_back("CREATE TABLE {METADATA_CATALOG}.ducklake_name_mapping(mapping_id BIGINT, column_id BIGINT, "
 	                     "source_name VARCHAR, target_field_id BIGINT, parent_column BIGINT, is_partition BOOLEAN);");
 	statements.push_back(GetSchemaVersionsTableStatement());
@@ -1720,19 +1730,29 @@ WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIM
 void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	// the renames of the first batch commit before the copies, so the copies see every commit a rename waited for
 	string from_version = from_dev1 ? "2.0-dev1" : "1.1";
-	auto layout = ProbeV2_0Layout();
+	auto probe_layout = [&]() {
+		auto probed = ProbeV2_0Layout();
+		if (from_dev1) {
+			// no probe tells whether a 2.0-dev1 catalog has the key on mapping_id, only a 1.1 catalog is rebuilt
+			probed.mapping = V2_0ColumnMapping();
+		}
+		return probed;
+	};
+	auto layout = probe_layout();
 	VerifyV2_0RowCompanions(layout.rows);
-	VerifyV2_0InlinedStep(layout, from_version);
-	auto rename_query = V2_0SnapshotRenameSql(layout.additions) + V2_0FileRenameSql(layout.ranges);
+	VerifyV2_0RefusingSteps(layout, from_version);
+	auto rename_query = V2_0SnapshotRenameSql(layout.additions) + V2_0ColumnMappingRenameSql(layout.mapping) +
+	                    V2_0FileRenameSql(layout.ranges);
 	if (!rename_query.empty()) {
 		ExecuteMigration(rename_query, false, from_version, "2.0-dev1");
 		transaction.ReleaseMetadataTransaction();
-		layout = ProbeV2_0Layout();
-		// a writer of the previous layout may have inlined rows before the renames fenced it
-		VerifyV2_0InlinedStep(layout, from_version);
+		layout = probe_layout();
+		// a writer of the previous layout may have inlined rows or written a mapping before the renames fenced it
+		VerifyV2_0RefusingSteps(layout, from_version);
 	}
-	auto migrate_query = V2_0SnapshotAdditionsSql(layout.additions) + V2_0FileEventsSql(layout.ranges) +
-	                     V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);
+	auto migrate_query = V2_0SnapshotAdditionsSql(layout.additions) + V2_0ColumnMappingRebuildSql(layout.mapping) +
+	                     V2_0FileEventsSql(layout.ranges) + V2_0RowCompanionsSql(layout.rows) +
+	                     V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
 	migrate_query += V2_0IdCounterSql(layout.id_counter);
 	migrate_query += V2_0ColumnIdCounterSql(layout.column_id_counter);
@@ -2298,6 +2318,9 @@ string DuckLakeMetadataManager::V2_0RenameUndoSql(const V2_0Layout &layout) {
 			                            table.name);
 		}
 	}
+	if (layout.mapping.has_old && !layout.mapping.has_table && !layout.mapping.has_rebuild) {
+		query += "ALTER TABLE {METADATA_CATALOG}.ducklake_column_mapping_old RENAME TO ducklake_column_mapping;\n";
+	}
 	if (layout.ranges.has_file_visibility || layout.ranges.has_delete_file_visibility) {
 		return query;
 	}
@@ -2310,9 +2333,10 @@ string DuckLakeMetadataManager::V2_0RenameUndoSql(const V2_0Layout &layout) {
 	return query;
 }
 
-void DuckLakeMetadataManager::VerifyV2_0InlinedStep(const V2_0Layout &layout, const string &from_version) {
+void DuckLakeMetadataManager::VerifyV2_0RefusingSteps(const V2_0Layout &layout, const string &from_version) {
 	try {
 		VerifyV2_0InlinedCompanion(layout);
+		VerifyV2_0ColumnMapping(layout.mapping);
 	} catch (std::exception &) {
 		// a writer of the previous layout can commit until the first batch, its rows are flushed at that version
 		auto undo_query = V2_0RenameUndoSql(layout);
@@ -2425,10 +2449,89 @@ DuckLakeMetadataManager::V2_0SnapshotAdditions DuckLakeMetadataManager::ProbeV2_
 	return missing;
 }
 
+static constexpr const char *COLUMN_MAPPING_TABLE = "ducklake_column_mapping";
+static constexpr const char *COLUMN_MAPPING_REBUILD_TABLE = "ducklake_column_mapping_rebuild";
+static constexpr const char *COLUMN_MAPPING_OLD_TABLE = "ducklake_column_mapping_old";
+
+DuckLakeMetadataManager::V2_0ColumnMapping DuckLakeMetadataManager::ProbeV2_0ColumnMapping() {
+	V2_0ColumnMapping mapping;
+	mapping.has_table = HasMetadataColumn(COLUMN_MAPPING_TABLE, "mapping_id");
+	mapping.has_rebuild = HasMetadataColumn(COLUMN_MAPPING_REBUILD_TABLE, "mapping_id");
+	mapping.has_old = HasMetadataColumn(COLUMN_MAPPING_OLD_TABLE, "mapping_id");
+	return mapping;
+}
+
+string DuckLakeMetadataManager::V2_0ColumnMappingRenameSql(const V2_0ColumnMapping &mapping) {
+	if (!mapping.has_table || mapping.has_old) {
+		// nothing to rebuild, or the rename is done
+		return string();
+	}
+	// a writer that commits a mapping before the rebuilt table is in place fails, the copy does not run against writers
+	return StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.%s RENAME TO %s;\n", COLUMN_MAPPING_TABLE,
+	                          COLUMN_MAPPING_OLD_TABLE);
+}
+
+string DuckLakeMetadataManager::V2_0ColumnMappingRebuildSql(const V2_0ColumnMapping &mapping) {
+	if (!mapping.has_old) {
+		return string();
+	}
+	if (mapping.has_table) {
+		// the rebuilt table is in place, only the renamed table remains
+		return StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;\n", COLUMN_MAPPING_OLD_TABLE);
+	}
+	string result;
+	if (!mapping.has_rebuild) {
+		result += StringUtil::Format("CREATE TABLE {METADATA_CATALOG}.%s(%s);\n", COLUMN_MAPPING_REBUILD_TABLE,
+		                             KeyedColumnMappingTableColumns());
+	}
+	// a resumed copy skips the rows an earlier attempt copied, nothing changes the renamed table by name
+	result += StringUtil::Format(R"(
+INSERT INTO {METADATA_CATALOG}.%s
+SELECT mapping_id, table_id, type FROM {METADATA_CATALOG}.%s m
+WHERE NOT EXISTS (
+    SELECT 1 FROM {METADATA_CATALOG}.%s r WHERE r.mapping_id = m.mapping_id);
+ALTER TABLE {METADATA_CATALOG}.%s RENAME TO %s;
+DROP TABLE {METADATA_CATALOG}.%s;
+)",
+	                             COLUMN_MAPPING_REBUILD_TABLE, COLUMN_MAPPING_OLD_TABLE, COLUMN_MAPPING_REBUILD_TABLE,
+	                             COLUMN_MAPPING_REBUILD_TABLE, COLUMN_MAPPING_TABLE, COLUMN_MAPPING_OLD_TABLE);
+	return result;
+}
+
+void DuckLakeMetadataManager::VerifyV2_0ColumnMapping(const V2_0ColumnMapping &mapping) {
+	if (mapping.has_table == mapping.has_old) {
+		// nothing to rebuild, or the rebuilt table is in place
+		return;
+	}
+	auto invalid_mappings =
+	    Query(StringUtil::Format(R"(
+SELECT mapping_id, STRING_AGG(CAST(table_id AS VARCHAR), ', ' ORDER BY table_id)
+FROM {METADATA_CATALOG}.%s
+GROUP BY mapping_id HAVING mapping_id IS NULL OR COUNT(*) > 1
+ORDER BY mapping_id NULLS FIRST LIMIT 1)",
+	                             mapping.has_old ? COLUMN_MAPPING_OLD_TABLE : COLUMN_MAPPING_TABLE));
+	invalid_mappings->ThrowIfError("Failed to read the column mappings while migrating DuckLake: ");
+	for (auto &row : *invalid_mappings) {
+		auto table_ids = row.GetValue<string>(1);
+		if (row.IsNull(0)) {
+			throw InvalidInputException(
+			    "Cannot migrate this DuckLake catalog: ducklake_column_mapping has rows without a mapping_id "
+			    "(table_id %s). Attach the catalog with DUCKLAKE_VERSION '1.1' to keep using it without migrating",
+			    table_ids);
+		}
+		throw InvalidInputException(
+		    "Cannot migrate this DuckLake catalog: mapping_id %d appears more than once in ducklake_column_mapping "
+		    "(table_id %s), so the data files that reference it have no unique name map. Attach the catalog with "
+		    "DUCKLAKE_VERSION '1.1' to keep using it without migrating",
+		    row.GetValue<int64_t>(0), table_ids);
+	}
+}
+
 DuckLakeMetadataManager::V2_0Layout DuckLakeMetadataManager::ProbeV2_0Layout() {
 	ResetProbedColumns();
 	V2_0Layout layout;
 	layout.additions = ProbeV2_0SnapshotAdditions();
+	layout.mapping = ProbeV2_0ColumnMapping();
 	layout.ranges = ProbeV2_0FileRanges();
 	layout.rows = ProbeV2_0RowCompanions();
 	layout.lineage = ProbeV2_0LineageColumns();

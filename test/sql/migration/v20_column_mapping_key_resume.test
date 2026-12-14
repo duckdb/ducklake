@@ -1,0 +1,111 @@
+# name: test/sql/migration/v20_column_mapping_key_resume.test
+# description: a migration that stopped after its first batch resumes the rebuild of the column mapping table with its key, or moves it back when a mapping is refused
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+statement ok
+COPY (SELECT 42 AS i, 'x' AS s) TO '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
+
+statement ok
+SET VARIABLE added_mapping_id = (SELECT mapping_id FROM meta.ducklake_column_mapping)
+
+# the first batch of the migration renames these tables and commits with the version still 1.1
+statement ok
+ALTER TABLE meta.ducklake_snapshot RENAME TO ducklake_snapshot_old
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot_changes RENAME TO ducklake_snapshot_changes_old
+
+statement ok
+ALTER TABLE meta.ducklake_column_mapping RENAME TO ducklake_column_mapping_old
+
+statement ok
+ALTER TABLE meta.ducklake_data_file RENAME TO ducklake_data_file_ranges
+
+statement ok
+ALTER TABLE meta.ducklake_delete_file RENAME TO ducklake_delete_file_ranges
+
+statement ok
+INSERT INTO meta.ducklake_column_mapping_old VALUES (getvariable('added_mapping_id'), 0, 'map_by_name')
+
+statement ok
+DETACH dl
+
+# the refusal moves the first batch back, so the catalog attaches at 1.1
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+----
+appears more than once in ducklake_column_mapping (table_id 0, 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1')
+
+query IT
+SELECT * FROM dl.t
+----
+42	x
+
+statement ok
+DELETE FROM meta.ducklake_column_mapping WHERE table_id = 0
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot RENAME TO ducklake_snapshot_old
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot_changes RENAME TO ducklake_snapshot_changes_old
+
+statement ok
+ALTER TABLE meta.ducklake_column_mapping RENAME TO ducklake_column_mapping_old
+
+statement ok
+ALTER TABLE meta.ducklake_data_file RENAME TO ducklake_data_file_ranges
+
+statement ok
+ALTER TABLE meta.ducklake_delete_file RENAME TO ducklake_delete_file_ranges
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+2.0-dev1
+
+query II
+SELECT mapping_id = getvariable('added_mapping_id'), table_id FROM meta.ducklake_column_mapping
+----
+true	1
+
+query I
+SELECT COUNT(*) FROM duckdb_tables() WHERE database_name = 'meta' AND table_name LIKE 'ducklake_column_mapping_%'
+----
+0
+
+query IT
+SELECT * FROM dl.t
+----
+42	x
+
+statement error
+INSERT INTO meta.ducklake_column_mapping VALUES (getvariable('added_mapping_id'), 0, 'map_by_name')
+----
+<REGEX>:.*(PRIMARY KEY|primary key|UNIQUE|unique|duplicate).*

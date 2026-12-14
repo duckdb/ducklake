@@ -369,6 +369,9 @@ public:
 	//! The columns of the snapshot tables keyed by branch and snapshot, from 2.0 on
 	static string BranchedSnapshotTableColumns();
 	static string BranchedSnapshotChangesTableColumns();
+	virtual string GetColumnMappingTableStatement();
+	//! The columns of the column mapping table keyed by mapping_id, from 2.0 on
+	static string KeyedColumnMappingTableColumns();
 	virtual string GetSchemaTableStatement();
 	virtual string GetTableTableStatement();
 	virtual string GetViewTableStatement();
@@ -1047,6 +1050,19 @@ public:
 	static string V2_0SnapshotRenameSql(const V2_0SnapshotAdditions &add);
 	//! The other additions, the second batch of a rebuild copies from the renamed tables
 	string V2_0SnapshotAdditionsSql(const V2_0SnapshotAdditions &add) const;
+	//! The column mapping table against its rebuild with the key on mapping_id, probed so an interrupted one resumes
+	struct V2_0ColumnMapping {
+		bool has_table = false;
+		bool has_rebuild = false;
+		bool has_old = false;
+	};
+	V2_0ColumnMapping ProbeV2_0ColumnMapping();
+	//! The first batch of the rebuild, which takes the column mapping table away by name and commits
+	static string V2_0ColumnMappingRenameSql(const V2_0ColumnMapping &mapping);
+	//! The second batch of the rebuild, which copies the renamed table into one keyed by mapping_id
+	static string V2_0ColumnMappingRebuildSql(const V2_0ColumnMapping &mapping);
+	//! Refuses the mappings the key cannot hold, a mapping_id that is NULL or appears more than once
+	void VerifyV2_0ColumnMapping(const V2_0ColumnMapping &mapping);
 	//! The shape of a catalog kind against the row companions, probed so an interrupted step resumes
 	struct V2_0RowCompanion {
 		string kind;
@@ -1136,6 +1152,7 @@ public:
 	//! The shape of the catalog against the steps of 2.0, one probe of the metadata schema
 	struct V2_0Layout {
 		V2_0SnapshotAdditions additions;
+		V2_0ColumnMapping mapping;
 		V2_0FileRanges ranges;
 		V2_0RowCompanions rows;
 		V2_0LineageColumns lineage;
@@ -1152,8 +1169,9 @@ public:
 	bool HasListedFileDeletions(const string &deletion_table);
 	//! The renames that move the tables of the first batch back, while nothing else of the migration ran
 	string V2_0RenameUndoSql(const V2_0Layout &layout);
-	//! Verifies the inlined step, a refused catalog gets its first batch moved back and attaches at its version
-	void VerifyV2_0InlinedStep(const V2_0Layout &layout, const string &from_version);
+	//! Verifies the steps that refuse rows, a refused catalog gets its first batch moved back and attaches at its
+	//! version
+	void VerifyV2_0RefusingSteps(const V2_0Layout &layout, const string &from_version);
 	//! The first step of 2.0 the catalog lacks, empty for a complete layout
 	string MissingV2_0Step();
 	bool HasMetadataColumn(const string &table, const string &column);
