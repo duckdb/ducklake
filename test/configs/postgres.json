@@ -61,7 +61,9 @@
         "test/sql/transaction/commit_unknown_publication_initial_database.test",
         "test/sql/branches/branch_write_unknown_publication_files.test",
         "test/sql/branches/branch_cherry_pick_unknown_publication.test",
-        "test/sql/branches/branch_cherry_pick_onto_branch_unknown_publication.test"
+        "test/sql/branches/branch_cherry_pick_onto_branch_unknown_publication.test",
+        "test/sql/remove_orphans/orphan_cleanup_head_error.test",
+        "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow"
       ]
     },
     {
