@@ -17,11 +17,88 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 
-# four commits of the source land, one inside each deletion listing of a pick onto a branch
+# a commit of the source lands inside the deletion listing of the new versions of a pick onto a branch
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS pick_branch_torn_e CASCADE')
+
+# main is attached at READ COMMITTED, an attach of a branch opens a metadata catalog of its own at the default level
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_e_files',
+    METADATA_SCHEMA 'pick_branch_torn_e', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema pick_branch_torn_e
+
+set variable read 9
+
+include test/template/branch_cherry_pick_torn_listing_hold.test_template
+
+include test/template/branch_cherry_pick_torn_listing_lake.test_template
+
+# tgt continues from snapshot 3 of main, which created dev, so the pick is its snapshot 4
+statement ok
+CALL ducklake_create_branch('rc', 'tgt')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (METADATA_SCHEMA '{schema}', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT * FROM postgres_query('__ducklake_metadata_rc', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('__ducklake_metadata_tgt', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read
+
+# the listing template picks through the attach of tgt, which reads what the pick wrote on the branch
+set variable target tgt
+
+set variable reader tgt
+
+include test/template/branch_cherry_pick_torn_listing.test_template
+
+# main took the creation of the two branches and no snapshot of the pick
+query I
+SELECT * FROM postgres_query('pg', 'SELECT max(snapshot_id) FROM {schema}.ducklake_snapshot WHERE branch_id = 0')
+----
+4
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA pick_branch_torn_e CASCADE')
+
+# inside the deletion listing of the inserted rows
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS pick_branch_torn_g CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_g_files',
+    METADATA_SCHEMA 'pick_branch_torn_g', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema pick_branch_torn_g
+
+set variable read 13
+
+include test/template/branch_cherry_pick_torn_listing_hold.test_template
+
+include test/template/branch_cherry_pick_torn_listing_lake.test_template
+
+statement ok
+CALL ducklake_create_branch('rc', 'tgt')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (METADATA_SCHEMA '{schema}', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_cherry_pick_torn_listing.test_template
+
+query I
+SELECT * FROM postgres_query('pg', 'SELECT max(snapshot_id) FROM {schema}.ducklake_snapshot WHERE branch_id = 0')
+----
+4
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA pick_branch_torn_g CASCADE')
+
+# four commits of the source land, one inside each deletion listing
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS pick_branch_torn_four CASCADE')
 
-# main is attached at READ COMMITTED, an attach of a branch opens a metadata catalog of its own at the default level
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_four_files',
     METADATA_SCHEMA 'pick_branch_torn_four', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
@@ -38,12 +115,6 @@ CALL ducklake_create_branch('rc', 'tgt', version => 2)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (METADATA_SCHEMA '{schema}', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
-
-query TT
-SELECT (SELECT * FROM postgres_query('__ducklake_metadata_rc', 'SELECT current_setting(''transaction_isolation'')')),
-       (SELECT * FROM postgres_query('__ducklake_metadata_tgt', 'SELECT current_setting(''transaction_isolation'')'))
-----
-read committed	repeatable read
 
 # snapshot 4 of dev updates five rows, their old versions in the delete file and their new versions in a file of its own
 statement ok

@@ -1,4 +1,4 @@
-# A pick through dl while dev commits inside scan {read} of its delete files, needs rc, pg, {schema}, hold and lake
+# A pick through {target} while dev commits inside scan {read}, needs rc, pg, {schema}, {reader}, hold and lake
 
 # its snapshot 4 updates five rows, their old versions in the delete file and their new versions in a file of its own
 statement ok
@@ -22,7 +22,7 @@ concurrentloop threadid 0 2
 # the call reads every listing at the snapshot of its transaction and returns the rows of the commit
 onlyif threadid=0
 query TTIII
-CALL ducklake_cherry_pick('dl', 'dev', 4)
+CALL ducklake_cherry_pick('{target}', 'dev', 4)
 ----
 main	t	0	5	0
 
@@ -48,15 +48,15 @@ SELECT * FROM postgres_query('pg', 'SELECT (SELECT max(snapshot_id) FROM {schema
 ----
 5	15
 
-# the attach at READ COMMITTED reads the picked commit on main, the five new versions under the row ids of the old
+# {reader} reads the picked commit as its snapshot 4, the five new versions under the row ids of the old
 query IIIII
 SELECT count(*), sum(a), count(DISTINCT rowid), count(*) FILTER (WHERE rowid = id AND a = id + 100),
-    (SELECT id FROM rc.current_snapshot()) FROM rc.t
+    (SELECT id FROM {reader}.current_snapshot()) FROM {reader}.t
 ----
 20	690	20	5	4
 
 query IT
-SELECT snapshot_id, changes FROM ducklake_snapshots('rc') WHERE snapshot_id > 3 ORDER BY snapshot_id
+SELECT snapshot_id, changes FROM ducklake_snapshots('{reader}') WHERE snapshot_id > 3 ORDER BY snapshot_id
 ----
 4	{tables_inserted_into=[1], tables_deleted_from=[1]}
 
@@ -64,7 +64,7 @@ statement ok
 DETACH dev
 
 statement ok
-DETACH dl
+DETACH {target}
 
 statement ok
 DETACH rc
