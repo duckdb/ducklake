@@ -1,0 +1,61 @@
+# name: test/sql/remove_orphans/sqlite_orphan_cleanup_repair_in_transaction.test
+# description: on a SQLite catalog orphan cleanup waits for the commit of a transaction that completed a step of the catalog
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_orphan_cleanup_repair_in_transaction.db' AS dl (DATA_PATH '{TEST_DIR}/sqlite_orphan_cleanup_repair_in_transaction', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+DETACH dl
+
+# the layout of an older dev build
+statement ok
+ATTACH 'sqlite:{TEST_DIR}/sqlite_orphan_cleanup_repair_in_transaction.db' AS meta
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot_tag DROP COLUMN snapshot_branch_id
+
+statement ok
+DETACH meta
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_orphan_cleanup_repair_in_transaction.db' AS dl (DATA_PATH '{TEST_DIR}/sqlite_orphan_cleanup_repair_in_transaction', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+cannot run in the transaction that migrated the DuckLake
+
+statement ok
+ROLLBACK
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_orphan_cleanup_repair_in_transaction.db' AS dl (DATA_PATH '{TEST_DIR}/sqlite_orphan_cleanup_repair_in_transaction', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+query I
+SELECT i FROM dl.t
+----
+1
