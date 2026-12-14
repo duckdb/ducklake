@@ -964,6 +964,7 @@
         "test/sql/branches/branch_since_expired.test",
         "test/sql/branches/branch_since_hand_rows.test",
         "test/sql/branches/branch_since_main_writes.test",
+        "test/sql/branches/branch_since_maintained_branch.test",
         "test/sql/branches/branch_since_names.test",
         "test/sql/branches/branch_since_statement_texts.test",
         "test/sql/branches/branch_snapshot_changes_key.test",
