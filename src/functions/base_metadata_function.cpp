@@ -8,6 +8,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "common/ducklake_util.hpp"
+#include "common/ducklake_version.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
@@ -176,6 +177,52 @@ idx_t DuckLakeTableFunctionUtil::SnapshotFromOptions(ClientContext &context, Tab
 	auto at_clause = AtClauseFromOptions(input, function_name);
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	return transaction.GetSnapshot(at_clause.get()).snapshot_id;
+}
+
+void DuckLakeTableFunctionUtil::RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog) {
+	if (DuckLakeTransaction::Get(context, catalog).GetMetadataManager().IsRemote()) {
+		throw NotImplementedException("DuckLake REST catalogs do not support branches");
+	}
+}
+
+DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input) {
+	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
+	RefuseRemoteCatalog(context, catalog);
+	if (!catalog.SupportsBranching()) {
+		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
+	}
+	return catalog;
+}
+
+DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
+                                                                  const Value &base_branch) {
+	auto name = NameFromInput(base_branch, "Branch");
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	// the side ends at the head the transaction reads
+	auto head = transaction.GetNewestVisibleSnapshotId();
+	auto branches = transaction.GetBranches();
+	idx_t base_id = 0;
+	if (!StringUtil::CIEquals(name, "main")) {
+		auto base = DuckLakeBranchChain::FindBranch(branches, name);
+		if (!base) {
+			throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
+		}
+		if (base->branch_id == DConstants::INVALID_INDEX) {
+			throw InvalidInputException(
+			    "Branch \"%s\" is created by this transaction and can be compared after its commit", name);
+		}
+		base_id = base->branch_id;
+	}
+	// the base can continue from a branch this transaction resets, which the listing leaves out
+	auto dropped = transaction.GetDroppedBranches();
+	branches.insert(branches.end(), dropped.begin(), dropped.end());
+	auto &chain = catalog.AttachedChain();
+	optional_idx shared;
+	if (!DuckLakeBranchChain::SharedSnapshot(chain, DuckLakeBranchChain::Resolve(branches, base_id), shared)) {
+		throw InvalidInputException("Branch \"%s\" shares no snapshot with the attached branch", name);
+	}
+	// one branch shares its head
+	return DuckLakeBranchSide(chain, shared.IsValid() ? shared.GetIndex() : head, head);
 }
 
 DuckLakeCatalog &DuckLakeBaseMetadataFunction::GetCatalog(ClientContext &context, TableFunctionBindInput &input) {
