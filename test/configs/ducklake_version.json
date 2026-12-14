@@ -601,7 +601,8 @@
         "test/sql/quack/quack_branch_inlined_commit_client_loop.test",
         "test/sql/quack/quack_main_beside_branch_tables.test",
         "test/sql/rest/rest_main_beside_branch_inlined.test",
-        "test/sql/branches/branch_write_inlined_attach_replace_pending.test"
+        "test/sql/branches/branch_write_inlined_attach_replace_pending.test",
+        "test/sql/branches/branch_write_flush_attach_replace_mark.test"
       ]
     }
   ]
