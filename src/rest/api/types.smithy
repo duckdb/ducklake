@@ -680,7 +680,7 @@ structure DeleteFile {
     /// file replaces that file: it has the deletes of the old delete file as well.
     data_file_id: UInt64
 
-    /// The path of the data file.
+    /// The path of the data file. A delete file of a `delete_data` request needs it.
     data_file_path: DataPath = ""
 
     /// The path of the delete file.
