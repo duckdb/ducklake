@@ -1055,6 +1055,7 @@
         "test/sql/branches/branch_write_inlined_reset_rows.test",
         "test/sql/branches/branch_write_inlined_reset_writer.test",
         "test/sql/branches/branch_write_inlined_retry.test",
+        "test/sql/branches/branch_write_inlined_since.test",
         "test/sql/branches/branch_write_inlined_statements.test",
         "test/sql/branches/branch_write_inlined_tables.test",
         "test/sql/branches/branch_write_inlined_two_branches.test",
