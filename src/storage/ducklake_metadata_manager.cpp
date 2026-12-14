@@ -117,6 +117,10 @@ bool DuckLakeMetadataManager::ShowsConcurrentCommits() const {
 		return false;
 	}
 	// an attach at a branch reads at the level of the attach that opened its metadata catalog
+	return MetadataCatalogIsReadCommitted();
+}
+
+bool DuckLakeMetadataManager::MetadataCatalogIsReadCommitted() const {
 	auto &context = *transaction.GetConnection().context;
 	auto &metadata_catalog = Catalog::GetCatalog(context, transaction.GetCatalog().MetadataDatabaseName());
 	for (const auto &option : metadata_catalog.GetAttached().GetAttachOptions()) {

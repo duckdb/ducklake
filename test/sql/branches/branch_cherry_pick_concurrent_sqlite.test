@@ -22,6 +22,9 @@ ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{DAT
 # the template attaches the catalog again
 set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
 
+# the attach that inlines picks with the metadata catalog of lake
+set variable pick_meta meta
+
 # a transaction keeps its snapshot, the first attempt of a pick reads what its call read
 set variable stale_attempts 1
 

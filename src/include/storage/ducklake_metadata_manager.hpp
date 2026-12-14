@@ -281,6 +281,8 @@ public:
 	}
 	//! Whether metadata reads inside a transaction can show commits of other transactions
 	virtual bool ShowsConcurrentCommits() const;
+	//! Whether the metadata catalog was attached at READ COMMITTED
+	bool MetadataCatalogIsReadCommitted() const;
 	//! Whether transactions that started before a metadata table was dropped still read it
 	virtual bool DroppedTablesStayReadable() const;
 	//! Whether a commit inserts inlined rows after its batch instead of sending them as VALUES text in it

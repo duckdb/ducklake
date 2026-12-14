@@ -1,4 +1,4 @@
-# Picks beside other commits on lake and meta, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {stale_attempts}, {view_lands}
+# Picks beside other commits on lake and meta, needs {DUCKLAKE_CONNECTION}, {pick_meta}, {stale_attempts}, {view_lands}
 
 # the commits of the branches are made as commits of main through an attach of their own and relabelled below
 statement ok
@@ -419,7 +419,7 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 
 # main holds the rows of t12 inlined under their row ids, a flush lands behind the call of a pick that deletes one
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG '{pick_meta}', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 UPDATE inlining.t12 SET a = a

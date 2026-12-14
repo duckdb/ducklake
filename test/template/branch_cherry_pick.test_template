@@ -1,4 +1,4 @@
-# Picks of commits that insert, delete and update on lake and meta, needs {DUCKLAKE_CONNECTION}, lake with inlining 0
+# Picks of inserts, updates and deletes on lake and meta, needs {DUCKLAKE_CONNECTION}, {pick_meta}, lake with inlining 0
 
 # the commits of dev are made as commits of main through an attach of their own and relabelled below
 statement ok
@@ -415,7 +415,7 @@ SELECT rowid, id, a, s FROM lake.t WHERE rowid > 30 ORDER BY rowid
 
 # a pick behind a flush of its transaction shares the snapshot of the flush and writes the rows of the commit of dev
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG '{pick_meta}', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 INSERT INTO inlining.t VALUES (7, 7, 'g')

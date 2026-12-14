@@ -1,4 +1,4 @@
-# Picks over the chain of a branch beside main under the same numbers, needs {DUCKLAKE_CONNECTION}, lake with inlining 0
+# Picks over a chain where main holds the same numbers, needs {DUCKLAKE_CONNECTION}, {pick_meta}, lake with inlining 0
 
 # main inlines a row in snapshot 2 and in snapshot 3, dev continues from snapshot 3
 statement ok
@@ -70,7 +70,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_at (METADATA_CATALOG 'meta', BRANCH 'dev')
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG '{pick_meta}', DATA_INLINING_ROW_LIMIT 10)
 
 # main commits the numbers 4 to 11 itself, snapshot 4 writes a file and snapshot 5 inlines a row
 statement ok
@@ -370,7 +370,7 @@ statement ok
 COMMIT
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG '{pick_meta}', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 DELETE FROM inlining.d WHERE id IN (22, 32)

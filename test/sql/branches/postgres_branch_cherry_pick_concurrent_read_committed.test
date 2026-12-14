@@ -1,5 +1,5 @@
 # name: test/sql/branches/postgres_branch_cherry_pick_concurrent_read_committed.test
-# description: under READ COMMITTED the first commit attempt of a cherry pick reads what other transactions committed
+# description: beside attaches that commit at READ COMMITTED the first attempt of a cherry pick reads what its call read
 # group: [branches]
 
 require ducklake
@@ -14,15 +14,36 @@ require-env DUCKLAKE_CONNECTION
 
 test-env DATA_PATH {TEST_DIR}
 
+# main is attached at READ COMMITTED and opens meta, which the seed, the branch attaches and the reads by hand name
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, META_ISOLATION_LEVEL 'READ COMMITTED')
 
-# every statement reads the rows of the moment, no attempt of a pick reads before a commit that landed
-set variable stale_attempts 0
+# the attaches that pick share a metadata catalog of their own, which lake opens at the default level
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta_pick', DATA_INLINING_ROW_LIMIT 0)
 
-# and the first attempt reads a row that was removed behind the call
-set variable view_lands 0
+# a statement through a metadata catalog runs under the level it was opened at
+query TT
+SELECT (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_pick', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read
+
+# the attach at READ COMMITTED is refused a pick, the template picks through lake
+statement error
+CALL ducklake_cherry_pick('rc', 'dev', 3)
+----
+<REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
+
+# the attach of the template that inlines picks with the metadata catalog of lake
+set variable pick_meta meta_pick
+
+# the attach that picks keeps its snapshot, the first attempt of a pick reads what its call read
+set variable stale_attempts 1
+
+# and it lands where another transaction removed a row and took no key of main
+set variable view_lands 1
 
 include test/template/branch_cherry_pick_concurrent.test_template
 

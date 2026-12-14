@@ -1,4 +1,4 @@
-# Picks and writers beside changes of the source, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, lake, meta
+# Picks and writers beside changes of the source, needs {DUCKLAKE_CONNECTION}, {branch_meta}, {other}, lake, meta
 
 statement ok
 CREATE TABLE lake.t (id INTEGER, a INTEGER)
@@ -108,7 +108,7 @@ CALL ducklake_cherry_pick('lake', 'gone', 3)
 main	t	1	0	0
 
 statement ok
-CALL ducklake_drop_branch('lake', 'gone')
+CALL ducklake_drop_branch('{other}', 'gone')
 
 statement error con1
 COMMIT
@@ -144,7 +144,7 @@ main	t	1	0	0
 
 # the source is reset to its snapshot 3 behind the calls, the row without a name keeps both snapshots
 statement ok
-CALL ducklake_reset_branch('lake', 'own', version => 3)
+CALL ducklake_reset_branch('{other}', 'own', version => 3)
 
 # the commit of the writer ends with the text of a reset
 statement error con_writer
@@ -179,7 +179,7 @@ CALL ducklake_cherry_pick('lake', 'low', 3)
 main	t	1	0	0
 
 statement ok
-CALL ducklake_reset_branch('lake', 'low', version => 2)
+CALL ducklake_reset_branch('{other}', 'low', version => 2)
 
 statement error con1
 COMMIT

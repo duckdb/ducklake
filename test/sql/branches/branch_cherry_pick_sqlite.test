@@ -24,6 +24,9 @@ wal
 # the template attaches main and the branch again at this catalog
 set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
 
+# the attach that inlines picks with the metadata catalog of lake
+set variable pick_meta meta
+
 include test/template/branch_cherry_pick.test_template
 
 statement ok

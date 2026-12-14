@@ -16,6 +16,16 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
+# an attach of this catalog takes no isolation level, so no pick meets a metadata catalog that reads at READ COMMITTED
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS leveled (METADATA_CATALOG 'leveled_meta',
+    META_ISOLATION_LEVEL 'READ COMMITTED')
+----
+Unrecognized option for attach "isolation_level"
+
+# the attach that inlines picks with the metadata catalog of lake
+set variable pick_meta meta
+
 # a call reads what is committed when it runs, no attempt of a pick reads before a commit that landed
 set variable stale_attempts 0
 
