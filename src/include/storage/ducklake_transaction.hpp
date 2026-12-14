@@ -334,6 +334,12 @@ public:
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
 
 	bool ChangesMade() const;
+	//! Whether the transaction holds writes, also the options, expiries, cleanups and flushes that write no snapshot
+	bool HasPendingWrites();
+	//! The name of the database when the transaction started
+	const Identifier &GetNameAtStart() const {
+		return name_at_start;
+	}
 	//! Whether an attach at a branch can write, a catalog that shows concurrent commits must commit each statement
 	bool SupportsBranchWrites() const;
 	//! Refuses the writes of an attach at a branch that cannot write
@@ -523,6 +529,7 @@ private:
 private:
 	DuckLakeCatalog &ducklake_catalog;
 	DatabaseInstance &db;
+	const Identifier name_at_start;
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
 	mutex connection_lock;
 	bool metadata_transaction_released = false;
