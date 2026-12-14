@@ -3016,9 +3016,13 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	};
 
 	// write new data / data files
-	auto refreshed_row_counts = local_changes.GetCompactedTables();
-	for (auto &entry : dropped_file_stats) {
-		refreshed_row_counts.insert(entry.first);
+	set<TableIndex> refreshed_row_counts;
+	// a commit of a branch leaves the totals of main as they are
+	if (context.KeepsTableStats()) {
+		refreshed_row_counts = local_changes.GetCompactedTables();
+		for (auto &entry : dropped_file_stats) {
+			refreshed_row_counts.insert(entry.first);
+		}
 	}
 	bool has_table_data_changes = local_changes.HasChanges();
 	NewDataInfo new_data;
