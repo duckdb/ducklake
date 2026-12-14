@@ -383,9 +383,20 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') GROUP BY catalog ORDER BY catalog
 ----
 tgt	[head of tgt, branch rows]
 
-# also in a transaction, which the refused call ends
+statement ok
+SET VARIABLE branch_files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# also in a transaction, which the refused call ends behind an insert of the branch that wrote a file
 statement ok
 BEGIN
+
+statement ok
+INSERT INTO tgt.t VALUES (4, 4)
+
+query I
+SELECT count(*) - getvariable('branch_files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
 
 statement error
 CALL ducklake_cherry_pick('tgt', 'dev', 3)
@@ -397,8 +408,15 @@ SELECT count(*) FROM tgt.t
 ----
 Current transaction is aborted
 
+# its COMMIT lands neither the insert ahead of the call nor a row of the commit, the file of the insert is removed
 statement ok
 COMMIT
+
+query TI
+SELECT (SELECT list(id ORDER BY id) FROM tgt.t),
+       (SELECT count(*) - getvariable('branch_files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+[1, 2, 3]	0
 
 # and prepared, with its arguments when it is prepared and with parameters when it is executed
 statement error
