@@ -577,6 +577,8 @@
         "test/sql/types/timestamptz_ns_v10.test",
         "test/sql/migration/v11_to_v20_dev1.test",
         "test/sql/migration/v20_ended_delete_file_migration.test",
+        "test/sql/migration/v11_mapping_id_primary_key.test",
+        "test/sql/migration/v20_column_mapping_key_resume.test",
         "test/sql/migration/v20_file_events_migration.test",
         "test/sql/migration/v20_file_events_migration_resume.test",
         "test/sql/migration/v20_interrupted_first_batch_attach.test",
