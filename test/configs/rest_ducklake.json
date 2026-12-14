@@ -877,6 +877,7 @@
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_beside_target_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_refusal_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_torn_listing.test",
+        "test/sql/branches/postgres_branch_cherry_pick_onto_branch_torn_listing.test",
         "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
