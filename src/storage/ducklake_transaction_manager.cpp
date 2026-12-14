@@ -2,11 +2,21 @@
 #include "duckdb/main/attached_database.hpp"
 
 #include "duckdb/main/settings.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 
 namespace duckdb {
 
 DuckLakeTransactionManager::DuckLakeTransactionManager(AttachedDatabase &db_p, DuckLakeCatalog &ducklake_catalog)
-    : TransactionManager(db_p), ducklake_catalog(ducklake_catalog) {
+    : TransactionManager(db_p), ducklake_catalog(ducklake_catalog),
+      open_transactions(make_shared_ptr<DuckLakeOpenTransactions>()) {
+	instance_transactions = db_p.GetDatabase().GetObjectCache().GetOrCreate<DuckLakeInstanceTransactions>(
+	    DuckLakeInstanceTransactions::ObjectType());
+	lock_guard<mutex> guard(instance_transactions->lock);
+	auto &entries = instance_transactions->open_transactions;
+	entries.erase(std::remove_if(entries.begin(), entries.end(),
+	                             [](const weak_ptr<DuckLakeOpenTransactions> &entry) { return entry.expired(); }),
+	              entries.end());
+	entries.push_back(open_transactions);
 }
 
 Transaction &DuckLakeTransactionManager::StartTransaction(ClientContext &context) {
@@ -19,14 +29,18 @@ Transaction &DuckLakeTransactionManager::StartTransaction(ClientContext &context
 		transaction->GetSnapshot();
 		get_snapshot = true;
 	}
+	// a name the transaction used for another database is refused before DuckDB records this transaction
+	auto attached = db.shared_from_this();
+	MetaTransaction::Get(context).UseDatabase(attached);
 	auto &result = *transaction;
-	lock_guard<mutex> l(transaction_lock);
-	transactions[result] = std::move(transaction);
+	lock_guard<mutex> l(open_transactions->lock);
+	open_transactions->transactions[result] = std::move(transaction);
 	return result;
 }
 
 shared_ptr<DuckLakeTransaction> DuckLakeTransactionManager::RemoveTransaction(Transaction &transaction) {
-	lock_guard<mutex> l(transaction_lock);
+	lock_guard<mutex> l(open_transactions->lock);
+	auto &transactions = open_transactions->transactions;
 	auto entry = transactions.find(transaction);
 	if (entry == transactions.end()) {
 		return nullptr;
@@ -53,9 +67,29 @@ ErrorData DuckLakeTransactionManager::CommitTransaction(ClientContext &context, 
 }
 
 void DuckLakeTransactionManager::GetWrittenFiles(vector<string> &result) {
-	lock_guard<mutex> l(transaction_lock);
-	for (auto &entry : transactions) {
-		entry.second->GetWrittenFiles(result);
+	vector<shared_ptr<DuckLakeOpenTransactions>> all_transactions;
+	{
+		lock_guard<mutex> guard(instance_transactions->lock);
+		for (auto &entry : instance_transactions->open_transactions) {
+			auto transactions = entry.lock();
+			if (transactions) {
+				all_transactions.push_back(std::move(transactions));
+			}
+		}
+	}
+	// read outside every lock, a transaction can wait for its manager while it holds its local changes
+	vector<shared_ptr<AttachedDatabase>> databases;
+	vector<shared_ptr<DuckLakeTransaction>> open;
+	for (auto &transactions : all_transactions) {
+		lock_guard<mutex> l(transactions->lock);
+		for (auto &entry : transactions->transactions) {
+			databases.push_back(entry.second->manager.GetDB().shared_from_this());
+			open.push_back(entry.second);
+		}
+	}
+	for (auto &transaction : open) {
+		transaction->GetWrittenFiles(result);
+		transaction.reset();
 	}
 }
 
