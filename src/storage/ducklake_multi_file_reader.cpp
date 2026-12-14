@@ -750,7 +750,7 @@ MultiFileReaderVirtualColumnBinding DuckLakeMultiFileReader::GetVirtualColumnExp
 		// a data file embeds the insert snapshot of each row, a deletion scan reports the snapshot of its delete
 		bool scans_deleted_rows =
 		    read_info.scan_type == DuckLakeScanType::SCAN_DELETIONS && reader_data.reader->deletion_filter;
-		// the change feed reads a merged file as the insert of its rows at the begin of the file
+		// once its merge is expired the change feed reads a merged file as the insert of its rows at its begin
 		auto &file_info = reader_data.file_to_be_opened.extended_info;
 		bool inserts_file = read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS && file_info &&
 		                    file_info->options.count("rows_precede_file");
