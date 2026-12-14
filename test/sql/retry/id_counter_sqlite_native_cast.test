@@ -93,10 +93,11 @@ SELECT * FROM sqlite_query('meta', 'CREATE TRIGGER move_id_counter BEFORE INSERT
 statement ok
 SET ducklake_max_retry_count = 0
 
+# the conflict text of the guard replaces the error of the cast and ends the message
 statement error
 INSERT INTO dl.t VALUES (4)
 ----
-Failed to flush changes into DuckLake: Could not convert string 'Transaction conflict - another commit moved the id counter' to INT64
+<REGEX>:.*Failed to commit DuckLake transaction\..*Transaction conflict - another commit moved the id counter\s*
 
 # nothing of the commit stayed, the move of the trigger went with its batch
 query II

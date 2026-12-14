@@ -1,0 +1,238 @@
+# name: test/sql/branches/branch_write_stats_scan.test
+# description: a scan of a branch that has committed plans without table statistics and returns the rows of its files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# t, u and w are the tables 1 to 3 with the rows 1, 2 and 3 in one file each
+foreach tbl t u w
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (1), (2), (3)
+
+endloop
+
+# dev forks from main at 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the first commit of dev writes t
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+# dev reads no count and no bounds of main, neither for t, which it wrote, nor for the tables it did not write
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+t	0
+u	0
+w	0
+
+query II
+EXPLAIN SELECT i FROM dev.t WHERE i > 10
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+query I
+SELECT stats(i) FROM dev.t LIMIT 1
+----
+<!REGEX>:.*max\D*\d.*
+
+query II
+EXPLAIN SELECT i FROM dev.u WHERE i > 3
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+query I
+SELECT stats(i) FROM dev.u LIMIT 1
+----
+<!REGEX>:.*max\D*\d.*
+
+# the answers of a scan are those of the files
+query IIII
+SELECT count(*), min(i), max(i), count(*) FILTER (WHERE i > 3) FROM dev.t
+----
+4	1	10	1
+
+query IIII
+SELECT count(*), min(i), max(i), count(*) FILTER (WHERE i > 3) FROM (SELECT i FROM dev.t WHERE random() >= 0)
+----
+4	1	10	1
+
+query IIII
+SELECT count(*), min(i), max(i), count(*) FILTER (WHERE i IS NULL) FROM dev.u
+----
+3	1	3	0
+
+# dev deletes a row of u with a delete file, which moves no row counter
+statement ok
+DELETE FROM dev.u WHERE i = 2
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 2
+----
+2	3	3
+
+query I
+SELECT count(*) FROM dev.u WHERE i > 3
+----
+0
+
+query III
+SELECT count(*), min(i), max(i) FROM dev.u
+----
+2	1	3
+
+query I
+SELECT count(*) FROM dev.u WHERE i >= 2
+----
+1
+
+# main inserts into w past the fork, dev reads the rows of its fork
+statement ok
+INSERT INTO dl.w VALUES (100)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+t	0
+u	0
+w	0
+
+query II
+EXPLAIN SELECT i FROM dev.w WHERE i > 3
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+query III
+SELECT count(*), min(i), max(i) FROM dev.w
+----
+3	1	3
+
+# main reads its own rows and folds its own filters
+query II
+EXPLAIN SELECT i FROM dl.w WHERE i > 100
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query III
+SELECT (SELECT count(*) FROM dl.t WHERE i >= 10), (SELECT max(i) FROM dl.w), (SELECT count(*) FROM dl.u)
+----
+0	100	3
+
+# kid forks from dev at its head, a snapshot of dev, its attach reads no table statistics either
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'kid' ORDER BY table_name
+----
+t	0
+u	0
+w	0
+
+# an attach of kid pinned at the fork of dev reads a snapshot of main and plans without table statistics as well
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pin (METADATA_CATALOG 'meta', BRANCH 'kid', SNAPSHOT_VERSION 6)
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'pin' ORDER BY table_name
+----
+t	0
+u	0
+w	0
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM pin.t), (SELECT count(*) FROM pin.t WHERE i > 3)
+----
+[1, 2, 3]	0
+
+statement ok
+DETACH pin
+
+# the first commit of kid writes u
+statement ok
+INSERT INTO kid.u VALUES (20)
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'kid' ORDER BY table_name
+----
+t	0
+u	0
+w	0
+
+query II
+EXPLAIN SELECT i FROM kid.t WHERE i > 11
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+query II
+EXPLAIN SELECT i FROM kid.u WHERE i > 20
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM kid.t), (SELECT list(i ORDER BY i) FROM kid.u),
+       (SELECT count(*) FROM kid.u WHERE i > 3), (SELECT count(*) FROM kid.t WHERE i > 3)
+----
+[1, 2, 3, 10, 11]	[1, 3, 20]	1	2
+
+# a later commit of dev names t, kid reads the rows of its fork
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+INSERT INTO kid.w VALUES (30)
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'kid' ORDER BY table_name
+----
+t	0
+u	0
+w	0
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM kid.t), (SELECT count(*) FROM kid.t WHERE i > 11)
+----
+[1, 2, 3, 10, 11]	0
+
+# a read of dev at an earlier version takes no stats rows and returns the rows of that version
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)),
+       (SELECT count(*) FROM dev.t AT (VERSION => 7) WHERE i > 3), (SELECT max(i) FROM dev.t AT (VERSION => 9))
+----
+[1, 2, 3]	1	11
+
+# the two branches moved the row counter of each table they numbered rows of, the counts are those of main
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY ALL
+----
+1	3	6
+2	3	4
+3	4	5
+
+include test/template/branch_write_invariants.test_template
