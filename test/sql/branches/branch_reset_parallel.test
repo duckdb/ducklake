@@ -1,0 +1,116 @@
+# name: test/sql/branches/branch_reset_parallel.test
+# description: the resets of one statement execute on several threads and take the lock of the branch functions in turn
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+# a time at which snapshot 0 was the head of main
+statement ok
+SET VARIABLE time_behind_0 = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+SET threads = 8
+
+# two branches are created in one statement and reset in the next one, one by a version and one by a time
+loop i 0 20
+
+statement ok
+SELECT COUNT(*) FROM (SELECT * FROM ducklake_create_branch('dl', 'a{i}')
+    UNION ALL SELECT * FROM ducklake_create_branch('dl', 'b{i}'))
+
+statement ok
+SELECT COUNT(*) FROM (SELECT * FROM ducklake_reset_branch('dl', 'a{i}', version => 0)
+    UNION ALL SELECT * FROM ducklake_reset_branch('dl', 'b{i}', timestamp => getvariable('time_behind_0')))
+
+endloop
+
+# every statement of two resets is one snapshot of main that records both names as created and as dropped
+query II
+SELECT COUNT(*), COUNT(*) FILTER (WHERE list_sort(changes['branches_created']) = ['a' || i, 'b' || i]
+    AND list_sort(changes['branches_dropped']) = ['a' || i, 'b' || i])
+FROM (SELECT changes, (snapshot_id - 3) // 2 AS i FROM ducklake_snapshots('dl')
+    WHERE snapshot_id >= 3 AND snapshot_id % 2 = 1)
+----
+20	20
+
+# each reset took an id of its own behind the two ids of the creations, every branch continues from snapshot 0
+query IIIII
+SELECT COUNT(*), COUNT(DISTINCT branch_id), MIN(branch_id), MAX(branch_id),
+    COUNT(*) FILTER (WHERE parent_id = 0 AND parent_branch_snapshot = 0)
+FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+40	40	3	80	40
+
+query II
+SELECT COUNT(*) FILTER (WHERE branch_id % 4 IN (3, 0)), COUNT(DISTINCT branch_name) FROM ducklake_branches('dl')
+WHERE branch_id <> 0
+----
+40	40
+
+# two resets of one name in one statement, the one that takes the lock second finds the name reset
+statement ok
+CALL ducklake_create_branch('dl', 'twice')
+
+loop i 0 10
+
+statement error
+SELECT COUNT(*) FROM (SELECT * FROM ducklake_reset_branch('dl', 'twice', version => 1)
+    UNION ALL SELECT * FROM ducklake_reset_branch('dl', 'twice', version => 0))
+----
+Branch "twice" is reset by this transaction and can be reset again after its commit
+
+endloop
+
+# a statement that ended left nothing, the branch stands under its id and main at the snapshot of its creation
+query IIII
+SELECT branch_id, parent_id, parent_branch_snapshot, (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+FROM ducklake_branches('dl') WHERE branch_name = 'twice'
+----
+81	0	41	42
+
+# a reset beside a creation and a drop in one statement
+loop i 0 10
+
+statement ok
+SELECT COUNT(*) FROM (SELECT * FROM ducklake_create_branch('dl', 'r{i}')
+    UNION ALL SELECT * FROM ducklake_create_branch('dl', 'd{i}'))
+
+statement ok
+SELECT COUNT(*) FROM (SELECT * FROM ducklake_reset_branch('dl', 'r{i}', version => 0)
+    UNION ALL SELECT * FROM ducklake_create_branch('dl', 'c{i}')
+    UNION ALL SELECT * FROM ducklake_drop_branch('dl', 'd{i}'))
+
+endloop
+
+# each of those statements is one snapshot of main with the reset, the creation and the drop
+query II
+SELECT COUNT(*), COUNT(*) FILTER (WHERE list_sort(changes['branches_created']) = ['c' || i, 'r' || i]
+    AND list_sort(changes['branches_dropped']) = ['d' || i, 'r' || i])
+FROM (SELECT changes, (snapshot_id - 44) // 2 AS i FROM ducklake_snapshots('dl')
+    WHERE snapshot_id >= 44 AND snapshot_id % 2 = 0)
+----
+10	10
+
+# the reset names continue from snapshot 0, the created ones from the head their statement read, no dropped one is left
+query IIII
+SELECT COUNT(*) FILTER (WHERE branch_name LIKE 'r%' AND parent_branch_snapshot = 0),
+    COUNT(*) FILTER (WHERE branch_name LIKE 'c%' AND parent_branch_snapshot % 2 = 1 AND parent_branch_snapshot >= 43),
+    COUNT(*) FILTER (WHERE branch_name LIKE 'd%'), COUNT(DISTINCT branch_id)
+FROM ducklake_branches('dl') WHERE branch_id > 81
+----
+10	10	0	20
+
+statement ok
+DETACH dl

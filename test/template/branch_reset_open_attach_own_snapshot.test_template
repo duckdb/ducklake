@@ -1,0 +1,354 @@
+# Open attaches up to a reset to the fork on dl and meta, needs {DUCKLAKE_CONNECTION} and {open_dry_run}
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+# dev has the id 1 and continues from snapshot 2 of main, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# nothing commits on a branch yet, dev holds the snapshots 3 to 7 by hand and each adds a file with ten times its id
+loop k 3 8
+
+statement ok
+COPY (SELECT ({k} * 10)::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_{k}.parquet'
+    (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, 1000, 1000 + {k}, 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, 'inserted_into_table:1', NULL, NULL, NULL, 1)
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1000 + {k}, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_{k}.parquet', false,
+    'parquet', 1, file_size_bytes, {k} * 100 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_{k}.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1000 + {k}, {k}, false)
+
+endloop
+
+# no function creates a branch on a branch yet, kid continues from snapshot 5 of dev
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the pinned attach spells the name in another case than the row, the texts of an ended attach repeat the attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_pin (METADATA_CATALOG 'meta', BRANCH 'DEV', SNAPSHOT_VERSION 5)
+
+# a second pinned attach reads a snapshot below the one the reset goes to
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_CATALOG 'meta', BRANCH 'kid')
+
+# one more attach of dev holds the transaction that stays open to the end of the second part
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_long (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query III
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_dev.snapshots())
+----
+7	[1, 2, 3, 4, 30, 40, 50, 60, 70]	[0, 1, 2, 3, 4, 5, 6, 7]
+
+query II
+SELECT (SELECT id FROM at_pin.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_pin.t)
+----
+5	[1, 2, 3, 4, 30, 40, 50]
+
+query II
+SELECT (SELECT id FROM at_low.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_low.t)
+----
+3	[1, 2, 3, 4, 30]
+
+query III
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_kid.snapshots())
+----
+5	[1, 2, 3, 4, 30, 40, 50]	[0, 1, 2, 3, 4, 5]
+
+# a transaction of the attach begins with its head read and the listing of the branches
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 4, 30, 40, 50, 60, 70]
+
+statement ok
+CALL disable_logging()
+
+statement ok
+SET VARIABLE first_reads = (SELECT list_sort(list(query)) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %' OR regexp_matches(query, 'ducklake_branch\b'))
+
+query I
+SELECT len(getvariable('first_reads'))
+----
+2
+
+# a transaction of the attach of dev reads its head before the reset
+statement ok con1
+BEGIN
+
+query II con1
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+7	[1, 2, 3, 4, 30, 40, 50, 60, 70]
+
+# so does the transaction that stays open
+statement ok con2
+BEGIN
+
+query II con2
+SELECT (SELECT id FROM at_long.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_long.t)
+----
+7	[1, 2, 3, 4, 30, 40, 50, 60, 70]
+
+# the reset of dev to its own snapshot 4
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+# the row of the id 1 keeps its commits and has no name, the name stands under the id 3
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	kid	1	5
+3	dev	1	4
+
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1)
+----
+[3, 4, 5, 6, 7]	[3, 4, 5, 6, 7, 8]
+
+# nothing was deleted, the transaction that read its head before the reset reads on at that head to its end
+query III con1
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_dev.snapshots())
+----
+7	[1, 2, 3, 4, 30, 40, 50, 60, 70]	[0, 1, 2, 3, 4, 5, 6, 7]
+
+# the name of its branch reads the head of the transaction while the row of its branch id stands
+query I con1
+SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'dev')
+----
+[1, 2, 3, 4, 30, 40, 50, 60, 70]
+
+# the dry run of an expiry answers in that transaction as well, the including file holds what its catalog lists
+query I con1
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('at_dev', dry_run => true,
+    versions => [3, 4, 5, 6, 7])
+----
+{open_dry_run}
+
+# neither the read by name nor the dry run moves the head or the table of the transaction
+query II con1
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+7	[1, 2, 3, 4, 30, 40, 50, 60, 70]
+
+statement ok con1
+COMMIT
+
+# the next transaction finds the row of its branch id without the name and the name under another id
+statement error con1
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+# the transaction that ends issued its head read and the listing of the branches and no other statement
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT list_sort(list(query)) = getvariable('first_reads') FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true
+
+statement error
+SELECT id FROM at_dev.current_snapshot()
+----
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+statement error
+SELECT snapshot_id FROM ducklake_snapshots('at_dev')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+# a snapshot the name still reads is no way around it, nor is the name of the branch
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 3)
+----
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'dev')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+# the attach pinned at a snapshot reads the head first and ends as well
+statement error
+SELECT list(i ORDER BY i) FROM at_pin.t
+----
+The branch "DEV" that DuckLake "at_pin" is attached at was reset: detach and attach it again
+
+# so does the attach pinned at a snapshot the name still reads
+statement error
+SELECT list(i ORDER BY i) FROM at_low.t
+----
+The branch "dev" that DuckLake "at_low" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH at_low
+
+# the listing of the branches reads no head, it answers on the attach that ended
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('at_dev') ORDER BY branch_id
+----
+0	main
+1	(empty)
+2	kid
+3	dev
+
+# a transaction that begins with the dry run of an expiry reads no head, the listing of the branches it issues ends it
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', dry_run => true, versions => [3, 4, 5, 6, 7])
+----
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+statement ok
+CALL disable_logging()
+
+# it issued no head read, the probe for branches and one listing of them name the branch table
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %'),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0	2
+
+# the attach of kid reads on through the row without a name, as a new attach of kid does
+query III
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_kid.snapshots())
+----
+5	[1, 2, 3, 4, 30, 40, 50]	[0, 1, 2, 3, 4, 5]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid_new (METADATA_CATALOG 'meta', BRANCH 'kid')
+
+query III
+SELECT (SELECT id FROM at_kid_new.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid_new.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_kid_new.snapshots())
+----
+5	[1, 2, 3, 4, 30, 40, 50]	[0, 1, 2, 3, 4, 5]
+
+statement ok
+DETACH at_kid_new
+
+# a new attach of the name reads main up to 2, the row without a name up to 4 and the new row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_new (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query III
+SELECT (SELECT id FROM at_new.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_new.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_new.snapshots())
+----
+4	[1, 2, 3, 4, 30, 40]	[0, 1, 2, 3, 4]
+
+# snapshot 5 is no snapshot of the name any more, a new attach pinned at it is refused
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_gone (METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 5)
+----
+No snapshot found at version 5
+
+# the id 3 commits a snapshot 5 of its own by hand, a file with the value 55
+statement ok
+COPY (SELECT 55::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_new_5.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 5, NOW(), schema_version, 1000, 1009, 3 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (5, 'inserted_into_table:1', NULL, NULL, NULL, 3)
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1008, 1, '{TEST_DIR}/{BASE_TEST_NAME}_new_5.parquet', false,
+    'parquet', 1, file_size_bytes, 800 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_new_5.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (3, 1, 1008, 5, false)
+
+# behind the commit of the new id the transaction that stayed open reads its head on, also by the name of its branch
+query III con2
+SELECT (SELECT id FROM at_long.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_long.t),
+    (SELECT list(i ORDER BY i) FROM at_long.t AT (VERSION => 'dev'))
+----
+7	[1, 2, 3, 4, 30, 40, 50, 60, 70]	[1, 2, 3, 4, 30, 40, 50, 60, 70]
+
+# a transaction of the new attach reads its head, then the function resets dev to snapshot 2 of main
+statement ok con1
+BEGIN
+
+query III con1
+SELECT (SELECT id FROM at_new.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_new.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_new.snapshots())
+----
+5	[1, 2, 3, 4, 30, 40, 55]	[0, 1, 2, 3, 4, 5]
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+# the row of the id 3 is dropped, the name stands under the id 4 and continues from main, kid alone keeps the id 1
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	kid	1	5
+4	dev	0	2
+
+# the snapshot and the file event of the id 3 went with its row, its changes row stays below the key of the drop
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 3),
+    (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 3),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 3)
+----
+0	0	[5, 6]
