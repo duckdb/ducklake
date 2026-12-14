@@ -1,0 +1,106 @@
+# name: test/sql/branches/branch_since_main_merge.test
+# description: what main changed since the snapshot it shares with a branch, across merges and a rewrite of its files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+# dev continues from snapshot 2, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+statement ok
+INSERT INTO lake.t VALUES (4)
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes_since('lake', 'main', 't', 'dev') ORDER BY ALL
+----
+4	2	insert	3
+5	3	insert	4
+6	0	delete	1
+
+# snapshot 7 merges the two files above the shared snapshot, 8 rewrites the file dev inherits
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('lake')
+----
+t	2	1
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('lake', delete_threshold => 0)
+----
+t	1	1
+
+# the merged file begins at its merge, its rows keep their snapshots and row ids
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes_since('lake', 'main', 't', 'dev') ORDER BY ALL
+----
+4	2	insert	3
+5	3	insert	4
+6	0	delete	1
+
+query III
+SELECT snapshot_id, rowid, i FROM ducklake_table_insertions_since('lake', 'main', 't', 'dev') ORDER BY ALL
+----
+4	2	3
+5	3	4
+
+query III
+SELECT snapshot_id, rowid, i FROM ducklake_table_deletions_since('lake', 'main', 't', 'dev') ORDER BY ALL
+----
+6	0	1
+
+query IIT
+SELECT snapshot_id, branch_id, changes FROM ducklake_snapshots_since('lake', 'dev') ORDER BY snapshot_id
+----
+3	0	{branches_created=[dev]}
+4	0	{tables_inserted_into=[1]}
+5	0	{tables_inserted_into=[1]}
+6	0	{tables_deleted_from=[1]}
+7	0	{merge_adjacent=[1]}
+8	0	{rewrite_delete=[1]}
+
+# a second merge takes the merged file, the rewritten file and a new one
+statement ok
+INSERT INTO lake.t VALUES (5)
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('lake')
+----
+t	3	1
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes_since('lake', 'main', 't', 'dev') ORDER BY ALL
+----
+4	2	insert	3
+5	3	insert	4
+6	0	delete	1
+9	4	insert	5
+
+query I
+SELECT i FROM lake.t ORDER BY i
+----
+2
+3
+4
+5
