@@ -58,7 +58,6 @@ LogicalType InlinedDeletionType() {
 	return LogicalType::STRUCT(std::move(children));
 }
 
-//! The members of a file, then the begin of an earlier delete file and the bound of its dates
 LogicalType EarlierDeleteFileType() {
 	auto children = StructType::GetChildTypes(FileType());
 	children.emplace_back("begin_snapshot", LogicalType::UBIGINT);
