@@ -1080,6 +1080,7 @@
     {
       "reason": "Creates or drops branches, which a REST client cannot",
       "paths": [
+        "test/sql/branches/branch_cherry_pick_attach_replace.test",
         "test/sql/branches/branch_cherry_pick_beside_source.test",
         "test/sql/branches/branch_cherry_pick_branch_change.test",
         "test/sql/branches/branch_cherry_pick_concurrent.test",
