@@ -218,6 +218,8 @@ public:
 	DuckLakeSnapshotCommit &GetCommitInfo();
 	//! Execute SQL on the metadata connection without placeholder substitution or metadata-manager wrapping.
 	unique_ptr<QueryResult> ExecuteRaw(string query);
+	//! Runs a read outside the metadata transaction, on a connection that sees every commit made so far
+	unique_ptr<QueryResult> ExecuteRawAtHead(string query);
 	//! Execute a statement on the metadata connection, logged with its query text like ExecuteRaw.
 	unique_ptr<QueryResult> ExecuteStatement(unique_ptr<SQLStatement> statement);
 	Connection &GetConnection();
@@ -314,7 +316,15 @@ public:
 	void RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &files);
 	//! Whether the metadata transaction expired snapshots, which a rollback restores
 	bool ExpiredSnapshotsInMetadataTransaction();
+	//! Whether statements of this transaction wrote to its metadata transaction
+	bool WroteMetadata();
 	void MarkMetadataWritten();
+	//! Whether this transaction created the DuckLake, which no other transaction writes before it commits
+	bool CreatedCatalog() const;
+	void MarkCatalogCreated();
+	//! Whether this transaction migrated the DuckLake and has not committed every step
+	bool MigratedCatalog() const;
+	void MarkCatalogMigrated();
 	//! Marks the inlined data flushed up to the snapshot, the commit deletes its rows and the rehomed ends
 	void MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id, bool wrote_files,
 	                                vector<DuckLakeRehomedEnd> rehomed_ends);
@@ -324,6 +334,12 @@ public:
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
 
 	bool ChangesMade() const;
+	//! Whether the transaction holds writes, also the options, expiries, cleanups and flushes that write no snapshot
+	bool HasPendingWrites();
+	//! The name of the database when the transaction started
+	const Identifier &GetNameAtStart() const {
+		return name_at_start;
+	}
 	//! Whether an attach at a branch can write, a catalog that shows concurrent commits must commit each statement
 	bool SupportsBranchWrites() const;
 	//! Refuses the writes of an attach at a branch that cannot write
@@ -376,6 +392,8 @@ public:
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
+	//! The committed branches this transaction drops or resets
+	vector<DuckLakeBranchInfo> GetDroppedBranches();
 
 	//! The catalog of the attached metadata database
 	Catalog &GetMetadataCatalog();
@@ -436,6 +454,7 @@ public:
 
 private:
 	void FlushChanges();
+	unique_ptr<Connection> NewMetadataConnection();
 	void BeginMetadataTransaction();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
 	void FlushNameMapCacheInvalidations();
@@ -510,10 +529,13 @@ private:
 private:
 	DuckLakeCatalog &ducklake_catalog;
 	DatabaseInstance &db;
+	const Identifier name_at_start;
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
 	mutex connection_lock;
 	bool metadata_transaction_released = false;
 	unique_ptr<Connection> connection;
+	//! Reads at the head of the catalog, it holds no transaction between two statements
+	unique_ptr<Connection> head_connection;
 	//! Flushes of several tables finalize in parallel while scans check the flushed tables
 	mutex flushed_inlined_lock;
 	//! The delete and insert actions of a MERGE finalize in parallel
@@ -529,6 +551,8 @@ private:
 	optional_idx expiry_snapshot_id;
 	//! Whether statements wrote to the metadata transaction, which a retried commit rolls back
 	bool metadata_written = false;
+	bool catalog_created = false;
+	bool catalog_migrated = false;
 	bool snapshots_expired = false;
 	//! Whether statements removed files after expiring snapshots, which a rollback restores without their files
 	bool removed_files_after_expiry = false;
