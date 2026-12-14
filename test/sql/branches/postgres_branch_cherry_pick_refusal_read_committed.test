@@ -361,10 +361,27 @@ CALL ducklake_cherry_pick('tgt', 'dev', 3)
 ----
 Not implemented Error: A DuckLake whose metadata catalog reads at READ COMMITTED does not support cherry picking yet
 
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 statement error
 CALL ducklake_cherry_pick('tgt', 'dev', 3)
 ----
 <REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
+
+statement ok
+CALL disable_logging()
+
+# the refused call reads the head of the lineage of tgt and the branch rows for its transaction, no row of the commit
+query TT
+SELECT catalog, list(CASE WHEN query LIKE '%OR branch_id = 2) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %'
+                          THEN 'head of tgt' ELSE call_read(query) END ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') GROUP BY catalog ORDER BY catalog
+----
+tgt	[head of tgt, branch rows]
 
 # also in a transaction, which the refused call ends
 statement ok
