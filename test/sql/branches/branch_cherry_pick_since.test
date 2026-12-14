@@ -70,6 +70,51 @@ SELECT p.*, s.* FROM ducklake_cherry_pick('lake', 'dev', 3) p, ducklake_shared_s
 ----
 main	t	2	0	0	0	2
 
+# a transaction holds the pick of 4 and the five functions behind it, they read what was committed in front of it
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	0	1	1
+
+query II
+FROM ducklake_shared_snapshot('lake', 'dev')
+----
+0	2
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots_since('lake', 'dev')
+----
+[3, 4, 5]
+
+# the table holds the row the open pick updated and not the row it deleted, no row function lists either
+query IIT
+SELECT rowid, i, v FROM lake.t WHERE i IN (3, 4)
+----
+2	3	C
+
+query I
+SELECT list(rowid ORDER BY rowid) FROM ducklake_table_insertions_since('lake', 'main', 't', 'dev')
+----
+[7, 8, 9]
+
+query I
+SELECT count(*) FROM ducklake_table_deletions_since('lake', 'main', 't', 'dev')
+----
+0
+
+query IIT
+SELECT snapshot_id, rowid, change_type FROM ducklake_table_changes_since('lake', 'main', 't', 'dev') ORDER BY rowid
+----
+4	7	insert
+5	8	insert
+5	9	insert
+
+statement ok
+ROLLBACK
+
 # a statement holds the steps of main and the pick of 4 behind them, it lists the steps committed in front of it
 query IITTIII
 SELECT s.snapshot_id, s.branch_id, p.* FROM ducklake_snapshots_since('lake', 'dev') s,
@@ -151,49 +196,6 @@ FROM dev_feed() ORDER BY snapshot_id, row_id, change_type
 4	2	update_postimage	3	C
 4	2	update_preimage	3	c
 4	3	delete	4	d
-
-# a transaction holds a pick and the five functions behind it, they read what was committed in front of it
-statement ok
-BEGIN
-
-query TTIII
-CALL ducklake_cherry_pick('lake', 'dev', 3)
-----
-main	t	2	0	0
-
-query II
-FROM ducklake_shared_snapshot('lake', 'dev')
-----
-0	2
-
-query I
-SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots_since('lake', 'dev')
-----
-[3, 4, 5, 6]
-
-# the rows of the open pick are in the table and in no row function
-query I
-SELECT count(*) FROM lake.t WHERE i IN (10, 11)
-----
-4
-
-query I
-SELECT list(rowid ORDER BY rowid) FROM ducklake_table_insertions_since('lake', 'main', 't', 'dev')
-----
-[2, 7, 8, 9]
-
-query I
-SELECT list(rowid ORDER BY rowid) FROM ducklake_table_deletions_since('lake', 'main', 't', 'dev')
-----
-[2, 3]
-
-query I
-SELECT count(*) FROM ducklake_table_changes_since('lake', 'main', 't', 'dev')
-----
-6
-
-statement ok
-ROLLBACK
 
 # a statement holds the five functions and a pick, each of them counts what was committed in front of it
 query IIIIII
