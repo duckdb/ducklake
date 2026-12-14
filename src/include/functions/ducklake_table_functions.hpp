@@ -59,11 +59,10 @@ public:
 	//! The snapshot of the version or timestamp option, or else the snapshot the transaction reads
 	static idx_t SnapshotFromOptions(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                                 const string &function_name);
-	//! A REST catalog refuses a branch function whose change its commit does not carry
+	//! Refuses a REST client, where branches are managed on the server
 	static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog);
-	//! The catalog of a branch function, no REST client whose commit lacks the change, no other catalog before 2.0
-	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
-	                                         bool rest_commit_carries_change = false);
+	//! The catalog of a branch function, no REST client and no catalog before 2.0
+	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input);
 	//! The side of the attached branch against the branch the value names
 	static DuckLakeBranchSide BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
 	                                              const Value &base_branch);
