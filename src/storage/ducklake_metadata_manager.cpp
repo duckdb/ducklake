@@ -8609,12 +8609,14 @@ JOIN %s data ON del.data_file_id = data.data_file_id
 WHERE data.table_id = %d AND data.end_snapshot IS NULL AND del.end_snapshot IS NULL)",
 	                                            delete_files, data_files, table_id.index));
 	if (has_inlined_file_deletions) {
+		// the files and inlined rows above are those of main, so are the deletions
 		deleted_counts.push_back(StringUtil::Format(
 		    R"(SELECT COUNT(*) AS n
 FROM {METADATA_CATALOG}.%s del
 JOIN %s data ON del.file_id = data.data_file_id
-WHERE data.table_id = %d AND data.end_snapshot IS NULL AND del.begin_snapshot <= {SNAPSHOT_ID})",
-		    SQLQuotedIdentifier::ToString(InlinedFileDeletionTableName(table_id)), data_files, table_id.index));
+WHERE data.table_id = %d AND data.end_snapshot IS NULL AND %s)",
+		    SQLQuotedIdentifier::ToString(InlinedFileDeletionTableName(table_id)), data_files, table_id.index,
+		    InlinedDeletionView(row_visibility, DuckLakeBranchChain::Main(), "del", "{SNAPSHOT_ID}")));
 	}
 	for (auto &table_name : inlined_tables) {
 		auto inlined_rows = InlinedRowSource(Identifier(table_name), col_names, row_visibility);
