@@ -74,7 +74,7 @@ SELECT list(i ORDER BY i) FROM dev.t
 ----
 [1, 2, 10, 11]
 
-# the new row of dev writes at 5 and 6, deletes a row of the merged file at 7 and merges its own two files at 8
+# the new row of dev writes at 5 and 6, deletes a row of a source it inherits at 7 and merges its own two files at 8
 statement ok
 INSERT INTO dev.t VALUES (20)
 
@@ -89,7 +89,7 @@ SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
 ----
 2	1
 
-# the merged file of the row dev continues from is inherited, a rewrite on dev leaves it
+# the source dev deleted from is inherited from the row it continues from, a rewrite on dev leaves it
 query I
 SELECT count(*) FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
 ----
