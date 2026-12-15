@@ -323,6 +323,62 @@ SELECT snapshot, changed_rows, new_files - new_file_rows FROM main_state()
 ----
 10	1	0
 
+# side continues from snapshot 10 of main and holds no commit, its creation is snapshot 11
+statement ok
+CALL ducklake_create_branch('lake', 'side')
+
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+# a merge behind a call that ended in its one step is no change beside one, the commit is refused for the call
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+statement ok
+CALL ducklake_merge_branch('lake', 'side')
+
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
+
+# so is the commit behind a merge and a call that ended behind the steps of t, which wrote two files
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('lake', 'side')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+query I
+SELECT new_files()
+----
+3
+
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+# main holds neither merge and no file of the two calls, side stands
+query IIII
+SELECT snapshot, changed_rows, new_files - new_file_rows,
+    (SELECT count(*) FROM ducklake_branches('lake') WHERE branch_name = 'side') FROM main_state()
+----
+11	1	0	1
+
 include test/template/branch_write_invariants.test_template
 
 statement ok
