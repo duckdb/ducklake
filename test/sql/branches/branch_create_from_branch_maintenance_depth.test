@@ -1,0 +1,212 @@
+# name: test/sql/branches/branch_create_from_branch_maintenance_depth.test
+# description: a merge, a rewrite, an expiry and the cleanup on a branch created from a branch, with a branch under it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev writes two files at its snapshots 3 and 4, kid continues from 4 and its creation is snapshot 5 of dev
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# kid writes three files at its snapshots 5, 6 and 7
+statement ok
+INSERT INTO kid.t VALUES (20)
+
+statement ok
+INSERT INTO kid.t VALUES (21)
+
+statement ok
+INSERT INTO kid.t VALUES (22)
+
+# grandkid continues from snapshot 6 of kid, its creation is snapshot 8 of kid and no snapshot of dev
+statement ok
+CALL ducklake_create_branch('dl', 'grandkid', from_branch => 'kid', version => 6)
+
+statement ok
+INSERT INTO kid.t VALUES (23)
+
+statement ok
+INSERT INTO kid.t VALUES (24)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	kid	1	4
+3	grandkid	2	6
+
+# a merge on kid leaves its two files at or below the snapshot grandkid continues from and the files of dev and main
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('kid')
+----
+main	t	3	1
+
+query III
+SELECT branch_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility ORDER BY branch_id, snapshot_id
+----
+0	2	false
+1	3	false
+1	4	false
+2	5	false
+2	6	false
+2	7	false
+
+# kid deletes a row of its merged file at 12 and a row of the file of main at 13, a rewrite takes the file of kid alone
+statement ok
+DELETE FROM kid.t WHERE i = 22
+
+statement ok
+DELETE FROM kid.t WHERE i = 1
+
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('kid', delete_threshold => 0)
+----
+main	t	1	1
+
+query IT
+SELECT snapshot_id, regexp_replace(changes_made, ':.*', '') FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 2 ORDER BY snapshot_id
+----
+5	inserted_into_table
+6	inserted_into_table
+7	inserted_into_table
+8	created_branch
+9	inserted_into_table
+10	inserted_into_table
+11	merge_adjacent
+12	deleted_from_table
+13	deleted_from_table
+14	rewrite_delete
+
+# an expiry of kid by time keeps the snapshot grandkid continues from and its head, and selects nothing of dev
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('kid', older_than => now()) ORDER BY snapshot_id
+----
+5
+7
+8
+9
+10
+11
+12
+13
+
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id
+ORDER BY branch_id
+----
+0	[0, 1, 2, 3, 4, 5]
+1	[3, 4, 5]
+2	[6, 14, 15]
+
+# an expiry of dev keeps the snapshot kid continues from, the head of dev is the snapshot the creation of kid left
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', older_than => now()) ORDER BY snapshot_id
+----
+3
+
+# the rewrite is the head of kid, the file it ended and the delete file of that file stay while its snapshot does
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+7	2	3
+
+# kid commits again and expires the snapshot of the rewrite, the ended file began above that of grandkid and goes
+statement ok
+INSERT INTO kid.t VALUES (25)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('kid', versions => [6, 14, 15]) ORDER BY snapshot_id
+----
+14
+15
+
+# the delete file of kid on the file of main stays with kid
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+7	1	5
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('kid', cleanup_all => true)
+----
+5
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('kid', cleanup_all => true)
+----
+0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS grandkid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'grandkid', DATA_INLINING_ROW_LIMIT 0)
+
+# every branch reads its own rows and those of its parents up to the snapshot it continues from
+query I
+SELECT list(i ORDER BY i) FROM grandkid.t
+----
+[1, 2, 10, 11, 20, 21]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t
+----
+[2, 10, 11, 20, 21, 23, 24, 25]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10, 11]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+# grandkid commits above the snapshot it continues from
+statement ok
+INSERT INTO grandkid.t VALUES (30)
+
+query II
+SELECT (SELECT id FROM grandkid.current_snapshot()), (SELECT list(i ORDER BY i) FROM grandkid.t)
+----
+7	[1, 2, 10, 11, 20, 21, 30]
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

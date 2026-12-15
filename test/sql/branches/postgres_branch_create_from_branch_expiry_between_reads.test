@@ -1,0 +1,257 @@
+# name: test/sql/branches/postgres_branch_create_from_branch_expiry_between_reads.test
+# description: on Postgres under READ COMMITTED an expiry of a branch lands between two reads of a creation under it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_expiry_between_rc CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_expiry_between_rc', METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev continues from snapshot 2 of main, it commits and expires on a metadata catalog of its own at the default level
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_expiry_between_rc', METADATA_CATALOG 'meta_dev', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# every insert of dev adds the id of its snapshot, dev holds the snapshots 3 to 8
+loop snapshot 3 9
+
+statement ok
+INSERT INTO at_dev.t VALUES ({snapshot})
+
+endloop
+
+# the first insert of snapshot 4 of main waits, it is the batch of a creation behind the reads of its first attempt
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_expiry_between_rc.insert_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_expiry_between_rc.insert_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_expiry_between_rc.expiry_selected')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION branch_expiry_between_rc.hold_insert() RETURNS trigger
+LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''branch_expiry_between_rc.insert_began'') = 1 THEN
+        FOR tick IN 1..2400 LOOP
+            IF (SELECT is_called FROM branch_expiry_between_rc.insert_released) THEN
+                RETURN NEW;
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the batch of the creation was never released'';
+    END IF;
+    RETURN NEW;
+END $f$')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER hold_insert BEFORE INSERT ON branch_expiry_between_rc.ducklake_snapshot
+    FOR EACH ROW WHEN (NEW.snapshot_id = 4 AND NEW.branch_id = 0)
+    EXECUTE FUNCTION branch_expiry_between_rc.hold_insert()')
+
+# waits until a sequence was called, a session says through it how far it is
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION branch_expiry_between_rc.await_called(sequence_name text)
+RETURNS boolean LANGUAGE plpgsql AS $w$
+DECLARE called boolean;
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        EXECUTE format(''SELECT is_called FROM branch_expiry_between_rc.%I'', sequence_name) INTO called;
+        IF called THEN
+            RETURN true;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the sequence % was never called'', sequence_name;
+END $w$')
+
+# waits until that many sessions wait for a lock on the branch rows and answers the locks they wait for
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION branch_expiry_between_rc.await_waiters(waiters bigint)
+RETURNS text LANGUAGE plpgsql AS $w$
+DECLARE modes text;
+DECLARE waiting bigint;
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        SELECT count(*), string_agg(l.mode, '','' ORDER BY l.mode) INTO waiting, modes
+        FROM pg_locks l WHERE NOT l.granted AND l.locktype = ''relation''
+            AND l.relation = ''branch_expiry_between_rc.ducklake_branch''::regclass;
+        IF waiting >= waiters THEN
+            RETURN modes;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''% sessions never waited for the branch rows'', waiters;
+END $w$')
+
+# takes the lock that no read of the branch rows passes, it is granted when every transaction that read them ended
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION branch_expiry_between_rc.lock_branches() RETURNS boolean
+LANGUAGE plpgsql AS $l$
+BEGIN
+    LOCK TABLE branch_expiry_between_rc.ducklake_branch IN ACCESS EXCLUSIVE MODE;
+    RETURN true;
+END $l$')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 4
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_create_branch('dl', 'at8', from_branch => 'dev', version => 8)
+
+# the first attempt fails on the key 9 of dev, the second reads the head 9 of dev and then waits for the branch rows
+onlyif threadid=0
+statement error
+COMMIT
+----
+Transaction conflict - attempting to create branch at8 at snapshot 8 - but another transaction has expired the snapshot
+
+# an expiry of another snapshot takes the key 9 of dev once the batch of the creation waits
+onlyif threadid=1
+statement ok
+SELECT * FROM postgres_query('pg', 'SELECT branch_expiry_between_rc.await_called(''insert_began'')')
+
+onlyif threadid=1
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', versions => [3])
+----
+3
+
+# the expiry of snapshot 8 stays open, its transaction read the branch rows and the lock below waits for its end
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', versions => [8])
+----
+8
+
+onlyif threadid=1
+statement ok
+SELECT * FROM postgres_query('pg', 'SELECT nextval(''branch_expiry_between_rc.expiry_selected'')')
+
+# it commits once the second attempt of the creation waits for the branch rows behind that lock
+onlyif threadid=1
+query T
+SELECT * FROM postgres_query('pg', 'SELECT branch_expiry_between_rc.await_waiters(2)')
+----
+AccessExclusiveLock,AccessShareLock
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+onlyif threadid=2
+statement ok
+SELECT * FROM postgres_query('pg', 'SELECT branch_expiry_between_rc.await_called(''expiry_selected'')')
+
+onlyif threadid=2
+query T
+SELECT * FROM postgres_query('pg', 'SELECT branch_expiry_between_rc.lock_branches()')
+----
+true
+
+# the batch of the creation is released once the lock waits
+onlyif threadid=3
+statement ok
+SELECT * FROM postgres_query('pg', 'SELECT branch_expiry_between_rc.await_called(''expiry_selected'')')
+
+onlyif threadid=3
+query T
+SELECT * FROM postgres_query('pg', 'SELECT branch_expiry_between_rc.await_waiters(1)')
+----
+AccessExclusiveLock
+
+onlyif threadid=3
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_expiry_between_rc.insert_released''); END $r$')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the insert of the creation reached the trigger once, its second attempt sent no batch
+query II
+SELECT * FROM postgres_query('pg', 'SELECT is_called, last_value FROM branch_expiry_between_rc.insert_began')
+----
+true	1
+
+# both attempts read the newest row of dev ahead of the batch of the second expiry, the second checked behind it
+query III
+WITH log AS (SELECT timestamp AS logged, catalog, query FROM duckdb_logs_parsed('DuckLakeMetadata')),
+    expiry AS (SELECT max(logged) AS logged FROM log
+               WHERE catalog = 'at_dev' AND query LIKE '%INSERT INTO %ducklake_snapshot (%')
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1;%'
+        AND logged < (SELECT logged FROM expiry)),
+    count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE (branch_id = 1 AND snapshot_id = 8)%'
+        AND logged < (SELECT logged FROM expiry)),
+    count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE (branch_id = 1 AND snapshot_id = 8)%'
+        AND logged > (SELECT logged FROM expiry))
+FROM log WHERE catalog = 'dl'
+----
+2	1	1
+
+query III
+SELECT (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'at8'),
+    (SELECT max(snapshot_id) FROM dl.snapshots()),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_dev.snapshots() WHERE snapshot_id > 2)
+----
+0	3	[4, 5, 6, 7, 9, 10]
+
+query IT
+SELECT snapshot_id, changes FROM at_dev.snapshots() WHERE snapshot_id > 8 ORDER BY snapshot_id
+----
+9	{snapshots_expired=[3]}
+10	{snapshots_expired=[8]}
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_expiry_between_rc CASCADE')
