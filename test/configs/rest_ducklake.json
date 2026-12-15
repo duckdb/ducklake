@@ -878,6 +878,7 @@
         "test/sql/branches/branch_rebase_expired_changes_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_expiry_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_open_attach_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_orphan_cleanup_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_reset_concurrent_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_reset_held_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_stale_transaction_read_committed_postgres.test",
