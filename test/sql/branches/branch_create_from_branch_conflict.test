@@ -644,3 +644,31 @@ query II
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 50 AND snapshot_id > 5
 ----
 6	created_branch:"last"
+
+# a creation ends when another connection merged the branch it continues from, by hand merged holds its snapshot 42
+statement ok
+CALL ducklake_create_branch('dl', 'merged')
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 42, NOW(), schema_version, next_catalog_id, next_file_id, 55
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 41 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (42, NULL, NULL, NULL, NULL, 55)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'of_merged', from_branch => 'merged')
+
+query II con2
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'merged')
+----
+42	43
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*create branch with name of_merged - but another transaction has removed the branch it continues from.*
