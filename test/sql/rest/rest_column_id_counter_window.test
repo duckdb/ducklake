@@ -845,6 +845,193 @@ SELECT k, v, y, u FROM dl.m ORDER BY k
 1	x	NULL	NULL
 2	y	NULL	42
 
+# an alter that numbers a field of a struct names the number as well, dev5 forks main at its head
+statement ok
+CREATE TABLE dl.f AS SELECT 1 AS k, {'a': 1} AS s
+
+statement ok
+CREATE TABLE dl.g AS SELECT 1 AS k, {'a': 1} AS s
+
+query IIII rest_db:rest_server_con
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
+----
+25	23	10	20
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (5, 'dev5', 0, 25)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.f ADD COLUMN s.b INTEGER
+
+statement ok
+INSERT INTO dl.f VALUES (2, {'a': 2, 'b': 42})
+
+# dev5 adds a column to f by hand behind the ALTER, it takes the number 4
+statement ok rest_db:rest_server_con
+BEGIN;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) VALUES (26, NOW(), 24, 10, 20, 5);
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 4 THEN '5' ELSE 'Transaction conflict - another commit moved the column id counter of table 8' END AS BIGINT) WHERE table_id = 8;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column VALUES (4, 26, 8, 3, 'y', 'int32', NULL, NULL, true, NULL,
+    'literal', 'duckdb', 5);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions VALUES (26, 24, 8, 5);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (26, 'altered_table:8', NULL, NULL, NULL, 5);
+COMMIT;
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "8" - but another transaction has altered it
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server read the row of f for the number the alter of the field names and moved nothing
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+0	0	1	0
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# nothing of the commit landed, f has the columns and the number dev5 left
+query III rest_db:rest_server_con
+SELECT column_id, column_name, branch_id FROM __ducklake_metadata_rest_lake.ducklake_column WHERE table_id = 8
+ORDER BY column_id
+----
+1	k	0
+2	s	0
+3	a	0
+4	y	5
+
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter WHERE table_id = 8
+----
+8	5
+
+# the same statements again number the field behind the column of dev5
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.f ADD COLUMN s.b INTEGER
+
+statement ok
+INSERT INTO dl.f VALUES (2, {'a': 2, 'b': 42})
+
+statement ok
+COMMIT
+
+query III
+SELECT k, s.a, s.b FROM dl.f ORDER BY k
+----
+1	1	NULL
+2	2	42
+
+# the same for a type change that adds the field n to the struct of g
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.g ALTER s TYPE STRUCT(a INTEGER, n INTEGER)
+
+statement ok
+INSERT INTO dl.g VALUES (2, {'a': 2, 'n': 42})
+
+# dev5 adds a column to g by hand behind the ALTER, it takes the number 4
+statement ok rest_db:rest_server_con
+BEGIN;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) VALUES (27, NOW(), 25, 10, 20, 5);
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 4 THEN '5' ELSE 'Transaction conflict - another commit moved the column id counter of table 9' END AS BIGINT) WHERE table_id = 9;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column VALUES (4, 27, 9, 3, 'y', 'int32', NULL, NULL, true, NULL,
+    'literal', 'duckdb', 5);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions VALUES (27, 25, 9, 5);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (27, 'altered_table:9', NULL, NULL, NULL, 5);
+COMMIT;
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "9" - but another transaction has altered it
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server read the row of g for the number the type change names and moved nothing
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+0	0	1	0
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# nothing of the commit landed, g has the columns and the number dev5 left
+query III rest_db:rest_server_con
+SELECT column_id, column_name, branch_id FROM __ducklake_metadata_rest_lake.ducklake_column WHERE table_id = 9
+ORDER BY column_id
+----
+1	k	0
+2	s	0
+3	a	0
+4	y	5
+
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter WHERE table_id = 9
+----
+9	5
+
+# the same statements again number the field behind the column of dev5
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.g ALTER s TYPE STRUCT(a INTEGER, n INTEGER)
+
+statement ok
+INSERT INTO dl.g VALUES (2, {'a': 2, 'n': 42})
+
+statement ok
+COMMIT
+
+query III
+SELECT k, s.a, s.n FROM dl.g ORDER BY k
+----
+1	1	NULL
+2	2	42
+
+# the server gave each field the number 5 that the row of its table held and moved both rows behind it
+query IIII rest_db:rest_server_con
+SELECT table_id, column_id, column_name, parent_column FROM __ducklake_metadata_rest_lake.ducklake_column
+WHERE table_id IN (8, 9) AND column_id > 4 ORDER BY table_id
+----
+8	5	b	2
+9	5	n	2
+
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter WHERE table_id IN (8, 9)
+ORDER BY table_id
+----
+8	6
+9	6
+
 statement ok
 DETACH dl
 
