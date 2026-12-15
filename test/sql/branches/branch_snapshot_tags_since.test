@@ -187,21 +187,15 @@ SELECT snapshot_id, change_type, i, v FROM ducklake_table_changes_since('dev', '
 14	insert	12	r
 
 # the twin answers the same rows at its data commits in their order, none is missing or stands twice
-query II
-SELECT (SELECT count(*) FROM (
-            SELECT dense_rank() OVER (ORDER BY snapshot_id), change_type, i, v
-            FROM ducklake_table_changes_since('dev', 'main', 't', 'main')
-            EXCEPT ALL
-            SELECT dense_rank() OVER (ORDER BY snapshot_id), change_type, i, v
-            FROM ducklake_table_changes_since('plain', 'main', 't', 'main'))),
-       (SELECT count(*) FROM (
-            SELECT dense_rank() OVER (ORDER BY snapshot_id), change_type, i, v
-            FROM ducklake_table_changes_since('plain', 'main', 't', 'main')
-            EXCEPT ALL
-            SELECT dense_rank() OVER (ORDER BY snapshot_id), change_type, i, v
-            FROM ducklake_table_changes_since('dev', 'main', 't', 'main')))
+query ITIT
+SELECT snapshot_id, change_type, i, v FROM ducklake_table_changes_since('plain', 'main', 't', 'main') ORDER BY ALL
 ----
-0	0
+7	insert	10	p
+7	insert	11	q
+8	delete	2	b
+9	update_postimage	11	Q
+9	update_preimage	11	q
+10	insert	12	r
 
 # the steps of the side are the rows of ducklake_snapshots of the attach above the shared snapshot
 query II
