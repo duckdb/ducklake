@@ -1,0 +1,66 @@
+# name: test/sql/quack/branch_merge_open_attach.test
+# description: on Quack a transaction open on an attach of a branch reads the rows of the moment once the branch is merged
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev continues from snapshot 2 of main and inserts a row as its snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (2)
+
+# a transaction of the attach reads both rows
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2]
+
+# another connection merges the branch, its snapshot is snapshot 4 of main now
+statement ok con2
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I con2
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+# a statement reads the rows that stand when it runs, the branch holds no snapshot of its own any more
+query I con1
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1]
+
+statement ok con1
+COMMIT
+
+# the next transaction of the attach ends as on a dropped branch
+statement error con1
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+was dropped
