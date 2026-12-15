@@ -436,6 +436,10 @@ SELECT (SELECT list(tag_name ORDER BY tag_name) FROM ducklake_tags('mv')),
 statement ok
 COMMIT
 
+# the name stands at dev and ends a tag that dev wrote itself, the snapshot 11 of dev
+statement ok
+CALL ducklake_drop_tag('mv', 'd_tag')
+
 # every tag row and every end stands under the branch the name stood for when it was written
 query IIIII
 SELECT tag_name, snapshot_id, begin_snapshot, branch_id, snapshot_branch_id FROM meta.ducklake_snapshot_tag
@@ -452,8 +456,9 @@ o_tag	8	9	2	2
 
 query IIIII
 SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
-ORDER BY branch_id
+ORDER BY branch_id, tag_name
 ----
+1	d_tag	1	9	11
 1	gone	0	4	7
 2	late	0	7	10
 
@@ -465,6 +470,7 @@ WHERE contains(changes_made, '_tag:') AND branch_id > 0 ORDER BY branch_id, snap
 1	7	dropped_tag:"gone"
 1	9	created_tag:"d_tag"
 1	10	created_tag:"in_tx"
+1	11	dropped_tag:"d_tag"
 2	9	created_tag:"o_tag"
 2	10	dropped_tag:"late"
 
@@ -473,7 +479,7 @@ SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapsho
        (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
        (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 2)
 ----
-[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	[5, 6, 7, 8, 9, 10]	[8, 9, 10]
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	[5, 6, 7, 8, 9, 10, 11]	[8, 9, 10]
 
 # every snapshot of every lineage has its changes row
 query I
