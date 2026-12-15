@@ -1,5 +1,5 @@
 # name: test/sql/functions/ducklake_commit_null_retry_options.test
-# description: NULL retry options of ducklake_commit keep the defaults, NULL arguments and unknown versions are rejected
+# description: ducklake_commit defaults NULL retry options, rejects NULL positional arguments and unknown versions
 # group: [functions]
 
 require ducklake
