@@ -1,0 +1,51 @@
+# name: test/sql/remove_orphans/sqlite_wal_orphan_cleanup_later_commit.test
+# description: on a SQLite catalog in its WAL journal mode orphan cleanup keeps the files of a commit made after its transaction began
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_wal_orphan_cleanup_later_commit.db' AS dl (DATA_PATH '{TEST_DIR}/sqlite_wal_orphan_cleanup_later_commit', META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT COUNT(*) FROM dl.t
+----
+1
+
+statement ok con2
+INSERT INTO dl.t VALUES (2)
+
+# the transaction of con1 still reads the catalog as it was, the file of the later commit is no orphan
+query I con1
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+query I con1
+SELECT COUNT(*) FROM dl.t
+----
+1
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]

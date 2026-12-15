@@ -100,6 +100,11 @@ struct DuckLakeDataFile {
 	vector<DuckLakeRehomedDeletion> rehomed_deletions;
 	//! If the file was created by ducklake
 	bool created_by_ducklake = true;
+
+	//! The rows the file adds to its table, none for a flushed file, whose rows were inlined before
+	idx_t AddedRowCount() const {
+		return max_partial_file_snapshot.IsValid() ? 0 : row_count;
+	}
 };
 
 } // namespace duckdb

@@ -1,0 +1,42 @@
+# Counts the files scheduled for deletion that a row of a data file or a delete file still names
+
+# every statement reads one table of meta, as much as a statement on a Quack catalog may scan
+statement ok
+CREATE OR REPLACE TEMP TABLE scheduled_files AS
+SELECT path, path_is_relative FROM meta.ducklake_files_scheduled_for_deletion
+
+statement ok
+CREATE OR REPLACE TEMP TABLE lake_root AS
+SELECT value AS root FROM meta.ducklake_metadata WHERE key = 'data_path' AND scope IS NULL
+
+statement ok
+CREATE OR REPLACE TEMP TABLE live_data_files AS
+SELECT path, path_is_relative, table_id FROM meta.ducklake_data_file
+
+statement ok
+CREATE OR REPLACE TEMP TABLE live_delete_files AS
+SELECT path, path_is_relative, table_id FROM meta.ducklake_delete_file
+
+statement ok
+CREATE OR REPLACE TEMP TABLE table_paths AS
+SELECT table_id, schema_id, path, path_is_relative FROM meta.ducklake_table
+
+statement ok
+CREATE OR REPLACE TEMP TABLE schema_paths AS
+SELECT schema_id, path, path_is_relative FROM meta.ducklake_schema
+
+# a path resolves as in the cleanup: a relative one under table, schema and lake, a missing one as that of its parent
+query I
+SELECT count(*) FROM scheduled_files d, lake_root lake
+WHERE CASE WHEN d.path_is_relative THEN lake.root || d.path ELSE d.path END IN (
+    SELECT CASE WHEN NOT file_relative THEN file_path
+                WHEN NOT table_relative THEN table_path || file_path
+                WHEN NOT schema_relative THEN schema_path || table_path || file_path
+                ELSE lake.root || schema_path || table_path || file_path END
+    FROM (SELECT f.path AS file_path, f.path_is_relative AS file_relative,
+                 COALESCE(t.path, '') AS table_path, (t.path IS NULL OR t.path_is_relative) AS table_relative,
+                 COALESCE(s.path, '') AS schema_path, (s.path IS NULL OR s.path_is_relative) AS schema_relative
+          FROM (SELECT * FROM live_data_files UNION ALL SELECT * FROM live_delete_files) f
+          JOIN table_paths t USING (table_id) JOIN schema_paths s USING (schema_id)) r)
+----
+0
