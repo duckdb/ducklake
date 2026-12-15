@@ -26,7 +26,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # an upsert that matches no row inserts, snapshot 3 of the branch
 statement ok
@@ -104,7 +104,7 @@ CALL ducklake_create_branch('dl', 'quiet')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS quiet (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'quiet')
+    METADATA_CATALOG 'meta', BRANCH 'quiet', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 MERGE INTO quiet.t USING (SELECT 3 AS i, 'quiet' AS v) s ON t.i = s.i

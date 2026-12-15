@@ -85,7 +85,7 @@ CALL ducklake_create_branch('dl', 'far')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS far (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_conflict_files',
-    METADATA_CATALOG 'meta', BRANCH 'far')
+    METADATA_CATALOG 'meta', BRANCH 'far', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO far.t VALUES (20)

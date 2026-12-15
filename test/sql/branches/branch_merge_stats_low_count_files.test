@@ -48,7 +48,7 @@ CALL ducklake_create_branch('dl', 'dev1')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev1')
+    METADATA_CATALOG 'meta', BRANCH 'dev1', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 DELETE FROM dev.one WHERE id < 1000
@@ -89,7 +89,7 @@ CALL ducklake_create_branch('dl', 'dev2')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev2')
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 DELETE FROM dev.both WHERE id < 5000
@@ -154,7 +154,7 @@ CALL ducklake_create_branch('dl', 'dev3')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev3')
+    METADATA_CATALOG 'meta', BRANCH 'dev3', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 DELETE FROM dev.moved WHERE id < 5000
