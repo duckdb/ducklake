@@ -222,3 +222,69 @@ query I
 SELECT count(*) - getvariable('snapshots') FROM meta.ducklake_snapshot
 ----
 0
+
+# a table of its own and a branch that deletes one of its rows
+statement ok
+CREATE TABLE dl.m (i INTEGER)
+
+statement ok
+INSERT INTO dl.m VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.m WHERE i = 1
+
+statement ok
+DETACH dev
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a transaction of main inserts into the table in front of the merge
+statement ok con3
+BEGIN
+
+statement ok con3
+INSERT INTO dl.m VALUES (3)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok
+CALL disable_logging()
+
+# the client committed the merge in one batch of its own and did not call the commit function
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_commit(%'), count(*) FILTER (WHERE query LIKE '%merged_branch%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0	1
+
+# the staged commit meets the deletion that the merge gave to main and keeps the text of its rejection
+statement error con3
+COMMIT
+----
+<REGEX>:.*ducklake_commit: Failed to commit DuckLake transaction\.\nTransaction conflict - .*deleted from it.*
+
+# the file of the rejected commit is gone and the table reads what the merge left
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.m
+----
+[2]	true
