@@ -1,0 +1,209 @@
+# name: test/sql/branches/branch_expire_snapshots.test
+# description: an expiry on a branch removes snapshots of the branch and what they alone read, nothing of its parent
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+SET VARIABLE inherited_file = (SELECT MAX(data_file_id) FROM meta.ducklake_data_file)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev writes a file at its snapshot 3, a second at 4, ends the first at 5 and writes a third at 6
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+SET VARIABLE ended_file = (SELECT MAX(data_file_id) FROM meta.ducklake_data_file)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+# it ends the file it inherits at 7
+statement ok
+DELETE FROM dev.t WHERE i IN (1, 2)
+
+# main commits twice, its snapshots 4 and 5 have the ids of snapshots of dev
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+# an expiry on dev names no snapshot of its parent
+query I
+SELECT COUNT(*) FROM ducklake_expire_snapshots('dev', versions => [1, 2])
+----
+0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3, 4], dry_run => true) ORDER BY snapshot_id
+----
+3
+4
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3, 4]) ORDER BY snapshot_id
+----
+3
+4
+
+# the two snapshots of dev are gone, main keeps its snapshots of the same ids, the expiry is a commit of dev
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE snapshot_id >= 3 ORDER BY branch_id, snapshot_id
+----
+0	3
+0	4
+0	5
+1	5
+1	6
+1	7
+1	8
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 8
+----
+expired_snapshot:3,expired_snapshot:4
+
+# the changes rows of the expired snapshots stay
+query I
+SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id IN (3, 4)
+----
+2
+
+# the file dev wrote at 3 and ended at 5 is read by no snapshot of dev any more, its row is gone and it is scheduled
+query III
+SELECT (SELECT COUNT(*) FROM meta.ducklake_data_file WHERE data_file_id = getvariable('ended_file')),
+    (SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE data_file_id = getvariable('ended_file')),
+    (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion
+     WHERE data_file_id = getvariable('ended_file'))
+----
+0	0	1
+
+query I
+SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
+
+# the file dev inherits and ended keeps its row, the event of main and the end of dev
+query II
+SELECT branch_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility
+WHERE data_file_id = getvariable('inherited_file') ORDER BY branch_id
+----
+0	false
+1	true
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5)
+----
+[1, 2, 11]
+
+statement error
+SELECT * FROM dev.t AT (VERSION => 4)
+----
+No snapshot found at version 4
+
+# main reads its head and its snapshot 4 as before
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)
+----
+[1, 2, 3]
+
+# a branch that continues from dev at 6 keeps that snapshot, only a row written by hand names such a parent
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (50, 'child', 1, 6)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [5, 6]) ORDER BY snapshot_id
+----
+5
+
+# the head of dev stays whatever the filter selects, the fork of child too
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', older_than => now()) ORDER BY snapshot_id
+----
+7
+8
+
+query I
+SELECT snapshot_id FROM meta.ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id
+----
+6
+9
+10
+
+# nothing of main was selected, and the file dev inherits is still a file of main
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT COUNT(*) FROM meta.ducklake_data_file WHERE data_file_id = getvariable('inherited_file'))
+----
+6	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS child (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'child', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM child.t
+----
+[1, 2, 11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
+
+# the cleanup of main deletes the scheduled file of dev
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query I
+SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
