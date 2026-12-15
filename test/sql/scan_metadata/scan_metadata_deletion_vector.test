@@ -31,4 +31,4 @@ SELECT o['required_options'].value,
        o['delete_snapshot_filter'].value::UBIGINT = (SELECT id FROM lake.current_snapshot())
 FROM (SELECT file_options o FROM ducklake_scan_metadata('lake', 't')), ducklake_list_files('lake', 't') l
 ----
-[delete_file]	true	puffin	true	true	true
+[delete_file, delete_snapshot_filter]	true	puffin	true	true	true

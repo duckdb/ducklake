@@ -42,6 +42,12 @@ FROM (SELECT DISTINCT scan_options o FROM ducklake_scan_metadata('lake', 't')),
 ----
 1	table	true	true	true	true	true
 
+# the inherited multi-file options are still available
+query I
+SELECT DISTINCT scan_options['hive_partitioning'].value FROM ducklake_scan_metadata('lake', 't')
+----
+false
+
 # the file list is not part of the bind info
 query I
 SELECT DISTINCT scan_options['file_path'] FROM ducklake_scan_metadata('lake', 't')

@@ -107,7 +107,7 @@ SELECT o['required_options'].value, o['has_deletes'].value, o['inlined_file_dele
        o['delete_snapshot_filter'].value::UBIGINT = (SELECT id FROM lake.current_snapshot())
 FROM data_file_options()
 ----
-[delete_file, inlined_file_deletions]	true	[1, 3, 7]	true	true
+[delete_file, delete_snapshot_filter, inlined_file_deletions]	true	[1, 3, 7]	true	true
 
 query I
 SELECT count(*) FROM lake.t

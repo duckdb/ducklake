@@ -45,7 +45,7 @@ SELECT o['required_options'].value,
        o['delete_file_footer_size'].value::UBIGINT = l.delete_file_footer_size
 FROM (SELECT file_options o FROM ducklake_scan_metadata('lake', 't')), ducklake_list_files('lake', 't') l
 ----
-[delete_file]	true	parquet	true	true	true
+[delete_file, delete_snapshot_filter]	true	parquet	true	true	true
 
 query IIIIIII
 SELECT o['delete_file'].type, o['delete_file_format'].type, o['delete_file_size'].type,
@@ -70,7 +70,7 @@ SELECT file_options['delete_snapshot_filter'].value::UBIGINT = getvariable('dele
        file_options['required_options'].value
 FROM ducklake_scan_metadata('lake', 't') ORDER BY ALL
 ----
-true	[delete_file]
+true	[delete_file, delete_snapshot_filter]
 NULL	[]
 
 query II
@@ -159,11 +159,46 @@ SELECT file_options['required_options'].value,
        file_options['delete_snapshot_filter'].value::UBIGINT - file_options['snapshot_id'].value::UBIGINT
 FROM ducklake_scan_metadata('lake', 'u')
 ----
-[delete_file]	1
+[delete_file, delete_snapshot_filter]	1
 
 query II
 SELECT file_options['required_options'].value,
        file_options['delete_snapshot_filter'].value::UBIGINT - file_options['snapshot_id'].value::UBIGINT
 FROM ducklake_scan_metadata('lake', 'u', scan_type => 'insertions', start_snapshot => 0)
 ----
-[delete_file]	0
+[delete_file, delete_snapshot_filter]	0
+
+# the delete file contains a later delete that the first snapshot must ignore
+statement ok
+CREATE TABLE lake.history AS SELECT range a FROM range(5)
+
+statement ok
+DELETE FROM lake.history WHERE a = 1
+
+statement ok
+SET VARIABLE first_delete = (SELECT id FROM lake.current_snapshot())
+
+statement ok
+DELETE FROM lake.history WHERE a = 3
+
+statement ok
+SET VARIABLE opts = (SELECT file_options FROM ducklake_scan_metadata('lake', 'history',
+    snapshot_version => getvariable('first_delete')))
+
+query II
+SELECT getvariable('opts')['required_options'].value,
+       getvariable('opts')['delete_snapshot_filter'].value::UBIGINT = getvariable('first_delete')
+----
+[delete_file, delete_snapshot_filter]	true
+
+query II
+SELECT list(pos ORDER BY pos), list(pos ORDER BY pos) FILTER (
+    WHERE _ducklake_internal_snapshot_id <= getvariable('opts')['delete_snapshot_filter'].value::UBIGINT)
+FROM read_parquet(getvariable('opts')['delete_file'].value)
+----
+[1, 3]	[1]
+
+query I
+SELECT list(a ORDER BY a) FROM lake.history AT (VERSION => getvariable('first_delete'))
+----
+[0, 2, 3, 4]

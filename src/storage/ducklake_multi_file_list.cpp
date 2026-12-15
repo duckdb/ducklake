@@ -605,11 +605,12 @@ void DuckLakeMultiFileList::AddScanMetadata(const DuckLakeFileListEntry &file_en
 		if (!delete_file.encryption_key.empty()) {
 			options["delete_file_encryption_key"] = Value::BLOB_RAW(delete_file.encryption_key);
 		}
+		required_options.emplace_back("delete_file");
 		auto delete_snapshot_filter = GetDeleteSnapshotFilter(file_entry, HasLocalDelete(file_entry));
 		if (delete_snapshot_filter.IsValid()) {
 			options["delete_snapshot_filter"] = Value::UBIGINT(delete_snapshot_filter.GetIndex());
+			required_options.emplace_back("delete_snapshot_filter");
 		}
-		required_options.emplace_back("delete_file");
 	}
 	if (!file_entry.inlined_file_deletions.empty()) {
 		vector<idx_t> deleted_rows(file_entry.inlined_file_deletions.begin(), file_entry.inlined_file_deletions.end());

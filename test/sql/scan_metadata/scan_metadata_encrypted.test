@@ -26,4 +26,4 @@ SELECT o['required_options'].value, o['encryption_key'].type, o['delete_file_enc
        o['delete_file_encryption_key'].value != o['encryption_key'].value
 FROM (SELECT file_options o FROM ducklake_scan_metadata('lake', 't'))
 ----
-[delete_file]	BLOB	BLOB	true
+[delete_file, delete_snapshot_filter]	BLOB	BLOB	true
