@@ -49,6 +49,10 @@ struct DuckLakeCommitContext {
 	    };
 	//! Whether expiring snapshots is the only change of the transaction
 	bool only_expires_snapshots = false;
+	//! Writes a delete file of a merged branch again with its snapshots above the fork moved by the offset
+	std::function<DuckLakeDeleteFile(const DuckLakeMergedDeleteFile &, idx_t, idx_t)> rewrite_merged_delete_file;
+	//! Writes a data file of a merged branch again with the snapshots of its rows above the fork moved by the offset
+	std::function<DuckLakeDataFile(const DuckLakeMergedDataFile &, idx_t, idx_t)> rewrite_merged_data_file;
 	//! Rewrites the delete files whose new deletes are not dated to the commit snapshot.
 	std::function<void(idx_t)> set_delete_commit_snapshot = [](idx_t) {
 	};
@@ -221,6 +225,17 @@ struct DuckLakeCommitContext {
 	}
 };
 
+//! The checks of a commit that need more than the two change lists, each runs at its place among the rules
+struct DuckLakeConflictChecks {
+	std::function<void()> schemas;
+	std::function<void()> files;
+	std::function<void()> renames;
+	//! The tables whose inlined rows the commit deleted
+	set<TableIndex> tables_deleted_inlined_rows;
+	//! Whether a branch created meanwhile can read the files a compaction merged
+	bool branches_read_merged_files = true;
+};
+
 //! Holds the per-transaction mutable change state (new/dropped/renamed catalog entries, local file
 //! changes, flushed inlined tables) and owns the Commit() loop that flushes them into the metadata
 //! database. Owned by DuckLakeTransaction via a back-reference.
@@ -252,13 +267,24 @@ public:
 	void CheckColumnCounters(const DuckLakeCommitContext &context) const;
 	void CheckForConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
 	                       const DuckLakeCommitContext &context) const;
+	//! The rules of a commit over what it changed and what others changed since its snapshot
+	static void CheckChangeConflicts(const TransactionChangeInformation &changes,
+	                                 const SnapshotChangeInformation &other_changes,
+	                                 const DuckLakeConflictChecks &checks);
+	//! The rules of a commit for the schemas and entries it created and dropped
+	static void CheckSchemaConflicts(const TransactionChangeInformation &changes,
+	                                 const SnapshotChangeInformation &other_changes);
+	//! The rules for the renamed and dropped tables or views, the changes of others name a rename by its new name
+	static void CheckRenameConflicts(const string &kind, const set<TableIndex> &renamed, const set<TableIndex> &dropped,
+	                                 const set<TableIndex> &dropped_by_others, const set<TableIndex> &altered_by_others,
+	                                 const set<TableIndex> &renamed_by_others);
 	//! Fails when a snapshot tagged by this transaction was expired meanwhile
 	void CheckTaggedSnapshotsExist(const DuckLakeCommitContext &context) const;
 	//! The pairs of branch and snapshot that still exist among the given ones
 	static set<pair<idx_t, idx_t>> ExistingSnapshots(const DuckLakeCommitContext &context,
 	                                                 const vector<pair<idx_t, idx_t>> &targets);
 	//! Validates the branch changes against the committed branches, takes new ids, old keys, retired and deleted rows
-	void PrepareBranchChanges(const DuckLakeCommitContext &context);
+	void PrepareBranchChanges(const DuckLakeCommitContext &context, const DuckLakeSnapshot &latest_snapshot);
 	//! Whether this transaction resets the branch of the id
 	bool ResetsBranch(idx_t branch_id) const;
 	//! Whether this transaction resets the branch of the name
@@ -271,9 +297,11 @@ public:
 	                                                            idx_t branch_id) const;
 	//! Fails when the row of a branch that a reset names is gone or holds another name
 	static void CheckResetBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
-	//! Fails when a drop, a reset or a creation of this commit conflicts with a committed branch or one it creates
+	//! Fails when a drop, a reset, a merge or a creation of this commit conflicts with a committed or a new branch
 	void CheckBranchConflicts(const vector<DuckLakeBranchInfo> &branches,
 	                          const map<idx_t, optional_ptr<const DuckLakeBranchInfo>> &continuing) const;
+	//! Checks the branch changes again by the branch rows as they stand now, for a refusal that rests on later reads
+	void RecheckBranchConflicts(const DuckLakeCommitContext &context) const;
 	//! Fails when a new branch continues from a snapshot that was expired, or dropped with its branch, meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
 	//! The id of the first branch this commit creates
@@ -283,6 +311,47 @@ public:
 	//! The next snapshot key of every branch this commit drops, fails when a reset finds a commit its call did not read
 	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,
 	                                    const vector<DuckLakeBranchInfo> &branches, bool &holds_snapshot) const;
+	//! The branches this commit merges with what the merge of each does on main at its head
+	vector<DuckLakeBranchMerge> ReadBranchMerges(const DuckLakeCommitContext &context,
+	                                             const vector<DuckLakeBranchInfo> &branches,
+	                                             const DuckLakeSnapshot &target_head) const;
+	//! Reads the snapshots a merge replays, how far they move on main and the conflict each meets there
+	static void PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
+	                            const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
+	                            const std::function<unique_ptr<QueryResult>(string)> &executor);
+	//! Fails on the first snapshot of a merge that meets a conflict on main
+	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
+	//! The snapshots this commit takes over from the branches it merges
+	idx_t MergedSnapshotCount() const;
+	//! The delete files a merged branch added, each with what main holds on its data file
+	static vector<DuckLakeMergedDeleteFile>
+	ReadMergedDeleteFiles(const DuckLakeBranchMerge &merge,
+	                      const std::function<bool(TableIndex)> &deletion_table_exists,
+	                      const std::function<unique_ptr<QueryResult>(string)> &executor);
+	//! The statements that give main the rows of a merged branch, the statements of a drop then end the branch
+	string WriteBranchMerge(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
+	                        const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,
+	                        DuckLakeCommitState &commit_state);
+	//! Writes the files of the merged branches that hold snapshot ids again with the ids they have on main
+	void RewriteMergedFiles(const DuckLakeCommitContext &context, const DuckLakeSnapshot &commit_snapshot);
+	//! Lists a file the attempt is about to write for a merged branch
+	void AddMergedFile(const string &path);
+	//! Removes the files the last attempt wrote for the merged branches
+	void RemoveMergedFiles();
+	//! Forgets the files the attempt wrote for the merged branches
+	void KeepMergedFiles();
+	//! The files this transaction wrote that no committed snapshot names yet
+	void GetWrittenFiles(vector<string> &result) const;
+	//! The rows of the data files a merge wrote again name the new files, the old files are scheduled for deletion
+	string MergedDataFilesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
+	                          DuckLakeCommitState &commit_state) const;
+	//! A delete file of the branch takes the place of the one of main it stands in for, a rewritten one of its own
+	string MergedDeleteFilesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
+	                            DuckLakeCommitState &commit_state) const;
+	//! The table stats of main take in the data files the merged branch added and ended
+	string MergedStatsSql(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
+	                      const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,
+	                      DuckLakeCommitState &commit_state);
 	//! The ids of the snapshots the tags point at, as a SQL list
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
@@ -416,6 +485,8 @@ public:
 	map<TableIndex, map<FieldIndex, DuckLakeColumnStats>> added_field_stats;
 	//! The tables whose stored size this commit reads back from their live data files
 	set<TableIndex> refreshed_table_sizes;
+	//! The tables whose record count this commit reads back from their live data files and inlined rows
+	set<TableIndex> refreshed_record_counts;
 	//! The tables other transactions changed after the snapshot of a retried commit
 	set<TableIndex> tables_changed_by_others;
 	//! The next column id the statements of the transaction read for a table that existed before it
@@ -434,6 +505,22 @@ public:
 	vector<DuckLakeBranchInfo> dropped_branches;
 	//! The head a reset read for the branch it resets, by the id of the branch
 	map<idx_t, idx_t> reset_branch_heads;
+	//! The committed branches this transaction merges into main
+	vector<DuckLakeBranchInfo> merged_branches;
+	//! What the commit attempt read of the branches it merges
+	vector<DuckLakeBranchMerge> branch_merges;
+	//! The lineage of every branch the commit attempt merges, by the id of the branch
+	map<idx_t, DuckLakeBranchChain> merged_chains;
+	//! The tables whose stats the merges of the commit attempt changed
+	set<TableIndex> merged_stats_tables;
+	//! The files the commit attempt wrote for the merged branches, which a retry or CleanupFiles removes
+	vector<string> merged_files;
+	//! Guards the list against the listing of written files by another transaction
+	mutable mutex merged_files_lock;
+	//! The schema version of main that a merge of the commit attempt left behind, unset when it kept the version
+	optional_idx merged_schema_version;
+	//! Whether the commit attempt ended with a refusal of a merge, a text that no rule for a retry reads
+	bool merge_refused = false;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;
 	//! The snapshot key that the commit attempt takes for every branch it drops or retires, by the id of the branch

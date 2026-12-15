@@ -388,12 +388,12 @@ ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS file_lake (B
 statement error con2
 CHECKPOINT file_lake
 ----
-Failed to perform CHECKPOINT; in DuckLake:  A DuckLake attached at a branch does not support flushing inlined data yet
+Failed to perform CHECKPOINT; in DuckLake:  "file_lake" no longer stands for the attach that this CHECKPOINT was called on
 
 statement ok con2
 COMMIT
 
-# in a transaction that wrote the branch it is refused by the attach the transaction began on
+# in a transaction that wrote the branch it is refused at main
 statement ok con2
 BEGIN
 
@@ -406,7 +406,7 @@ ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS file_lake
 statement error con2
 CHECKPOINT file_lake
 ----
-A DuckLake attached at a branch does not support CHECKPOINT yet
+no longer stands for the attach that this CHECKPOINT was called on
 
 statement ok con2
 COMMIT

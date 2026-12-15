@@ -1,0 +1,356 @@
+# name: test/sql/branches/branch_merge_fast.test
+# description: a merge gives main the commits of a branch under their ids when main has not committed since the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CREATE TEMP TABLE fork_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE fork_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+# the snapshots 3 to 5, an insert, a delete on the first file and an insert, become the commits of a branch
+statement ok
+INSERT INTO dl.t VALUES (10), (11)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+INSERT INTO dl.t VALUES (20)
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, rows_at INTEGER[])
+
+loop v 2 6
+
+statement ok
+INSERT INTO want SELECT {v}, list(i ORDER BY i) FROM dl.t AT (VERSION => {v})
+
+endloop
+
+statement ok
+CREATE TEMP TABLE want_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE want_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+statement ok
+CREATE TEMP TABLE want_rowids AS SELECT rowid AS r, i FROM dl.t
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 2
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 2
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 2
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1 WHERE snapshot_id > 2
+
+# every branch numbers the rows of a table from its stats row, the counter stays where the branch left it
+statement ok
+CREATE TEMP TABLE head_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+DELETE FROM meta.ducklake_table_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_stats SELECT table_id, CASE WHEN f.table_id IS NULL THEN 0 ELSE f.record_count END,
+    coalesce(h.next_row_id, f.next_row_id), coalesce(f.file_size_bytes, 0)
+FROM head_stats h FULL JOIN fork_stats f USING (table_id)
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_column_stats SELECT * FROM fork_column_stats
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+2	[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 10, 11, 20]
+
+statement ok
+DETACH dev
+
+# the dry run lists the snapshots the merge would give main and changes nothing
+query IITTI
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true) ORDER BY source_snapshot
+----
+3	3	{tables_inserted_into=[1]}	NULL	0
+4	4	{tables_deleted_from=[1]}	NULL	0
+5	5	{tables_inserted_into=[1]}	NULL	0
+
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main
+1	dev
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+2
+
+query IITTI
+SELECT * FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+3	3	{tables_inserted_into=[1]}	NULL	0
+4	4	{tables_deleted_from=[1]}	NULL	0
+5	5	{tables_inserted_into=[1]}	NULL	0
+
+# the snapshot of the merge stands behind the snapshots of the branch
+query I
+SELECT id FROM dl.current_snapshot()
+----
+6
+
+query II
+SELECT count(*), list(i ORDER BY i) FROM dl.t
+----
+4	[2, 10, 11, 20]
+
+# main reads at each snapshot of the branch what the branch read there
+loop v 2 6
+
+query I
+SELECT (SELECT rows_at FROM want WHERE v = {v}) = (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => {v}))
+----
+true
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)
+----
+[2, 10, 11, 20]
+
+# the rows keep their row ids
+query I
+SELECT count(*) FROM want_rowids w FULL JOIN (SELECT rowid AS r, i FROM dl.t) m ON w.r = m.r AND w.i = m.i
+WHERE w.r IS NULL OR m.r IS NULL
+----
+0
+
+# the stats of main are those the commits wrote when main made them
+statement ok
+CREATE TEMP TABLE got_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE got_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+query I
+SELECT count(*) FROM ((SELECT * FROM got_stats EXCEPT SELECT * FROM want_stats)
+    UNION ALL (SELECT * FROM want_stats EXCEPT SELECT * FROM got_stats))
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT * FROM got_column_stats EXCEPT SELECT * FROM want_column_stats)
+    UNION ALL (SELECT * FROM want_column_stats EXCEPT SELECT * FROM got_column_stats))
+----
+0
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t WHERE i > 10
+----
+[11, 20]
+
+# the branch is gone, its changes rows stay with its next snapshot key, main holds copies and the merge
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 2
+ORDER BY branch_id, snapshot_id
+----
+0	3	inserted_into_table:1
+0	4	deleted_from_table:1
+0	5	inserted_into_table:1
+0	6	merged_branch:"dev"
+1	3	inserted_into_table:1
+1	4	deleted_from_table:1
+1	5	inserted_into_table:1
+1	6	NULL
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 2 ORDER BY snapshot_id
+----
+3	{tables_inserted_into=[1]}
+4	{tables_deleted_from=[1]}
+5	{tables_inserted_into=[1]}
+6	{branches_merged=[dev]}
+
+# the record of the merge names the snapshots of the branch, which kept their ids
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY old_snapshot_id
+----
+0	6	1	3	3
+0	6	1	4	4
+0	6	1	5	5
+
+# no row of the catalog names the branch but its changes rows
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1)
+    + (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1)
+----
+0	0
+
+# the snapshots of the branch are dated at the merge
+query I
+SELECT count(DISTINCT snapshot_time) FROM meta.ducklake_snapshot WHERE snapshot_id BETWEEN 3 AND 6
+----
+1
+
+# main numbers its next file above every file of the branch
+statement ok
+CREATE TEMP TABLE file_ids AS SELECT data_file_id AS file_id FROM meta.ducklake_data_file
+
+statement ok
+INSERT INTO file_ids SELECT delete_file_id FROM meta.ducklake_delete_file
+
+statement ok
+SET VARIABLE next_file_id = (SELECT next_file_id FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 6)
+
+query I
+SELECT getvariable('next_file_id') > max(file_id) FROM file_ids
+----
+true
+
+query I
+SELECT count(*) FROM ducklake_table_insertions('dl', 'main', 't', 3, 6)
+----
+3
+
+query I
+SELECT count(*) FROM ducklake_table_deletions('dl', 'main', 't', 3, 6)
+----
+1
+
+# the snapshots of the branch share the time of the merge, a read by that time reads them in the order of their ids
+statement ok
+SET VARIABLE merge_time = (SELECT max(snapshot_time)::TIMESTAMPTZ FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('merge_time'))
+----
+[2, 10, 11, 20]
+
+# the changes from that time on begin with the first snapshot of the branch
+query I
+SELECT count(*) FROM ducklake_table_insertions('dl', 'main', 't', getvariable('merge_time'), getvariable('merge_time'))
+----
+3
+
+query I
+SELECT count(*) FROM ducklake_table_deletions('dl', 'main', 't', getvariable('merge_time'), getvariable('merge_time'))
+----
+1
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%ORDER BY snapshot_time::TIMESTAMPTZ DESC, snapshot_id DESC%') > 0,
+    count(*) FILTER (WHERE query LIKE '%ORDER BY snapshot_time::TIMESTAMPTZ ASC, snapshot_id ASC%') > 0
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	true
+
+# main goes on from the merged head
+statement ok
+INSERT INTO dl.t VALUES (100)
+
+statement ok
+DELETE FROM dl.t WHERE i = 10
+
+query III
+SELECT list(i ORDER BY i), count(DISTINCT rowid), (SELECT id FROM dl.current_snapshot()) FROM dl.t
+----
+[2, 11, 20, 100]	4	8
+
+# a data file and a delete file never share an id
+statement ok
+DELETE FROM file_ids
+
+statement ok
+INSERT INTO file_ids SELECT data_file_id FROM meta.ducklake_data_file
+
+statement ok
+INSERT INTO file_ids SELECT delete_file_id FROM meta.ducklake_delete_file
+
+query I
+SELECT count(*) = count(DISTINCT file_id) FROM file_ids
+----
+true
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 11, 20, 100]
+
+statement ok
+DETACH dl
