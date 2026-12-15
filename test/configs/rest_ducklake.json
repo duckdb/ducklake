@@ -1055,6 +1055,7 @@
         "test/sql/branches/branch_write_inlined_insert.test",
         "test/sql/branches/branch_write_inlined_maintenance_frame.test",
         "test/sql/branches/branch_write_inlined_merge_commit_probe.test",
+        "test/sql/branches/branch_write_inlined_merge_deletion_rows.test",
         "test/sql/branches/branch_write_inlined_merge_refused.test",
         "test/sql/branches/branch_write_inlined_reset.test",
         "test/sql/branches/branch_write_inlined_reset_fork.test",
