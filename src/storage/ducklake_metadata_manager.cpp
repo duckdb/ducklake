@@ -9866,8 +9866,8 @@ static string CompactionEventUpdates(const string &visibility_table, const strin
 	return result;
 }
 
-string DuckLakeMetadataManager::WriteCompactions(const vector<DuckLakeCompactedFileInfo> &compactions,
-                                                 bool file_events, const DuckLakeBranchChain &chain) {
+string DuckLakeMetadataManager::WriteCompactions(const vector<DuckLakeCompactedFileInfo> &compactions, bool file_events,
+                                                 const DuckLakeBranchChain &chain) {
 	if (compactions.empty()) {
 		return {};
 	}

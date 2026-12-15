@@ -4265,15 +4265,15 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		auto compaction_merge_adjacent_changes =
 		    GetCompactionChanges(commit_state, CompactionType::MERGE_ADJACENT_TABLES);
 		batch_queries += write_data_files_sql(compaction_merge_adjacent_changes.new_files);
-		batch_queries += DuckLakeMetadataManager::WriteCompactions(
-		    compaction_merge_adjacent_changes.compacted_files, context.SupportsFileVisibilityEvents(),
-		    context.commit_chain);
+		batch_queries +=
+		    DuckLakeMetadataManager::WriteCompactions(compaction_merge_adjacent_changes.compacted_files,
+		                                              context.SupportsFileVisibilityEvents(), context.commit_chain);
 
 		auto compaction_rewrite_delete_changes = GetCompactionChanges(commit_state, CompactionType::REWRITE_DELETES);
 		batch_queries += write_data_files_sql(compaction_rewrite_delete_changes.new_files);
-		batch_queries += DuckLakeMetadataManager::WriteCompactions(
-		    compaction_rewrite_delete_changes.compacted_files, context.SupportsFileVisibilityEvents(),
-		    context.commit_chain);
+		batch_queries +=
+		    DuckLakeMetadataManager::WriteCompactions(compaction_rewrite_delete_changes.compacted_files,
+		                                              context.SupportsFileVisibilityEvents(), context.commit_chain);
 
 		// Rewriting deletes physically removes deleted rows, so the affected tables can become delete-free
 		// again. Recompute their EXACT global stats from the post-rewrite file set so MIN/MAX can once more be
