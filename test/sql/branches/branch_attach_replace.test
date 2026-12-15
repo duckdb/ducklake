@@ -1,0 +1,257 @@
+# name: test/sql/branches/branch_attach_replace.test
+# description: ATTACH OR REPLACE of the lake of an alias with a BRANCH, or over an attach at a branch, attaches anew
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 2)
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+CALL ducklake_create_branch('lake', 'other', version => 4)
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# a statement that names a branch attaches anew, the alias is at the branch
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+query III
+SELECT database_oid <> getvariable('oid'), options['branch'], (SELECT list(i ORDER BY i) FROM lake.t)
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	dev	[1]
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# the identical statement attaches anew as well
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+query III
+SELECT database_oid <> getvariable('oid'), options['branch'], (SELECT list(i ORDER BY i) FROM lake.t)
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	dev	[1]
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# the name of the branch in another case
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'OTHER')
+
+query III
+SELECT database_oid <> getvariable('oid'), options['branch'], (SELECT list(i ORDER BY i) FROM lake.t)
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	OTHER	[1, 2]
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# without a branch over an attach at a branch the statement attaches anew at main
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query III
+SELECT database_oid <> getvariable('oid'), options['branch'], (SELECT list(i ORDER BY i) FROM lake.t)
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	NULL	[1, 2, 3]
+
+statement ok
+INSERT INTO lake.t VALUES (4)
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# without a branch over an attach of main the statement keeps the attached database
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I
+SELECT database_oid = getvariable('oid') FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true
+
+# IF NOT EXISTS keeps it whatever the statement names
+statement ok
+ATTACH IF NOT EXISTS 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+query III
+SELECT database_oid = getvariable('oid'), options['branch'], (SELECT list(i ORDER BY i) FROM lake.t)
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	NULL	[1, 2, 3, 4]
+
+# the statement that names main attaches anew as well
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'main')
+
+query III
+SELECT database_oid <> getvariable('oid'), options['branch'], (SELECT list(i ORDER BY i) FROM lake.t)
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	main	[1, 2, 3, 4]
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# an attach made with the name main is an attach of main, a statement without a branch keeps it
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query II
+SELECT database_oid = getvariable('oid'), options['branch'] FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	main
+
+# a statement that fails keeps the attached database
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'nope')
+----
+No branch with the name "nope" exists
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH '')
+----
+BRANCH cannot be NULL or empty
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH NULL)
+----
+NULL is not supported as a valid option for ATTACH option
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH getvariable('no_such_variable'))
+----
+NULL is not supported as a valid option for ATTACH option
+
+query II
+SELECT database_oid = getvariable('oid'), (SELECT list(i ORDER BY i) FROM lake.t) FROM duckdb_databases()
+WHERE database_name = 'lake'
+----
+true	[1, 2, 3, 4]
+
+# a pin is looked up on the chain of the branch that the statement names
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'other', SNAPSHOT_VERSION 2)
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
+
+# the statement without the pin reads the head of the branch
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'other')
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2]
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# a snapshot that the chain of the named branch does not hold
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev', SNAPSHOT_VERSION 5)
+----
+No snapshot found at version 5
+
+query II
+SELECT database_oid = getvariable('oid'), (SELECT list(i ORDER BY i) FROM lake.t) FROM duckdb_databases()
+WHERE database_name = 'lake'
+----
+true	[1, 2]
+
+# main pinned at a snapshot, the statement that names main alone reads its head from there
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'main', SNAPSHOT_VERSION 2)
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'main')
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3, 4]
+
+# the alias stays the default database, bare names and a prepared statement follow its moves
+statement ok
+USE lake
+
+statement ok
+PREPARE read_t AS SELECT list(i ORDER BY i) FROM t
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+query II
+SELECT current_database(), (SELECT list(i ORDER BY i) FROM t)
+----
+lake	[1]
+
+query I
+EXECUTE read_t
+----
+[1]
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'other')
+
+query II
+SELECT current_database(), (SELECT list(i ORDER BY i) FROM t)
+----
+lake	[1, 2]
+
+query I
+EXECUTE read_t
+----
+[1, 2]
+
+statement ok
+USE memory
+
+# an option that is an expression moves an alias that is not the default database
+statement ok
+SET VARIABLE target = 'dev'
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH getvariable('target'))
+
+query II
+SELECT options['branch'], (SELECT list(i ORDER BY i) FROM lake.t) FROM duckdb_databases()
+WHERE database_name = 'lake'
+----
+dev	[1]

@@ -15,6 +15,28 @@
 
 namespace duckdb {
 
+//! The open transactions of one DuckLake
+struct DuckLakeOpenTransactions {
+	mutex lock;
+	reference_map_t<Transaction, shared_ptr<DuckLakeTransaction>> transactions;
+};
+
+//! The open transactions of the DuckLakes of an instance, also of a detached one while a transaction uses it
+struct DuckLakeInstanceTransactions : public ObjectCacheEntry {
+	mutex lock;
+	vector<weak_ptr<DuckLakeOpenTransactions>> open_transactions;
+
+	static string ObjectType() {
+		return "ducklake_instance_transactions";
+	}
+	string GetObjectType() override {
+		return ObjectType();
+	}
+	optional_idx GetEstimatedCacheMemory() const override {
+		return optional_idx();
+	}
+};
+
 class DuckLakeTransactionManager : public TransactionManager {
 public:
 	DuckLakeTransactionManager(AttachedDatabase &db_p, DuckLakeCatalog &ducklake_catalog);
@@ -24,6 +46,7 @@ public:
 	void RollbackTransaction(Transaction &transaction) override;
 
 	void Checkpoint(ClientContext &context, bool force = false) override;
+	//! Collects the files the open transactions of every DuckLake of the instance wrote
 	void GetWrittenFiles(vector<string> &result);
 
 private:
@@ -31,8 +54,8 @@ private:
 	shared_ptr<DuckLakeTransaction> RemoveTransaction(Transaction &transaction);
 
 	DuckLakeCatalog &ducklake_catalog;
-	mutex transaction_lock;
-	reference_map_t<Transaction, shared_ptr<DuckLakeTransaction>> transactions;
+	shared_ptr<DuckLakeOpenTransactions> open_transactions;
+	shared_ptr<DuckLakeInstanceTransactions> instance_transactions;
 	bool get_snapshot = true;
 };
 
