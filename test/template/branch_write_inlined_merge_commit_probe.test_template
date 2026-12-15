@@ -1,0 +1,210 @@
+# A merge whose branch inlines a row between the call of the merge and its commit, the commit probes again
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con1
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+# t is table 1, main writes twenty rows of it to a data file
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 120)
+
+# a table is counted by its name on the server, the listing of a client can differ from it
+statement ok
+SET VARIABLE table_count_begin = (SELECT CASE type
+    WHEN 'postgres' THEN $t$SELECT * FROM postgres_query('meta', 'SELECT count(*) FROM pg_tables
+        WHERE schemaname = current_schema() AND tablename = ''$t$
+    WHEN 'quack' THEN
+        $t$SELECT * FROM quack_query_by_name('meta', 'SELECT count(*) FROM duckdb_tables() WHERE table_name = ''$t$
+    ELSE $t$SELECT count(*) FROM duckdb_tables() WHERE database_name = 'meta' AND table_name = '$t$ END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+statement ok
+SET VARIABLE table_count_end = (SELECT CASE WHEN type IN ('postgres', 'quack') THEN $t$''')$t$ ELSE $t$'$t$ END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable table_count_begin <variable:table_count_begin>
+
+set variable table_count_end <variable:table_count_end>
+
+foreach catalog <variable:catalog_type>
+
+# dev continues from snapshot 2 and once from snapshot 3, neither holds a commit
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'once')
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	once	0	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the call of the merge meets a branch without a commit and plans no snapshot
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
+----
+0
+
+# dev inlines two rows behind the call, its commit registers its table
+statement ok
+INSERT INTO dev.t VALUES (40), (50)
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+
+# the commit of the merge reads the head of dev again and meets its rows
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nCannot merge branch "dev" yet, it holds inlined rows.*
+
+# the refused commit left the branch, the head of main and every row
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main
+1	dev
+2	once
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t)
+----
+4	20
+
+query I
+SELECT count(*) FROM dev.t
+----
+22
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1
+----
+2
+
+# dev goes on, a second call of the merge is refused at the call
+statement ok
+INSERT INTO dev.t VALUES (60)
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
+----
+23	[40, 50, 60]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev" yet, it holds inlined rows
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+----
+1
+
+# a merge with no retry left, behind a commit of its branch that landed behind its call
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS once (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'once', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con1
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_merge_branch('dl', 'once')
+----
+0
+
+statement ok
+INSERT INTO once.t VALUES (70)
+
+# its one attempt read the catalog in front of that commit, its batch meets a row that commit changed
+onlyif catalog=duckdb
+statement error con1
+COMMIT
+----
+Failed to flush changes into DuckLake: Conflict on update!
+
+onlyif catalog=postgres
+statement error con1
+COMMIT
+----
+could not serialize access due to concurrent update
+
+# on a SQLite catalog its first write meets the lock of the catalog file
+onlyif catalog=sqlite
+statement error con1
+COMMIT
+----
+database is locked
+
+# where reads show concurrent commits its one attempt reads the head behind that commit and meets the row
+onlyif catalog=quack
+statement error con1
+COMMIT
+----
+Cannot merge branch "once" yet, it holds inlined rows
+
+statement ok con1
+RESET SESSION ducklake_max_retry_count
+
+# the failed commit left the branch with its row
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main
+1	dev
+2	once
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+WHERE branch_id = 2
+----
+2	4	1	ducklake_inlined_data_1_2_2	2
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_2{table_count_end}
+----
+1
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM once.t
+----
+[70]
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t)
+----
+4	20
+
+endloop
