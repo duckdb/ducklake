@@ -1,0 +1,164 @@
+# name: test/sql/quack/branch_cherry_pick_onto_branch_held_read.test
+# description: on Quack a cherry pick onto a branch whose source is merged while a read of its call waits ends whole
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 1), (2, 2)
+
+# src has the id 1 and tgt the id 2, both continue from snapshot 2 of main, src inserts a row in its snapshot 3
+statement ok
+CALL ducklake_create_branch('lake', 'src')
+
+statement ok
+CALL ducklake_create_branch('lake', 'tgt', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'src', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO src.t VALUES (10, 10)
+
+statement ok
+DETACH src
+
+# the pick is the first call of the attach of tgt, which loads its catalog inside that call
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+# the merge is committed through an attach of its own while a read of that call waits
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'other_meta')
+
+# the server counts the reads of a held table and the releases, an arming names the read that waits and its release
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.read_began')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.read_released')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE main.read_arm AS SELECT 0::BIGINT AS k, 0::BIGINT AS r')
+
+# a view in the place of a table, the armed read of it waits in the server for its release and fails after a minute
+statement ok
+CREATE MACRO hold_reads(tbl) AS 'BEGIN; ALTER TABLE main.' || tbl || ' RENAME TO ' || tbl || '_rows;
+    CREATE VIEW main.' || tbl || ' AS SELECT * FROM main.' || tbl || '_rows
+    WHERE (WITH RECURSIVE w(i, released) AS (
+        SELECT 0, nextval(''main.read_began'') <> (SELECT k FROM main.read_arm)
+        UNION ALL
+        SELECT w.i + 1, a.r <= COALESCE((SELECT max(s.last_value) FROM duckdb_sequences() s
+            WHERE s.sequence_name = ''read_released'' AND w.i >= 0), 0)
+        FROM w, main.read_arm a WHERE NOT w.released AND w.i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(released) THEN true ELSE error(''the read was never released'') END FROM w); COMMIT'
+
+# the sort expressions are read through such a view from here on
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', hold_reads('ducklake_sort_expression'))
+
+# one statement that waits in the server until the armed read pauses, it fails when none paused within a minute
+statement ok
+CREATE MACRO read_paused() AS (SELECT waited FROM quack_query('{DUCKLAKE_CONNECTION}',
+    'WITH RECURSIVE w(i, paused) AS (SELECT 0, false UNION ALL
+    SELECT i + 1, (SELECT k <= COALESCE((SELECT last_value FROM duckdb_sequences()
+        WHERE sequence_name = ''read_began''), 0) FROM main.read_arm)
+    FROM w WHERE NOT paused AND i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(paused) THEN max(i) ELSE error(''no read paused'') END AS waited FROM w'))
+
+# the statements of an attach in the log, each is logged when it returns, its span begins at the end of the one before
+statement ok
+CREATE MACRO logged(attached) AS TABLE SELECT query, timestamp AS ended,
+    lag(timestamp) OVER (ORDER BY timestamp) AS idle_since
+    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attached
+
+# where a read of tgt stands to the commit of the other attach, around it when its span holds that of the commit
+statement ok
+CREATE MACRO read_beside_commit(read) AS (
+    SELECT string_agg(CASE WHEN l.ended < c.idle_since THEN 'before' WHEN l.idle_since > c.ended THEN 'behind'
+        WHEN l.idle_since < c.idle_since AND l.ended > c.ended THEN 'around' ELSE 'across' END, ' ' ORDER BY l.ended)
+    FROM logged('tgt') l, logged('other') c WHERE l.query LIKE read AND c.query LIKE '%BEGIN TRANSACTION;%COMMIT;%')
+
+# the next read of the sort expressions waits, the call of tgt loads its catalog behind the rows of the commit
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# the call finds no row to write, lists the branches again and is told that its branch was dropped, reset or merged
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('tgt', 'src', 3)
+----
+<REGEX>:.*cherry pick snapshot 3 of branch src - but another transaction has dropped, reset or merged the branch\n
+
+onlyif threadid=1
+statement ok
+SELECT read_paused()
+
+onlyif threadid=1
+statement ok
+CALL ducklake_merge_branch('other', 'src')
+
+# the armed read goes on behind the commit of the merge
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released'')')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the read of the sort expressions stands around the commit of the merge
+query T
+SELECT read_beside_commit('%ducklake_sort_expression%')
+----
+around
+
+# tgt gained no commit, the row of src stands on main by the merge alone
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 2
+----
+0
+
+query I
+SELECT list(id ORDER BY id) FROM tgt.t
+----
+[1, 2]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 2, 10]
+
+statement ok
+DETACH other
+
+statement ok
+DETACH tgt
+
+statement ok
+DETACH lake

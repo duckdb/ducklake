@@ -836,6 +836,7 @@
         "test/sql/quack/branch_cherry_pick_onto_branch_beside_target.test",
         "test/sql/quack/branch_cherry_pick_onto_branch_expiry.test",
         "test/sql/quack/branch_cherry_pick_onto_branch_failed_call.test",
+        "test/sql/quack/branch_cherry_pick_onto_branch_held_read.test",
         "test/sql/quack/branch_cherry_pick_torn_listing.test",
         "test/sql/quack/branch_create_beside_expiry.test",
         "test/sql/quack/branch_name_listed_mid_transaction.test",
