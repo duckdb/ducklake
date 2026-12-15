@@ -158,12 +158,12 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 concurrentloop threadid 0 2
 
-# the call finds no row to write, lists the branches again and is told that its branch was dropped or reset
+# the call finds no row to write, lists the branches again and is told that its branch was dropped, reset or merged
 onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev1', 6)
 ----
-<REGEX>:.*cherry pick snapshot 6 of branch dev1 - but another transaction has dropped or reset the branch\n
+<REGEX>:.*cherry pick snapshot 6 of branch dev1 - but another transaction has dropped, reset or merged the branch\n
 
 onlyif threadid=1
 statement ok
@@ -353,7 +353,7 @@ onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev4', 12)
 ----
-<REGEX>:.*cherry pick snapshot 12 of branch dev4 - but another transaction has dropped or reset the branch\n
+<REGEX>:.*cherry pick snapshot 12 of branch dev4 - but another transaction has dropped, reset or merged the branch\n
 
 onlyif threadid=1
 statement ok

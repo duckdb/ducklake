@@ -404,7 +404,7 @@ public:
 	                                                  idx_t snapshot_id);
 	//! Reads the bound commit and the snapshot before it over the chain of its branch, fails unless it is picked
 	void ReadPickedCommit(DuckLakePickedCommit &commit);
-	//! Fails with a conflict when the branch of the bound commit was dropped or reset since
+	//! Fails with a conflict when the branch of the bound commit was dropped, reset or merged since
 	void CheckPickedBranchRow(const DuckLakePickedCommit &commit);
 	//! Sets the query whose statement holds a cherry pick, MAXIMUM_QUERY_ID while the steps of that pick are planned
 	void SetPickQuery(idx_t query);

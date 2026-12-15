@@ -561,10 +561,10 @@ void DuckLakeTransactionState::CheckPickedSnapshotsExist(const DuckLakeCommitCon
 
 void DuckLakeTransactionState::CheckPickedBranchRow(const vector<DuckLakeBranchInfo> &branches,
                                                     const DuckLakePickedCommit &commit) {
-	// the row of a dropped branch is gone, the row of a reset one holds its name no more
+	// the row of a dropped or merged branch is gone, the row of a reset one holds its name no more
 	auto branch = DuckLakeBranchChain::FindBranch(branches, commit.chain.BranchId());
 	if (!branch || !StringUtil::CIEquals(branch->name, commit.branch_name)) {
-		ThrowPickConflict(commit, "dropped or reset the branch");
+		ThrowPickConflict(commit, "dropped, reset or merged the branch");
 	}
 }
 
