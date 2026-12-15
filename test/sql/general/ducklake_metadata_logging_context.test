@@ -1,0 +1,62 @@
+# name: test/sql/general/ducklake_metadata_logging_context.test
+# description: DuckLakeMetadata log entries carry the connection and query that issued them
+# group: [general]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/ducklake_metadata_logging_context')
+
+statement ok
+CREATE TABLE ducklake.tbl(id INTEGER)
+
+statement ok
+CALL enable_logging(['DuckLakeMetadata', 'QueryLog'])
+
+statement ok con1
+INSERT INTO ducklake.tbl VALUES (1)
+
+statement ok con2
+SELECT * FROM ducklake.tbl
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) > 0 FROM duckdb_logs WHERE type = 'DuckLakeMetadata'
+----
+true
+
+# every entry is scoped to the connection, transaction and query that issued it
+query I
+SELECT count(*) FROM duckdb_logs
+WHERE type = 'DuckLakeMetadata'
+  AND (scope != 'CONNECTION' OR connection_id IS NULL OR transaction_id IS NULL OR query_id IS NULL)
+----
+0
+
+# and joins to that statement in the query log
+query I
+SELECT count(*) FROM duckdb_logs m
+WHERE m.type = 'DuckLakeMetadata'
+  AND NOT EXISTS (
+    SELECT 1 FROM duckdb_logs q
+    WHERE q.type = 'QueryLog' AND q.connection_id = m.connection_id AND q.query_id = m.query_id
+  )
+----
+0
+
+# the insert and the select are told apart
+query I
+SELECT count(DISTINCT q.message) FROM duckdb_logs m
+JOIN duckdb_logs q ON q.type = 'QueryLog' AND q.connection_id = m.connection_id AND q.query_id = m.query_id
+WHERE m.type = 'DuckLakeMetadata'
+  AND (q.message LIKE 'INSERT INTO ducklake.tbl%' OR q.message LIKE 'SELECT * FROM ducklake.tbl%')
+----
+2

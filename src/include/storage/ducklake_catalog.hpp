@@ -326,6 +326,7 @@ public:
 
 	bool InMemory() override;
 	string GetDBPath() override;
+	bool HasConflictingAttachOptions(const string &path, const AttachOptions &attach_options) override;
 
 	bool SupportsTimeTravel() const override {
 		return true;
@@ -556,8 +557,8 @@ private:
 	void TrackCacheEntry(const string &key, const shared_ptr<ObjectCacheEntry> &entry);
 	//! Removes the entries of this DuckLake from the object cache, as their keys belong to this instance only
 	void EvictCacheEntries();
-	//! Fails when the name or the metadata catalog of this DuckLake belongs to another DuckLake
-	void RegisterCatalog();
+	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
+	void RegisterCatalog(ClientContext &context);
 	//! Returns whether no other DuckLake uses the metadata catalog
 	bool UnregisterCatalog();
 	//! Gives an entry loaded from the catalog the oid of its id, so it keeps its oid across snapshots
