@@ -4921,6 +4921,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				auto outcome = context.read_commit_outcome(error, commit_state);
 				if (outcome == DuckLakeCommitOutcome::PUBLISHED) {
 					ReportCommitOutcome(outcome);
+					KeepMergedFiles();
 					committed_tables.swap(commit_state.committed_tables);
 					committed_entry_oids.swap(commit_state.new_entry_oids);
 					break;
