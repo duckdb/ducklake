@@ -27,7 +27,16 @@ SELECT count(*) FROM lk.t1 WHERE i >= 100
 0
 
 statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO lk.t0 VALUES (200)
+
+statement ok con2
 INSERT INTO lk.t1 VALUES (100), (101)
+
+statement ok con2
+COMMIT
 
 # the change row of that commit loses its text
 statement ok con2
@@ -38,3 +47,8 @@ query I
 SELECT count(*) FROM lk.t1 WHERE i >= 100
 ----
 2
+
+query I
+SELECT count(*) FROM lk.t0 WHERE i >= 100
+----
+1

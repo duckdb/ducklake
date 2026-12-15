@@ -59,9 +59,18 @@ SELECT (stats(i)).min::INTEGER, (stats(i)).max::INTEGER FROM lk.a LIMIT 1
 ----
 1	100
 
-# or a value this one cannot read behind a kind it knows
+# or a value this one cannot read behind a kind it knows, for a commit that changed both tables
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO lk.a VALUES (300)
+
 statement ok con2
 INSERT INTO lk.b VALUES (200)
+
+statement ok con2
+COMMIT
 
 statement ok con2
 UPDATE __ducklake_metadata_lk.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:"main"."b"'
@@ -69,5 +78,10 @@ WHERE snapshot_id = (SELECT max(snapshot_id) FROM __ducklake_metadata_lk.ducklak
 
 query I
 SELECT count(*) FROM lk.b WHERE i > 2
+----
+1
+
+query I
+SELECT count(*) FROM lk.a WHERE i > 100
 ----
 1
