@@ -1,0 +1,67 @@
+# name: test/sql/branches/branch_expire_main_versions.test
+# description: an expiry on a branch leaves the ended rows of main that no snapshot of the branch lies inside
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev commits at its snapshots 3 to 5
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+# main makes a table at its snapshot 4 and drops it at 5
+statement ok
+CREATE TABLE dl.u AS SELECT 7 AS i
+
+statement ok
+DROP TABLE dl.u
+
+# the expiry of dev takes its snapshot 4, the one snapshot of dev inside the life of that table
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3, 4]) ORDER BY snapshot_id
+----
+3
+4
+
+# main still reads the table at the snapshot that holds it
+query I
+SELECT i FROM dl.u AT (VERSION => 4)
+----
+7
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10, 11, 12]
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
