@@ -561,7 +561,8 @@
         "test/sql/branches/branch_snapshot_tags_since.test",
         "test/sql/branches/branch_snapshot_tags_maintenance.test",
         "test/sql/branches/sqlite_wal_branch_snapshot_tags_maintenance.test",
-        "test/sql/branches/branch_snapshot_tags_attach_replace.test"
+        "test/sql/branches/branch_snapshot_tags_attach_replace.test",
+        "test/sql/branches/branch_snapshot_tags_attach_replace_pending.test"
       ]
     }
   ]
