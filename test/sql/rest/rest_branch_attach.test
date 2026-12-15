@@ -338,6 +338,23 @@ ATTACH 'ducklake:rest:{rest_server_dev}' AS again (BRANCH 'dev')
 ----
 The branch "dev" that DuckLake "rest_lake_dev" is attached at was reset: detach and attach it again
 
+# the branch created again is served under the prefix and merged into main, a new attach fails as behind the drop
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_again (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'dev')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_again', prefix := 'rest_lake_dev',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_merge_branch('rest_lake', 'dev')
+
+statement error
+ATTACH 'ducklake:rest:{rest_server_dev}' AS merged (BRANCH 'dev')
+----
+The branch "dev" that DuckLake "rest_lake_again" is attached at was dropped
+
 statement ok
 DETACH dev
 
