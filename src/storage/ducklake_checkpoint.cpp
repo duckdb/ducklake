@@ -13,10 +13,10 @@
 namespace duckdb {
 
 void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) {
-	if (ducklake_catalog.OnBranch() && !ducklake_catalog.GetAttached().IsReadOnly()) {
-		ducklake_catalog.ThrowUnsupportedOnBranch("CHECKPOINT");
-	}
 	auto conn = make_uniq<Connection>(ducklake_catalog.GetDatabase());
+	// the steps name the catalog, and its name can come to stand for another attach while they run
+	conn->context->registered_state->GetOrCreate<DuckLakeCheckpointState>(DuckLakeCheckpointState::KEY,
+	                                                                      ducklake_catalog);
 	DuckLakeUtil::CopyExtensionSettings(context, *conn->context);
 	// the errors of the steps become part of the CHECKPOINT error, which a global SET errors_as_json would nest
 	Settings::Set<ErrorsAsJSONSetting>(*conn->context, SetScope::SESSION, Value::BOOLEAN(false));
@@ -24,7 +24,11 @@ void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) 
 	// 2. We expire snapshots since these can create more compaction opportunities.
 	// 3. We call the compaction functions, merge_adjacent and rewrite, unclear what is the best order here.
 	// 4. We call the functions that delete files last, since these mostly result from compaction or expired snapshots.
-	vector<string> checkpoint_queries {"CALL ducklake_flush_inlined_data({CATALOG})"};
+	vector<string> checkpoint_queries;
+	if (!ducklake_catalog.OnBranch() || ducklake_catalog.GetAttached().IsReadOnly()) {
+		// a writable branch attach has no flush yet
+		checkpoint_queries.push_back("CALL ducklake_flush_inlined_data({CATALOG})");
+	}
 	// the server of a REST catalog performs the maintenance that expires snapshots and deletes files
 	bool expire_and_cleanup = !ducklake_catalog.IsREST();
 	if (expire_and_cleanup) {
