@@ -166,14 +166,15 @@ FROM meta.ducklake_snapshot_changes
 ----
 14	3	2
 
-# the flush left no inlined row and no deletion row of b3 and registered its data file and its delete file
-query IIII
-SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3),
-       (SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 3),
-       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 3 AND NOT is_delete),
-       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 3 AND NOT is_delete)
+# the flush left no inlined row of b3 and no deletion row of any branch, the branches that added files are b1 and b3
+query IITT
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3), (SELECT count(*) FROM meta.ducklake_inlined_delete_1),
+       (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_file_visibility
+        WHERE branch_id <> 0 AND NOT is_delete),
+       (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_delete_file_visibility
+        WHERE branch_id <> 0 AND NOT is_delete)
 ----
-0	0	1	1
+0	0	[1, 3]	[3]
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'b3', DATA_INLINING_ROW_LIMIT 10)
