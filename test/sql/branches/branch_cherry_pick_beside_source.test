@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_beside_source.test
-# description: a cherry pick on main beside a commit, a drop and a reset of its source branch lands or ends whole
+# description: a cherry pick on main beside a commit, drop, reset and merge of its source branch lands or ends whole
 # group: [branches]
 
 require ducklake
@@ -17,7 +17,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
 # the branches attach with the metadata catalog of lake
 set variable branch_meta meta
 
-# the attach that picks drops and resets the branches itself
+# the attach that picks drops, resets and merges the branches itself
 set variable other lake
 
 include test/template/branch_cherry_pick_beside_source.test_template
