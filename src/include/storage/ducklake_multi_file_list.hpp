@@ -36,6 +36,8 @@ public:
 	                                                MultiFilePushdownInfo &info,
 	                                                vector<unique_ptr<Expression>> &filters) const override;
 
+	//! Return the files with the scan metadata needed by external readers
+	vector<OpenFileInfo> GetAllFiles() const override;
 	FileExpandResult GetExpandResult() const override;
 	idx_t GetTotalFileCount() const override;
 	unique_ptr<NodeStatistics> GetCardinality(ClientContext &context) const override;
@@ -66,13 +68,15 @@ public:
 	static DuckLakeFileData GetDeleteData(const DuckLakeDeleteFile &delete_file);
 
 protected:
-	//! Get the i-th expanded file
+	//! Get the i-th file with just the options used by the native scan
 	OpenFileInfo GetFile(idx_t i) const override;
 
 private:
+	OpenFileInfo GetFileInternal(idx_t i, const vector<DuckLakeFileListEntry> &entries) const;
 	//! Set the options an external reader needs to read a data file
-	void AddScanMetadata(const DuckLakeFileListEntry &file_entry, ExtendedOpenFileInfo &extended_info) const;
-	//! The columns of a name map, as the list of structs that the files mapped by it share
+	void AddScanMetadata(const DuckLakeFileListEntry &file_entry, ExtendedOpenFileInfo &extended_info,
+	                     unordered_map<idx_t, Value> &name_maps) const;
+	//! The columns of a name map as a list of structs
 	Value GetNameMap(MappingIndex mapping_id) const;
 	void ApplyLocalChanges(DuckLakeTransaction &transaction) const;
 	void GetFilesForTable() const;
@@ -148,9 +152,6 @@ private:
 	mutable vector<DuckLakeDeleteScanEntry> delete_scans;
 	//! Filter pushdown information
 	unique_ptr<FilterPushdownInfo> filter_info;
-	//! The name maps of the files, by mapping id
-	mutable mutex name_map_lock;
-	mutable unordered_map<idx_t, Value> name_maps;
 };
 
 } // namespace duckdb

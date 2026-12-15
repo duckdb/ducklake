@@ -46,6 +46,23 @@ FROM ducklake_scan_metadata('lake', 't') WHERE path NOT LIKE '%scan_metadata_add
 ----
 []	NULL	NULL
 
+# both files added together share the same name map
+statement ok
+COPY (SELECT 2 AS x, 'a' AS y) TO '{DATA_PATH}/name_map_cache_a.parquet'
+
+statement ok
+COPY (SELECT 3 AS x, 'b' AS y) TO '{DATA_PATH}/name_map_cache_b.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/name_map_cache_*.parquet')
+
+query IIII
+SELECT count(*), count(DISTINCT file_options['mapping_id'].value),
+       count(file_options['name_map'].value), count(DISTINCT file_options['name_map'].value)
+FROM ducklake_scan_metadata('lake', 't') WHERE path LIKE '%name_map_cache_%.parquet'
+----
+2	1	2	1
+
 # nested columns keep their parent
 statement ok
 CREATE TABLE lake.nested(id INTEGER, s STRUCT(a INTEGER, b VARCHAR))

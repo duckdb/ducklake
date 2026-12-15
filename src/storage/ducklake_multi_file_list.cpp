@@ -468,15 +468,34 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 	if (i >= files.size()) {
 		return OpenFileInfo();
 	}
-	auto &file_entry = files[i];
+	return GetFileInternal(i, files);
+}
+
+vector<OpenFileInfo> DuckLakeMultiFileList::GetAllFiles() const {
+	auto &entries = GetFiles();
+	vector<OpenFileInfo> result;
+	result.reserve(entries.size());
+	unordered_map<idx_t, Value> name_maps;
+	for (idx_t i = 0; i < entries.size(); i++) {
+		auto file = GetFileInternal(i, entries);
+		if (entries[i].data_type == DuckLakeDataType::DATA_FILE) {
+			AddScanMetadata(entries[i], *file.extended_info, name_maps);
+		}
+		result.push_back(std::move(file));
+	}
+	return result;
+}
+
+OpenFileInfo DuckLakeMultiFileList::GetFileInternal(idx_t i, const vector<DuckLakeFileListEntry> &entries) const {
+	auto &file_entry = entries[i];
 	auto &file = file_entry.file;
 	OpenFileInfo result(file.path);
 	auto extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
-	idx_t inlined_data_file_start = files.size() - inlined_data_tables.size();
+	idx_t inlined_data_file_start = entries.size() - inlined_data_tables.size();
 	if (transaction_local_data) {
 		inlined_data_file_start--;
 	}
-	if (transaction_local_data && i + 1 == files.size()) {
+	if (transaction_local_data && i + 1 == entries.size()) {
 		// scanning transaction local data
 		extended_info->options["transaction_local_data"] = Value::BOOLEAN(true);
 		extended_info->options["inlined_data"] = Value::BOOLEAN(true);
@@ -504,12 +523,12 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 		if (file.footer_size.IsValid()) {
 			extended_info->options["footer_size"] = Value::UBIGINT(file.footer_size.GetIndex());
 		}
-		if (files[i].row_id_start.IsValid()) {
-			extended_info->options["row_id_start"] = Value::UBIGINT(files[i].row_id_start.GetIndex());
+		if (file_entry.row_id_start.IsValid()) {
+			extended_info->options["row_id_start"] = Value::UBIGINT(file_entry.row_id_start.GetIndex());
 		}
 		Value snapshot_id;
-		if (files[i].snapshot_id.IsValid()) {
-			snapshot_id = Value::BIGINT(NumericCast<int64_t>(files[i].snapshot_id.GetIndex()));
+		if (file_entry.snapshot_id.IsValid()) {
+			snapshot_id = Value::BIGINT(NumericCast<int64_t>(file_entry.snapshot_id.GetIndex()));
 		} else {
 			snapshot_id = Value(LogicalType::BIGINT);
 		}
@@ -530,7 +549,6 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 		if (file_entry.mapping_id.IsValid()) {
 			extended_info->options["mapping_id"] = Value::UBIGINT(file_entry.mapping_id.index);
 		}
-		AddScanMetadata(file_entry, *extended_info);
 	}
 	result.extended_info = std::move(extended_info);
 	return result;
@@ -571,7 +589,8 @@ static Value ColumnStatsValue(const unordered_map<idx_t, DuckLakeFileColumnStats
 }
 
 void DuckLakeMultiFileList::AddScanMetadata(const DuckLakeFileListEntry &file_entry,
-                                            ExtendedOpenFileInfo &extended_info) const {
+                                            ExtendedOpenFileInfo &extended_info,
+                                            unordered_map<idx_t, Value> &name_maps) const {
 	auto &options = extended_info.options;
 	// the options that change which rows of the file are visible
 	vector<Value> required_options;
@@ -610,7 +629,11 @@ void DuckLakeMultiFileList::AddScanMetadata(const DuckLakeFileListEntry &file_en
 		required_options.emplace_back("snapshot_filter_excluded");
 	}
 	if (file_entry.mapping_id.IsValid()) {
-		options["name_map"] = GetNameMap(file_entry.mapping_id);
+		auto &name_map = name_maps[file_entry.mapping_id.index];
+		if (name_map.IsNull()) {
+			name_map = GetNameMap(file_entry.mapping_id);
+		}
+		options["name_map"] = name_map;
 		required_options.emplace_back("mapping_id");
 	}
 	options["required_options"] = Value::LIST(LogicalType::VARCHAR, std::move(required_options));
@@ -621,11 +644,6 @@ void DuckLakeMultiFileList::AddScanMetadata(const DuckLakeFileListEntry &file_en
 }
 
 Value DuckLakeMultiFileList::GetNameMap(MappingIndex mapping_id) const {
-	lock_guard<mutex> l(name_map_lock);
-	auto entry = name_maps.find(mapping_id.index);
-	if (entry != name_maps.end()) {
-		return entry->second;
-	}
 	child_list_t<LogicalType> column_type;
 	column_type.emplace_back("column_id", LogicalType::UBIGINT);
 	column_type.emplace_back("source_name", LogicalType::VARCHAR);
@@ -647,9 +665,7 @@ Value DuckLakeMultiFileList::GetNameMap(MappingIndex mapping_id) const {
 		children.emplace_back("is_partition", Value::BOOLEAN(column.hive_partition));
 		columns.push_back(Value::STRUCT(std::move(children)));
 	}
-	auto result = Value::LIST(LogicalType::STRUCT(std::move(column_type)), std::move(columns));
-	name_maps.emplace(mapping_id.index, result);
-	return result;
+	return Value::LIST(LogicalType::STRUCT(std::move(column_type)), std::move(columns));
 }
 
 bool DuckLakeMultiFileList::HasLocalDelete(const DuckLakeFileListEntry &file_entry) const {
