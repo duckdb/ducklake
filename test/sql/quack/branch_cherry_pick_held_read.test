@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_cherry_pick_held_read.test
-# description: on Quack a cherry pick whose branch is dropped or reset while a read of its call waits ends whole
+# description: on Quack a cherry pick whose branch is dropped, reset or merged while a read of its call waits ends whole
 # group: [quack]
 
 require ducklake
@@ -484,6 +484,76 @@ SELECT count(*), min(id) FROM lake.t5
 ----
 19	1
 
+# a table of the last round, dev6 is a branch of the function and its one commit inserts a row
+statement ok
+{free_files}
+
+statement ok
+CREATE TABLE other.t6 (id INTEGER, a INTEGER)
+
+statement ok
+CALL ducklake_create_branch('other', 'dev6')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev6 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'other_meta', BRANCH 'dev6', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev6.t6 VALUES (1, 1)
+
+statement ok
+DETACH dev6
+
+# the next call of the lake loads its catalog again for the new table, the merge of dev6 lands in that load
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# the merge gave the rows of the commit to main, the call finds none to write and lists the branches again
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'dev6', 16)
+----
+<REGEX>:.*cherry pick snapshot 16 of branch dev6 - but another transaction has dropped, reset or merged the branch\n
+
+onlyif threadid=1
+statement ok
+SELECT read_paused()
+
+onlyif threadid=1
+statement ok
+CALL ducklake_merge_branch('other', 'dev6')
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released'')')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the read of the sort expressions stands around the commit of the merge
+query T
+SELECT read_beside_commit('%ducklake_sort_expression%')
+----
+around
+
+# the merge landed whole, main holds the row of dev6 once
+query I
+SELECT list((rowid, id, a) ORDER BY rowid) FROM lake.t6
+----
+[(0, 1, 1)]
+
 # no call left a change of a table
 loop k 1 5
 
@@ -507,6 +577,10 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 12	{inlined_delete=[5]}
 13	{branches_created=[dev5]}
 14	{branches_dropped=[dev5]}
+15	{tables_created=[main.t6]}
+16	{branches_created=[dev6]}
+17	{tables_inserted_into=[6]}
+18	{branches_merged=[dev6]}
 
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
