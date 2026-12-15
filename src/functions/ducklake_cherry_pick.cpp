@@ -161,6 +161,8 @@ public:
 			throw InvalidInputException(
 			    "ducklake_cherry_pick: a statement runs the call once, call it in a statement of its own");
 		}
+		// the steps write as they run, so the transaction commits only once the sink has recorded the pick
+		DuckLakeTransaction::Get(current.GetClientContext(), catalog).BeginPick();
 		PhysicalOperator::BuildPipelines(current, meta_pipeline);
 	}
 
