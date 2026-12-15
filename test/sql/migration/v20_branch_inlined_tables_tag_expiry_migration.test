@@ -36,7 +36,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 statement ok
 SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
 
-# the catalog as the first 2.0-dev1 builds wrote it, without the expiry time of tags and the table of the branches
+# the catalog loses the expiry time of tags and the registration table of the branches
 statement ok
 ALTER TABLE meta.ducklake_snapshot_tag DROP COLUMN expires_at
 
