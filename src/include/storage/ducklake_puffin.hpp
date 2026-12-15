@@ -11,9 +11,11 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/optional_ptr.hpp"
-#include "duckdb/common/set.hpp"
+#include "storage/ducklake_deleted_rows.hpp"
+#include "storage/ducklake_deletes_with_snapshots.hpp"
 
 namespace duckdb {
+class Allocator;
 class FileSystem;
 struct DuckLakeDeletionVectorData;
 
@@ -35,12 +37,21 @@ struct DuckLakePuffinWriteResult {
 struct DuckLakePuffinWriter {
 	struct BlobInput {
 		optional_idx snapshot_id;
-		//! Complete deletion vector as of snapshot_id (cumulative, not a delta)
-		optional_ptr<const set<idx_t>> positions;
+		//! The bitmap of a DELETE, when the blob has no snapshot
+		optional_ptr<const DuckLakeDeletedRows> rows;
+		//! Or these deletes, the blob is the complete deletion vector as of snapshot_id (cumulative, not a delta)
+		optional_ptr<const DuckLakeDeletesWithSnapshots> deletes;
+		//! How many positions the blob of deletes holds
+		idx_t deletes_count = 0;
+
+		idx_t Cardinality() const {
+			return rows ? rows->Count() : deletes_count;
+		}
 	};
 
-	static DuckLakePuffinWriteResult Write(FileSystem &fs, const string &path, const string &data_file_path,
-	                                       const vector<BlobInput> &blobs);
+	//! Blobs are encoded with allocator, one at a time
+	static DuckLakePuffinWriteResult Write(Allocator &allocator, FileSystem &fs, const string &path,
+	                                       const string &data_file_path, const vector<BlobInput> &blobs);
 };
 
 //! Reads deletion vectors from an Iceberg puffin container

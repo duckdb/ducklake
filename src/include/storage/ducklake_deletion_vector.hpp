@@ -8,8 +8,10 @@
 
 #pragma once
 
+#include "duckdb/common/allocator.hpp"
 #include "duckdb/common/common.hpp"
-#include "duckdb/common/set.hpp"
+#include "storage/ducklake_deleted_rows.hpp"
+#include "storage/ducklake_deletes_with_snapshots.hpp"
 #include <roaring/roaring64map.hh>
 
 namespace duckdb {
@@ -25,7 +27,9 @@ public:
 	//! Deserialize a deletion vector from a puffin blob
 	static unique_ptr<DuckLakeDeletionVectorData> FromBlob(data_ptr_t blob_start, idx_t blob_length);
 	//! Serialize deleted row positions into a deletion-vector-v1 puffin blob
-	static vector<data_t> ToBlob(const set<idx_t> &positions);
+	static AllocatedData ToBlob(Allocator &allocator, const DuckLakeDeletedRows &positions);
+	//! Only the positions deleted by snapshot_id or earlier
+	static AllocatedData ToBlob(Allocator &allocator, const DuckLakeDeletesWithSnapshots &deletes, idx_t snapshot_id);
 
 public:
 	roaring::Roaring64Map bitmap;

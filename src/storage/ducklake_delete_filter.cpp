@@ -1,6 +1,7 @@
 #include "storage/ducklake_delete_filter.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/file_open_flags.hpp"
+#include "duckdb/common/allocator.hpp"
 #include "storage/ducklake_deletion_vector.hpp"
 #include "storage/ducklake_puffin.hpp"
 #include "common/parquet_file_scanner.hpp"
@@ -88,7 +89,9 @@ DeleteFileScanResult DuckLakeDeleteFilter::ScanDeletionVectorFile(ClientContext 
 	auto file_handle = fs.OpenFile(delete_file.path, FileOpenFlags::FILE_FLAGS_READ);
 	auto file_size = NumericCast<idx_t>(file_handle->GetFileSize());
 
-	auto buffer = make_unsafe_uniq_array<data_t>(file_size);
+	// A puffin file with a blob per snapshot can be several times the size of its deletion vector, so the read buffer
+	// counts against memory_limit
+	auto buffer = BufferAllocator::Get(context).Allocate(file_size);
 	file_handle->Read(buffer.get(), file_size);
 
 	DuckLakePuffinReader reader(buffer.get(), file_size, delete_file.path);

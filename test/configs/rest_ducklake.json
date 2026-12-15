@@ -291,6 +291,7 @@
         "test/sql/cleanup/scheduled_file_size.test",
         "test/sql/cleanup/scheduled_file_size_flush.test",
         "test/sql/cleanup/scheduled_file_size_dev1.test",
+        "test/sql/delete/delete_same_transaction_mask_count.test",
         "test/sql/remove_files/remove_data_files_stats.test",
         "test/sql/data_inlining/inlined_companion_layout.test",
         "test/sql/data_inlining/inlined_shared_visibility_layout.test",
