@@ -198,7 +198,7 @@ SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes 
 ORDER BY snapshot_id
 ----
 1	4	inserted_into_table:1,deleted_from_table:1
-1	5	inserted_into_table:1
+1	5	inserted_into_table:1,delete_attempted_on_table:1
 
 # a new attach of dev reads the same rows
 statement ok
