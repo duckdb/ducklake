@@ -323,6 +323,43 @@ GROUP BY branch_id ORDER BY branch_id
 1	[3, 4, 5, 6]
 3	[3, 4]
 
+# last continues from snapshot 17 of main and inserts a row, it is merged behind the call of a pick, whose commit ends
+statement ok
+CALL ducklake_create_branch('lake', 'last')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS last (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'last', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO last.t VALUES (80, 80)
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'last', 18)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_merge_branch('{other}', 'last')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 18 of branch last - but another transaction has removed the snapshot\n
+
+# main holds the row once, by the merge
+query III
+SELECT rowid, id, a FROM lake.t ORDER BY rowid
+----
+0	1	1
+1	2	20
+10	40	40
+13	60	60
+14	80	80
+
 # no commit that ended left a file, the files of the dropped rows and four replaced delete files await their removal
 statement ok
 SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
