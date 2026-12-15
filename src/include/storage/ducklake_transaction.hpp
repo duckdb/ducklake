@@ -417,7 +417,7 @@ public:
 	//! Records a pick, whose commit takes the author, message and extra info of the picked commit if it has none
 	void AddPickedCommit(const DuckLakePickedCommit &commit);
 	//! Whether this transaction picked a commit, whose snapshots every attempt of its commit reads
-	bool HasPickedCommits();
+	bool HasPickedCommits() const;
 	//! Fails with the reason a commit is not picked
 	[[noreturn]] static void ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason);
 	//! The committed branches this transaction drops or resets
@@ -573,7 +573,7 @@ private:
 	//! The delete and insert actions of a MERGE finalize in parallel
 	mutex delete_attempted_lock;
 	//! The tag functions of one statement execute in parallel
-	mutex snapshot_tag_lock;
+	mutable mutex snapshot_tag_lock;
 	//! A statement sets the commit info while its scans read it for the queries they send
 	mutex commit_info_lock;
 	//! The ducklake_add_data_files calls of one statement read the next column id of a table in parallel

@@ -1,0 +1,106 @@
+# name: test/sql/branches/branch_cherry_pick_beside_merge.test
+# description: a cherry pick and a merge of a branch in one transaction, and a merge of a branch behind a pick from it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b')
+
+# ins and side continue from snapshot 2 of main, whose snapshots 3 and 4 create them
+foreach name ins side
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ins (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ins', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 3 of ins by ann inserts a row, side holds no commit
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('ins', 'ann', 'ten')
+
+statement ok
+INSERT INTO ins.t VALUES (10, 'x')
+
+statement ok
+COMMIT
+
+statement ok
+DETACH ins
+
+# the head of main, its rows of t, its branches and the files under the data path that no row of the catalog names
+statement ok
+CREATE MACRO lake_state() AS TABLE SELECT
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0) AS head,
+    (SELECT list(i ORDER BY rowid) FROM lake.t) AS t_rows,
+    (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('lake')) AS branches,
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - (SELECT count(*) FROM meta.ducklake_data_file)
+        - (SELECT count(*) FROM meta.ducklake_delete_file) AS unnamed_files
+
+# a transaction that picked a commit holds a change also once it deleted the picked row, a merge behind it is refused
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'ins', 3)
+----
+main	t	1	0	0
+
+statement ok
+DELETE FROM lake.t WHERE i = 10
+
+statement error
+CALL ducklake_merge_branch('lake', 'side')
+----
+Cannot merge branch "side", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# a merge ahead of such a pick is refused at the commit, no snapshot of main takes the author of the picked commit
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('lake', 'side')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'ins', 3)
+----
+main	t	1	0	0
+
+statement ok
+DELETE FROM lake.t WHERE i = 10
+
+statement error
+COMMIT
+----
+Cannot merge branch "side", a branch is merged in a transaction of its own
+
+query ITTI
+FROM lake_state()
+----
+4	[1, 2]	[main, ins, side]	0
+
+statement ok
+DETACH lake

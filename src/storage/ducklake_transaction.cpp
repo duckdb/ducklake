@@ -1110,7 +1110,7 @@ bool DuckLakeTransaction::CommitChangesMade() const {
 
 bool DuckLakeTransaction::ChangesMadeBesidesMerges() const {
 	return CommitChangesMade() || ExpiresSnapshotsOnCommit() || !config_option_undo.empty() || metadata_written ||
-	       removed_scheduled_files;
+	       removed_scheduled_files || HasPickedCommits();
 }
 
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {
@@ -2634,7 +2634,7 @@ void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
 	state->commit_info = commit_info;
 }
 
-bool DuckLakeTransaction::HasPickedCommits() {
+bool DuckLakeTransaction::HasPickedCommits() const {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	return !state->picked_commits.empty();
 }

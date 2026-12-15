@@ -412,6 +412,7 @@
       "paths": [
         "test/sql/branches/branch_attach_inlined.test",
         "test/sql/branches/branch_cherry_pick_attach_replace.test",
+        "test/sql/branches/branch_cherry_pick_beside_merge.test",
         "test/sql/branches/branch_cherry_pick_beside_source.test",
         "test/sql/branches/branch_cherry_pick_branch_attach.test",
         "test/sql/branches/branch_cherry_pick_delete_attempted.test",
