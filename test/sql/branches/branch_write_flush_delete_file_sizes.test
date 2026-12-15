@@ -14,10 +14,7 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 CREATE TEMP TABLE facts (step VARCHAR, twin VARCHAR, fact VARCHAR, value VARCHAR)
 
-# twin i is the lake of the configuration and its branch attach inlines
-set variable lake_i ducklake:{DUCKLAKE_CONNECTION}
-
-# twin f is a DuckDB file in every configuration and its branch attach writes files
+# twin i is the lake of the configuration and its branch inlines, twin f is a DuckDB file and its branch writes files
 set variable lake_f ducklake:{TEST_DIR}/{BASE_TEST_NAME}_f.db
 
 # p is table 1 and v table 2 of each twin
@@ -25,8 +22,8 @@ foreach twin i f
 
 onlyif twin=i
 statement ok
-ATTACH '{lake_i}' AS dli (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_i_files', METADATA_CATALOG 'metai',
-    DATA_INLINING_ROW_LIMIT 0)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dli (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_i_files',
+    METADATA_CATALOG 'metai', DATA_INLINING_ROW_LIMIT 0)
 
 onlyif twin=f
 statement ok
@@ -78,8 +75,8 @@ DELETE FROM dl{twin}.v WHERE i = 99
 # a second attach of main inlines its deletions
 onlyif twin=i
 statement ok
-ATTACH '{lake_i}' AS mqi (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_i_files', METADATA_CATALOG 'metai',
-    DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mqi (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_i_files',
+    METADATA_CATALOG 'metai', DATA_INLINING_ROW_LIMIT 10)
 
 onlyif twin=f
 statement ok
@@ -89,7 +86,7 @@ ATTACH '{lake_f}' AS mqf (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_f_files', META
 endloop
 
 statement ok
-ATTACH '{lake_i}' AS devi (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_i_files',
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS devi (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_i_files',
     METADATA_CATALOG 'metai', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
