@@ -694,9 +694,9 @@ FROM meta.ducklake_branch WHERE branch_name = 'work'
 ----
 11	9	10	10
 
-# a commit of a branch that rewrote data files wrote files that hold its snapshots, by a changes row by hand
+# a commit of a branch that flushed inlined data, by a changes row by hand as a branch attach refuses a flush
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'rewrite_delete:1' WHERE branch_id = 11 AND snapshot_id = 10
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inline_flush:1' WHERE branch_id = 11 AND snapshot_id = 10
 
 statement error
 CALL ducklake_rebase_branch('dl', 'work')
