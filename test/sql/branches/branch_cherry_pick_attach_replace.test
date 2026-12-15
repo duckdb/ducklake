@@ -131,7 +131,7 @@ CALL ducklake_cherry_pick('lake', 'main', 4)
 Cannot cherry pick snapshot 4 of branch "main": the attached branch holds it already
 
 query IT
-FROM main_commits()
+FROM main_commits() ORDER BY snapshot_id
 ----
 5	inserted_into_table:1,deleted_from_table:1
 6	inserted_into_table:1
@@ -166,7 +166,7 @@ statement ok
 COMMIT
 
 query IT
-FROM main_commits()
+FROM main_commits() ORDER BY snapshot_id
 ----
 5	inserted_into_table:1,deleted_from_table:1
 6	inserted_into_table:1
@@ -263,7 +263,7 @@ COMMIT
 
 # both calls are one commit of main, behind it the connection follows the alias to dev
 query IT
-FROM main_commits()
+FROM main_commits() ORDER BY snapshot_id
 ----
 5	inserted_into_table:1,deleted_from_table:1
 6	inserted_into_table:1
