@@ -155,7 +155,7 @@ statement ok
 SET allowed_directories = [getvariable('data_path') || 'main/']
 
 statement ok
-SET allowed_paths = [getvariable('data_path') || '**']
+SET allowed_paths = [getvariable('data_path') || '**', getvariable('data_path')]
 
 statement ok
 SET enable_external_access = false
