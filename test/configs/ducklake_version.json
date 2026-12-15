@@ -50,6 +50,7 @@
     {
       "reason": "Snapshot tags need DuckLake 2.0 and are not available when ducklake_default_version is pinned to 1.0",
       "paths": [
+        "test/sql/migration/v20_dev1_missing_tag_expiry.test",
         "test/sql/cleanup/expire_retry_keeps_tagged_files.test",
         "test/sql/settings/set_option_concurrent_insert_expiry.test",
         "test/sql/tags/tags_basic.test",
@@ -436,6 +437,7 @@
         "test/sql/branches/branch_merge_concurrent_attempts.test",
         "test/sql/branches/branch_merge_conflicts.test",
         "test/sql/branches/branch_merge_conflicts_unlisted_snapshot.test",
+        "test/sql/branches/branch_merge_expired_changes.test",
         "test/sql/branches/branch_merge_replay_foreign_file.test",
         "test/sql/branches/branch_merge_inlined_rows_many_tables.test",
         "test/sql/branches/branch_merge_stats_unknown_column.test",

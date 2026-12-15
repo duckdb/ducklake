@@ -136,6 +136,16 @@ vector<string> DuckLakeMetadataManager::SystemColumnNames() const {
 	return GetMetadataProfile().system_column_names;
 }
 
+string DuckLakeMetadataManager::TimestampTzColumnType() const {
+	auto &profile = GetMetadataProfile();
+	auto entry = profile.column_type_overrides.find(LogicalTypeId::TIMESTAMP_TZ);
+	if (entry != profile.column_type_overrides.end()) {
+		return entry->second;
+	}
+	// a catalog without the type stores it as text, like the tag table it creates
+	return profile.natively_unsupported_types.count(LogicalTypeId::TIMESTAMP_TZ) ? "VARCHAR" : "TIMESTAMPTZ";
+}
+
 bool DuckLakeMetadataManager::IsRetryableCommitError(const string &message) const {
 	auto rule = GetMetadataProfile().FindCommitErrorRule(message);
 	return rule && rule->retryable;
@@ -2822,10 +2832,14 @@ string DuckLakeMetadataManager::V2_0SnapshotRenameSql(const V2_0SnapshotAddition
 	return result;
 }
 
-string DuckLakeMetadataManager::V2_0SnapshotAdditionsSql(const V2_0SnapshotAdditions &add) {
+string DuckLakeMetadataManager::V2_0SnapshotAdditionsSql(const V2_0SnapshotAdditions &add) const {
 	string result;
 	if (add.snapshot_tag_table) {
 		result += GetSnapshotTagTableStatement() + "\n";
+	}
+	if (add.snapshot_tag_expiry) {
+		result += StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.ducklake_snapshot_tag ADD COLUMN expires_at %s;\n",
+		                             TimestampTzColumnType());
 	}
 	if (add.branch_table) {
 		result += GetBranchTableStatement() + "\n";
@@ -2840,6 +2854,8 @@ string DuckLakeMetadataManager::V2_0SnapshotAdditionsSql(const V2_0SnapshotAddit
 DuckLakeMetadataManager::V2_0SnapshotAdditions DuckLakeMetadataManager::ProbeV2_0SnapshotAdditions() {
 	V2_0SnapshotAdditions missing;
 	missing.snapshot_tag_table = !HasMetadataColumn("ducklake_snapshot_tag", "tag_name");
+	missing.snapshot_tag_expiry =
+	    !missing.snapshot_tag_table && !HasMetadataColumn("ducklake_snapshot_tag", "expires_at");
 	missing.branch_table = !HasMetadataColumn("ducklake_branch", "branch_id");
 	for (auto &name : {string("ducklake_snapshot"), string("ducklake_snapshot_changes")}) {
 		V2_0SnapshotTable table;
@@ -2872,12 +2888,17 @@ DuckLakeMetadataManager::V2_0Layout DuckLakeMetadataManager::ProbeV2_0Layout() {
 
 string DuckLakeMetadataManager::MissingV2_0Step() {
 	// one statement binds the tables and columns of a complete layout, the schema scan serves the other layouts
-	vector<std::pair<string, string>> complete_layout {
-	    {"ducklake_snapshot", "branch_id"},        {"ducklake_snapshot_changes", "branch_id"},
-	    {"ducklake_branch", "branch_id"},          {"ducklake_snapshot_tag", "tag_name"},
-	    {"ducklake_file_visibility", "branch_id"}, {"ducklake_delete_file_visibility", "branch_id"},
-	    {"ducklake_data_file", "data_file_id"},    {"ducklake_delete_file", "delete_file_id"},
-	    {"ducklake_schema_versions", "branch_id"}, {"ducklake_snapshot_tag", "snapshot_branch_id"}};
+	vector<std::pair<string, string>> complete_layout {{"ducklake_snapshot", "branch_id"},
+	                                                   {"ducklake_snapshot_changes", "branch_id"},
+	                                                   {"ducklake_branch", "branch_id"},
+	                                                   {"ducklake_snapshot_tag", "tag_name"},
+	                                                   {"ducklake_snapshot_tag", "expires_at"},
+	                                                   {"ducklake_file_visibility", "branch_id"},
+	                                                   {"ducklake_delete_file_visibility", "branch_id"},
+	                                                   {"ducklake_data_file", "data_file_id"},
+	                                                   {"ducklake_delete_file", "delete_file_id"},
+	                                                   {"ducklake_schema_versions", "branch_id"},
+	                                                   {"ducklake_snapshot_tag", "snapshot_branch_id"}};
 	for (auto &kind : RowVisibilityKinds()) {
 		// a companion binds under its final name only once the step renamed it into place
 		complete_layout.emplace_back(RowTableName(kind.kind), "branch_id");
@@ -2893,6 +2914,9 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 	auto layout = ProbeV2_0Layout();
 	if (layout.additions.snapshot_tag_table) {
 		return "the snapshot tag table";
+	}
+	if (layout.additions.snapshot_tag_expiry) {
+		return "the expiry time of tags";
 	}
 	if (layout.additions.branch_table || !layout.additions.tables_to_rebuild.empty()) {
 		return "the branch key of the snapshot tables";
@@ -7605,7 +7629,8 @@ DuckLakeMetadataManager::GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &tab
 SELECT del.file_id, data.path, data.path_is_relative, del.row_id, del.begin_snapshot,
        existing_del.delete_file_id, existing_del.path as del_path, existing_del.path_is_relative as del_path_is_relative,
        existing_del.begin_snapshot as del_begin_snapshot, existing_del.encryption_key as del_encryption_key,
-       existing_del.format as del_format
+       existing_del.format as del_format, existing_del.file_size_bytes as del_file_size_bytes,
+       existing_del.footer_size as del_footer_size
 FROM {METADATA_CATALOG}.%s del
 JOIN %s data ON del.file_id = data.data_file_id
 LEFT JOIN %s existing_del
@@ -7635,6 +7660,9 @@ WHERE %s
 			if (!row.IsNull(10)) {
 				entry.delete_file.format = DeleteFileFormatFromString(row.GetValue<string>(10));
 			}
+			// readers of remote storage such as Azure take the size as given instead of looking it up
+			TryReadValue(row, 11, entry.delete_file.file_size_bytes);
+			entry.delete_file.footer_size = OptIdx(row, 12);
 		}
 		deletions.push_back(std::move(entry));
 	}
@@ -7814,7 +7842,8 @@ string DuckLakeMetadataManager::FromRelativePath(TableIndex table_id, const Duck
 }
 
 string DuckLakeMetadataManager::StorePath(string path, const string &separator) {
-	if (separator.empty() || separator == "/") {
+	// a remote path is stored as it is, whatever separator the data path uses: its backslashes are part of the key
+	if (separator.empty() || separator == "/" || DuckLakeUtil::IsRemotePath(path)) {
 		return path;
 	}
 	// LCOV_EXCL_START
@@ -7823,7 +7852,8 @@ string DuckLakeMetadataManager::StorePath(string path, const string &separator) 
 }
 
 string DuckLakeMetadataManager::LoadPath(string path, const string &separator) {
-	if (separator.empty() || separator == "/") {
+	// a remote path, absolute or resolved against a remote parent, keeps its slashes whatever the data path uses
+	if (separator.empty() || separator == "/" || DuckLakeUtil::IsRemotePath(path)) {
 		return path;
 	}
 	// LCOV_EXCL_START
