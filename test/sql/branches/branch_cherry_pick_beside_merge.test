@@ -186,6 +186,129 @@ SELECT branch_id, branch_name FROM ducklake_branches('lake') ORDER BY branch_id
 2	side
 3	del
 
+# late continues from snapshot 11 of main, its snapshots 12 to 14 insert a row each
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+loop k 12 15
+
+statement ok
+INSERT INTO late.t VALUES ({k}, 'z')
+
+endloop
+
+statement ok
+DETACH late
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a statement that holds a pick and a merge is refused at its commit, in either order of the two
+statement error
+SELECT p.rows_inserted, m.snapshot
+FROM ducklake_cherry_pick('lake', 'late', 12) p, ducklake_merge_branch('lake', 'late') m
+----
+Cannot merge branch "late", a branch is merged in a transaction of its own
+
+statement error
+SELECT p.rows_inserted, m.snapshot
+FROM ducklake_merge_branch('lake', 'late') m, ducklake_cherry_pick('lake', 'late', 12) p
+----
+Cannot merge branch "late", a branch is merged in a transaction of its own
+
+# so is a pick behind a merge in its transaction, at the commit
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('lake', 'late')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'late', 12)
+----
+main	t	1	0	0
+
+statement error
+COMMIT
+----
+Cannot merge branch "late", a branch is merged in a transaction of its own
+
+# and a merge behind a pick in its transaction, when it is called
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'late', 12)
+----
+main	t	1	0	0
+
+statement error
+CALL ducklake_merge_branch('lake', 'late')
+----
+Cannot merge branch "late", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# none of the four left a snapshot, a row or a file, and late stands
+query ITTI
+FROM lake_state()
+----
+12	[1, 2, 10, 10]	[main, side, del, late]	0
+
+# a dry run is a read, the pick beside it in a statement lands in either order of the two
+query TIII
+SELECT p.table_name, p.rows_inserted, m.source_snapshot, m.snapshot
+FROM ducklake_cherry_pick('lake', 'late', 12) p, ducklake_merge_branch('lake', 'late', dry_run => true) m ORDER BY ALL
+----
+t	1	12	13
+t	1	13	14
+t	1	14	15
+
+query TIII
+SELECT p.table_name, p.rows_inserted, m.source_snapshot, m.snapshot
+FROM ducklake_merge_branch('lake', 'late', dry_run => true) m, ducklake_cherry_pick('lake', 'late', 13) p ORDER BY ALL
+----
+t	1	12	14
+t	1	13	15
+t	1	14	16
+
+# and so does a pick between two dry runs in a transaction, both read the plan at its snapshot
+statement ok
+BEGIN
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'late', dry_run => true) ORDER BY ALL
+----
+12	15
+13	16
+14	17
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'late', 14)
+----
+main	t	1	0	0
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'late', dry_run => true) ORDER BY ALL
+----
+12	15
+13	16
+14	17
+
+statement ok
+COMMIT
+
+# the three picks are three snapshots of main with a file each
+query ITTI
+FROM lake_state()
+----
+15	[1, 2, 10, 10, 12, 13, 14]	[main, side, del, late]	3
+
 include test/template/branch_write_invariants.test_template
 
 statement ok
