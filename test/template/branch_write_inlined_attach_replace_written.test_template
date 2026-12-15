@@ -38,7 +38,7 @@ statement ok con1
 INSERT INTO lake.t VALUES (11)
 
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 10)
 
 # main and dev both hold snapshots 3 and 4, the alias reads each lineage by these numbers
 query IIII con1
@@ -68,7 +68,7 @@ statement ok con2
 INSERT INTO lake.t VALUES (12)
 
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 10)
 
 # the options name no branch, the transaction reads and writes the branch it began on
 query II con2
@@ -145,7 +145,7 @@ SELECT getvariable('files') = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST
 true
 
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 10)
 
 statement error con2
 SHOW TABLES
@@ -166,7 +166,7 @@ SELECT (SELECT list(i ORDER BY i) FROM lake.t),
 [1, 11, 12, 13, 14]	true
 
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 10)
 
 query I con2
 SELECT list(i ORDER BY i) FROM lake.t
@@ -217,7 +217,7 @@ SELECT getvariable('files') = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST
 true
 
 statement error con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 10)
 ----
 Database name "lake" was already used by a different database in this transaction
 
@@ -251,7 +251,7 @@ USE lake
 
 # the alias is the default database, a branch is created at main and written through bare names
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 10)
 
 statement ok con1
 CALL ducklake_create_branch('lake', 'feat', version => 4)
@@ -286,7 +286,7 @@ WHERE database_name = 'lake'
 lake	feat	false	[1, 2, 33, 131, 132]
 
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 10)
 
 statement ok con1
 CALL ducklake_create_branch('lake', 'sub', version => 2)
@@ -319,7 +319,7 @@ SELECT getvariable('files') = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST
 true
 
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 10)
 
 statement ok con1
 CALL ducklake_drop_branch('lake', 'sub')
@@ -351,7 +351,7 @@ statement ok con2
 INSERT INTO lake.t VALUES (41)
 
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 10)
 
 statement ok con1
 CALL ducklake_drop_branch('lake', 'sub')
@@ -383,7 +383,7 @@ SELECT (SELECT list(i ORDER BY i) FROM lake.t),
 [1]	true
 
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 10)
 
 query II con1
 SELECT (SELECT list(i ORDER BY i) FROM t),
@@ -451,7 +451,7 @@ statement ok con2
 INSERT INTO file_lake.t VALUES (10)
 
 statement ok con1
-ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS file_lake
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS file_lake (DATA_INLINING_ROW_LIMIT 10)
 
 statement error con2
 CHECKPOINT file_lake
