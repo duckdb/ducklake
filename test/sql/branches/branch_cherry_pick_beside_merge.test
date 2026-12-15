@@ -48,14 +48,15 @@ COMMIT
 statement ok
 DETACH ins
 
-# the head of main, its rows of t, its branches and the files under the data path that no row of the catalog names
 statement ok
-CREATE MACRO lake_state() AS TABLE SELECT
-    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0) AS head,
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# the head of main, its rows of t, its branches and the files under the data path beyond those of the two inserts
+statement ok
+CREATE MACRO lake_state() AS TABLE SELECT (SELECT id FROM lake.current_snapshot()) AS head,
     (SELECT list(i ORDER BY rowid) FROM lake.t) AS t_rows,
     (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('lake')) AS branches,
-    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - (SELECT count(*) FROM meta.ducklake_data_file)
-        - (SELECT count(*) FROM meta.ducklake_delete_file) AS unnamed_files
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files_before') AS new_files
 
 # a transaction that picked a commit holds a change also once it deleted the picked row, a merge behind it is refused
 statement ok
