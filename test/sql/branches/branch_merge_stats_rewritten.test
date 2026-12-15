@@ -1,0 +1,114 @@
+# name: test/sql/branches/branch_merge_stats_rewritten.test
+# description: a merge keeps the record count of main above its rows behind a rewrite that left the bounds as they were
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 2)
+
+# the first file of a table lacks the stats of a column its second file has
+statement ok
+CREATE TABLE dl.added (c INTEGER)
+
+statement ok
+INSERT INTO dl.added VALUES (1), (2), (3)
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN d INTEGER
+
+statement ok
+INSERT INTO dl.added VALUES (10, 1), (20, 2), (100, 3)
+
+# a table holds an inlined row with a column whose bounds a rewrite does not read from inlined rows
+statement ok
+CREATE TABLE dl.blob (c INTEGER, b BLOB)
+
+statement ok
+INSERT INTO dl.blob VALUES (10, 'a'::BLOB), (20, 'b'::BLOB), (100, 'c'::BLOB)
+
+statement ok
+INSERT INTO dl.blob VALUES (1, 'x'::BLOB)
+
+foreach name added blob
+
+statement ok
+DELETE FROM dl.{name} WHERE c = 100
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', '{name}', delete_threshold => 0)
+
+endloop
+
+# each rewrite removed the deleted row and kept its count and its bound
+query II
+SELECT table_id, record_count FROM meta.ducklake_table_stats ORDER BY ALL
+----
+1	6
+2	4
+
+query II
+SELECT (SELECT count(*) FROM dl.added), (SELECT count(*) FROM dl.blob)
+----
+5	3
+
+query II
+SELECT table_id, max_value FROM meta.ducklake_table_column_stats WHERE column_id = 1 ORDER BY ALL
+----
+1	100
+2	100
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.added VALUES (11, 4), (12, 5)
+
+statement ok
+INSERT INTO dev.blob VALUES (11, 'y'::BLOB), (12, 'z'::BLOB)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+foreach name added blob
+
+query I
+SELECT max(c) FROM dl.{name}
+----
+20
+
+query I
+SELECT c FROM dl.{name} ORDER BY c DESC LIMIT 1
+----
+20
+
+endloop
+
+# the rows of the branch join each count, which stays above the rows of main
+query II
+SELECT table_id, record_count FROM meta.ducklake_table_stats ORDER BY ALL
+----
+1	8
+2	6
+
+query II
+SELECT (SELECT count(*) FROM dl.added), (SELECT count(*) FROM dl.blob)
+----
+7	5
+
+query II
+SELECT table_id, max_value FROM meta.ducklake_table_column_stats WHERE column_id = 1 ORDER BY ALL
+----
+1	100
+2	100
