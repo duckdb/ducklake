@@ -1034,3 +1034,21 @@ query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1
 ----
 inserted_into_table:1,expired_snapshot:5
+
+# that snapshot is 16 of dev, 17 where the pick behind the drop landed, and late is refused a pick of it by its kind
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE dev_head = 16 + {view_lands}
+
+set variable dev_head <variable:dev_head>
+
+statement error
+CALL ducklake_cherry_pick('late', 'dev', {dev_head})
+----
+Cannot cherry pick snapshot {dev_head} of branch "dev": it holds the change expired_snapshot:5, only inserts, updates and deletes of rows are picked
+
+statement ok
+DETACH late
