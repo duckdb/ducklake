@@ -791,19 +791,19 @@ ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'met
 statement ok
 CALL ducklake_flush_inlined_data('dev')
 
-# the row versions in the tables of b1, b2 and b3, and the flushes of each branch
+# the row versions in the tables of b1, b2 and b3, and the flushes of main and of each branch
 query III
 SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1), (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_2),
        (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3)
 ----
 1	1	1
 
-query III
-SELECT count(*) FILTER (WHERE branch_id = 1), count(*) FILTER (WHERE branch_id = 2),
-       count(*) FILTER (WHERE branch_id = 3)
+query IIII
+SELECT count(*) FILTER (WHERE branch_id = 0), count(*) FILTER (WHERE branch_id = 1),
+       count(*) FILTER (WHERE branch_id = 2), count(*) FILTER (WHERE branch_id = 3)
 FROM meta.ducklake_snapshot_changes WHERE changes_made LIKE '%inline_flush%'
 ----
-1	1	1
+1	1	1	1
 
 # the reads through the moved name against those of a fresh attach of main, a statement reads one attach
 statement ok
