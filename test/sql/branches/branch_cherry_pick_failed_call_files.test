@@ -369,10 +369,38 @@ COMMIT
 ----
 Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
 
+# a merge behind a call that wrote two files before it ended is refused when it is called, as behind any change
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+query I
+SELECT new_files()
+----
+3
+
+statement error
+CALL ducklake_merge_branch('lake', 'side')
+----
+Cannot merge branch "side", a branch is merged in a transaction of its own
+
+# that refusal ends the transaction under this policy as well, the commit behind it is a rollback without an error
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+COMMIT
+
 statement ok
 RESET default_transaction_invalidation_policy
 
-# main holds neither merge and no file of the two calls, side stands
+# main holds no merge and no file of the three calls, side stands
 query IIII
 SELECT snapshot, changed_rows, new_files - new_file_rows,
     (SELECT count(*) FROM ducklake_branches('lake') WHERE branch_name = 'side') FROM main_state()
