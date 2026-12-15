@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_cherry_pick_held_read.test
-# description: on Quack a cherry pick whose branch is dropped, reset or merged while a read of its call waits ends whole
+# description: on Quack a pick ends whole beside a drop, reset, merge or expiry of its branch inside a read of its call
 # group: [quack]
 
 require ducklake
@@ -554,6 +554,214 @@ SELECT list((rowid, id, a) ORDER BY rowid) FROM lake.t6
 ----
 [(0, 1, 1)]
 
+# a table of three more rounds, dev7 is a branch of the function and commits through an attach of its own
+statement ok
+CREATE TABLE other.t7 (id INTEGER, a INTEGER) WITH (data_inlining_row_limit = 0)
+
+statement ok
+INSERT INTO other.t7 VALUES (1, 1)
+
+statement ok
+CALL ducklake_create_branch('other', 'dev7')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev7 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'other_meta', BRANCH 'dev7', DATA_INLINING_ROW_LIMIT 0)
+
+# its snapshot 21 inserts a row and 22 deletes it, 23 updates the row of main and 24 updates it again
+statement ok
+INSERT INTO dev7.t7 VALUES (2, 2)
+
+statement ok
+DELETE FROM dev7.t7 WHERE id = 2
+
+statement ok
+UPDATE dev7.t7 SET a = 10 WHERE id = 1
+
+statement ok
+UPDATE dev7.t7 SET a = 11 WHERE id = 1
+
+# the server keeps the snapshot rows of 21 and 23, their expiry removes them with the files that 22 and 24 ended
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE main.kept_snapshot AS SELECT * FROM main.ducklake_snapshot
+    WHERE branch_id = 8 AND snapshot_id IN (21, 23)')
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dev7', versions => [21, 23])
+----
+[21, 23]
+
+statement ok
+DETACH dev7
+
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 8),
+    (SELECT count(*) FROM meta.ducklake_data_file WHERE table_id = 7)
+----
+[22, 24, 25]	2
+
+# an expiry by this client would end the read that waits, so a row it removed is written back and deleted by hand
+statement ok
+CREATE MACRO put_back(id) AS
+    'INSERT INTO main.ducklake_snapshot SELECT * FROM main.kept_snapshot WHERE snapshot_id = ' || id
+
+statement ok
+CREATE MACRO expire_row(id) AS 'DELETE FROM main.ducklake_snapshot WHERE branch_id = 8 AND snapshot_id = ' || id
+
+# the next call of the lake loads its catalog again for the new table, the row of 21 goes in that load
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', put_back(21))
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# the listing names no file of the commit, the call reads its snapshot rows again and is told that one was removed
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'dev7', 21)
+----
+<REGEX>:.*cherry pick snapshot 21 of branch dev7 - but another transaction has removed the snapshot\n
+
+onlyif threadid=1
+statement ok
+SELECT read_paused()
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', expire_row(21))
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released'')')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the call read the snapshot rows again behind its listing and the branch rows last
+query T
+SELECT list(read ORDER BY ended) FROM (SELECT ended, CASE
+    WHEN query LIKE '%FROM %ducklake_snapshot WHERE (branch_id = 8 AND snapshot_id = 21)%' THEN 'snapshot rows'
+    WHEN query LIKE '%FROM %ducklake_branch;%' THEN 'branch rows'
+    WHEN query LIKE '%ducklake_sort_expression%' THEN 'sort expressions'
+    WHEN query LIKE '%FROM %ducklake_data_file f JOIN%' THEN 'listing' END AS read FROM logged('lake'))
+WHERE read IS NOT NULL
+----
+[branch rows, snapshot rows, sort expressions, listing, snapshot rows, branch rows]
+
+# the same call in a new transaction is told that the snapshot was expired
+statement error
+CALL ducklake_cherry_pick('lake', 'dev7', 21)
+----
+<REGEX>:.*Cannot cherry pick snapshot 21 of branch "dev7": the snapshot was expired\n
+
+# main creates a table, the next call of the lake loads its catalog again and the row of 21 goes in that load
+statement ok
+CREATE TABLE other.t8 (id INTEGER)
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', put_back(21))
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
+
+concurrentloop threadid 0 2
+
+# the listing names no row that 22 removed, its file went with 21, the call is told of the snapshot before its own
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'dev7', 22)
+----
+<REGEX>:.*cherry pick snapshot 22 of branch dev7 - but another transaction has removed the snapshot before it\n
+
+onlyif threadid=1
+statement ok
+SELECT read_paused()
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', expire_row(21))
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released'')')
+
+endloop
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev7', 22)
+----
+<REGEX>:.*Cannot cherry pick snapshot 22 of branch "dev7": snapshot 21, the snapshot before it, was expired\n
+
+# the same for 24 behind the row of 23, its listing names the row that 24 wrote and not the one it removed
+statement ok
+CREATE TABLE other.t9 (id INTEGER)
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', put_back(23))
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+# the call writes the new version as a row of its own and the first attempt of the commit reads the rows of now
+onlyif threadid=0
+query T
+SELECT format('{} {} {}', rows_inserted, rows_updated, rows_deleted) FROM ducklake_cherry_pick('lake', 'dev7', 24)
+----
+1 0 0
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+<REGEX>:.*cherry pick snapshot 24 of branch dev7 - but another transaction has removed the snapshot before it\n
+
+onlyif threadid=1
+statement ok
+SELECT read_paused()
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', expire_row(23))
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released'')')
+
+endloop
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev7', 24)
+----
+<REGEX>:.*Cannot cherry pick snapshot 24 of branch "dev7": snapshot 23, the snapshot before it, was expired\n
+
+# no call of the three rounds left a change of the table
+query I
+SELECT list((rowid, id, a) ORDER BY rowid) FROM lake.t7
+----
+[(0, 1, 1)]
+
 # no call left a change of a table
 loop k 1 5
 
@@ -581,6 +789,11 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 16	{branches_created=[dev6]}
 17	{tables_inserted_into=[6]}
 18	{branches_merged=[dev6]}
+19	{tables_created=[main.t7]}
+20	{tables_inserted_into=[7]}
+21	{branches_created=[dev7]}
+22	{tables_created=[main.t8]}
+23	{tables_created=[main.t9]}
 
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
@@ -588,6 +801,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 0	main	NULL	NULL
 4	NULL	0	4
 5	dev4	4	11
+8	dev7	0	20
 
 # every file under the data path is one that a row of the catalog names, also as scheduled for its removal by a drop
 statement ok
