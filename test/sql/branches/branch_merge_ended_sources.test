@@ -1,0 +1,137 @@
+# name: test/sql/branches/branch_merge_ended_sources.test
+# description: a merge of a branch behind a merge of adjacent files of main that ended files the branch inherits
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# one branch deletes from a file it inherits, another only inserts
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO late.t VALUES (20)
+
+# main merges the two files both branches inherit at its snapshot 6, they end there
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
+----
+2	1
+
+# the delete of the first branch meets that merge
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	7	snapshot 6 of main - attempting to delete from file with index "0" - but another transaction has compacted it
+5	8	NULL
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+its snapshot 4 meets snapshot 6 of main - attempting to delete from file with index "0" - but another transaction has compacted it
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 10]
+
+# the second branch is merged, its insert becomes snapshot 7 of main
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'late')
+----
+5	7	0	NULL
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7))
+----
+[1, 2]	[1, 2]	[1, 2, 20]
+
+# a second merge of adjacent files of main ends the file the merge of the branch gave it
+statement ok
+INSERT INTO dl.t VALUES (30)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
+----
+3	1
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 2)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[1]	[1, 2, 20]	[1, 2, 20, 30]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('t', 2, 10) ORDER BY ALL
+----
+2	0	insert	1
+3	1	insert	2
+7	3	insert	20
+9	4	insert	30
+
+# an expiry and a cleanup of main behind both
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)), (SELECT list(rowid ORDER BY i) FROM dl.t)
+----
+[1, 2, 20]	[0, 1, 3, 4]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('t', 6, 10) ORDER BY ALL
+----
+7	3	insert	20
+9	4	insert	30
+
+# the first branch reads its own files as before
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 10]
