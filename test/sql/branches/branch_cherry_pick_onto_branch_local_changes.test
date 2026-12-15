@@ -231,11 +231,15 @@ CALL ducklake_cherry_pick('lake', 'dev', 5)
 ----
 main	t	1	0	0
 
-query IT
-SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT changes_made FROM meta.ducklake_snapshot_changes
-    WHERE branch_id = 0 AND snapshot_id = 11)
+query I
+SELECT list(id ORDER BY id) FROM lake.t
 ----
-[5, 12, 20, 20]	inserted_into_table:1
+[5, 12, 20, 20]
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 11
+----
+inserted_into_table:1
 
 include test/template/branch_write_invariants.test_template
 
