@@ -586,10 +586,10 @@ FROM reads
 ----
 7	0
 
-query TI
-SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
+query TII
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*), count(DISTINCT rowid) = count(*) FROM dev.t
 ----
-[1, 2, 12, 13, 14]	24
+[1, 2, 12, 13, 14]	24	true
 
 statement ok
 DETACH fr
@@ -681,10 +681,10 @@ FROM reads
 ----
 7	0
 
-query TI
-SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
+query TII
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*), count(DISTINCT rowid) = count(*) FROM dev.t
 ----
-[1, 2, 22, 23]	23
+[1, 2, 22, 23]	23	true
 
 statement ok
 DETACH fr
@@ -776,10 +776,10 @@ FROM reads
 ----
 7	0
 
-query TI
-SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
+query TII
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*), count(DISTINCT rowid) = count(*) FROM dev.t
 ----
-[1, 2, 3, 31, 32]	25
+[1, 2, 3, 31, 32]	25	true
 
 statement ok
 DETACH fr
