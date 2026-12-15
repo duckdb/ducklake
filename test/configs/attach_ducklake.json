@@ -314,7 +314,8 @@
         "test/sql/transactions/types/test_uhugeint_transactions.test",
         "test/sql/transactions/types/test_hugeint_transactions.test",
         "test/sql/types/hugeint/test_hugeint_ops.test",
-        "test/sql/types/bignum/test_int_varchar_bignum_compatibility.test"
+        "test/sql/types/bignum/test_int_varchar_bignum_compatibility.test",
+        "test/sql/types/hugeint/test_hugeint_to_floating_rounding.test"
       ]
     },
     {
@@ -827,7 +828,8 @@
     {
       "reason": "Asserts DuckDB-native VARIANT shredding statistics and vector types, which differ for VARIANT values stored in Parquet.",
       "paths": [
-        "test/issues/general/test_24298.test"
+        "test/issues/general/test_24298.test",
+        "test/sql/types/struct/struct_variant_projection_pushdown.test"
       ]
     },
     {
