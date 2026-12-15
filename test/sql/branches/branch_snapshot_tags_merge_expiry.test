@@ -248,7 +248,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_T
 loop i 0 11
 
 statement ok
-INSERT INTO other.t VALUES (100 + ${i})
+INSERT INTO other.t VALUES (100 + {i})
 
 endloop
 
