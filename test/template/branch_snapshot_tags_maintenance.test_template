@@ -136,10 +136,15 @@ SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') WHERE
 ----
 6	6
 
-query TT
-SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dl.t)
+query I
+SELECT list(i ORDER BY i) FROM dev.t
 ----
-[2, 20, 21, 22]	[2, 4]
+[2, 20, 21, 22]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 4]
 
 query I
 SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'v1')
@@ -192,12 +197,16 @@ SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') WHERE
 ----
 7	7
 
-query TTTT
+query TTT
 SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'base')),
-       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'v1')),
-       (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dl.t)
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'v1')), (SELECT list(i ORDER BY i) FROM dev.t)
 ----
-[1]	[2, 20, 21]	[23]	[3]
+[1]	[2, 20, 21]	[23]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[3]
 
 # dev drops the tag it inherits, snapshot 2 of main is free and its file goes with the cleanup
 statement ok
@@ -225,11 +234,15 @@ SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') WHERE
 6	6
 
 # the tag dev wrote reads on
-query TTT
-SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'v1')), (SELECT list(i ORDER BY i) FROM dev.t),
-       (SELECT list(i ORDER BY i) FROM dl.t)
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'v1')), (SELECT list(i ORDER BY i) FROM dev.t)
 ----
-[2, 20, 21]	[23]	[3]
+[2, 20, 21]	[23]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[3]
 
 statement error
 SELECT * FROM dev.t AT (VERSION => 'base')
