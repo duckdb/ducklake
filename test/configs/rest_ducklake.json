@@ -1026,7 +1026,8 @@
         "test/sql/branches/branch_snapshot_tags_reset.test",
         "test/sql/branches/branch_snapshot_tags_reset_child.test",
         "test/sql/branches/branch_snapshot_tags_reset_expiry.test",
-        "test/sql/branches/branch_snapshot_tags_reset_open.test"
+        "test/sql/branches/branch_snapshot_tags_reset_open.test",
+        "test/sql/branches/branch_snapshot_tags_since.test"
       ]
     },
     {
