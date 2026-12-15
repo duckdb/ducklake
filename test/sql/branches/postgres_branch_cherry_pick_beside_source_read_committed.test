@@ -1,5 +1,5 @@
 # name: test/sql/branches/postgres_branch_cherry_pick_beside_source_read_committed.test
-# description: a pick lands or ends whole beside a commit of its source and its drop, reset or merge at READ COMMITTED
+# description: a pick is whole beside a commit, maintenance, drop, reset or merge of its source at READ COMMITTED
 # group: [branches]
 
 require ducklake

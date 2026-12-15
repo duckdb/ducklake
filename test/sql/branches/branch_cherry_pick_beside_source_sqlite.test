@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_beside_source_sqlite.test
-# description: on SQLite in WAL mode a pick beside a commit, drop, reset and merge of its source lands or ends whole
+# description: on SQLite in WAL mode a pick beside a commit, maintenance, drop, reset and merge of its source is whole
 # group: [branches]
 
 require ducklake
