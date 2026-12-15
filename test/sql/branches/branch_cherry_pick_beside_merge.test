@@ -212,13 +212,13 @@ statement error
 SELECT p.rows_inserted, m.snapshot
 FROM ducklake_cherry_pick('lake', 'late', 12) p, ducklake_merge_branch('lake', 'late') m
 ----
-Cannot merge branch "late", a branch is merged in a transaction of its own
+Failed to commit: Cannot merge branch "late", a branch is merged in a transaction of its own
 
 statement error
 SELECT p.rows_inserted, m.snapshot
 FROM ducklake_merge_branch('lake', 'late') m, ducklake_cherry_pick('lake', 'late', 12) p
 ----
-Cannot merge branch "late", a branch is merged in a transaction of its own
+Failed to commit: Cannot merge branch "late", a branch is merged in a transaction of its own
 
 # so is a pick behind a merge in its transaction, at the commit
 statement ok
