@@ -1,0 +1,279 @@
+# name: test/sql/branches/branch_merge_adjacent.test
+# description: a merge of adjacent files on a branch takes the files the branch wrote and no file of its parent
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# a second table, so a call without a table name looks for its candidate tables first
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (100)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# dev forks from main behind its two files of t
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev writes three files at its snapshots 6 to 8 and ends the second at 9
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+# the merge takes the two live files dev wrote, not the two it inherits
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dev')
+----
+main	t	2	1
+
+# it is a commit of dev
+query IT
+SELECT snapshot_id, changes_made LIKE 'merge_adjacent:%' FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1
+----
+10	true
+
+# the merged file begins where its first source began, the ended file keeps its two events
+query II
+SELECT snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE branch_id = 1 ORDER BY snapshot_id
+----
+6	false
+7	false
+9	true
+
+# no event and no file of main moved, the two sources are scheduled
+query III
+SELECT (SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE branch_id = 0),
+    (SELECT COUNT(*) FROM meta.ducklake_data_file),
+    (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+4	6	2
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10, 12]
+
+# the merged file answers every snapshot of dev its sources answered
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)
+----
+[1, 2, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7)
+----
+[1, 2, 10, 11]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 8)
+----
+[1, 2, 10, 11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 9)
+----
+[1, 2, 10, 12]
+
+# nothing is left to merge on dev
+query I
+SELECT COUNT(*) FROM ducklake_merge_adjacent_files('dev')
+----
+0
+
+# dev writes two more files, the merge takes them with the merged file
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+statement ok
+INSERT INTO dev.t VALUES (14)
+
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dev')
+----
+main	t	3	1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10, 12, 13, 14]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 8)
+----
+[1, 2, 10, 11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 11)
+----
+[1, 2, 10, 12, 13]
+
+# a branch that forks from dev later, inside the merged range, reads the merged file up to its fork
+# no function creates a branch on a branch, so its row is written by hand
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (50, 'late', 1, 7)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM late.t
+----
+[1, 2, 10, 11]
+
+# also behind a commit of its own
+statement ok
+INSERT INTO late.t VALUES (99)
+
+query I
+SELECT list(i ORDER BY i) FROM late.t
+----
+[1, 2, 10, 11, 99]
+
+# the merged file lies below the fork of late now and stays, two new files of dev are merged without it
+statement ok
+INSERT INTO dev.t VALUES (15)
+
+statement ok
+INSERT INTO dev.t VALUES (16)
+
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dev')
+----
+main	t	2	1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10, 12, 13, 14, 15, 16]
+
+query I
+SELECT list(i ORDER BY i) FROM late.t
+----
+[1, 2, 10, 11, 99]
+
+# main merges its own files as before, the files at or below the fork of dev stay
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dl')
+----
+main	t	2	1
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10, 12, 13, 14, 15, 16]
+
+# a rewrite on dev takes the merged file that lies below the fork of late, late keeps reading it
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('dev', 't', delete_threshold => 0)
+----
+main	t	1	1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 12, 13, 14, 15, 16]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 8)
+----
+[1, 2, 10, 11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM late.t
+----
+[1, 2, 10, 11, 99]
+
+# dev writes two files of u beside the one file of main, a call without a table name finds u by the files of dev
+statement ok
+INSERT INTO dev.u VALUES (200)
+
+statement ok
+INSERT INTO dev.u VALUES (201)
+
+# in t it takes the rewritten file with the file merged last, both lie above the fork of late
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dev') ORDER BY table_name
+----
+main	t	2	1
+main	u	2	1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.u
+----
+[100, 200, 201]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 12, 13, 14, 15, 16]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 8)
+----
+[1, 2, 10, 11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM late.t
+----
+[1, 2, 10, 11, 99]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.u
+----
+[100]
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
