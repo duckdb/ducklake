@@ -675,6 +675,61 @@ SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM 
 ----
 12	[1, 2, 3, 4]	[1, 2, 3, 4]
 
+# dev commits its snapshot 13 under the id 7, a writer reads that head in a transaction that stays open
+statement ok
+INSERT INTO dev.t VALUES (123)
+
+statement ok con_merged
+BEGIN
+
+statement ok con_merged
+INSERT INTO dev.t VALUES (124)
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a merge and a new creation of the name are two commits of main, the name stands under the id 8
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+13	14
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the commit of the writer ends with the text of a reset, as behind a drop and a new creation of the name
+statement error con_merged
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+# it removed its file, main holds the merged row alone and the ended branch no snapshot
+query II
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 7)
+----
+1	0
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+5	twin	0	9
+8	dev	0	15
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
+    (SELECT list(i ORDER BY i) FROM dl.t)
+----
+15	[1, 2, 3, 4, 123]	[1, 2, 3, 4, 123]
+
 query I
 SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
 ----
