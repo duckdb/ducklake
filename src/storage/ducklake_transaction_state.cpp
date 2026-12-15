@@ -1463,7 +1463,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	}
 	set<DataFileIndex> compacted_files;
 	if (compacted_by_others && !own_files.empty()) {
-		// a compaction removes the files it merged from the metadata
+		// a compaction of an older DuckLake removes the files it merged from the metadata
 		compacted_files = own_files;
 		auto existing_files =
 		    read(DuckLakeMetadataManager::GetExistingDataFilesSql(own_files), "the data files of main");
