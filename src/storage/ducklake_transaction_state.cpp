@@ -1390,6 +1390,14 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		side.changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
 		others.push_back(std::move(side));
 	}
+	auto committed = target_head.snapshot_id - fork;
+	if (others.size() != committed) {
+		// a snapshot of main without its changes row cannot be compared with the branch
+		throw InvalidInputException("Cannot merge branch \"%s\", main holds no changes row for %d of its %d snapshots "
+		                            "since snapshot %d, which the branch continues from, so what they changed cannot "
+		                            "be compared with the branch",
+		                            name, committed - others.size(), committed, fork);
+	}
 	// a row of main counts only where main holds a change list since the fork
 	MergeSideSnapshot unlisted;
 	auto side_snapshot = [&](idx_t branch_id, idx_t snapshot_id) -> MergeSideSnapshot & {
