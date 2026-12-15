@@ -50,11 +50,12 @@ SELECT (SELECT list(i ORDER BY i) FROM open.t), (SELECT list(i ORDER BY i) FROM 
 
 foreach reads <variable:branch_reads>
 
-# where an expiry waits for its commit one stays open beside the four
+# a branch attach that reads what is committed writes only on a catalog that commits each statement
 onlyif reads=committed
 statement ok expirer
 BEGIN
 
+# an expiry waits for its commit there, so one stays open beside the four
 onlyif reads=committed
 query I expirer
 SELECT snapshot_id FROM ducklake_expire_snapshots('open', versions => [19])

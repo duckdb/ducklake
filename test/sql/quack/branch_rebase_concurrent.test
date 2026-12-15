@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_rebase_concurrent.test
-# description: on Quack commits behind the call of a rebase, and writers and a reader open across it
+# description: on Quack commits behind the call of a rebase, and writers, a reader and an expiry open across it
 # group: [quack]
 
 require ducklake
