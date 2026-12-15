@@ -78,7 +78,7 @@ struct TransactionChangeInformation {
 		return ChangesNoCatalogEntry() && created_branches.empty() && dropped_branches.empty() &&
 		       tables_set_not_null.empty() && tables_inserted_inlined.empty() && tables_deleted_inlined.empty() &&
 		       tables_flushed_inlined.empty() && tables_merge_adjacent.empty() && tables_rewrite_delete.empty() &&
-		       expired_snapshots.empty();
+		       expired_snapshots.empty() && merged_branches.empty();
 	}
 
 	//! The tables whose data or schema the transaction changes
