@@ -774,6 +774,77 @@ SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_colu
 5	4
 6	2
 
+# a branch the function made numbers a column of m by hand, the server merges it between the ALTER and the COMMIT
+statement ok
+CREATE TABLE dl.m AS SELECT 1 AS k, 'x' AS v
+
+query IIII rest_db:rest_server_con
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1
+----
+19	19	8	16
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev4')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.m ADD COLUMN u INTEGER
+
+statement ok
+INSERT INTO dl.m VALUES (2, 'y', 42)
+
+# dev4 adds a column to m by hand behind the ALTER, it takes the number 3
+statement ok rest_db:rest_server_con
+BEGIN;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) VALUES (20, NOW(), 20, 8, 16, 4);
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 3 THEN '4' ELSE 'Transaction conflict - another commit moved the column id counter of table 7' END AS BIGINT) WHERE table_id = 7;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column VALUES (3, 20, 7, 3, 'y', 'int32', NULL, NULL, true, NULL,
+    'literal', 'duckdb', 4);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions VALUES (20, 20, 7, 4);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (20, 'altered_table:7', NULL, NULL, NULL, 4);
+COMMIT;
+
+# the merge gives main the column of dev4 and leaves the row of m where dev4 moved it
+query IIT rest_db:rest_server_con
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('rest_lake', 'dev4')
+----
+20	21	NULL
+
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter WHERE table_id = 7
+----
+7	4
+
+# the alter names 3 and the row holds 4, the commit ends with the conflict of an alter and not of its insert
+statement error
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "7" - but another transaction has altered it
+
+# the same statements again number the column behind the column of dev4
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.m ADD COLUMN u INTEGER
+
+statement ok
+INSERT INTO dl.m VALUES (2, 'y', NULL, 42)
+
+statement ok
+COMMIT
+
+query IIII
+SELECT k, v, y, u FROM dl.m ORDER BY k
+----
+1	x	NULL	NULL
+2	y	NULL	42
+
 statement ok
 DETACH dl
 
