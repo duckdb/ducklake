@@ -1,0 +1,168 @@
+# name: test/sql/branches/branch_merge_compacted_branch_expired.test
+# description: a merge of a branch that merged its files, deleted from the merged file and expired the merge
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (x INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev writes a file at each of its snapshots 4 to 6, merges them at 7 and deletes a row of the merged file at 8
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+3	1
+
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+# its expiry takes the last insert and the merge, the cleanup the one source no snapshot reads any more
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [6, 7]) ORDER BY snapshot_id
+----
+6
+7
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
+----
+1
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t
+----
+[1, 2, 10, 12]	[0, 1, 2, 4]
+
+# behind its expired merge the feed of the branch dates the rows of the merged file at the merge
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('t', 5, 9) ORDER BY ALL
+----
+5	3	insert	11
+7	2	update_postimage	10
+7	2	update_preimage	10
+7	3	update_postimage	11
+7	3	update_preimage	11
+7	4	insert	12
+8	3	delete	11
+
+statement ok
+DETACH dev
+
+# main commits its snapshot 5, the merge moves the snapshots of the branch by two
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+# the merged file and its delete file are written again at the snapshots they begin at
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6	0	NULL
+5	7	0	NULL
+6	8	0	NULL
+7	9	1	NULL
+8	10	1	NULL
+9	11	0	NULL
+
+# main gets no snapshot for the two the branch expired
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id > 4
+----
+[5, 6, 7, 10, 11, 12]
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 10, 12]	[0, 1, 2, 4]
+
+# below the moved merge main reads the sources
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)
+----
+[1, 2, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)
+----
+[1, 2, 10, 11]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 10)
+----
+[1, 2, 10, 12]
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 9)
+----
+No snapshot found at version 9
+
+# the feed of main reads the moved merge as the branch read its own
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('t', 6, 12) ORDER BY ALL
+----
+6	2	insert	10
+7	3	insert	11
+9	2	update_postimage	10
+9	2	update_preimage	10
+9	3	update_postimage	11
+9	3	update_preimage	11
+9	4	insert	12
+10	3	delete	11
+
+# a cleanup of main takes the two files the merge wrote again and leaves the sources its snapshots read
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+2
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)
+----
+[1, 2, 10, 11]
+
+# an expiry of main takes those snapshots and the cleanup behind it the two sources
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 10, 11]
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+2
+
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
+----
+[1, 2, 10, 12]	[0, 1, 2, 4]
