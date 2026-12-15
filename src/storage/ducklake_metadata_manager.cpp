@@ -9772,7 +9772,7 @@ void DuckLakeMetadataManager::KeepMergedFilesOfDeletions(vector<DuckLakeFileForC
 	// the change feed reads a file that a deletion ended as the deletion of its rows
 	auto result = Query(StringUtil::Format("SELECT snapshot_id, changes_made FROM "
 	                                       "{METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id IN (%s)%s;",
-	                                       GenerateIDList(ends), MainSnapshotFilter()));
+	                                       GenerateIDList(ends), AttachedSnapshotFilter()));
 	result->ThrowIfError("Failed to get the changes that ended merged files from DuckLake: ");
 	set<pair<idx_t, idx_t>> deletions;
 	for (auto &row : *result) {
