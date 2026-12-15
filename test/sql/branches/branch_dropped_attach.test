@@ -167,13 +167,19 @@ CALL ducklake_create_branch('dl', 'dev')
 statement error
 SELECT list(i ORDER BY i) FROM at_dev.t
 ----
-The branch "dev" that DuckLake "at_dev" is attached at was dropped
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+# the dry run of an expiry lists the branches, with the name under another id it ends as the read does
+statement error
+SELECT COUNT(*) FROM ducklake_expire_snapshots('at_dev', dry_run => true, versions => [3, 4])
+----
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
 
 # a statement that reads every attached catalog fails until the attach is detached
 statement error
 SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
 ----
-The branch "dev" that DuckLake "at_dev" is attached at was dropped
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
 
 statement ok
 DETACH at_dev
@@ -349,6 +355,45 @@ rel	6
 
 statement ok
 DETACH at_pinned
+
+# one transaction drops a branch and creates its name again, the name stands under a new id as behind a reset
+statement ok
+CALL ducklake_create_branch('dl', 'pair')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_pair (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'pair')
+
+query I
+SELECT list(i ORDER BY i) FROM at_pair.t
+----
+[1, 2, 3]
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'pair')
+
+statement ok
+CALL ducklake_create_branch('dl', 'pair')
+
+statement ok
+COMMIT
+
+# the row of the attach is gone, a transaction that begins with the dry run of an expiry ends with the reset text
+statement error
+SELECT COUNT(*) FROM ducklake_expire_snapshots('at_pair', dry_run => true, versions => [3, 4])
+----
+The branch "pair" that DuckLake "at_pair" is attached at was reset: detach and attach it again
+
+statement error
+SELECT list(i ORDER BY i) FROM at_pair.t
+----
+The branch "pair" that DuckLake "at_pair" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH at_pair
 
 # a transaction that read its head before the drop keeps reading, the next one on the attach fails
 statement ok

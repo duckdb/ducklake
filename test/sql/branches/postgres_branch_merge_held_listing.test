@@ -1,0 +1,53 @@
+# name: test/sql/branches/postgres_branch_merge_held_listing.test
+# description: a merge whose branch is dropped with its fork behind the branch listing of its commit is told the drop
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/gate_wait.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_held_rr CASCADE')
+
+# the catalog at the isolation level of its attach, which is repeatable read
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_held_rr', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema branch_merge_held_rr
+
+# an attempt keeps its snapshot, its batch fails on a key the other commits took and the next attempt refuses
+set variable batches 1
+
+include test/template/branch_listing_gate.test_template
+
+include test/template/branch_merge_held_listing.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_held_rc CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_read_committed_files',
+    METADATA_SCHEMA 'branch_merge_held_rc', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema branch_merge_held_rc
+
+# every statement reads the rows of the moment, the first attempt meets the change and writes no batch
+set variable batches 0
+
+include test/template/branch_listing_gate.test_template
+
+include test/template/branch_merge_held_listing.test_template

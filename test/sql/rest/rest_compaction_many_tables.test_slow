@@ -1,0 +1,43 @@
+# name: test/sql/rest/rest_compaction_many_tables.test_slow
+# description: a maintenance function on a REST attachment returns a row for every table, also over several chunks
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+# the server creates the tables itself, only the flush goes through the REST API
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok rest_db:rest_server_con
+BEGIN
+
+loop i 0 2050
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t{i}(i INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t{i} VALUES ({i})
+
+endloop
+
+statement ok rest_db:rest_server_con
+COMMIT
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query III
+SELECT count(*), count(DISTINCT table_name), sum(rows_flushed) FROM ducklake_flush_inlined_data('dl')
+----
+2050	2050	2050
+
+query I
+SELECT count(*) FROM ducklake_flush_inlined_data('dl')
+----
+0
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

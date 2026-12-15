@@ -1,0 +1,85 @@
+# name: test/sql/remove_files/remove_data_files_list_order.test
+# description: a list of paths in another order than the files of the table, with committed and uncommitted files
+# group: [remove_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (
+	DATA_PATH '{DATA_PATH}/remove_data_files_list_order', DATA_INLINING_ROW_LIMIT 0
+)
+
+statement ok
+CREATE TABLE ducklake.t(i INTEGER);
+
+# eight files, file k with the values k * 10 to k * 10 + 9
+loop k 0 8
+
+statement ok
+INSERT INTO ducklake.t SELECT {k} * 10 + range FROM range(10);
+
+endloop
+
+statement ok
+SET VARIABLE files = (SELECT list(filename ORDER BY i) FROM (SELECT DISTINCT filename, i // 10 AS i FROM ducklake.t))
+
+# the files 6, 1 and 4, in that order
+statement ok
+CALL ducklake_remove_data_files(
+	'ducklake', 't', [getvariable('files')[7], getvariable('files')[2], getvariable('files')[5]]
+)
+
+query II
+SELECT count(*), list(DISTINCT i // 10 ORDER BY i // 10) FROM ducklake.t
+----
+50	[0, 2, 3, 5, 7]
+
+# a path listed twice fails the call, which removes nothing
+statement error
+CALL ducklake_remove_data_files('ducklake', 't', [getvariable('files')[8], getvariable('files')[8]])
+----
+is not a data file of table
+
+query I
+SELECT count(*) FROM ducklake.t
+----
+50
+
+# a file of the transaction between two committed files
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t SELECT 100 + range FROM range(10);
+
+statement ok
+SET VARIABLE local_file = (SELECT filename FROM ducklake.t WHERE i = 105)
+
+statement ok
+CALL ducklake_remove_data_files(
+	'ducklake', 't', [getvariable('files')[8], getvariable('local_file'), getvariable('files')[1]]
+)
+
+query II
+SELECT count(*), list(DISTINCT i // 10 ORDER BY i // 10) FROM ducklake.t
+----
+30	[2, 3, 5]
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), list(DISTINCT i // 10 ORDER BY i // 10) FROM ducklake.t
+----
+30	[2, 3, 5]
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+3
