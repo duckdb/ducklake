@@ -383,3 +383,83 @@ SELECT * FROM meta."ducklake_inlined_data_1_3_{other}"
 
 statement ok
 DETACH dev
+
+# the registration by hand and its table go, no row of a branch is left in a table of a name by hand
+statement ok
+DELETE FROM meta.ducklake_branch_inlined_data_tables
+
+statement ok
+DROP TABLE meta."ducklake_inlined_data_1_3_{other}"
+
+statement ok
+DETACH dl
+
+# s is created through an attach of main at the limit 0, so main registers no inlined data table for it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.s (k INTEGER)
+
+statement ok
+SET VARIABLE s = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 's')
+
+statement ok
+SET VARIABLE s_version = (SELECT max(schema_version) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+set variable s <variable:s>
+
+set variable s_version <variable:s_version>
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_id = {s}
+----
+0
+
+# by hand a registration of main for s whose name carries a branch part, with a table of that name
+statement ok
+CREATE TABLE meta."ducklake_inlined_data_{s}_{s_version}_9"("_ducklake_row_id" BIGINT,
+    "_ducklake_begin_snapshot" BIGINT, "k" INTEGER, "_ducklake_branch_id" BIGINT DEFAULT 0)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES ({s}, 'ducklake_inlined_data_{s}_{s_version}_9', {s_version})
+
+# files takes the id 2 and continues from snapshot 10, the head of main in front of its creation
+statement ok
+CALL ducklake_create_branch('dl', 'files')
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_name = 'files'
+----
+2	files	0	10
+
+# files writes a data file of two rows into s
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS files (METADATA_CATALOG 'meta', BRANCH 'files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO files.s VALUES (1), (2)
+
+statement ok
+DETACH files
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = {s}
+----
+0
+
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'files')
+----
+1	0
+
+# the name with a branch part counts for no table of main, the merge writes the bounds of the file of the branch
+query ITT
+SELECT column_id, min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = {s}
+----
+1	1	2
+
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = {s}
+----
+2	2
