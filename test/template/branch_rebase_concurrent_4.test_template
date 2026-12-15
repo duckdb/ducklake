@@ -1,4 +1,4 @@
-# Writers and a reader of the branch stay open across a rebase, needs parts 1 to 3, branch_reads and {writer_catalog}
+# Writers, a reader and an expiry of the branch open across a rebase, needs parts 1 to 3, branch_reads, {writer_catalog}
 
 # the including file says whether a transaction of a branch attach holds one snapshot or reads what is committed
 query T
@@ -47,6 +47,21 @@ query TT reader
 SELECT (SELECT list(i ORDER BY i) FROM open.t), (SELECT list(i ORDER BY i) FROM open.o)
 ----
 [1, 40, 42]	[1, 2, 3, 4, 5]
+
+foreach reads <variable:branch_reads>
+
+# where an expiry waits for its commit one stays open beside the four
+onlyif reads=committed
+statement ok expirer
+BEGIN
+
+onlyif reads=committed
+query I expirer
+SELECT snapshot_id FROM ducklake_expire_snapshots('open', versions => [19])
+----
+19
+
+endloop
 
 # main commits its snapshot 20 and the rebase lands as 21 beside the four
 statement ok
@@ -114,6 +129,13 @@ statement error remover
 COMMIT
 ----
 <REGEX>:.*transaction\.\nThe branch "open" that DuckLake "open" is attached at was dropped\n
+
+# the expiry read no head, its commit reads one and ends as a next transaction of the attach does
+onlyif reads=committed
+statement error expirer
+COMMIT
+----
+Failed to commit: The branch "open" that DuckLake "open" is attached at was reset: detach and attach it again
 
 endloop
 
