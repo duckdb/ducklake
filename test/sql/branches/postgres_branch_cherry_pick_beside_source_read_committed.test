@@ -1,5 +1,5 @@
 # name: test/sql/branches/postgres_branch_cherry_pick_beside_source_read_committed.test
-# description: a cherry pick beside a commit of its source and its drop or reset or an insert of main at READ COMMITTED
+# description: a pick beside a commit of its source and its drop, reset or merge or an insert of main at READ COMMITTED
 # group: [branches]
 
 require ducklake

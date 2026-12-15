@@ -549,7 +549,7 @@ void DuckLakeTransactionState::CheckPickedSnapshotsExist(const DuckLakeCommitCon
 	}
 	auto existing = ExistingSnapshots(context.conflict_query_executor, targets);
 	for (idx_t commit_idx = 0; commit_idx < picked_commits.size(); commit_idx++) {
-		// a drop of its branch removes the row of a commit, behind an expired snapshot its feed is whole no longer
+		// a drop or a merge of its branch removes the row of a commit, behind an expired snapshot its feed is not whole
 		for (idx_t i = 0; i < snapshots[commit_idx].size(); i++) {
 			if (existing.find(snapshots[commit_idx][i]) == existing.end()) {
 				ThrowPickConflict(picked_commits[commit_idx],

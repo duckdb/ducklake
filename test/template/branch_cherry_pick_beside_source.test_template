@@ -360,7 +360,97 @@ SELECT rowid, id, a FROM lake.t ORDER BY rowid
 13	60	60
 14	80	80
 
-# no commit that ended left a file, the files of the dropped rows and four replaced delete files await their removal
+# tidy continues from snapshot 20 of main, 21 and 22 insert a row, 23 updates two rows and 24 deletes one of them
+statement ok
+CALL ducklake_create_branch('lake', 'tidy')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tidy (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'tidy', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO tidy.t VALUES (70, 70)
+
+statement ok
+INSERT INTO tidy.t VALUES (71, 71)
+
+statement ok
+UPDATE tidy.t SET a = a + 1 WHERE id <= 2
+
+statement ok
+DELETE FROM tidy.t WHERE id = 1
+
+# the source merges the files of its inserts behind the call of the pick of one of them, which lands
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'tidy', 21)
+----
+main	t	1	0	0
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('tidy')
+----
+t	2	1
+
+statement ok con1
+COMMIT
+
+# the source rewrites the file its update wrote behind the call of the pick of that update, which lands
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'tidy', 23)
+----
+main	t	0	2	0
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('tidy', delete_threshold => 0)
+----
+t	1	1
+
+statement ok con1
+COMMIT
+
+query III
+SELECT rowid, id, a FROM lake.t ORDER BY rowid
+----
+0	1	2
+1	2	21
+10	40	40
+13	60	60
+14	80	80
+19	70	70
+
+# the source expires the picked snapshot behind the call and no key of main is taken
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'tidy', 22)
+----
+main	t	1	0	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('tidy', versions => [22])
+----
+22
+
+# an attempt that reads the rows of its call lands what the call read, one that reads the rows of now ends the pick
+statement maybe con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 22 of branch tidy - but another transaction has removed the snapshot\n
+
+# main holds the row of the pick exactly when it holds its snapshot
+query I
+SELECT count(*) = (SELECT id FROM lake.current_snapshot()) - 23 FROM lake.t WHERE id = 71
+----
+true
+
+# no commit that ended left a file, the files of the dropped rows, four delete files and two merged files await removal
 statement ok
 SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
 
@@ -375,4 +465,4 @@ SELECT getvariable('scheduled_files'),
     count(*) - getvariable('data_files') - getvariable('delete_files') - getvariable('scheduled_files')
 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
-10	0
+12	0

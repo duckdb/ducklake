@@ -166,6 +166,22 @@ ORDER BY snapshot_id
 8	inserted_into_table:1
 9	inserted_into_table:2
 
+# a pick is a commit of main, every commit of dev tried a delete on t and meets the first picked insert into t
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
+----
+4	10	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+5	11	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+6	12	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+7	13	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+8	14	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# the merge of dev is refused with the first of these conflicts
+statement error
+CALL ducklake_merge_branch('lake', 'dev')
+----
+<REGEX>:TransactionContext Error: Transaction conflict - attempting to merge branch "dev" - but its snapshot 4 meets snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it\n
+
 # a commit that lists the entry alone changed no rows
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'delete_attempted_on_table:1'

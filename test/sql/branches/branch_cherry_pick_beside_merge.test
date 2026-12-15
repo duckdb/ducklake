@@ -212,13 +212,13 @@ statement error
 SELECT p.rows_inserted, m.snapshot
 FROM ducklake_cherry_pick('lake', 'late', 12) p, ducklake_merge_branch('lake', 'late') m
 ----
-Cannot merge branch "late", a branch is merged in a transaction of its own
+Failed to commit: Cannot merge branch "late", a branch is merged in a transaction of its own
 
 statement error
 SELECT p.rows_inserted, m.snapshot
 FROM ducklake_merge_branch('lake', 'late') m, ducklake_cherry_pick('lake', 'late', 12) p
 ----
-Cannot merge branch "late", a branch is merged in a transaction of its own
+Failed to commit: Cannot merge branch "late", a branch is merged in a transaction of its own
 
 # so is a pick behind a merge in its transaction, at the commit
 statement ok
@@ -308,6 +308,41 @@ query ITTI
 FROM lake_state()
 ----
 15	[1, 2, 10, 10, 12, 13, 14]	[main, side, del, late]	3
+
+# upd continues from snapshot 15 of main, its one commit updates a row of t and main picks it as its snapshot 17
+statement ok
+CALL ducklake_create_branch('lake', 'upd')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS upd (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'upd', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE upd.t SET v = 'B' WHERE i = 2
+
+statement ok
+DETACH upd
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'upd', 16)
+----
+main	t	0	1	0
+
+# the update of upd also wrote a row of t, which meets the picked update of main as a delete from that table
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'upd', dry_run => true)
+----
+16	18	snapshot 17 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('lake', 'upd')
+----
+<REGEX>:TransactionContext Error: Transaction conflict - attempting to merge branch "upd" - but its snapshot 16 meets snapshot 17 of main - attempting to insert into table with index "1" - but another transaction has deleted from it\n
+
+query IIT
+SELECT rowid, i, v FROM lake.t WHERE i = 2
+----
+1	2	B
 
 include test/template/branch_write_invariants.test_template
 
