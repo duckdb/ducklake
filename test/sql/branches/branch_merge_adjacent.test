@@ -67,21 +67,32 @@ WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1
 ----
 10	true
 
-# the merged file begins where its first source began, the ended file keeps its two events
+# the two sources end at the merge and the merged file begins there, the file dev ended keeps its two events
 query II
-SELECT snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE branch_id = 1 ORDER BY snapshot_id
+SELECT snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE branch_id = 1
+ORDER BY snapshot_id, is_delete
 ----
 6	false
 7	false
+8	false
 9	true
+10	false
+10	true
+10	true
 
-# no event and no file of main moved, the two sources are scheduled
+# the rows of the merged file were inserted below its begin
+query II
+SELECT record_count, partial_max FROM meta.ducklake_data_file ORDER BY data_file_id DESC LIMIT 1
+----
+2	8
+
+# no event and no file of main moved, nothing is scheduled
 query III
 SELECT (SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE branch_id = 0),
     (SELECT COUNT(*) FROM meta.ducklake_data_file),
     (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion)
 ----
-4	6	2
+4	8	0
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t
@@ -93,7 +104,7 @@ SELECT list(i ORDER BY i) FROM dev.t
 ----
 [1, 2, 10, 12]
 
-# the merged file answers every snapshot of dev its sources answered
+# a read of dev below the merge reads the sources
 query I
 SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)
 ----
@@ -147,7 +158,7 @@ SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 11)
 ----
 [1, 2, 10, 12, 13]
 
-# a branch that forks from dev later, inside the merged range, reads the merged file up to its fork
+# a branch that forks from dev later, below the merges, reads the sources its fork read
 # no function creates a branch on a branch, so its row is written by hand
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (50, 'late', 1, 7)
@@ -170,7 +181,7 @@ SELECT list(i ORDER BY i) FROM late.t
 ----
 [1, 2, 10, 11, 99]
 
-# the merged file lies below the fork of late now and stays, two new files of dev are merged without it
+# two new files of dev are merged with the merged file, which late does not read
 statement ok
 INSERT INTO dev.t VALUES (15)
 
@@ -180,7 +191,7 @@ INSERT INTO dev.t VALUES (16)
 query TTII
 SELECT * FROM ducklake_merge_adjacent_files('dev')
 ----
-main	t	2	1
+main	t	3	1
 
 query I
 SELECT list(i ORDER BY i) FROM dev.t
@@ -192,14 +203,14 @@ SELECT list(i ORDER BY i) FROM late.t
 ----
 [1, 2, 10, 11, 99]
 
-# main merges its own files as before, the files at or below the fork of dev stay
+# main merges its files, the two dev inherits among them
 statement ok
 INSERT INTO dl.t VALUES (4)
 
 query TTII
 SELECT * FROM ducklake_merge_adjacent_files('dl')
 ----
-main	t	2	1
+main	t	4	1
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t
@@ -211,7 +222,7 @@ SELECT list(i ORDER BY i) FROM dev.t
 ----
 [1, 2, 10, 12, 13, 14, 15, 16]
 
-# a rewrite on dev takes the merged file that lies below the fork of late, late keeps reading it
+# a rewrite on dev takes its merged file, late keeps reading the sources
 statement ok
 DELETE FROM dev.t WHERE i = 10
 
@@ -242,11 +253,10 @@ INSERT INTO dev.u VALUES (200)
 statement ok
 INSERT INTO dev.u VALUES (201)
 
-# in t it takes the rewritten file with the file merged last, both lie above the fork of late
+# t holds the rewritten file alone
 query TTII
 SELECT * FROM ducklake_merge_adjacent_files('dev') ORDER BY table_name
 ----
-main	t	2	1
 main	u	2	1
 
 query I

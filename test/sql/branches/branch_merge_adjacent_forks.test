@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_adjacent_forks.test
-# description: a merge on a branch leaves the files at or below the fork of its child and a file another branch names
+# description: a merge on a branch takes the files its child inherits and a file another branch names, their rows stay
 # group: [branches]
 
 require ducklake
@@ -43,13 +43,13 @@ INSERT INTO dev.t VALUES (11)
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (50, 'child', 1, 4)
 
-# no file of dev lies above the fork of child
-query I
-SELECT COUNT(*) FROM ducklake_merge_adjacent_files('dev')
+# the merge takes the two files child inherits
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dev')
 ----
-0
+main	t	2	1
 
-# dev writes three more files at 5 to 7, other names the middle one by an event of its own
+# dev writes three more files at 6 to 8, other names the middle one by an event of its own
 statement ok
 INSERT INTO dev.t VALUES (12)
 
@@ -76,22 +76,31 @@ INSERT INTO meta.ducklake_file_visibility
 SELECT getvariable('other'), table_id, data_file_id, 3, FALSE
 FROM meta.ducklake_data_file WHERE data_file_id = getvariable('named_file')
 
-# the merge takes the two files above the fork that dev alone names
+# the merge takes the merged file and the three new files, the one other names among them
 query TTII
 SELECT * FROM ducklake_merge_adjacent_files('dev')
 ----
-main	t	2	1
+main	t	4	1
 
-# the two files child inherits and the file other names kept their rows and events
-query II
-SELECT branch_id, snapshot_id FROM meta.ducklake_file_visibility
-WHERE branch_id <> 0 AND NOT is_delete ORDER BY branch_id, snapshot_id
+# the files child inherits and the file other names kept their rows and add events, dev ended each at its merge
+query III
+SELECT branch_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility
+WHERE branch_id <> 0 ORDER BY branch_id, snapshot_id, is_delete
 ----
-1	3
-1	4
-1	5
-1	6
-2	3
+1	3	false
+1	4	false
+1	5	false
+1	5	true
+1	5	true
+1	6	false
+1	7	false
+1	8	false
+1	9	false
+1	9	true
+1	9	true
+1	9	true
+1	9	true
+2	3	false
 
 query I
 SELECT COUNT(*) FROM meta.ducklake_data_file WHERE data_file_id = getvariable('named_file')
