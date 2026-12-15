@@ -243,6 +243,8 @@ public:
 	bool AutoCompactEnabled(const DuckLakeOptionScope &scope = DuckLakeOptionScope()) const;
 	//! Throws when the catalog is attached at a snapshot or in read-only mode
 	void VerifyWritable() const;
+	//! Throws when a step of a CHECKPOINT reaches another attach than its own and either of them writes a branch
+	void VerifyCheckpointStep(ClientContext &context) const;
 	//! Refuses what an attach at a branch cannot do yet, the hint names the way out
 	[[noreturn]] void ThrowUnsupportedOnBranch(const string &what, const string &hint = string()) const;
 	idx_t GetTargetFileSize(ClientContext &context, const DuckLakeOptionScope &scope) const;
