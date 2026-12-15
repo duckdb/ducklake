@@ -1121,6 +1121,8 @@
         "test/sql/branches/branch_merge_concurrent_attempts.test",
         "test/sql/branches/branch_merge_conflicts.test",
         "test/sql/branches/branch_merge_conflicts_unlisted_snapshot.test",
+        "test/sql/branches/branch_merge_create_from_branch.test",
+        "test/sql/branches/branch_merge_create_from_branch_concurrent.test",
         "test/sql/branches/branch_merge_expired_changes.test",
         "test/sql/branches/branch_merge_replay_foreign_file.test",
         "test/sql/branches/branch_merge_inlined_rows_many_tables.test",
