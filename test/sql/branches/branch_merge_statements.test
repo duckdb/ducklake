@@ -1,0 +1,256 @@
+# name: test/sql/branches/branch_merge_statements.test
+# description: a merge moves every branch column but four, a table that gains a branch column fails here
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# a catalog without a table has no inlined table, so the branch columns are those of the fixed tables
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (7, 'dev', 0, 0)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE TEMP TABLE batch AS
+SELECT ordinality AS position, regexp_replace(statement, '^\s+|\s+$', '', 'g') AS statement
+FROM (SELECT string_split(query, ';') AS statements FROM duckdb_logs_parsed('DuckLakeMetadata')
+        WHERE query LIKE '%merged_branch%'),
+    unnest(statements) WITH ORDINALITY AS statement_list(statement, ordinality)
+WHERE regexp_matches(statement, '\S')
+
+# the tables the batch of the merge gives to main, each with the column that named the branch
+statement ok
+CREATE TEMP TABLE moved_by AS
+SELECT regexp_extract(statement, 'UPDATE \S+\.(ducklake_\w+) SET', 1) AS table_name,
+    regexp_extract(statement, ' WHERE (\w+) = 7$', 1) AS column_name
+FROM batch WHERE regexp_matches(statement, '^UPDATE \S+ SET \w+ = 0\b.* WHERE \w+ = 7$')
+
+statement ok
+CREATE TEMP TABLE branch_columns AS
+SELECT table_name, column_name FROM duckdb_columns() WHERE database_name = 'meta' AND column_name LIKE '%branch_id'
+
+query II
+SELECT count(*), count(DISTINCT table_name) FROM moved_by
+----
+40	27
+
+query II
+SELECT count(*), count(DISTINCT table_name) FROM branch_columns
+----
+44	30
+
+# the changes rows are copied, the row of the branch is deleted, the record of the merge is written
+query II
+(SELECT * FROM branch_columns EXCEPT SELECT * FROM moved_by)
+UNION ALL
+(SELECT * FROM moved_by EXCEPT SELECT * FROM branch_columns)
+ORDER BY ALL
+----
+ducklake_branch	branch_id
+ducklake_snapshot_changes	branch_id
+ducklake_snapshot_remap	branch_id
+ducklake_snapshot_remap	old_branch_id
+
+# the snapshot of the merge, then the snapshot rows of the branch with the time and the next ids of the merge
+query I
+SELECT count(*) FROM batch WHERE regexp_matches(regexp_replace(statement, '\S+\.ducklake', 'ducklake', 'g'),
+    '^UPDATE ducklake_snapshot SET branch_id = 0, next_catalog_id = \d+, next_file_id = \d+, snapshot_time = ' ||
+    '\(SELECT snapshot_time FROM ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 1\) WHERE branch_id = 7$')
+----
+1
+
+# behind the record of the merge they are the first rows the batch changes, ahead of the move of the id counter row
+query III
+SELECT (SELECT position FROM batch WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_remap %') < moved.position,
+    moved.position = (SELECT min(position) FROM batch WHERE statement LIKE 'UPDATE %'),
+    moved.position < (SELECT min(position) FROM batch WHERE statement LIKE '%ducklake_id_counter%')
+FROM (SELECT position FROM batch WHERE statement LIKE 'UPDATE %ducklake_snapshot SET%') moved
+----
+true	true	true
+
+# main gets copies of the changes rows up to the head of the branch, here its fork
+query I
+SELECT count(*) FROM batch WHERE regexp_replace(statement, '\S+\.ducklake', 'ducklake', 'g') =
+    'INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, ' ||
+    'branch_id) SELECT snapshot_id, changes_made, author, commit_message, commit_extra_info, 0 FROM ' ||
+    'ducklake_snapshot_changes WHERE branch_id = 7 AND snapshot_id <= 0'
+----
+1
+
+# the branch ends as a dropped branch does, behind the move
+query T
+SELECT regexp_replace(statement, '\S+\.ducklake', 'ducklake', 'g') FROM batch
+WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_changes (snapshot_id, branch_id)%'
+----
+INSERT INTO ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (1, 7)
+
+query I
+SELECT (SELECT max(position) FROM batch WHERE statement LIKE 'UPDATE %' AND statement LIKE '% = 7') <
+    (SELECT min(position) FROM batch WHERE statement LIKE 'DELETE FROM %' AND statement LIKE '% = 7')
+----
+true
+
+query T
+SELECT regexp_replace(statement, '\S+\.ducklake', 'ducklake', 'g') FROM batch
+WHERE statement LIKE 'DELETE FROM %ducklake_branch WHERE%'
+----
+DELETE FROM ducklake_branch WHERE branch_id = 7
+
+# a branch with a delete file that stands in for one of main and a data file of its own
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT * FROM range(8)
+
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+CREATE TEMP TABLE fork_delete_file AS SELECT * FROM meta.ducklake_delete_file
+
+statement ok
+CREATE TEMP TABLE fork_delete_event AS SELECT * FROM meta.ducklake_delete_file_visibility
+
+statement ok
+CREATE TEMP TABLE fork_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE fork_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+# the snapshots 5 and 6, a second delete on the data file and an insert, become the commits of a branch
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+INSERT INTO dl.t VALUES (100)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (8, 'dev', 0, 4)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 8 WHERE snapshot_id > 4
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 8 WHERE snapshot_id > 4
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 8 WHERE snapshot_id > 4
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 8, snapshot_id = 5
+
+statement ok
+INSERT INTO meta.ducklake_delete_file SELECT * FROM fork_delete_file
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility SELECT * FROM fork_delete_event
+
+statement ok
+DELETE FROM meta.ducklake_files_scheduled_for_deletion
+
+# every branch numbers the rows of a table from its stats row, the counter stays where the branch left it
+statement ok
+CREATE TEMP TABLE head_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+DELETE FROM meta.ducklake_table_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_stats SELECT table_id, CASE WHEN f.table_id IS NULL THEN 0 ELSE f.record_count END,
+    coalesce(h.next_row_id, f.next_row_id), coalesce(f.file_size_bytes, 0)
+FROM head_stats h FULL JOIN fork_stats f USING (table_id)
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_column_stats SELECT * FROM fork_column_stats
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 3, 4, 5, 6, 7, 100]
+
+statement ok
+CREATE TEMP TABLE filled AS
+SELECT ordinality AS position, regexp_replace(regexp_replace(statement, '^\s+|\s+$', '', 'g'), '\S+\.ducklake',
+    'ducklake', 'g') AS statement
+FROM (SELECT string_split(query, ';') AS statements FROM duckdb_logs_parsed('DuckLakeMetadata')
+        WHERE query LIKE '%merged_branch%'),
+    unnest(statements) WITH ORDINALITY AS statement_list(statement, ordinality)
+WHERE regexp_matches(statement, '\S')
+
+# the snapshot rows move first, then the delete file of main goes and the file of the branch takes its snapshot,
+# then the stats, then the other rows of the branch, then the branch ends, and the sizes are read from the files last
+statement ok
+CREATE TEMP TABLE steps AS
+SELECT (SELECT position FROM filled WHERE statement LIKE 'UPDATE ducklake_snapshot SET branch_id = 0%') AS snapshots,
+    (SELECT position FROM filled WHERE statement LIKE 'UPDATE ducklake_delete_file_visibility SET snapshot_id = 4 %')
+        AS backdate,
+    (SELECT position FROM filled WHERE regexp_matches(statement, '^DELETE FROM ducklake_delete_file\s+WHERE'))
+        AS replaced,
+    (SELECT position FROM filled WHERE statement LIKE 'INSERT INTO ducklake_files_scheduled_for_deletion %')
+        AS scheduled,
+    (SELECT position FROM filled WHERE statement LIKE 'UPDATE ducklake_table_stats SET record_count%') AS stats,
+    (SELECT min(position) FROM filled WHERE regexp_matches(statement, '^UPDATE \S+ SET \w+ = 0 WHERE \w+ = 8$'))
+        AS first_move,
+    (SELECT max(position) FROM filled WHERE regexp_matches(statement, '^UPDATE \S+ SET \w+ = 0 WHERE \w+ = 8$'))
+        AS last_move,
+    (SELECT position FROM filled WHERE statement LIKE 'DELETE FROM ducklake_branch WHERE branch_id = 8') AS ended,
+    (SELECT position FROM filled WHERE statement LIKE 'UPDATE ducklake_table_stats SET file_size_bytes = (%')
+        AS refreshed
+
+query I
+SELECT snapshots < backdate AND backdate < replaced AND replaced < scheduled AND scheduled < stats
+    AND stats < first_move AND last_move < ended AND ended < refreshed FROM steps
+----
+true
+
+statement ok
+DETACH dl
