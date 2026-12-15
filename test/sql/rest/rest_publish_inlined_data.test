@@ -1,0 +1,116 @@
+# name: test/sql/rest/rest_publish_inlined_data.test
+# description: Publish the inline rows and file list of a single table scan
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t(i INTEGER, s VARCHAR)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t SELECT i, 'file' FROM range(100) r(i)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (100, 'inline'), (100, 'inline'), (NULL, NULL)
+
+query II
+SELECT status, contains(response->>'$.error.message', 'disabled') FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/tables/1/scan', '{"publish_inlined_data":true}')
+----
+400	true
+
+# A second prefix on the same listener publishes this catalog into the test's private directory.
+statement ok rest_db:rest_server_con
+SET VARIABLE publication_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake', prefix := 'published', port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT, inlined_data_path := '{TEST_DIR}'))
+
+set variable publication <variable:rest_server_con:publication_uri>
+
+query I
+SELECT list(i ORDER BY i) FROM ducklake_rest_rows('{publication}', 'POST', '/v1/published/tables/1/scan', '{"snapshot_id":3}')
+----
+[100, 100, NULL]
+
+statement ok
+CREATE TABLE plans AS SELECT response FROM ducklake_rest_request('{publication}', 'POST', '/v1/published/tables/1/scan', '{"snapshot_id":3,"publish_inlined_data":true}')
+
+query IIII
+SELECT json_array_length(response->'$.files'), response->>'$.published_inlined_data.row_count', ends_with(response->>'$.published_inlined_data.path', '.arrows'), (response->'$.inlined_data') IS NULL FROM plans
+----
+1	3	true	true
+
+statement ok
+SET VARIABLE first_object = (SELECT response->>'$.published_inlined_data.path' FROM plans)
+
+statement ok
+SET VARIABLE first_bytes = (SELECT content FROM read_blob(getvariable('first_object')))
+
+# The published object carries the row payload. Only an ordinary multipart response carries the inline part.
+query II
+SELECT contains(hex(getvariable('first_bytes')), hex(encode('inline'))), contains(hex(response), hex(encode('name="inlined_data"'))) FROM ducklake_rest_request('{publication}', 'POST', '/v1/published/tables/1/scan', '{"snapshot_id":3}', accept := 'multipart/mixed')
+----
+true	true
+
+query I
+SELECT contains(hex(response), hex(encode('name="inlined_data"'))) FROM ducklake_rest_request('{publication}', 'POST', '/v1/published/tables/1/scan', '{"snapshot_id":3,"publish_inlined_data":true}', accept := 'multipart/mixed')
+----
+false
+
+query I
+SELECT (response->>'$.published_inlined_data.path') != getvariable('first_object') FROM ducklake_rest_request('{publication}', 'POST', '/v1/published/tables/1/scan', '{"snapshot_id":3,"publish_inlined_data":true}')
+----
+true
+
+# A failed object write cannot hand the client a path or inline values.
+statement ok rest_db:rest_server_con
+SET VARIABLE missing_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake', prefix := 'missing', port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT, inlined_data_path := '{TEST_DIR}/missing_directory'))
+
+set variable missing <variable:rest_server_con:missing_uri>
+
+query III
+SELECT status >= 400, (response->'$.published_inlined_data') IS NULL, (response->'$.inlined_data') IS NULL FROM ducklake_rest_request('{missing}', 'POST', '/v1/missing/tables/1/scan', '{"snapshot_id":3,"publish_inlined_data":true}')
+----
+true	true	true
+
+# File-only scans acknowledge publication without creating an empty stream.
+query III
+SELECT json_array_length(response->'$.files'), response->>'$.published_inlined_data.row_count', (response->>'$.published_inlined_data.path') IS NULL FROM ducklake_rest_request('{publication}', 'POST', '/v1/published/tables/1/scan', '{"snapshot_id":2,"publish_inlined_data":true}')
+----
+1	0	true
+
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('rest_lake', table_name => 't')
+
+query III
+SELECT json_array_length(response->'$.files'), response->>'$.published_inlined_data.row_count', (response->>'$.published_inlined_data.path') IS NULL FROM ducklake_rest_request('{publication}', 'POST', '/v1/published/tables/1/scan', '{"snapshot_id":3,"publish_inlined_data":true}')
+----
+2	0	true
+
+query I
+SELECT content = getvariable('first_bytes') FROM read_blob(getvariable('first_object'))
+----
+true
+
+# Publication stays disabled on the original prefix.
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/tables/1/scan', '{"publish_inlined_data":true}')
+----
+400
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/encrypted.db' AS enc (DATA_PATH '{TEST_DIR}/encrypted_files', ENCRYPTED)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE enc.t(i INTEGER)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE enc_uri = (SELECT listen_uri FROM ducklake_rest_serve('enc', port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT, inlined_data_path := '{TEST_DIR}'))
+
+set variable encrypted <variable:rest_server_con:enc_uri>
+
+query II
+SELECT status, contains(response->>'$.error.message', 'encrypted DuckLake') FROM ducklake_rest_request('{encrypted}', 'POST', '/v1/enc/tables/1/scan', '{"publish_inlined_data":true}')
+----
+400	true
+
+include test/template/rest_teardown.test_template
