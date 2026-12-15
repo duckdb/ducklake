@@ -993,6 +993,7 @@ void DuckLakeTransaction::Rollback() {
 	state->new_branches.clear();
 	state->dropped_branches.clear();
 	state->reset_branch_heads.clear();
+	state->merged_branches.clear();
 	state->picked_commits.clear();
 	state->picks_in_flight = 0;
 	pending_name_map_cache_invalidations.clear();
@@ -1098,9 +1099,18 @@ bool DuckLakeTransaction::HasNewNameMaps() const {
 }
 
 bool DuckLakeTransaction::ChangesMadeBesidesExpiry() const {
+	return CommitChangesMade() || !state->merged_branches.empty();
+}
+
+bool DuckLakeTransaction::CommitChangesMade() const {
 	return state->SchemaChangesMade() || state->local_changes.HasChanges() || !state->dropped_files.empty() ||
 	       HasNewNameMaps() || !state->new_snapshot_tags.empty() || !state->dropped_snapshot_tags.empty() ||
 	       !state->new_branches.empty() || !state->dropped_branches.empty() || metadata_manager->HasPendingChanges();
+}
+
+bool DuckLakeTransaction::ChangesMadeBesidesMerges() const {
+	return CommitChangesMade() || ExpiresSnapshotsOnCommit() || !config_option_undo.empty() || metadata_written ||
+	       removed_scheduled_files;
 }
 
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {
@@ -1257,6 +1267,9 @@ TransactionChangeInformation DuckLakeTransaction::GetTransactionChanges() const 
 	}
 	for (auto &branch : state->dropped_branches) {
 		changes.dropped_branches.insert(branch.name);
+	}
+	for (auto &branch : state->merged_branches) {
+		changes.merged_branches.insert(branch.name);
 	}
 	return changes;
 }
@@ -1592,6 +1605,12 @@ void DuckLakeTransaction::FlushChanges() {
 		return;
 		// LCOV_EXCL_STOP
 	}
+	if (!state->merged_branches.empty() && ChangesMadeBesidesMerges()) {
+		// a failed commit never reaches the rollback, so the files of the refused transaction go here
+		CleanupFiles();
+		throw InvalidInputException("Cannot merge branch \"%s\", a branch is merged in a transaction of its own",
+		                            state->merged_branches[0].name);
+	}
 	state->local_changes.RecomputeOutdatedStats(*context.lock());
 	auto retry_config = DuckLakeRetryConfig::FromContext(*context.lock());
 	auto transaction_changes = GetTransactionChanges();
@@ -1737,6 +1756,20 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		};
 		context.only_expires_snapshots = !ChangesMadeBesidesExpiry();
 	}
+	// a file a merge writes is listed among the written files of the transaction ahead of its creation
+	auto add_merged_file = [&](const string &path) {
+		state->AddMergedFile(path);
+	};
+	context.rewrite_merged_delete_file = [&, add_merged_file](const DuckLakeMergedDeleteFile &file, idx_t fork,
+	                                                          idx_t offset) {
+		// the client context has no active transaction during the commit
+		return DuckLakeDeleteFileWriter::MoveSnapshots(*GetConnection().context, *this, file, fork, offset,
+		                                               add_merged_file);
+	};
+	context.rewrite_merged_data_file = [&, add_merged_file](const DuckLakeMergedDataFile &file, idx_t fork,
+	                                                        idx_t offset) {
+		return DuckLakeInsert::MoveSnapshots(*GetConnection().context, *this, file, fork, offset, add_merged_file);
+	};
 	context.set_delete_commit_snapshot = [&](idx_t commit_snapshot) {
 		// the client context has no active transaction during the commit
 		state->local_changes.SetDeleteCommitSnapshot(*GetConnection().context, *this, commit_snapshot);
@@ -2406,6 +2439,73 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
 	state->dropped_branches.push_back(committed);
 }
 
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, bool dry_run, bool changes_made) {
+	// an attach at a snapshot name takes the tag lock to resolve the name
+	auto target_head = GetSnapshot();
+	auto newest_snapshot_id = GetNewestVisibleSnapshotId();
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	if (DuckLakeBranchChain::FindBranch(state->new_branches, name)) {
+		if (state->ResetsBranch(name)) {
+			throw InvalidInputException("Cannot merge branch \"%s\", this transaction reset it", name);
+		}
+		throw InvalidInputException("Cannot merge branch \"%s\", this transaction created it", name);
+	}
+	vector<DuckLakeBranchInfo> branches;
+	auto &committed = LoadCommittedBranch(name, "merged", branches);
+	if (DuckLakeBranchChain::FindBranch(state->merged_branches, committed.branch_id)) {
+		throw InvalidInputException("Cannot merge branch \"%s\", this transaction merges it already", committed.name);
+	}
+	auto child = state->FindContinuingBranch(branches, committed.branch_id);
+	if (child) {
+		throw InvalidInputException("Cannot merge branch \"%s\", branch \"%s\" continues from it", committed.name,
+		                            child->name);
+	}
+	auto parent = DuckLakeBranchChain::FindBranch(branches, committed.parent_id.GetIndex());
+	if (parent && parent->branch_id != 0 && parent->name.empty()) {
+		// a row without a name holds the commits a reset kept for the branches that continue from it
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, it continues from the commits a reset kept "
+		                              "and not from main",
+		                              committed.name);
+	}
+	if (ducklake_catalog.AttachedChain().OnBranch() || committed.parent_id.GetIndex() != 0) {
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, a branch is merged into main, on a DuckLake "
+		                              "attached at main, and it has to continue from main",
+		                              committed.name);
+	}
+	auto merge = GetMetadataManager().LoadBranchMerge(committed);
+	if (GetMetadataManager().BranchHoldsInlinedRows(committed.branch_id)) {
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, it holds inlined rows", committed.name);
+	}
+	if (target_head.snapshot_id != newest_snapshot_id) {
+		// the file reads of the plan have no bound at an older snapshot
+		throw InvalidInputException("Cannot merge branch \"%s\" on a DuckLake attached at snapshot %d, a merge is "
+		                            "planned at the head of main, snapshot %d",
+		                            committed.name, target_head.snapshot_id, newest_snapshot_id);
+	}
+	auto fork = committed.parent_branch_snapshot.GetIndex();
+	if (target_head.snapshot_id < fork) {
+		// a catalog that shows later commits can show a branch newer than what the transaction read of main
+		throw TransactionException("Transaction conflict - attempting to merge branch \"%s\" - but it continues from "
+		                           "snapshot %d of main and this transaction reads main at snapshot %d",
+		                           committed.name, fork, target_head.snapshot_id);
+	}
+	DuckLakeTransactionState::PlanBranchMerge(
+	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables(); },
+	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
+	auto &snapshots = merge.snapshots;
+	if (dry_run) {
+		return snapshots;
+	}
+	DuckLakeTransactionState::ThrowMergeConflict(merge);
+	// what the functions beside the merge in its statement change is left to the commit
+	if (!state->merged_branches.empty() || changes_made) {
+		throw InvalidInputException("Cannot merge branch \"%s\", a branch is merged in a transaction of its own",
+		                            committed.name);
+	}
+	state->merged_branches.push_back(committed);
+	return snapshots;
+}
+
 void DuckLakeTransaction::ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason) {
 	throw InvalidInputException("Cannot cherry pick snapshot %d of branch \"%s\": %s", commit.snapshot.snapshot_id,
 	                            commit.branch_name, reason);
@@ -2791,6 +2891,7 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 void DuckLakeTransaction::RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &files) {
 	auto &metadata_manager = GetMetadataManager();
 	metadata_manager.RemoveFilesScheduledForCleanup(files);
+	removed_scheduled_files = true;
 	MarkMetadataWritten();
 	if (snapshots_expired) {
 		removed_files_after_expiry = true;
@@ -3094,7 +3195,7 @@ bool DuckLakeTransaction::HasTransactionInlinedData(TableIndex table_id) const {
 }
 
 void DuckLakeTransaction::GetWrittenFiles(vector<string> &result) const {
-	state->local_changes.GetWrittenFiles(result);
+	state->GetWrittenFiles(result);
 }
 
 vector<DuckLakeDataFile> DuckLakeTransaction::GetTransactionLocalFiles(TableIndex table_id) const {
