@@ -97,6 +97,46 @@ FROM ducklake_branches('lake') ORDER BY branch_id
 0	main	NULL	NULL
 2	dev	0	4
 
+# so is an attach under the name a rename gave the alias in that transaction, which used the name lake alone
+statement ok
+BEGIN
+
+query IIII
+SELECT source_snapshot, snapshot, conflict IS NULL, rewritten_files FROM ducklake_rebase_branch('lake', 'dev')
+----
+5	6	true	0
+
+statement ok
+ALTER DATABASE lake SET ALIAS TO old
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS old (BRANCH 'dev')
+----
+Database name "old" was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+# behind the rolled back rebase the statement attaches the alias again, the rename stays
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query TT
+SELECT database_name, options['branch'] FROM duckdb_databases() WHERE database_name IN ('lake', 'old') ORDER BY ALL
+----
+lake	NULL
+old	NULL
+
+statement ok
+DETACH old
+
+# nothing of the refused transaction landed
+query ITII
+FROM ducklake_branches('lake') ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	dev	0	4
+
 # moved to the branch behind the rebase the alias reads the new row
 statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
