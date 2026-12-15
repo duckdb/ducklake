@@ -1184,6 +1184,7 @@
         "test/sql/branches/branch_rebase_inlined_rows_concurrent.test",
         "test/sql/branches/branch_rebase_main_maintenance.test",
         "test/sql/branches/branch_rebase_open_attach.test",
+        "test/sql/branches/branch_rebase_orphan_cleanup.test",
         "test/sql/branches/branch_rebase_pinned_attach.test",
         "test/sql/branches/branch_rebase_reads.test",
         "test/sql/branches/branch_rebase_refusal_retry_words.test",
