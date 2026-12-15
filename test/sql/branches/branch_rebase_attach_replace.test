@@ -148,3 +148,80 @@ SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT id FROM lake.current_sna
 
 statement ok
 DETACH lake
+
+# an attach of the branch that stays open across a rebase is restored in place by one statement
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# 6 of main, dev takes the id 3 and continues from 5
+query IIII
+SELECT source_snapshot, snapshot, conflict IS NULL, rewritten_files FROM ducklake_rebase_branch('lake', 'dev')
+----
+5	6	true	0
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query TI
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT id FROM at_dev.current_snapshot())
+----
+[1, 2, 10]	6
+
+# so it is for a client whose default database is the stale attach, where a DETACH is refused
+statement ok home
+USE at_dev
+
+query IIII
+SELECT source_snapshot, snapshot, conflict IS NULL, rewritten_files FROM ducklake_rebase_branch('lake', 'dev')
+----
+6	7	true	0
+
+statement error home
+SELECT list(i ORDER BY i) FROM t
+----
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+statement error home
+DETACH at_dev
+----
+Cannot detach database "at_dev" because it is the default database
+
+statement ok home
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query TTI home
+SELECT current_database(), (SELECT list(i ORDER BY i) FROM t), (SELECT id FROM at_dev.current_snapshot())
+----
+at_dev	[1, 2, 10]	7
+
+# a write of that client through the restored attach is 8 of the branch
+statement ok home
+INSERT INTO t VALUES (11)
+
+query TI home
+SELECT (SELECT list(i ORDER BY i) FROM t), (SELECT id FROM at_dev.current_snapshot())
+----
+[1, 2, 10, 11]	8
+
+statement ok home
+USE memory
+
+query ITII
+FROM ducklake_branches('lake') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	dev	0	6
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH lake
