@@ -4193,11 +4193,15 @@ bool DuckLakeMetadataManager::GetTablesChangedSince(idx_t snapshot_id, DuckLakeS
 			return false;
 		}
 		change_count++;
+		auto changes_made = row.GetValue<string>(1);
 		SnapshotChangeInformation info;
 		try {
-			info = SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(1));
-		} catch (std::exception &) {
+			info = SnapshotChangeInformation::ParseChangesMade(changes_made);
+		} catch (InvalidInputException &) {
 			// a later release can record changes this one cannot parse
+			return false;
+		} catch (std::logic_error &) {
+			// thrown by std::stoull for a value that is no number
 			return false;
 		}
 		for (auto tables :
