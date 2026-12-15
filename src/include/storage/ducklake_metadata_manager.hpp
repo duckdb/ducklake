@@ -772,7 +772,8 @@ public:
 	vector<DuckLakeColumnMappingInfo> GetColumnMappings(const set<idx_t> &mapping_ids);
 	static string WriteNewColumnMappings(const vector<DuckLakeColumnMappingInfo> &new_column_mappings);
 	//! Ends the compacted files and their delete files at the compaction snapshot, where the new files begin
-	static string WriteCompactions(const vector<DuckLakeCompactedFileInfo> &compactions, bool file_events);
+	static string WriteCompactions(const vector<DuckLakeCompactedFileInfo> &compactions, bool file_events,
+	                               const DuckLakeBranchChain &chain);
 	//! SQL templates with {METADATA_CATALOG} / {SNAPSHOT_ID} / {BRANCH_ID} placeholders, shared with the
 	//! server-side commit path.
 	static string InsertSnapshotSql(bool write_branch_id);
@@ -1268,6 +1269,10 @@ protected:
 	virtual string GetLatestSnapshotQuery() const;
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
+	//! The same for the snapshots of the attached branch
+	string AttachedSnapshotFilter() const;
+	//! The conjunct that keeps the files that began on the attached branch, empty on main
+	string OwnSegmentFilter(const string &begin_segment) const;
 	//! The WHERE conditions of a snapshot filter, the latest snapshot is the head of the attached branch from 2.0 on
 	string SnapshotFilterSql(const DuckLakeSnapshotFilter &filter) const;
 	//! The snapshots of the range that recorded a rewrite or a merge of the table and still exist

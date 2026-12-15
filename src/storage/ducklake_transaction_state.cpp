@@ -2500,6 +2500,10 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
                                                        const DuckLakeCommitContext &context, bool &deleted_rows_remain,
                                                        idx_t dropped_row_count, DuckLakeTableStats &new_stats) {
 	deleted_rows_remain = false;
+	if (!context.KeepsTableStats()) {
+		// a rewrite on a branch recomputes none
+		return false;
+	}
 	if (tables_changed_by_others.find(table_id) != tables_changed_by_others.end()) {
 		return false; // the stats below are read at the transaction snapshot, which misses the other commits
 	}
@@ -4261,13 +4265,15 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		auto compaction_merge_adjacent_changes =
 		    GetCompactionChanges(commit_state, CompactionType::MERGE_ADJACENT_TABLES);
 		batch_queries += write_data_files_sql(compaction_merge_adjacent_changes.new_files);
-		batch_queries += DuckLakeMetadataManager::WriteCompactions(compaction_merge_adjacent_changes.compacted_files,
-		                                                           context.SupportsFileVisibilityEvents());
+		batch_queries += DuckLakeMetadataManager::WriteCompactions(
+		    compaction_merge_adjacent_changes.compacted_files, context.SupportsFileVisibilityEvents(),
+		    context.commit_chain);
 
 		auto compaction_rewrite_delete_changes = GetCompactionChanges(commit_state, CompactionType::REWRITE_DELETES);
 		batch_queries += write_data_files_sql(compaction_rewrite_delete_changes.new_files);
-		batch_queries += DuckLakeMetadataManager::WriteCompactions(compaction_rewrite_delete_changes.compacted_files,
-		                                                           context.SupportsFileVisibilityEvents());
+		batch_queries += DuckLakeMetadataManager::WriteCompactions(
+		    compaction_rewrite_delete_changes.compacted_files, context.SupportsFileVisibilityEvents(),
+		    context.commit_chain);
 
 		// Rewriting deletes physically removes deleted rows, so the affected tables can become delete-free
 		// again. Recompute their EXACT global stats from the post-rewrite file set so MIN/MAX can once more be
@@ -4296,9 +4302,11 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			}
 		}
 
-		// compacted files differ in size from their sources
-		auto compacted_tables = local_changes.GetCompactedTables();
-		refreshed_table_sizes.insert(compacted_tables.begin(), compacted_tables.end());
+		if (context.KeepsTableStats()) {
+			// compacted files differ in size from their sources
+			auto compacted_tables = local_changes.GetCompactedTables();
+			refreshed_table_sizes.insert(compacted_tables.begin(), compacted_tables.end());
+		}
 	}
 	// runs after this commit writes its files and table stats, so it clears those too
 	batch_queries += DuckLakeMetadataManager::WriteRefinedTimestampStats(commit_state.refined_timestamp_columns,
