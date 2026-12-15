@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_read_committed_rule_postgres.test
-# description: the refusal of a commit of a branch under READ COMMITTED is final, a commit error rule that finds its text adds no retry and no hint
+# description: no commit error rule retries the refusal of a branch write under READ COMMITTED or adds a hint to it
 # group: [branches]
 
 require ducklake
