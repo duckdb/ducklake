@@ -94,10 +94,15 @@ CALL ducklake_merge_branch('dl', 'rewritten')
 ----
 snapshot 11 of the branch flushed inlined data or rewrote data files
 
-query II
-SELECT max(snapshot_id), (SELECT list(i ORDER BY i) FROM dl.t) FROM meta.ducklake_snapshot WHERE branch_id = 0
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
 ----
-9	[1, 2, 10, 11, 12]
+9
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 10, 11, 12]
 
 # a branch expires its snapshots 10 and 11, the second held a row that the third deleted
 statement ok
