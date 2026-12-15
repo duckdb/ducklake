@@ -372,6 +372,44 @@ COMMIT
 ----
 The branch "sub" that DuckLake "lake" is attached at was
 
+# with no retry left the commit ends with the drop alone and no advice to raise the retry count
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'sub', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con2
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO lake.t VALUES (42)
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con1
+CALL ducklake_drop_branch('lake', 'sub')
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "sub" that DuckLake "lake" is attached at was dropped\s*
+
+statement ok con2
+RESET SESSION ducklake_max_retry_count
+
+statement ok con1
+CALL ducklake_create_branch('lake', 'sub', version => 2)
+
+query ITII con1
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('lake') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	feat	0	4
+6	sub	0	2
+
 # no row and no file of a refused commit is left, on the branch of the name or on main
 statement ok con1
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'sub', DATA_INLINING_ROW_LIMIT 10)
