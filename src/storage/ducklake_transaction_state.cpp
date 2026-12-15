@@ -1746,7 +1746,8 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 		// a merge checks the deletes a branch tried against the inserts of the branch it merges into
 		set<TableIndex> delete_attempted;
 		for (auto &table_id : changes.tables_delete_attempted) {
-			if (changes.tables_deleted_from.find(table_id) == changes.tables_deleted_from.end()) {
+			if (changes.tables_deleted_from.find(table_id) == changes.tables_deleted_from.end() &&
+			    changes.tables_deleted_inlined.find(table_id) == changes.tables_deleted_inlined.end()) {
 				delete_attempted.insert(table_id);
 			}
 		}
