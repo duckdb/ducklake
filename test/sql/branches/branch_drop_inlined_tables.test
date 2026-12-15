@@ -442,14 +442,16 @@ WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
 true	true
 
-# the registrations of a branch go between its schema versions and its snapshots
+# the registrations of a branch go behind its schema versions and its merge records, in front of its snapshots
 query TT
 SELECT CASE WHEN counted() THEN regexp_matches(query,
            'DELETE FROM \S+ducklake_schema_versions WHERE branch_id = 1;\s*' ||
+           'DELETE FROM \S+ducklake_snapshot_remap WHERE branch_id = 1;\s*' ||
            'DELETE FROM \S+ducklake_branch_inlined_data_tables WHERE branch_id = 1;\s*' ||
            'DELETE FROM \S+ducklake_snapshot WHERE branch_id = 1;') ELSE true END,
        CASE WHEN counted() THEN regexp_matches(query,
            'DELETE FROM \S+ducklake_schema_versions WHERE branch_id = 2;\s*' ||
+           'DELETE FROM \S+ducklake_snapshot_remap WHERE branch_id = 2;\s*' ||
            'DELETE FROM \S+ducklake_branch_inlined_data_tables WHERE branch_id = 2;\s*' ||
            'DELETE FROM \S+ducklake_snapshot WHERE branch_id = 2;') ELSE true END
 FROM duckdb_logs_parsed('DuckLakeMetadata')
