@@ -290,6 +290,14 @@ SELECT count(*) = (SELECT id FROM lake.current_snapshot()) - 18 FROM lake.t WHER
 ----
 true
 
+# a DuckDB file and Postgres commit what the call read, SQLite in WAL mode and Quack read the rows of now and end it
+query I
+SELECT count(*) = (SELECT count(*) FROM duckdb_databases()
+    WHERE database_name = 'meta' AND type IN ('duckdb', 'postgres'))
+FROM lake.t WHERE id = 71
+----
+true
+
 # no pick that ended left a file, the files of the dropped rows, four delete files and two merged files await removal
 statement ok
 SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
