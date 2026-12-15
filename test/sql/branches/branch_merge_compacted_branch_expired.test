@@ -140,7 +140,7 @@ SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('t', 6, 12) ORDE
 9	4	insert	12
 10	3	delete	11
 
-# a cleanup of main takes the two files the merge wrote again and leaves the sources its snapshots read
+# a cleanup of main takes the two files the merge replaced and leaves the sources its snapshots read
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
 ----
