@@ -245,7 +245,9 @@ DuckLakeCatalog &DuckLakeBaseMetadataFunction::GetCatalog(ClientContext &context
 	if (catalog.GetCatalogType() != "ducklake") {
 		throw BinderException("Attached database \"%s\" does not refer to a DuckLake database", db_name);
 	}
-	return catalog.Cast<DuckLakeCatalog>();
+	auto &ducklake_catalog = catalog.Cast<DuckLakeCatalog>();
+	ducklake_catalog.VerifyCheckpointStep(context);
+	return ducklake_catalog;
 }
 
 DuckLakeTableEntry &DuckLakeBaseMetadataFunction::GetTableEntry(ClientContext &context, DuckLakeCatalog &catalog,

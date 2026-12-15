@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -26,6 +27,8 @@ public:
 
 	const vector<LogicalType> &GetTypes() const;
 	const vector<Identifier> &GetNames() const;
+	//! The columns as the file holds them, each with its field id, read before the scan starts
+	const vector<MultiFileColumnDefinition> &GetColumns() const;
 
 	//! Find a column by name, returns invalid index if not found
 	optional_idx FindColumn(const Identifier &name) const;
