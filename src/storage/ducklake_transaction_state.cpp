@@ -1292,6 +1292,14 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		                            "behind the snapshot it continues from",
 		                            name, fork + 1);
 	}
+	auto own_committed = merge.head - fork;
+	if (merge.snapshots.size() != own_committed) {
+		// the count of one link: a snapshot of it without its changes row cannot be compared with main
+		throw InvalidInputException("Cannot merge branch \"%s\", it holds no changes row for %d of its %d snapshots "
+		                            "since snapshot %d, which it continues from, so what they changed cannot be "
+		                            "compared with main",
+		                            name, own_committed - merge.snapshots.size(), own_committed, fork);
+	}
 	if (merge.snapshot_offset == 0) {
 		return;
 	}

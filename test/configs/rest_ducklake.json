@@ -1128,6 +1128,7 @@
         "test/sql/branches/branch_merge_replay_folded_deletions.test",
         "test/sql/branches/branch_merge_replay_inlined_deletions.test",
         "test/sql/branches/branch_merge_replay_refusals.test",
+        "test/sql/branches/branch_merge_missing_changes_row.test",
         "test/sql/branches/branch_merge_replay_version_texts.test",
         "test/sql/branches/branch_merge_schema_changes.test",
         "test/sql/branches/branch_merge_statements.test",
