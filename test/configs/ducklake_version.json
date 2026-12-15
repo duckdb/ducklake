@@ -446,6 +446,7 @@
         "test/sql/branches/branch_drop_written_hand_rows.test",
         "test/sql/branches/branch_dropped_attach.test",
         "test/sql/branches/branch_expire_inherited_tag.test",
+        "test/sql/branches/branch_expire_inlined_deletions.test",
         "test/sql/branches/branch_expire_inlined_rows.test",
         "test/sql/branches/branch_expire_main_versions.test",
         "test/sql/branches/branch_expire_rewritten.test",
