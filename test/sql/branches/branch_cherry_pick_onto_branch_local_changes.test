@@ -241,7 +241,33 @@ SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND 
 ----
 inserted_into_table:1
 
+# kid continues from snapshot 11 of main, its pick of that snapshot lands as a commit of kid without the entry
+statement ok
+CALL ducklake_create_branch('lake', 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query TTIII
+CALL ducklake_cherry_pick('kid', 'dev', 5)
+----
+main	t	1	0	0
+
+query I
+SELECT list(id ORDER BY id) FROM kid.t
+----
+[5, 12, 20, 20, 20]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
+----
+12	inserted_into_table:1
+
 include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH kid
 
 statement ok
 DETACH dev
