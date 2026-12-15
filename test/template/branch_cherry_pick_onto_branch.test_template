@@ -481,7 +481,7 @@ UNION ALL SELECT filename FROM ducklake_remove_data_files('dev', 't', getvariabl
 ----
 ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
 
-# a flush, a compaction, an added file and an expiry are refused on a branch attach, whose text answers beside a pick
+# a flush and an added file are refused on a branch attach beside a pick, a compaction by the rule of the pick
 statement error
 SELECT p.table_name FROM ducklake_cherry_pick('dev', 'main', 11) p, ducklake_flush_inlined_data('dev') f
 ----
@@ -496,12 +496,12 @@ A DuckLake attached at a branch does not support flushing inlined data yet
 statement error
 SELECT p.table_name FROM ducklake_cherry_pick('dev', 'main', 11) p, ducklake_merge_adjacent_files('dev') m
 ----
-A DuckLake attached at a branch does not support compacting files yet
+Binder Error: ducklake_cherry_pick: not beside ducklake_merge_adjacent_files, call it in a statement of its own
 
 statement error
 SELECT p.table_name FROM ducklake_rewrite_data_files('dev') r, ducklake_cherry_pick('dev', 'main', 11) p
 ----
-A DuckLake attached at a branch does not support compacting files yet
+Binder Error: ducklake_cherry_pick: not beside ducklake_rewrite_data_files, call it in a statement of its own
 
 statement error
 SELECT p.table_name FROM ducklake_cherry_pick('dev', 'main', 11) p,
@@ -509,10 +509,27 @@ SELECT p.table_name FROM ducklake_cherry_pick('dev', 'main', 11) p,
 ----
 A DuckLake attached at a branch does not support adding data files yet
 
-statement error
+# an expiry of dev shares a statement with a pick, the transaction holds both and a rollback takes both back
+statement ok
+BEGIN
+
+query T
 SELECT p.table_name FROM ducklake_cherry_pick('dev', 'main', 11) p, ducklake_expire_snapshots('dev', versions => [5]) e
 ----
-A DuckLake attached at a branch does not support expiring snapshots yet
+t
+
+query I
+SELECT count(*) FROM dev.t
+----
+7
+
+statement ok
+ROLLBACK
+
+query II
+SELECT (SELECT count(*) FROM dev.snapshots() WHERE snapshot_id = 5), (SELECT count(*) FROM dev.t)
+----
+1	6
 
 # a pick beside a delete of its transaction, which reads both, snapshot 11 of main through the name of gone
 statement ok
