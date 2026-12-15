@@ -82,6 +82,9 @@ CREATE TABLE outcomes(status INTEGER, error_type VARCHAR, message VARCHAR)
 
 set variable rest_server <variable:rest_uri>
 
+statement ok
+SET VARIABLE snapshots = (SELECT count(*) FROM meta.ducklake_snapshot)
+
 # two group commits that share a snapshot, the REST server holds them back until both wait
 statement ok
 SET ducklake_debug_rest_commit_hold = 2
@@ -111,6 +114,12 @@ query TT
 SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM direct.t
 ----
 [1, 2, 10, 11]	true
+
+# the group landed as one snapshot
+query I
+SELECT count(*) - getvariable('snapshots') FROM meta.ducklake_snapshot
+----
+1
 
 statement ok
 CALL quack_query_by_name('meta', 'DROP MACRO TABLE ducklake_commit')
