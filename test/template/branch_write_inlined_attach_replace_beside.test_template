@@ -184,7 +184,7 @@ SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*), count(DISTINCT rowid
 ----
 [1, 31, 32]	22	22
 
-# b3 reads its two snapshots in front of the flush as it read them, behind its insert and behind its delete
+# the rows and the counts of b3 at its two snapshots in front of the flush, behind its insert and behind its delete
 query TII
 SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*), count(*) FILTER (WHERE i = 100)
 FROM fr.t AT (VERSION => 6)
