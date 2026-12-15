@@ -1,0 +1,71 @@
+# name: test/sql/branches/branch_merge_file_conflict_dated.test
+# description: a file both sides deleted from names the deletion main made since the fork, not the one before it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT * FROM range(6)
+
+# 3 the fork: main has deleted from the data file once, the creation of dev is snapshot 4 of main
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DETACH dev
+
+# while main has not deleted since the fork the snapshot of dev follows
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	5	NULL
+
+# main deletes from the file again as its snapshot 5, its delete file keeps the event of snapshot 3
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok
+CREATE TEMP TABLE main_events AS SELECT delete_file_id, snapshot_id, is_delete
+FROM meta.ducklake_delete_file_visibility WHERE branch_id = 0
+
+query II
+SELECT e.snapshot_id, f.partial_max FROM main_events e JOIN meta.ducklake_delete_file f USING (delete_file_id)
+WHERE NOT e.is_delete AND e.delete_file_id NOT IN (SELECT delete_file_id FROM main_events WHERE is_delete)
+----
+3	5
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	6	snapshot 5 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+attempting to merge branch "dev" - but its snapshot 4 meets snapshot 5 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+statement ok
+DETACH dl
