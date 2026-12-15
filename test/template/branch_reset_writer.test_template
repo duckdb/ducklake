@@ -679,10 +679,10 @@ SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM 
 statement ok
 INSERT INTO dev.t VALUES (123)
 
-statement ok con_merged
+statement ok con_ended
 BEGIN
 
-statement ok con_merged
+statement ok con_ended
 INSERT INTO dev.t VALUES (124)
 
 statement ok
@@ -698,7 +698,7 @@ statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
 # the commit of the writer ends with the text of a reset, as behind a drop and a new creation of the name
-statement error con_merged
+statement error con_ended
 COMMIT
 ----
 <REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
