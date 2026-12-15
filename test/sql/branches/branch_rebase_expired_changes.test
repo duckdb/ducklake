@@ -14,221 +14,26 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     DATA_INLINING_ROW_LIMIT 10)
 
-statement ok
-SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+# the attach of a branch writes through the catalog of main
+set variable writer_catalog meta
 
-# t and z are the tables 1 and 2, t holds six inlined rows at 3
-statement ok
-CREATE TABLE dl.t (i INTEGER)
-
-statement ok
-CREATE TABLE dl.z (i INTEGER)
-
-statement ok
-INSERT INTO dl.t SELECT range FROM range(6)
-
-# the creation is snapshot 4, dev continues from 3
-statement ok
-CALL ducklake_create_branch('dl', 'dev')
-
-# main inlines six more rows at 5 and flushes at 6, one data file holds rows from before and behind the fork
-statement ok
-INSERT INTO dl.t SELECT range FROM range(6, 12)
-
-statement ok
-CALL ducklake_flush_inlined_data('dl', table_name => 't')
-
-# dev reads its six rows through that file and removes the file at 4
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
-
-query T
-SELECT list(i ORDER BY i) FROM dev.t
-----
-[0, 1, 2, 3, 4, 5]
-
-statement ok
-SET VARIABLE removed = (SELECT data_file FROM ducklake_list_files('dl', 't'))
-
-statement ok
-CALL ducklake_remove_data_files('dev', 't', [getvariable('removed')])
-
-statement ok
-DETACH dev
-
-# with a changes row for each snapshot of main the removal meets the insert of main
-query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
-----
-4	7	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
-
-# an expiry keeps the changes row of the snapshot it removes, at 7, and the removal still meets the insert
-statement ok
-CALL ducklake_expire_snapshots('dl', versions => [5])
-
-query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
-----
-4	8	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
-
-# by hand, what a release before 2.0 left of that expiry, the changes row is gone with the snapshot row
-statement ok
-DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5 AND branch_id = 0
+include test/template/branch_rebase_expired_changes_1.test_template
 
 include test/template/branch_lake_state.test_template
 
-# the dry run and the call are refused, a later merge would read the changes of main above the new fork alone
-statement error
-SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
-----
-Invalid Input Error: Cannot rebase branch "dev", main holds no changes row for 1 of its 4 snapshots since snapshot 3, which the branch continues from, so what they changed cannot be compared with the branch
-
-statement error
-CALL ducklake_rebase_branch('dl', 'dev')
-----
-Invalid Input Error: Cannot rebase branch "dev", main holds no changes row for 1 of its 4 snapshots since snapshot 3, which the branch continues from, so what they changed cannot be compared with the branch
+include test/template/branch_rebase_expired_changes_2.test_template
 
 include test/template/branch_lake_state.test_template
 
-# neither wrote a row or a file
-query I
-SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
-----
-1
-
-# the branch and main are as they were
-query ITII
-FROM ducklake_branches('dl') ORDER BY branch_id
-----
-0	main	NULL	NULL
-1	dev	0	3
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
-
-query II
-SELECT (SELECT id FROM dev.current_snapshot()), (SELECT count(*) FROM dev.t)
-----
-4	0
-
-statement ok
-DETACH dev
-
-query I
-SELECT list(i ORDER BY i) FROM dl.t
-----
-[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-
-# late continues from 7, above the snapshot without a changes row, and is rebased behind a commit of main
-statement ok
-CALL ducklake_create_branch('dl', 'late')
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-INSERT INTO late.t VALUES (100)
-
-statement ok
-DETACH late
-
-statement ok
-INSERT INTO dl.z VALUES (1)
-
-# the rebase is snapshot 10 of main, late takes the id 3 and continues from 9
-query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'late')
-----
-8	10	NULL
-
-query ITII
-FROM ducklake_branches('dl') ORDER BY branch_id
-----
-0	main	NULL	NULL
-1	dev	0	3
-3	late	0	9
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
-
-query IT
-SELECT (SELECT id FROM late.current_snapshot()), (SELECT list(i ORDER BY i) FROM late.t)
-----
-10	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 100]
-
-statement ok
-DETACH late
-
-# a SQLite catalog in its rollback journal mode refuses a commit beside an open transaction
-foreach catalog <variable:catalog_type>
-
-# a second rebase of late is called in a transaction and plans above the head 10 of main
-skipif catalog=sqlite
-statement ok rebase
-BEGIN
-
-skipif catalog=sqlite
-query IIT rebase
-SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'late')
-----
-10	11	NULL
-
-endloop
-
-# behind the call main commits its snapshot 11 and by hand the changes row of that snapshot goes
-statement ok
-INSERT INTO dl.z VALUES (2)
-
-statement ok
-DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 11 AND branch_id = 0
+include test/template/branch_rebase_expired_changes_3.test_template
 
 include test/template/branch_lake_state.test_template
 
-foreach catalog <variable:catalog_type>
-
-# the commit plans again above 11 and is refused
-skipif catalog=sqlite
-statement error rebase
-COMMIT
-----
-<REGEX>:.*transaction\.\nCannot rebase branch "late", main holds no changes row for 1 of its 2 snapshots since snapshot 9, which the branch continues from, so what they changed cannot be compared with the branch\n*$
-
-endloop
+include test/template/branch_rebase_expired_changes_4.test_template
 
 include test/template/branch_lake_state.test_template
 
-# it wrote no row and no file, late and main are as they were
-query I
-SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
-----
-1
-
-query ITII
-FROM ducklake_branches('dl') ORDER BY branch_id
-----
-0	main	NULL	NULL
-1	dev	0	3
-3	late	0	9
-
-query IT
-SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
-----
-11	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-
-# a call behind it is refused at once, and dev counts both snapshots without a changes row
-statement error
-CALL ducklake_rebase_branch('dl', 'late')
-----
-Invalid Input Error: Cannot rebase branch "late", main holds no changes row for 1 of its 2 snapshots since snapshot 9, which the branch continues from, so what they changed cannot be compared with the branch
-
-statement error
-SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
-----
-Invalid Input Error: Cannot rebase branch "dev", main holds no changes row for 2 of its 8 snapshots since snapshot 3, which the branch continues from, so what they changed cannot be compared with the branch
+include test/template/branch_rebase_expired_changes_5.test_template
 
 statement ok
 DETACH dl
