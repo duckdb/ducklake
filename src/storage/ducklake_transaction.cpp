@@ -1834,7 +1834,7 @@ DuckLakeCommitOutcome DuckLakeTransaction::ReadCommitOutcome(const DuckLakeCommi
 	vector<DuckLakeCreatedFile> created_files;
 	state->local_changes.GetCreatedFiles(commit_state.commit_snapshot, created_files);
 	if (created_files.empty()) {
-		// without a file of its own the commit cannot be recognized, and there is no file to keep or to remove
+		// without a created file in its local changes the commit cannot be recognized
 		return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
 	}
 	// another table can register the same path, so a file counts for the table and snapshot of this commit alone
