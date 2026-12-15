@@ -42,6 +42,9 @@ SELECT schema_name, table_name, files_processed, files_created FROM ducklake_mer
 ----
 main	t	3	1
 
+# the merged file in the form of a catalog written before a merge ended its sources
+include test/template/merged_file_first_row_begin.test_template
+
 statement ok
 DELETE FROM dl.t WHERE i = 2
 

@@ -59,8 +59,14 @@ INSERT INTO dl.b SELECT range, 's' || range FROM range(6000, 12000)
 statement ok
 CALL ducklake_merge_adjacent_files('dl', 't')
 
+# the merged file in the form of a catalog written before a merge ended its sources
+include test/template/merged_file_first_row_begin.test_template
+
 statement ok
 CALL ducklake_merge_adjacent_files('dl', 'b')
+
+# the merged file in the form of a catalog written before a merge ended its sources
+include test/template/merged_file_first_row_begin.test_template
 
 statement ok
 DELETE FROM dl.t WHERE i IN (10, 2500, 5000)

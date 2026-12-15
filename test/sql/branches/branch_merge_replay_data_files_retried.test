@@ -37,6 +37,9 @@ INSERT INTO dl.t VALUES (3)
 statement ok
 CALL ducklake_merge_adjacent_files('dl')
 
+# the merged file in the form of a catalog written before a merge ended its sources
+include test/template/merged_file_first_row_begin.test_template
+
 statement ok
 DELETE FROM dl.t WHERE i = 2
 
