@@ -267,6 +267,7 @@
         "test/sql/branches/branch_merge_replay_delete_files_retried.test",
         "test/sql/branches/branch_merge_stats_late_inlined_only.test",
         "test/sql/branches/branch_merge_stats_late_inlined_table.test",
+        "test/sql/branches/branch_merge_maintained_between.test",
         "test/sql/branches/branch_merge_written_concurrent.test",
         "test/sql/branches/branch_write_beside_checkpoint.test",
         "test/sql/branches/branch_write_beside_expiry.test",
