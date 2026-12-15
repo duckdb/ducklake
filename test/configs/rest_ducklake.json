@@ -1179,6 +1179,7 @@
         "test/sql/branches/branch_rebase_delete_files_failed.test",
         "test/sql/branches/branch_rebase_delete_files_retried.test",
         "test/sql/branches/branch_rebase_encrypted.test",
+        "test/sql/branches/branch_rebase_expired_changes.test",
         "test/sql/branches/branch_rebase_expiry.test",
         "test/sql/branches/branch_rebase_inlined_rows_concurrent.test",
         "test/sql/branches/branch_rebase_main_maintenance.test",
