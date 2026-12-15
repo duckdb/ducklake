@@ -173,7 +173,8 @@ bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, 
 	while (pos < changes_made.size()) {
 		entry = ParseChangeValue(changes_made, pos);
 		if (!StringUtil::StartsWith(entry, "inserted_into_table:") &&
-		    !StringUtil::StartsWith(entry, "deleted_from_table:")) {
+		    !StringUtil::StartsWith(entry, "deleted_from_table:") &&
+		    !StringUtil::StartsWith(entry, "delete_attempted_on_table:")) {
 			return true;
 		}
 		pos++;
