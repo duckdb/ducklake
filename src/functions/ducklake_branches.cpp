@@ -19,7 +19,7 @@ struct DuckLakeBranchData : public TableFunctionData {
 	optional_idx expected_snapshot_id;
 };
 
-//! The catalog of a creation or a drop of a branch, which the commit of a REST catalog carries
+//! The gate of a creation and a drop of a branch, a REST catalog passes because its commit carries both
 static DuckLakeCatalog &GetBranchChangeCatalog(ClientContext &context, TableFunctionBindInput &input) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	if (DuckLakeTransaction::Get(context, catalog).GetMetadataManager().IsRemote()) {
