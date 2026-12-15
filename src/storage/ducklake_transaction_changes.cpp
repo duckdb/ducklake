@@ -240,6 +240,11 @@ string SnapshotChangeInformation::MoveExpiredSnapshots(const string &changes_mad
 	while (pos < changes_made.size()) {
 		auto start = pos;
 		auto entry = ParseChangeEntry(changes_made, pos);
+		if (entry.change_type == ChangeType::CREATED_BRANCH || entry.change_type == ChangeType::DROPPED_BRANCH) {
+			// the target lists no branch that a snapshot of the merged branch created or dropped
+			pos++;
+			continue;
+		}
 		if (!result.empty()) {
 			result += ",";
 		}

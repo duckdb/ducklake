@@ -118,7 +118,7 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t merged_branches;
 	set<idx_t> expired_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
-	//! The change list with every expired snapshot above the given one moved by the offset
+	//! The change list without created and dropped branches, every expired snapshot above the given one moved
 	static string MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset);
 };
 

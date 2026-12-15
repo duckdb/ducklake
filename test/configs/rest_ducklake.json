@@ -1097,6 +1097,7 @@
         "test/sql/branches/branch_create_fork.test",
         "test/sql/branches/branch_create_from_branch_attach_replace.test",
         "test/sql/branches/branch_create_from_branch_conflict.test",
+        "test/sql/branches/branch_create_from_branch_merge.test",
         "test/sql/branches/branch_create_from_branch_statement_texts.test",
         "test/sql/branches/branch_create_from_branch_transaction.test",
         "test/sql/branches/branch_drop_all_tables.test",
