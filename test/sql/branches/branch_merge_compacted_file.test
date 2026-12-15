@@ -1,0 +1,65 @@
+# name: test/sql/branches/branch_merge_compacted_file.test
+# description: a snapshot of a branch that deleted from a file meets a compaction of main that took the file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# 2 the fork, the creation of dev is snapshot 3 of main
+statement ok
+INSERT INTO dl.t SELECT * FROM range(6)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DETACH dev
+
+# main commits its snapshot 4, by hand its change list is that of a compaction of the table
+statement ok
+INSERT INTO dl.t VALUES (10)
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'merge_adjacent:1' WHERE branch_id = 0 AND snapshot_id = 4
+
+# a compaction that left the file of the branch alone is no conflict
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	5	NULL
+
+# by hand the row of the file is gone, as a compaction that knows no branch removes it
+statement ok
+DELETE FROM meta.ducklake_data_file WHERE data_file_id = 0
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	5	snapshot 4 of main - attempting to delete from file with index "0" - but another transaction has compacted it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+attempting to merge branch "dev" - but its snapshot 3 meets snapshot 4 of main - attempting to delete from file with index "0" - but another transaction has compacted it
+
+statement ok
+DETACH dl

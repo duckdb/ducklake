@@ -41,6 +41,9 @@ static DuckLakeDeleteFile WriteParquetDeleteFile(InputType &input) {
 
 	auto delete_file_uuid = "ducklake-" + input.transaction.GenerateUUID() + "-delete.parquet";
 	string delete_file_path = DuckLakeUtil::JoinPath(input.fs, input.data_path, delete_file_uuid);
+	if (input.on_create) {
+		input.on_create(delete_file_path);
+	}
 
 	// generate the field ids to be written by the parquet writer
 	// these field ids follow icebergs' ids and names for the delete files
@@ -157,6 +160,9 @@ static DuckLakeDeleteFile WritePuffinDeleteFile(InputType &input,
                                                 const vector<DuckLakePuffinWriter::BlobInput> &blobs) {
 	auto delete_file_uuid = "ducklake-" + input.transaction.GenerateUUID() + "-delete.puffin";
 	string delete_file_path = DuckLakeUtil::JoinPath(input.fs, input.data_path, delete_file_uuid);
+	if (input.on_create) {
+		input.on_create(delete_file_path);
+	}
 
 	DuckLakeUtil::EnsureDirectoryExists(input.fs, input.data_path);
 	auto result = DuckLakePuffinWriter::Write(input.fs, delete_file_path, input.data_file_path, blobs);
@@ -257,6 +263,59 @@ void DuckLakeDeleteFileWriter::SetCommitSnapshot(ClientContext &context, DuckLak
 	written_file.overwritten_delete_file = delete_file.overwritten_delete_file;
 	written_file.max_snapshot = commit_snapshot;
 	delete_file = std::move(written_file);
+}
+
+DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
+                                                           const DuckLakeMergedDeleteFile &delete_file, idx_t fork,
+                                                           idx_t offset,
+                                                           const std::function<void(const string &)> &on_create) {
+	DuckLakeFileData committed_file;
+	committed_file.path = delete_file.path;
+	committed_file.encryption_key = delete_file.encryption_key;
+	committed_file.file_size_bytes = delete_file.file_size_bytes;
+	committed_file.footer_size = delete_file.footer_size;
+	committed_file.format = delete_file.format;
+	auto deletes = DuckLakeDeleteFilter::ScanDeleteFile(context, committed_file, optional_idx(), optional_idx());
+	auto &fs = FileSystem::GetFileSystem(context);
+	if (deletes.snapshot_ids.empty()) {
+		// the deletes of such a file are dated by its event alone
+		if (!delete_file.data_file_moved) {
+			return DuckLakeDeleteFile();
+		}
+		WriteDeleteFileInput undated_input {context,
+		                                    transaction,
+		                                    fs,
+		                                    StringUtil::GetFilePath(delete_file.path),
+		                                    delete_file.encryption_key,
+		                                    delete_file.data_file_path,
+		                                    {},
+		                                    DeleteFileSource::REGULAR,
+		                                    on_create};
+		undated_input.positions.insert(deletes.deleted_rows.begin(), deletes.deleted_rows.end());
+		auto undated_file = Write(undated_input, delete_file.format == DeleteFileFormat::PUFFIN);
+		undated_file.data_file_id = delete_file.data_file_id;
+		return undated_file;
+	}
+	for (auto &snapshot_id : deletes.snapshot_ids) {
+		if (snapshot_id > fork) {
+			snapshot_id += offset;
+		}
+	}
+	WriteDeleteFileWithSnapshotsInput input {context,
+	                                         transaction,
+	                                         fs,
+	                                         StringUtil::GetFilePath(delete_file.path),
+	                                         delete_file.encryption_key,
+	                                         delete_file.data_file_path,
+	                                         {},
+	                                         DeleteFileSource::REGULAR,
+	                                         on_create};
+	MergeDeletesWithSnapshots(deletes, 0, input.positions);
+	auto max_snapshot = MaxSnapshotId(input.positions);
+	auto written_file = Write(input, delete_file.format == DeleteFileFormat::PUFFIN);
+	written_file.data_file_id = delete_file.data_file_id;
+	written_file.max_snapshot = max_snapshot;
+	return written_file;
 }
 
 //===--------------------------------------------------------------------===//

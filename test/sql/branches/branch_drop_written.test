@@ -339,7 +339,7 @@ query TII
 SELECT table_name, n, (SELECT count(*) FROM dev_rows WHERE stage = 'after') FROM dev_rows
 WHERE stage = 'after' AND n > 0 ORDER BY table_name
 ----
-ducklake_snapshot_changes	9	30
+ducklake_snapshot_changes	9	31
 
 # the row of the commit with the message is as it was, the row of the drop holds its key alone
 query ITTTT
@@ -672,10 +672,10 @@ FROM drop_file_statements()
 []	0
 
 query I
-SELECT CASE WHEN counted() THEN len(regexp_extract_all(query, 'DELETE FROM ')) ELSE 30 END
+SELECT CASE WHEN counted() THEN len(regexp_extract_all(query, 'DELETE FROM ')) ELSE 31 END
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-30
+31
 
 # an expiry of main runs, main and the sibling read on
 statement ok
