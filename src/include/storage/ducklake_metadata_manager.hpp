@@ -281,6 +281,8 @@ public:
 	}
 	//! Whether metadata reads inside a transaction can show commits of other transactions
 	virtual bool ShowsConcurrentCommits() const;
+	//! The type of a metadata column that a migration adds for a timestamp with time zone
+	string TimestampTzColumnType() const;
 	//! Whether transactions that started before a metadata table was dropped still read it
 	virtual bool DroppedTablesStayReadable() const;
 	//! Whether a commit inserts inlined rows after its batch instead of sending them as VALUES text in it
@@ -771,11 +773,13 @@ public:
 	//! Caller supplies one resolved path per compaction, in the same order.
 	static string WriteMergeAdjacent(const vector<DuckLakeCompactedFileInfo> &compactions,
 	                                 const vector<DuckLakePath> &resolved_paths, bool file_events);
-	static string WriteDeleteRewrites(const vector<DuckLakeCompactedFileInfo> &compactions, bool file_events);
+	static string WriteDeleteRewrites(const vector<DuckLakeCompactedFileInfo> &compactions, bool file_events,
+	                                  const DuckLakeBranchChain &chain);
 	//! For MERGE_ADJACENT_TABLES, resolved_paths is one path per compaction; for REWRITE_DELETES it
 	//! is ignored.
 	static string WriteCompactions(const vector<DuckLakeCompactedFileInfo> &compactions, CompactionType type,
-	                               const vector<DuckLakePath> &resolved_paths, bool file_events);
+	                               const vector<DuckLakePath> &resolved_paths, bool file_events,
+	                               const DuckLakeBranchChain &chain);
 	//! SQL templates with {METADATA_CATALOG} / {SNAPSHOT_ID} / {BRANCH_ID} placeholders, shared with the
 	//! server-side commit path.
 	static string InsertSnapshotSql(bool write_branch_id);
@@ -1101,6 +1105,8 @@ public:
 	//! The snapshot additions of 2.0 a catalog is missing, probed so an interrupted migration resumes
 	struct V2_0SnapshotAdditions {
 		bool snapshot_tag_table = true;
+		//! The expiry time of tags, which a 2.0-dev1 tag table can lack
+		bool snapshot_tag_expiry = false;
 		bool branch_table = true;
 		vector<V2_0SnapshotTable> tables_to_rebuild;
 	};
@@ -1108,7 +1114,7 @@ public:
 	//! The first batch of a rebuild, which takes the snapshot tables away by name and commits
 	static string V2_0SnapshotRenameSql(const V2_0SnapshotAdditions &add);
 	//! The other additions, the second batch of a rebuild copies from the renamed tables
-	static string V2_0SnapshotAdditionsSql(const V2_0SnapshotAdditions &add);
+	string V2_0SnapshotAdditionsSql(const V2_0SnapshotAdditions &add) const;
 	//! The shape of a catalog kind against the row companions, probed so an interrupted step resumes
 	struct V2_0RowCompanion {
 		string kind;
@@ -1266,6 +1272,10 @@ protected:
 	virtual string GetLatestSnapshotQuery() const;
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
+	//! The same for the snapshots of the attached branch
+	string AttachedSnapshotFilter() const;
+	//! The conjunct that keeps the files that began on the attached branch, empty on main
+	string OwnSegmentFilter(const string &begin_segment) const;
 	//! The WHERE conditions of a snapshot filter, the latest snapshot is the head of the attached branch from 2.0 on
 	string SnapshotFilterSql(const DuckLakeSnapshotFilter &filter) const;
 	//! The snapshots of the range that recorded a rewrite of the table and still exist
