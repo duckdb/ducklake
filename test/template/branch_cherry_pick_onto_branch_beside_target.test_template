@@ -311,7 +311,7 @@ SELECT (SELECT id FROM late.current_snapshot()), rowid, id, a FROM late.renamed 
 14	13	91	91
 14	16	92	92
 
-# no pick that ended left a file, a file is a data file, a delete file or one a drop scheduled
+# no pick that ended left a file, a file is a data file, a delete file or one a drop or a merge scheduled
 statement ok
 SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
 

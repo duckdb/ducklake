@@ -241,7 +241,7 @@ SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND 
 ----
 inserted_into_table:1
 
-# kid continues from snapshot 11 of main, its pick of that snapshot lands as a commit of kid without the entry
+# kid continues from snapshot 11 of main, its pick of snapshot 5 of dev lands as a commit of kid without the entry
 statement ok
 CALL ducklake_create_branch('lake', 'kid')
 
