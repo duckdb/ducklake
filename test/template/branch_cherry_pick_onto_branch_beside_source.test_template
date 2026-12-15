@@ -363,6 +363,48 @@ SELECT count(*) - 2 * {view_lands} FROM meta.ducklake_snapshot WHERE branch_id =
 ----
 7
 
+# last continues from snapshot 22 of main and inserts a row, it is merged behind the call of a pick onto tgt
+statement ok
+CALL ducklake_create_branch('lake', 'last')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS last (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'last', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO last.t VALUES (90, 90)
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'last', 23)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_merge_branch('lake', 'last')
+
+# the commit of the pick ends on every catalog, the merge removed the snapshot of last
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 23 of branch last - but another transaction has removed the snapshot\n
+
+statement ok
+DETACH last
+
+# tgt gained no commit and main holds the row once, by the merge
+query I
+SELECT (SELECT id FROM tgt.current_snapshot()) - getvariable('tgt_head')
+----
+4
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 2, 3, 4, 90]
+
 # no pick that ended left a file, a file is a data file, a delete file or one a drop, a reset or a delete scheduled
 statement ok
 SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
