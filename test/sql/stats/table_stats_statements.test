@@ -251,7 +251,7 @@ SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains
 query I
 SELECT statement FROM stats_statements('2.0-dev1', 'file drop')
 ----
-SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id) ORDER BY table_id ASC
+SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN (SELECT * FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (1) ) ducklake_table_column_stats USING (table_id) WHERE table_id IN (1) ORDER BY table_id ASC
 UPDATE "meta"."main".ducklake_table_stats SET record_count=2, file_size_bytes=N WHERE table_id=1
 DELETE FROM "meta"."main".ducklake_table_column_stats WHERE table_id=1
 
@@ -263,7 +263,7 @@ SELECT table_id, record_count FROM "meta"."main".ducklake_table_stats
 query I
 SELECT statement FROM stats_statements('2.0-dev1', 'scan')
 ----
-SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id) ORDER BY table_id ASC
+SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN (SELECT * FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (2) ) ducklake_table_column_stats USING (table_id) WHERE table_id IN (2) ORDER BY table_id ASC
 
 query I
 SELECT statement FROM stats_statements('2.0-dev1', 'expiry')
@@ -307,7 +307,7 @@ SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains
 query I
 SELECT statement FROM stats_statements('{version}', 'file drop')
 ----
-SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id) ORDER BY table_id ASC
+SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN (SELECT * FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (1) ) ducklake_table_column_stats USING (table_id) WHERE table_id IN (1) ORDER BY table_id ASC
 UPDATE "meta"."main".ducklake_table_stats SET record_count=2, file_size_bytes=N, next_row_id=5 WHERE table_id=1
 DELETE FROM "meta"."main".ducklake_table_column_stats WHERE table_id=1
 
@@ -317,11 +317,11 @@ SELECT statement FROM stats_statements('{version}', 'record counts')
 ----
 SELECT table_id, record_count FROM "meta"."main".ducklake_table_stats
 
-# a scan after the rewrite reads the rows of every table again
+# a scan after the rewrite reads the rows of the rewritten table again
 query I
 SELECT statement FROM stats_statements('{version}', 'scan')
 ----
-SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id) ORDER BY table_id ASC
+SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN (SELECT * FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (2) ) ducklake_table_column_stats USING (table_id) WHERE table_id IN (2) ORDER BY table_id ASC
 
 # the expiry deletes the rows of the dropped table
 query I
@@ -381,7 +381,7 @@ SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains
 query I
 SELECT statement FROM stats_statements('1.0', 'file drop')
 ----
-SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats FROM "meta"."main".ducklake_table_stats LEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id) ORDER BY table_id ASC
+SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats FROM "meta"."main".ducklake_table_stats LEFT JOIN (SELECT * FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (1) ) ducklake_table_column_stats USING (table_id) WHERE table_id IN (1) ORDER BY table_id ASC
 UPDATE "meta"."main".ducklake_table_stats SET record_count=2, file_size_bytes=N, next_row_id=5 WHERE table_id=1
 DELETE FROM "meta"."main".ducklake_table_column_stats WHERE table_id=1
 
@@ -399,7 +399,7 @@ SELECT table_id, record_count FROM "meta"."main".ducklake_table_stats
 query I
 SELECT statement FROM stats_statements('1.0', 'scan')
 ----
-SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats FROM "meta"."main".ducklake_table_stats LEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id) ORDER BY table_id ASC
+SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats FROM "meta"."main".ducklake_table_stats LEFT JOIN (SELECT * FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (2) ) ducklake_table_column_stats USING (table_id) WHERE table_id IN (2) ORDER BY table_id ASC
 
 query I
 SELECT statement FROM stats_statements('1.0', 'expiry')
