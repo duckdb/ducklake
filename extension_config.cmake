@@ -33,8 +33,7 @@ if($ENV{ENABLE_QUACK})
     duckdb_extension_load(quack
             LOAD_TESTS
             GIT_URL https://github.com/duckdb/duckdb-quack.git
-            GIT_TAG f96420ed46aee9c42064bdb99ddfd1230d6c0086
-            APPLY_PATCHES
+            GIT_TAG 726531a7166ae020944d174d54faa0c9c9bd6b75
             SUBMODULES "extension-ci-tools"
     )
     duckdb_extension_statically_link(quack)

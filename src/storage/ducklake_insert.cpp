@@ -911,7 +911,6 @@ PhysicalOperator &DuckLakeInsert::PlanCopyForInsert(ClientContext &context, Phys
 	copy.SetEstimatedCardinality(1);
 	copy.ResolveOperatorTypes();
 	if (copy_input.ordered_input && !copy.partition_output && !copy.per_thread_output) {
-		// the rows are sorted, so the copy keeps their order across the files it rotates
 		copy.preserve_order = PreserveOrderType::PRESERVE_ORDER;
 	}
 	return planner.CreatePlan(copy, *plan);
@@ -999,7 +998,7 @@ static void PlanInsertSort(ClientContext &context, PhysicalPlanGenerator &planne
 	// the sort keys are bound after the statement, so the statement cannot know that they need a rebind
 	if (binder->GetStatementProperties().always_require_rebind) {
 		pipeline.sort_requires_rebind = true;
-		context.GetContext().GetRegisteredState().GetOrCreate<DuckLakeSortRebindState>(DuckLakeSortRebindState::KEY);
+		context.registered_state->GetOrCreate<DuckLakeSortRebindState>(DuckLakeSortRebindState::KEY);
 	}
 
 	// Convert BoundColumnRefExpression to BoundReferenceExpression for physical plan

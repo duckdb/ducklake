@@ -997,7 +997,7 @@ void DuckLakeTransaction::Rollback() {
 
 unique_ptr<Connection> DuckLakeTransaction::NewMetadataConnection() {
 	auto result = make_uniq<Connection>(db);
-	result->context->GetContext().GetRegisteredState().GetOrCreate<DuckLakeInternalConnectionState>(
+	result->context->registered_state->GetOrCreate<DuckLakeInternalConnectionState>(
 	    DuckLakeInternalConnectionState::KEY);
 	auto caller_context = context.lock();
 	if (caller_context) {
