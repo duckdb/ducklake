@@ -230,13 +230,13 @@ FROM (SELECT timestamp, CASE WHEN query LIKE '%c.snapshot_id > 3 AND c.branch_id
 ----
 [changes of main, branch rows, target, head of the old id, highest id, inlined tables, batch]
 
-# the batch holds the 33 statements of the pair, four inserts and 29 deletes, and no update
+# the batch holds the 34 statements of the pair, four inserts and 30 deletes, and no update
 query IIII
 SELECT count(*), list(regexp_extract_all(query, 'INSERT INTO \S+\.(ducklake_\w+)', 1)),
     list(len(regexp_extract_all(query, 'DELETE FROM '))), bool_or(regexp_matches(query, '\bUPDATE\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-1	[[ducklake_snapshot, ducklake_branch, ducklake_snapshot_changes, ducklake_snapshot_changes]]	[29]	false
+1	[[ducklake_snapshot, ducklake_branch, ducklake_snapshot_changes, ducklake_snapshot_changes]]	[30]	false
 
 # it writes snapshot 4 of main, deletes by the old id 1, gives the name the id 2 and takes the key above the old head 4
 query IIIII
@@ -248,7 +248,7 @@ SELECT query LIKE '%ducklake_snapshot (snapshot_id, snapshot_time, schema_versio
     query LIKE '%VALUES (4, %created_branch:"dev",dropped_branch:"dev"%, NULL, NULL, NULL, 0)%'
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-true	41	true	true	true
+true	42	true	true	true
 
 # the statements stand in the order of a drop and a creation
 query I
