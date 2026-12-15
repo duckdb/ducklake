@@ -447,7 +447,6 @@ SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
 statement ok
 COMMIT
 
-# the name stands at b1 again, a flush through it flushes b1 alone and an insert lands in the table of b1
 # the reads through the moved name against those of a fresh attach of b1, a statement reads one attach
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'b1', DATA_INLINING_ROW_LIMIT 10)
@@ -504,6 +503,7 @@ SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
 statement ok
 DETACH fr
 
+# the name stands at b1 again, a flush through it flushes b1 alone and an insert lands in the table of b1
 statement ok
 CALL ducklake_flush_inlined_data('dev')
 

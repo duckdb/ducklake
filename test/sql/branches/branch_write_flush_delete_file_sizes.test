@@ -321,8 +321,7 @@ SELECT twin, count(*) FROM facts WHERE fact NOT LIKE 'store%' GROUP BY twin ORDE
 f	44
 i	44
 
-# no flush of dev sends the statement of main that reads the size and the footer size, the flush of main sends it
-# for each table that has a deletion table, which on twin i is also v
+# only the flush of main sends its statement that reads the footer size, once for each deletion table, two on twin i
 query TII
 SELECT twin, sum(CAST(regexp_extract(value, 'dev_with_main_text'': ([0-9]+)', 1) AS INTEGER)),
        sum(CAST(regexp_extract(value, 'main_with_main_text'': ([0-9]+)', 1) AS INTEGER))
