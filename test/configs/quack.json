@@ -518,7 +518,7 @@
       ]
     },
     {
-      "reason": "Closes the external access of the session, which a Quack client needs to reach its server, test/sql/quack/branch_cherry_pick_onto_branch_failed_call.test covers the catalog",
+      "reason": "Closes the external access of the session without allowing the address of the server, which a Quack client then cannot reach, test/sql/quack/branch_cherry_pick_onto_branch_failed_call.test covers the catalog",
       "paths": [
         "test/sql/branches/branch_cherry_pick_onto_branch_failed_call.test"
       ]
