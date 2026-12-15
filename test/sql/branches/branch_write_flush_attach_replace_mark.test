@@ -224,7 +224,7 @@ true
 
 endloop
 
-# the same flush behind a use of the name as it stood is refused by the name
+# behind the same flush through the name as it stood the next move of the name is refused
 statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b2',
     DATA_INLINING_ROW_LIMIT 10)
