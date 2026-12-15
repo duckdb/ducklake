@@ -243,6 +243,74 @@ GROUP BY branch_id ORDER BY branch_id
 4	[3]
 6	[9]
 
+# upd updates the row again in its snapshot 4, late inserts and holds two files of its own
+statement ok
+UPDATE upd.t SET a = 11 WHERE id = 1
+
+statement ok
+INSERT INTO late.renamed VALUES (91, 91)
+
+# late merges its files behind the call of a pick that updates a row of them, the commit ends at the merged file
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('late', 'upd', 4)
+----
+main	renamed	0	1	0
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('late')
+----
+2	1
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "\d+" - but another transaction has compacted it\n
+
+# the pick lands when it is called again, upd updates the row once more and late inserts a second file
+query TTIII
+CALL ducklake_cherry_pick('late', 'upd', 4)
+----
+main	renamed	0	1	0
+
+statement ok
+UPDATE upd.t SET a = 12 WHERE id = 1
+
+statement ok
+INSERT INTO late.renamed VALUES (92, 92)
+
+# a merge of late is open while a pick that updates a row of its files commits, the commit of the merge ends
+statement ok con1
+BEGIN
+
+query II con1
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('late')
+----
+2	1
+
+query TTIII
+CALL ducklake_cherry_pick('late', 'upd', 5)
+----
+main	renamed	0	1	0
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to compact file with index "\d+" - but another transaction has deleted from it\n
+
+# late holds the row of both picks under its row id, its merge of before and no file of the merge that ended
+query IIII
+SELECT (SELECT id FROM late.current_snapshot()), rowid, id, a FROM late.renamed ORDER BY rowid
+----
+14	0	1	12
+14	1	2	2
+14	2	3	3
+14	3	4	4
+14	13	91	91
+14	16	92	92
+
 # no pick that ended left a file, a file is a data file, a delete file or one a drop scheduled
 statement ok
 SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
