@@ -4201,7 +4201,7 @@ bool DuckLakeMetadataManager::GetTablesChangedSince(idx_t snapshot_id, DuckLakeS
 			// a later release can record changes this one cannot parse
 			return false;
 		} catch (std::logic_error &) {
-			// thrown by std::stoull for a value that is no number
+			// thrown by std::stoull for a value it cannot convert
 			return false;
 		}
 		for (auto tables :
