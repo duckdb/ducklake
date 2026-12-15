@@ -3045,8 +3045,16 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
                                                   const DuckLakeCommitContext &context,
                                                   const DuckLakeInlinedTables &inlined_tables,
                                                   DuckLakeCommitState &commit_state) {
-	for (auto &query :
-	     DuckLakeMetadataManager::BranchInlinedRowsQueries(inlined_tables.payloads, merge.branch.branch_id)) {
+	auto queries = DuckLakeMetadataManager::BranchInlinedRowsQueries(inlined_tables.payloads, merge.branch.branch_id);
+	auto registered = inlined_tables.branch_payloads.find(merge.branch.branch_id);
+	if (registered != inlined_tables.branch_payloads.end()) {
+		// the tables the branch registered follow the tables of main
+		for (auto &query :
+		     DuckLakeMetadataManager::BranchInlinedRowsQueries(registered->second, merge.branch.branch_id)) {
+			queries.push_back(query);
+		}
+	}
+	for (auto &query : queries) {
 		auto inlined_rows = context.conflict_query_executor(query);
 		inlined_rows->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
 		for (auto &row : *inlined_rows) {
@@ -4057,6 +4065,9 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	DuckLakeInlinedTables inlined_tables;
 	if (!deleted_branches.empty() || !branch_merges.empty()) {
 		vector<idx_t> branch_ids(deleted_branches.begin(), deleted_branches.end());
+		for (auto &merge : branch_merges) {
+			branch_ids.push_back(merge.branch.branch_id);
+		}
 		// every attempt lists again, a commit since the last listing can have created an inlined table
 		inlined_tables = context.list_inlined_tables(branch_ids);
 	}

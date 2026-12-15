@@ -393,7 +393,7 @@ struct DuckLakeBranchInfo {
 struct DuckLakeInlinedTables {
 	vector<Identifier> payloads;
 	vector<Identifier> deletion_tables;
-	//! The inlined data tables each deleted branch registered, by the id of the branch
+	//! The inlined data tables each branch a commit ends registered, by the id of the branch
 	map<idx_t, vector<Identifier>> branch_payloads;
 };
 

@@ -1684,7 +1684,13 @@ vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const vector<Id
 }
 
 bool DuckLakeMetadataManager::BranchHoldsInlinedRows(idx_t branch_id) {
-	for (auto &query : BranchInlinedRowsQueries(ListInlinedTables({}).payloads, branch_id)) {
+	auto inlined_tables = ListInlinedTables({branch_id});
+	auto queries = BranchInlinedRowsQueries(inlined_tables.payloads, branch_id);
+	// the tables the branch registered follow the tables of main
+	for (auto &query : BranchInlinedRowsQueries(inlined_tables.branch_payloads[branch_id], branch_id)) {
+		queries.push_back(query);
+	}
+	for (auto &query : queries) {
 		auto result = Query(string(query));
 		result->ThrowIfError("Failed to read the inlined rows of a branch from DuckLake: ");
 		for (auto &row : *result) {
