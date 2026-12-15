@@ -1539,6 +1539,18 @@ void DuckLakeCatalog::VerifyWritable() const {
 	}
 }
 
+void DuckLakeCatalog::VerifyCheckpointStep(ClientContext &context) const {
+	auto checkpoint = context.registered_state->Get<DuckLakeCheckpointState>(DuckLakeCheckpointState::KEY);
+	if (!checkpoint || RefersToSameObject(checkpoint->catalog, *this)) {
+		return;
+	}
+	auto &origin = checkpoint->catalog;
+	bool writes_branch = OnBranch() && !GetAttached().IsReadOnly();
+	if (writes_branch || (origin.OnBranch() && !origin.GetAttached().IsReadOnly())) {
+		throw InvalidInputException("%s no longer stands for the attach that this CHECKPOINT was called on", GetName());
+	}
+}
+
 void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string &hint) const {
 	auto message = StringUtil::Format("A DuckLake attached at a branch does not support %s yet", what);
 	if (!hint.empty()) {
