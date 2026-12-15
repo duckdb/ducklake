@@ -113,12 +113,12 @@ and `deletions` have the columns of the bounds of a branch (see [Arrow](#arrow))
 
 A prefix keeps its branch. When the served catalog is attached again at another branch while the server runs, every
 request under its prefix fails with a `501` until it is attached at the branch it was served at. A branch that was
-dropped or reset fails every request under its prefix, with a `400` in place of an answer, and a branch that was reset
-or created again is another branch. Such a prefix is stopped with `ducklake_rest_stop`, and the other branch is served
-under a prefix of its own: clients that are attached to a prefix keep what they loaded for its branch, so a prefix that
-is served again at another branch answers them for a branch they did not attach.
+dropped, merged or reset fails every request under its prefix, with a `400` in place of an answer, and a branch that was
+reset or created again is another branch. Such a prefix is stopped with `ducklake_rest_stop`, and the other branch is
+served under a prefix of its own: clients that are attached to a prefix keep what they loaded for its branch, so a
+prefix that is served again at another branch answers them for a branch they did not attach.
 
-Branches are created, dropped and reset on the DuckLake that the server serves. A client lists them with
+Branches are created, dropped, merged and reset on the DuckLake that the server serves. A client lists them with
 `ducklake_branches` (`GET /v1/branches`) and reads `main`, a snapshot tag or a branch by its name wherever it
 names a version.
 
