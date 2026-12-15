@@ -160,6 +160,12 @@ statement ok con_writer
 COMMIT
 
 # the commit of the flush landed on b3, a fresh attach of b3 reads its rows and the two files stand
+query III
+SELECT count(*), count(*) FILTER (WHERE branch_id = 3), count(*) FILTER (WHERE changes_made LIKE '%inline_flush%')
+FROM meta.ducklake_snapshot_changes
+----
+14	3	2
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'b3', DATA_INLINING_ROW_LIMIT 10)
 
