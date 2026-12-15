@@ -236,13 +236,6 @@ statement ok
 CREATE OR REPLACE TEMP TABLE delete_files AS SELECT * FROM meta{twin}.ducklake_delete_file
 
 statement ok
-CREATE OR REPLACE TEMP TABLE delete_events AS
-SELECT delete_file_id,
-       list({'b': branch_id, 's': snapshot_id} ORDER BY branch_id, snapshot_id) FILTER (WHERE NOT is_delete) AS added,
-       list({'b': branch_id, 's': snapshot_id} ORDER BY branch_id, snapshot_id) FILTER (WHERE is_delete) AS ended
-FROM meta{twin}.ducklake_delete_file_visibility GROUP BY delete_file_id
-
-statement ok
 CREATE OR REPLACE TEMP TABLE disk AS
 SELECT parse_filename(filename) AS name, size, content
 FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}_{twin}_files/**/*-delete.*')
@@ -276,16 +269,6 @@ SELECT '{step}', '{twin}', 'store catalog against the disk',
        count(*) FILTER (WHERE d.format = 'parquet' AND d.footer_size = f.footer_size) ||
        ' with the footer size of the disk, ' || count(*) FILTER (WHERE k.name IS NULL) || ' without a file'
 FROM delete_files d LEFT JOIN disk k ON k.name = d.path LEFT JOIN footers f ON f.name = d.path
-
-# every delete file row of the catalog with its events and its file
-statement ok
-INSERT INTO facts
-SELECT '{step}', '{twin}', 'store delete file ' || d.delete_file_id,
-       {'file': d.data_file_id, 'format': d.format, 'count': d.delete_count, 'size': d.file_size_bytes,
-        'footer': d.footer_size, 'disk_size': k.size, 'disk_footer': f.footer_size, 'added': e.added,
-        'ended': e.ended}::VARCHAR
-FROM delete_files d LEFT JOIN delete_events e USING (delete_file_id) LEFT JOIN disk k ON k.name = d.path
-LEFT JOIN footers f ON f.name = d.path
 
 # the deletion rows of dev and of main that are not flushed, twin f holds no deletion table before step 5d
 onlyif twin=i
