@@ -166,7 +166,7 @@ FROM meta.ducklake_snapshot_changes
 ----
 14	3	2
 
-# the flush left no inlined row of b3 and no deletion row of any branch, the branches that added files are b1 and b3
+# the flush left no inlined row of b3 and no deletion row at all, beside main the branches b1 and b3 added files
 query IITT
 SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3), (SELECT count(*) FROM meta.ducklake_inlined_delete_1),
        (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_file_visibility
@@ -183,6 +183,19 @@ query TII
 SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*), count(DISTINCT rowid) FROM fr.t
 ----
 [1, 31, 32]	22	22
+
+# b3 reads its two snapshots in front of the flush as it read them, behind its insert and behind its delete
+query TII
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*), count(*) FILTER (WHERE i = 100)
+FROM fr.t AT (VERSION => 6)
+----
+[1, 31, 32]	23	1
+
+query TII
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*), count(*) FILTER (WHERE i = 100)
+FROM fr.t AT (VERSION => 7)
+----
+[1, 31, 32]	22	0
 
 query I
 SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files')
