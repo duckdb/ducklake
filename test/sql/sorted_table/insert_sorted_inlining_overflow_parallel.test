@@ -1,0 +1,34 @@
+# name: test/sql/sorted_table/insert_sorted_inlining_overflow_parallel.test
+# description: A parallel sorted insert that outgrows the inlining limit writes its rows in sorted order
+# group: [sorted_table]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/insert_sorted_inlining_overflow_parallel', DATA_INLINING_ROW_LIMIT 50000)
+
+statement ok
+CREATE TABLE dl.t(k BIGINT, payload VARCHAR)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (k)
+
+statement ok
+SET threads = 8
+
+statement ok
+INSERT INTO dl.t SELECT 262143 - i, md5(i::VARCHAR) FROM range(262144) r(i)
+
+# the rows held back for inlining reach the data file in sorted order
+query II
+SELECT count(*), count(*) FILTER (WHERE k < previous_k)
+FROM (SELECT k, lag(k) OVER (ORDER BY filename, file_row_number) AS previous_k
+      FROM read_parquet('{DATA_PATH}/insert_sorted_inlining_overflow_parallel/**/*.parquet', filename = true, file_row_number = true))
+----
+262144	0
