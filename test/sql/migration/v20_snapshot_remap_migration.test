@@ -1,0 +1,126 @@
+# name: test/sql/migration/v20_snapshot_remap_migration.test
+# description: a 2.0-dev1 catalog without the record of merged snapshots creates it
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the catalog holds a branch before it has the record
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+DETACH dl
+
+# the layout of an older dev build, before a merge recorded the snapshots it renumbered
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+DROP TABLE meta.ducklake_snapshot_remap
+
+statement ok
+DETACH meta
+
+# the incomplete layout is refused without the migration option
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+----
+catalog version is 2.0-dev1, but the catalog lacks the record of merged snapshots
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+----
+catalog version is 2.0-dev1, but the catalog lacks the record of merged snapshots
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+2.0-dev1
+
+# the step creates the table once
+query II
+SELECT sum(len(regexp_extract_all(query, 'CREATE TABLE IF NOT EXISTS \S+ducklake_snapshot_remap\('))),
+    sum(len(regexp_extract_all(query, 'CREATE TABLE [^;]*ducklake_snapshot_remap')))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_remap
+----
+0
+
+# the branch of the old layout merges on the migrated catalog, it holds no snapshot to record
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_remap
+----
+0
+
+# a branch with a snapshot merges, the record names the snapshot under the id it had and the id it has on main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'made', 0, 4)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 5, NOW(), schema_version, next_catalog_id, next_file_id, 2 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 4 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (5, NULL, NULL, NULL, NULL, 2)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'made')
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+----
+0	6	2	5	5
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+# a second attach finds the layout complete
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_remap
+----
+1
+
+statement ok
+DETACH dl
