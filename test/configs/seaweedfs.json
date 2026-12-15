@@ -72,6 +72,12 @@
       "paths": [
         "test/sql/branches/branchless_file_event_list_texts.test"
       ]
+    },
+    {
+      "reason": "Closes file access to one schema and then deletes orphan files, whose listing of the data path an object store checks file by file and refuses at a file of that schema; the scenario does not depend on the store.",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_orphan_cleanup.test"
+      ]
     }
   ]
 }
