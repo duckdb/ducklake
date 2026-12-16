@@ -45,20 +45,22 @@ SELECT table_name, column_name FROM duckdb_columns() WHERE database_name = 'meta
 query II
 SELECT count(*), count(DISTINCT table_name) FROM deleted_by
 ----
-41	28
+42	29
 
 query II
 SELECT count(*), count(DISTINCT table_name) FROM branch_columns
 ----
-42	29
+44	30
 
-# the one branch column left out of the drop is that of the snapshot changes, the drop names no column the catalog lacks
+# the branch columns left out of the drop are that of the snapshot changes and the one that records a merged branch
 query II
 (SELECT * FROM branch_columns EXCEPT SELECT * FROM deleted_by)
 UNION ALL
 (SELECT * FROM deleted_by EXCEPT SELECT * FROM branch_columns)
+ORDER BY ALL
 ----
 ducklake_snapshot_changes	branch_id
+ducklake_snapshot_remap	old_branch_id
 
 # the drop keeps the rows of that table and writes its snapshot key into it
 query I

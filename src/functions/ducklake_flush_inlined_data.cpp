@@ -402,6 +402,9 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
                                                         TableIndex bind_index, vector<Identifier> &return_names) {
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	ducklake_catalog.VerifyWritable();
+	if (ducklake_catalog.OnBranch()) {
+		ducklake_catalog.ThrowUnsupportedOnBranch("flushing inlined data");
+	}
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
 	return_names.push_back("schema_name");
 	return_names.push_back("table_name");

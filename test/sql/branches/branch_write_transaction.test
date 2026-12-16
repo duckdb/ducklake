@@ -1,0 +1,317 @@
+# name: test/sql/branches/branch_write_transaction.test
+# description: a transaction on a branch attach commits its writes as one snapshot of the branch or leaves nothing
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# dev forks from main at the insert
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_lake_state.test_template
+
+# several inserts into two tables, the transaction reads what it wrote
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(11, 14)
+
+statement ok
+INSERT INTO dev.u VALUES (100, 'x')
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'the author', 'three inserts')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(*) FROM dev.u)
+----
+[1, 2, 10, 11, 12, 13]	1
+
+statement ok
+COMMIT
+
+# one snapshot of the branch holds the three files, the changes and the commit message
+query IIITTT
+SELECT s.branch_id, s.snapshot_id, s.next_file_id, c.changes_made, c.author, c.commit_message
+FROM meta.ducklake_snapshot s JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE s.branch_id = 1
+----
+1	4	4	inserted_into_table:1,inserted_into_table:2	the author	three inserts
+
+query IIII
+SELECT branch_id, table_id, snapshot_id, count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1
+GROUP BY ALL ORDER BY ALL
+----
+1	1	4	2
+1	2	4	1
+
+# a rollback leaves no row of the branch and no file
+include test/template/branch_lake_state.test_template
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+INSERT INTO dev.u VALUES (200, 'y')
+
+query II
+SELECT (SELECT count(*) FROM dev.t), (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) >
+                                     (SELECT max(files) FROM lake_state)
+----
+7	true
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# rows copied from a file and the insert action of a MERGE INTO commit like any insert
+statement ok
+COPY (SELECT range AS i FROM range(30, 33)) TO '{TEST_DIR}/{BASE_TEST_NAME}_rows.csv' (HEADER)
+
+statement ok
+COPY dev.t FROM '{TEST_DIR}/{BASE_TEST_NAME}_rows.csv' (HEADER)
+
+statement ok
+MERGE INTO dev.u USING (SELECT * FROM (VALUES (100, 'old'), (101, 'new')) v(i, j)) src ON u.i = src.i
+WHEN NOT MATCHED THEN INSERT VALUES (src.i, src.j)
+
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE branch_id = 1 ORDER BY ALL
+----
+1	4
+1	5
+1	6
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10, 11, 12, 13, 30, 31, 32]
+
+query IT
+SELECT i, j FROM dev.u ORDER BY i
+----
+100	x
+101	new
+
+# an insert and deletes of an inherited row, of the one row of a file of dev and of a row the transaction inserted
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (40), (41)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (1, 10, 40)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 11, 12, 13, 30, 31, 32, 41]
+
+statement ok
+COMMIT
+
+# the snapshot adds the file, ends the emptied file and holds a delete file on the inherited and on the new file
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND snapshot_id = 7 AND NOT is_delete),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND snapshot_id = 7 AND is_delete),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1 AND snapshot_id = 7),
+       (SELECT count(*) FROM meta.ducklake_delete_file JOIN meta.ducklake_delete_file_visibility USING (delete_file_id)
+        WHERE branch_id = 0 AND NOT is_delete)
+----
+1	1	2	0
+
+# the row inserted and deleted in the transaction is in no feed
+query IIII
+FROM dev.table_changes('t', 7, 7) ORDER BY ALL
+----
+7	0	delete	1
+7	2	delete	10
+7	10	insert	41
+
+# a rollback of deletes leaves no row of the branch and no delete file
+include test/template/branch_lake_state.test_template
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t WHERE i < 20),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) > (SELECT max(files) FROM lake_state)
+----
+[12, 13]	true
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(DISTINCT (meta, files)), (SELECT list(i ORDER BY i) FROM dev.t WHERE i < 20)
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1	[2, 11, 12, 13]
+
+# a transaction that deletes one row of a file and then the others ends the file and commits the delete file it wrote
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 30
+
+statement ok
+DELETE FROM dev.t WHERE i IN (31, 32)
+
+statement ok
+COMMIT
+
+query IIII
+SELECT (SELECT snapshot_id FROM meta.ducklake_file_visibility WHERE data_file_id = 4 AND is_delete),
+       delete_count, partial_max,
+       (SELECT snapshot_id FROM meta.ducklake_delete_file_visibility v WHERE v.delete_file_id = d.delete_file_id)
+FROM meta.ducklake_delete_file d WHERE data_file_id = 4
+----
+8	1	NULL	8
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7))
+----
+[2, 11, 12, 13, 41]	[2, 11, 12, 13, 30, 31, 32, 41]
+
+query IIII
+FROM dev.table_changes('t', 8, 8) ORDER BY ALL
+----
+8	6	delete	30
+8	7	delete	31
+8	8	delete	32
+
+# the listing of dev holds neither the ended file nor its delete file
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('dev', 't')
+----
+3	2
+
+# dev deletes a row of another file and kid forks from dev at that snapshot, then a transaction of dev empties the file
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM kid.t), (SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 8))
+----
+[2, 12, 13, 41]	[2, 11, 12, 13, 41]
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 12
+
+statement ok
+DELETE FROM dev.t WHERE i = 13
+
+statement ok
+COMMIT
+
+# the delete file of the first statement replaces the file kid reads in place, the commit ends the data file
+query IIIT
+SELECT delete_count, partial_max, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE data_file_id = 2 ORDER BY ALL
+----
+2	10	9	false
+
+query II
+SELECT (SELECT snapshot_id FROM meta.ducklake_file_visibility WHERE data_file_id = 2 AND is_delete),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+10	1
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 9))
+----
+[2, 41]	[2, 12, 13, 41]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM kid.t), (SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 8))
+----
+[2, 12, 13, 41]	[2, 11, 12, 13, 41]
+
+# kid commits past its fork, its reads at its head and at its fork keep the rows dev deleted behind the fork
+statement ok
+INSERT INTO kid.t VALUES (500)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM kid.t), (SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 9))
+----
+[2, 12, 13, 41, 500]	[2, 12, 13, 41]
+
+query IIII
+FROM dev.table_changes('t', 9, 10) ORDER BY ALL
+----
+9	3	delete	11
+10	4	delete	12
+10	5	delete	13
+
+# every row of the branch has its own row id, main holds what it held
+query III
+SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), (SELECT count(DISTINCT rowid) = count(*) FROM dev.u),
+       (SELECT min(rowid) FROM dev.u)
+----
+true	true	0
+
+include test/template/branch_lake_state.test_template
+
+query IIT
+SELECT (SELECT count(DISTINCT main) FROM lake_state), (SELECT count(*) FROM dl.u), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+1	0	[1, 2]
+
+include test/template/branch_write_invariants.test_template
