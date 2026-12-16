@@ -1558,12 +1558,16 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	}
 	for (auto &snapshot : own) {
 		auto &changes = snapshot.changes;
-		if (!changes.tables_flushed_inlined.empty() || !changes.tables_compacted.empty() ||
-		    !changes.tables_rewrite_delete.empty()) {
-			// the files such a commit writes hold rows whose ids and snapshots no merge reads yet
+		// a rewrite begins a file without snapshot ids, a flush writes files that hold its snapshots
+		string obstacle;
+		if (!changes.tables_flushed_inlined.empty()) {
+			obstacle = "flushed inlined data";
+		} else if (!changes.tables_compacted.empty()) {
+			obstacle = "lists a compaction of an older version";
+		}
+		if (!obstacle.empty()) {
 			throw NotImplementedException(
-			    refusal + StringUtil::Format("snapshot %d of the branch flushed inlined data or rewrote data files",
-			                                 snapshot.snapshot_id));
+			    refusal + StringUtil::Format("snapshot %d of the branch %s", snapshot.snapshot_id, obstacle));
 		}
 	}
 }
