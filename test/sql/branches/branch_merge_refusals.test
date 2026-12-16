@@ -252,7 +252,7 @@ SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'
 # a cleanup of scheduled files writes to the catalog, so it is a change too
 statement ok
 INSERT INTO meta.ducklake_files_scheduled_for_deletion
-VALUES (999, 'gone.parquet', TRUE, TIMESTAMPTZ '2020-01-01 00:00:00+00')
+VALUES (999, 'gone.parquet', TRUE, TIMESTAMPTZ '2020-01-01 00:00:00+00', NULL)
 
 statement ok
 BEGIN
