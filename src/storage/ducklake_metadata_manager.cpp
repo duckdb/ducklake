@@ -10773,11 +10773,30 @@ WHERE scope = 'schema' AND NOT EXISTS(
 	{
 		auto inlined = Query(InlinedDataTablesQuery());
 		inlined->ThrowIfError("Failed to list inlined-data tables for cleanup in DuckLake: ");
-		auto col_names = InlinedColNames();
+		// the tables of main with their table ids, the tables the attached branch registered follow them
+		vector<pair<TableIndex, DuckLakeInlinedTableInfo>> inlined_tables;
 		for (auto &row : *inlined) {
-			auto inlined_table_name = row.GetValue<Identifier>(1);
+			auto table_id = row_visibility ? TableIndex(row.GetValue<idx_t>(0)) : TableIndex();
+			inlined_tables.push_back({table_id, {row.GetValue<Identifier>(1), DConstants::INVALID_INDEX}});
+		}
+		if (transaction.GetCatalog().OnBranch()) {
+			auto registered = Query(BranchInlinedDataTablesQuery(branch_id));
+			registered->ThrowIfError("Failed to list the inlined data tables of a branch of DuckLake: ");
+			for (auto &row : *registered) {
+				// a registration without a schema version takes the invalid index in its place
+				idx_t schema_version = DConstants::INVALID_INDEX;
+				TryReadValue(row, 2, schema_version);
+				inlined_tables.push_back(
+				    {TableIndex(row.GetValue<idx_t>(0)), {row.GetValue<Identifier>(1), schema_version, branch_id}});
+			}
+		}
+		auto col_names = InlinedColNames();
+		for (auto &entry : inlined_tables) {
+			auto &inlined_table_name = entry.second.table_name;
 			if (row_visibility) {
-				VerifyInlinedTableName(inlined_table_name, TableIndex(row.GetValue<idx_t>(0)), 0);
+				// a table of a branch carries the branch and the schema version of its registration in its name
+				VerifyInlinedTableName(inlined_table_name, entry.first, entry.second.branch_id,
+				                       entry.second.schema_version);
 			}
 			unique_ptr<QueryResult> result;
 			if (row_visibility) {
