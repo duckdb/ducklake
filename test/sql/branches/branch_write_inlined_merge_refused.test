@@ -364,7 +364,7 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_3_5),
 ----
 0	1
 
-# the merge of main takes no flushed branch yet, the creation of a branch is a commit of main behind its fork
+# a merge above a commit of main takes no flushed branch yet, and the creation of a branch is such a commit
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'flushed', dry_run => true)
 ----
