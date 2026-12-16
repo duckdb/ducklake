@@ -1,0 +1,141 @@
+# name: test/sql/branches/branch_merge_refusal_retry_words.test
+# description: a refusal of a merge ends its commit where the name of the branch or a path holds a word of a conflict
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the files of the lake stand under a path with a word of a conflict
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_conflict_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+query I
+SELECT table_name FROM meta.ducklake_inlined_data_tables
+----
+ducklake_inlined_data_1_1
+
+# a commit tries again behind an error of the catalog with conflict, unique, concurrent or primary key in its text
+foreach word conflict unique concurrent primary
+
+statement ok
+CALL ducklake_create_branch('dl', '{word} key branch')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', '{word} key branch')
+
+# main commits behind the call, the first attempt of the merge loses to that snapshot
+statement ok con2
+INSERT INTO dl.t VALUES (2)
+
+# by hand the branch holds an inlined row, which the second attempt meets
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+SELECT 1000, 1, 100, branch_id FROM meta.ducklake_branch WHERE branch_name = '{word} key branch'
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the refusal stands behind the first line of the error, no advice of a retry limit in between
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nCannot merge branch "(conflict|unique|concurrent|primary) key branch" yet, it holds inlined rows.*
+
+statement ok
+CALL disable_logging()
+
+# the attempt that met the refusal was the last, two listed the branches and the first sent its batch
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+# without the row the merge lands
+statement ok
+DELETE FROM meta.ducklake_inlined_data_1_1 WHERE _ducklake_branch_id <> 0
+
+statement ok
+CALL ducklake_merge_branch('dl', '{word} key branch')
+
+endloop
+
+# far has the id 5, continues from snapshot 14 of main and writes a data file as its snapshot 15
+statement ok
+CALL ducklake_create_branch('dl', 'far')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS far (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_conflict_files',
+    METADATA_CATALOG 'meta', BRANCH 'far')
+
+statement ok
+INSERT INTO far.t VALUES (20)
+
+statement ok
+DETACH far
+
+# by hand the catalog takes the file for one that holds the snapshots of its rows, a merge writes such a file again
+statement ok
+UPDATE meta.ducklake_data_file SET partial_max = 15
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'far', dry_run => true)
+----
+15	16	1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'far')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the text of the refusal holds the path of the file
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nCannot write the data file .*_conflict_files.*parquet again, it holds no snapshot of its rows.*
+
+statement ok
+CALL disable_logging()
+
+# the first attempt met the refusal and was the last
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+# nothing of the merge is written
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'far')
+----
+15	1
+
+statement ok
+DETACH dl

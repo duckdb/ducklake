@@ -61,14 +61,14 @@ SELECT file_count FROM ducklake_table_info('dl')
 ----
 9
 
-# every snapshot of main is older than the start of 2099, so the merge takes every file
+# every snapshot of main is older than the start of 2099, so the merge takes every file that began past the fork
 query IIII
 SELECT schema_name, table_name, files_processed, files_created
 FROM ducklake_merge_adjacent_files('dl', 't', older_than => TIMESTAMPTZ '2099-01-01 00:00:00+00')
 ----
-main	t	9	1
+main	t	8	1
 
 query III
 SELECT file_count, (SELECT COUNT(*) FROM dl.t), (SELECT SUM(i) FROM dl.t) FROM ducklake_table_info('dl')
 ----
-1	9	54
+2	9	54

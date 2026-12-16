@@ -1,0 +1,300 @@
+# name: test/sql/rest/rest_main_beside_branch_files.test
+# description: A REST server serves main alone beside the data files and delete files a branch wrote in its catalog
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the lake stores the limit, so a client of the server writes every row to a file as well
+statement ok rest_db:rest_server_con
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok rest_db:rest_server_con
+DELETE FROM dl.t WHERE i = 1
+
+# dev forks at 3 and is written through an attach of the server database
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t VALUES (10)
+
+# the rows of main in the metadata catalog, read before and after the branch writes
+statement ok rest_db:rest_server_con
+CREATE TEMP MACRO main_rows() AS (SELECT md5(string_agg(r, chr(10) ORDER BY r)) FROM (
+    SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t WHERE branch_id = 0
+    UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t WHERE branch_id = 0
+    UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t WHERE branch_id = 0
+    UNION ALL SELECT 'delete file event ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t
+        WHERE branch_id = 0
+    UNION ALL SELECT 'data file ' || t::VARCHAR FROM meta.ducklake_data_file t
+        JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND v.branch_id = 0 AND NOT v.is_delete
+    UNION ALL SELECT 'delete file ' || t::VARCHAR FROM meta.ducklake_delete_file t
+        JOIN meta.ducklake_delete_file_visibility v
+        ON v.delete_file_id = t.delete_file_id AND v.branch_id = 0 AND NOT v.is_delete
+    UNION ALL SELECT 'file stats ' || t::VARCHAR FROM meta.ducklake_file_column_stats t
+        JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND v.branch_id = 0 AND NOT v.is_delete
+    UNION ALL SELECT 'table stats ' || {'table_id': table_id, 'record_count': record_count,
+        'file_size_bytes': file_size_bytes}::VARCHAR FROM meta.ducklake_table_stats
+        WHERE record_count IS DISTINCT FROM 0 OR file_size_bytes IS DISTINCT FROM 0
+    UNION ALL SELECT 'column stats ' || t::VARCHAR FROM meta.ducklake_table_column_stats t))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE main_rows = main_rows()
+
+# dev adds two files, deletes from the inherited file and reaches the snapshot 7 that main does not hold
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (20)
+
+statement ok rest_db:rest_server_con
+DELETE FROM dev.t WHERE i = 2
+
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (21)
+
+statement ok rest_db:rest_server_con
+UPDATE dev.t SET i = 30 WHERE i = 3
+
+query III rest_db:rest_server_con
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0), main_rows() = getvariable('main_rows')
+----
+7	5	true
+
+# no commit of dev scheduled a file for deletion
+query I rest_db:rest_server_con
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+# the rows of the branch in the metadata catalog, read before and after the client writes
+statement ok rest_db:rest_server_con
+CREATE TEMP MACRO branch_rows() AS (SELECT md5(string_agg(r, chr(10) ORDER BY r)) FROM (
+    SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t WHERE branch_id = 1
+    UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t WHERE branch_id = 1
+    UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t WHERE branch_id = 1
+    UNION ALL SELECT 'delete file event ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t
+        WHERE branch_id = 1
+    UNION ALL SELECT 'data file ' || t::VARCHAR FROM meta.ducklake_data_file t
+        JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND v.branch_id = 1 AND NOT v.is_delete
+    UNION ALL SELECT 'delete file ' || t::VARCHAR FROM meta.ducklake_delete_file t
+        JOIN meta.ducklake_delete_file_visibility v
+        ON v.delete_file_id = t.delete_file_id AND v.branch_id = 1 AND NOT v.is_delete))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE branch_rows = branch_rows()
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+# the client reads the rows, the snapshots and the files of main alone
+query II
+SELECT list(i ORDER BY i), count(*) FROM client.t
+----
+[2, 3, 10]	3
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('client')
+----
+[0, 1, 2, 3, 4, 5]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 3)),
+       (SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 2))
+----
+[2, 3]	[1, 2, 3]
+
+# a snapshot of the branch alone is no version of the served catalog
+statement error
+SELECT * FROM client.t AT (VERSION => 7)
+----
+<REGEX>:.*No snapshot found at version 7.*
+
+query IIII
+FROM client.table_changes('t', 2, 5) ORDER BY ALL
+----
+2	0	insert	1
+2	1	insert	2
+2	2	insert	3
+3	0	delete	1
+5	3	insert	10
+
+query II
+SELECT file_count, delete_file_count FROM ducklake_table_info('client')
+----
+2	1
+
+# the client inserts and deletes from the file the branch deleted from, each commit is a snapshot of main
+statement ok
+INSERT INTO client.t VALUES (11)
+
+statement ok
+DELETE FROM client.t WHERE i = 3
+
+query II
+SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM client.t
+----
+[2, 10, 11]	3
+
+query IIII
+FROM client.table_changes('t', 6, 7) ORDER BY ALL
+----
+6	7	insert	11
+7	2	delete	3
+
+# the branch keeps every row of its own and its lineage
+query III rest_db:rest_server_con
+SELECT branch_rows() = getvariable('branch_rows'),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+----
+true	7	7
+
+query II rest_db:rest_server_con
+SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM dev.t
+----
+[20, 21, 30]	3
+
+query IIII rest_db:rest_server_con
+FROM dev.table_changes('t', 4, 7) ORDER BY ALL
+----
+4	4	insert	20
+5	1	delete	2
+6	5	insert	21
+7	2	update_postimage	30
+7	2	update_preimage	3
+
+# and keeps writing beside the served catalog, the rows the client committed for main stay as they are
+statement ok rest_db:rest_server_con
+SET VARIABLE main_rows = main_rows()
+
+statement ok rest_db:rest_server_con
+SET VARIABLE scheduled = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+statement ok rest_db:rest_server_con
+DELETE FROM dev.t WHERE i = 20
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[21, 30]
+
+query I rest_db:rest_server_con
+SELECT main_rows() = getvariable('main_rows')
+----
+true
+
+# the delete of dev scheduled no file for deletion
+query I rest_db:rest_server_con
+SELECT count(*) = getvariable('scheduled') FROM meta.ducklake_files_scheduled_for_deletion
+----
+true
+
+query I
+SELECT list(i ORDER BY i) FROM client.t
+----
+[2, 10, 11]
+
+# the client inserts in a transaction, dev commits a file through its attach of the server database while it is open
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO client.t VALUES (12)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (22)
+
+# the server commits in a transaction of its own that begins behind dev, so it reads the moved row
+statement ok
+COMMIT
+
+# the commit of the client is the next snapshot of main and records the pair the id counter row holds
+query IIII rest_db:rest_server_con
+SELECT s.snapshot_id, s.next_catalog_id, s.next_file_id,
+       s.next_catalog_id = c.next_catalog_id AND s.next_file_id = c.next_file_id
+FROM meta.ducklake_snapshot s, meta.ducklake_id_counter c WHERE s.branch_id = 0 ORDER BY s.snapshot_id DESC LIMIT 1
+----
+8	2	11	true
+
+# dev took the file id 9 for its file, the file of the client the one behind it, as their records tell
+query III rest_db:rest_server_con
+SELECT branch_id, snapshot_id, next_file_id FROM meta.ducklake_snapshot
+WHERE (branch_id = 0 AND snapshot_id = 8) OR (branch_id = 1 AND snapshot_id = 9) ORDER BY ALL
+----
+0	8	11
+1	9	10
+
+# the row of the client is numbered behind the row of dev
+query II
+SELECT i, rowid FROM client.t WHERE i >= 11 ORDER BY i
+----
+11	7
+12	9
+
+query II rest_db:rest_server_con
+SELECT i, rowid FROM dev.t ORDER BY i
+----
+21	5
+22	8
+30	2
+
+# no file id stands twice and no two files of the table share a row id
+query II rest_db:rest_server_con
+SELECT (SELECT count(*) FROM (SELECT id FROM (SELECT data_file_id AS id FROM meta.ducklake_data_file
+                                              UNION ALL SELECT delete_file_id FROM meta.ducklake_delete_file)
+                              GROUP BY id HAVING count(*) > 1)),
+       (SELECT count(*) FROM meta.ducklake_data_file a JOIN meta.ducklake_data_file b
+        ON a.data_file_id < b.data_file_id AND a.row_id_start < b.row_id_start + b.record_count
+           AND b.row_id_start < a.row_id_start + a.record_count
+           AND a.partial_max IS NULL AND b.partial_max IS NULL)
+----
+0	0
+
+# no row of the branch is dated at or below its fork, every file is added once, no branch ended a delete file of another
+query IIII rest_db:rest_server_con
+SELECT (SELECT count(*) FROM (SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot
+                              UNION ALL SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes
+                              UNION ALL SELECT branch_id, snapshot_id FROM meta.ducklake_file_visibility
+                              UNION ALL SELECT branch_id, snapshot_id FROM meta.ducklake_delete_file_visibility) r
+        JOIN meta.ducklake_branch b USING (branch_id) WHERE r.snapshot_id <= b.parent_branch_snapshot),
+       (SELECT count(*) FROM meta.ducklake_delete_file d
+        JOIN meta.ducklake_delete_file_visibility v ON v.delete_file_id = d.delete_file_id AND NOT v.is_delete
+        JOIN meta.ducklake_branch b ON b.branch_id = v.branch_id
+        WHERE d.partial_max <= b.parent_branch_snapshot),
+       (SELECT count(*) FROM meta.ducklake_data_file f
+        WHERE (SELECT count(*) FROM meta.ducklake_file_visibility v
+               WHERE v.data_file_id = f.data_file_id AND NOT v.is_delete) <> 1)
+       + (SELECT count(*) FROM meta.ducklake_delete_file d
+          WHERE (SELECT count(*) FROM meta.ducklake_delete_file_visibility v
+                 WHERE v.delete_file_id = d.delete_file_id AND NOT v.is_delete) <> 1),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility e
+        JOIN meta.ducklake_delete_file_visibility a ON a.delete_file_id = e.delete_file_id AND NOT a.is_delete
+        WHERE e.is_delete AND e.branch_id <> a.branch_id)
+----
+0	0	0	0
+
+statement ok
+DETACH client
+
+include test/template/rest_teardown.test_template

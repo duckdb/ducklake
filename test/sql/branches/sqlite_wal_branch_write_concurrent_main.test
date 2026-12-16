@@ -1,0 +1,31 @@
+# name: test/sql/branches/sqlite_wal_branch_write_concurrent_main.test
+# description: on a SQLite catalog in WAL mode threads of a branch attach and of main commit at once and all land
+# group: [branches]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which no commit of this test may end with
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the catalog file keeps the journal mode of the attach that creates it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
+
+# the lock of the catalog file answers every writer, so a commit waits for it by retries and the count bounds that wait
+statement ok
+SET ducklake_max_retry_count = 2000
+
+include test/template/branch_write_concurrent_main.test_template
+
+include test/template/branch_write_invariants.test_template

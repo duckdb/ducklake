@@ -1,0 +1,119 @@
+# name: test/sql/table_changes/table_changes_bind_order.test
+# description: The bind of a change feed looks up its end, then the table, then its start
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+# a new attach has no catalog loaded, so the bind reads the table
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT list(id ORDER BY id) FROM ducklake_table_insertions('lake', 'main', 't', 2, 3)
+----
+[1, 2]
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT list(step ORDER BY timestamp) FROM (
+    SELECT timestamp, CASE WHEN query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 3 AND%' THEN 'end'
+        WHEN query LIKE '%FROM %ducklake_table tbl%' THEN 'table'
+        WHEN query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id = 2 AND%' THEN 'start'
+        WHEN query LIKE '%del.begin_snapshot = data.begin_snapshot AND data.partial_max IS NULL%' THEN 'files'
+        END AS step
+    FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
+----
+[end, table, start, files]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# an unknown table is reported ahead of an unknown start
+statement error
+SELECT * FROM ducklake_table_deletions('lake', 'main', 'nope', 99, 3)
+----
+Table with name nope does not exist
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%WHERE snapshot_id = 99 AND%'
+----
+0
+
+# an unknown end is reported ahead of an unknown table
+statement error
+SELECT * FROM ducklake_table_insertions('lake', 'main', 'nope', 2, 98)
+----
+No snapshot found at version 98
+
+# a NULL bound is reported ahead of a NULL catalog
+statement error
+SELECT * FROM ducklake_table_insertions(NULL, 'main', 't', NULL, 3)
+----
+Snapshot identifier cannot be NULL
+
+statement error
+SELECT * FROM ducklake_table_insertions(NULL, 'main', 't', 2, NULL)
+----
+Snapshot identifier cannot be NULL
+
+# an unknown catalog is reported ahead of a NULL table
+statement error
+SELECT * FROM ducklake_table_insertions('nope', 'main', NULL, 2, 3)
+----
+Failed to find attached database "nope"
+
+# a NULL table is reported ahead of an unknown end
+statement error
+SELECT * FROM ducklake_table_insertions('lake', 'main', NULL, 2, 98)
+----
+Table cannot be NULL
+
+# an unknown end is reported ahead of a NULL schema
+statement error
+SELECT * FROM ducklake_table_insertions('lake', NULL, 't', 2, 98)
+----
+No snapshot found at version 98
+
+# a NULL schema is reported ahead of an unknown start
+statement error
+SELECT * FROM ducklake_table_deletions('lake', NULL, 't', 99, 3)
+----
+Schema cannot be NULL

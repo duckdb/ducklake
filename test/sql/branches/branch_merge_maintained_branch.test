@@ -1,0 +1,161 @@
+# name: test/sql/branches/branch_merge_maintained_branch.test
+# description: a merge of a branch behind a compaction, a rewrite or an expiry the branch ran on itself
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# a branch merges the three files of its snapshots 3 to 5 at its snapshot 6
+statement ok
+CALL ducklake_create_branch('dl', 'compacted')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS compacted (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'compacted', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO compacted.t VALUES (10)
+
+statement ok
+INSERT INTO compacted.t VALUES (11)
+
+statement ok
+INSERT INTO compacted.t VALUES (12)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('compacted')
+----
+3	1
+
+# the merge moves the four snapshots by one and writes the merged file again
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'compacted')
+----
+3	4	1	NULL
+4	5	0	NULL
+5	6	0	NULL
+6	7	0	NULL
+
+# main reads each row from the snapshot its insert became
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7))
+----
+[1, 2, 10]	[1, 2, 10, 11]	[1, 2, 10, 11, 12]	[1, 2, 10, 11, 12]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('t', 4, 7) ORDER BY ALL
+----
+4	2	insert	10
+5	3	insert	11
+6	4	insert	12
+
+query I
+SELECT list(rowid ORDER BY i) FROM dl.t
+----
+[0, 1, 2, 3, 4]
+
+# a branch rewrites a file it deleted from, main has committed since the fork
+statement ok
+CALL ducklake_create_branch('dl', 'rewritten')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rewritten (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rewritten', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO rewritten.t SELECT range FROM range(20, 30)
+
+statement ok
+DELETE FROM rewritten.t WHERE i < 26
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('rewritten', 't', delete_threshold => 0)
+----
+1	1
+
+statement error
+CALL ducklake_merge_branch('dl', 'rewritten')
+----
+snapshot 11 of the branch flushed inlined data or rewrote data files
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+9
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 10, 11, 12]
+
+# a branch expires its snapshots 10 and 11, the second held a row that the third deleted
+statement ok
+CALL ducklake_create_branch('dl', 'expired')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS expired (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'expired', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO expired.t VALUES (40)
+
+statement ok
+INSERT INTO expired.t VALUES (41)
+
+statement ok
+DELETE FROM expired.t WHERE i = 40
+
+statement ok
+INSERT INTO expired.t VALUES (42)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('expired', versions => [10, 11]) ORDER BY snapshot_id
+----
+10
+11
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'expired')
+----
+10	11	NULL
+11	12	NULL
+12	13	NULL
+13	14	NULL
+14	15	NULL
+
+# main gets no snapshot for an expired one, and the record of the expiry names them under their new ids
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id > 9
+----
+[10, 13, 14, 15, 16]
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 15
+----
+expired_snapshot:11,expired_snapshot:12
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 13)), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[1, 2, 10, 11, 12, 41]	[1, 2, 10, 11, 12, 41, 42]
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 11)
+----
+No snapshot found at version 11
