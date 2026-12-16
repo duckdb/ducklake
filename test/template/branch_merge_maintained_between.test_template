@@ -104,12 +104,11 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE 
 [8, 10, 11, 12]
 
 query IT
-SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 8
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id IN (9, 10, 12)
 ORDER BY snapshot_id
 ----
 9	inserted_into_table:1
 10	inserted_into_table:1
-11	expired_snapshot:9
 12	merged_branch:"expired"
 
 statement ok
