@@ -1,4 +1,4 @@
-# A creation under a branch beside commits of that branch, in each order both land and the later one lands above
+# A creation under a branch beside commits of that branch, the later one lands above, an open merge of its files ends
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -164,3 +164,23 @@ query I con_writer
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1]
+
+# a merge of the two files of dev above its branches is open across a creation under dev and ends
+statement ok
+INSERT INTO at_dev.t VALUES (15)
+
+statement ok con_writer
+BEGIN
+
+query TII con_writer
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('at_dev')
+----
+t	2	1
+
+statement ok
+CALL ducklake_create_branch('dl', 'f', from_branch => 'dev', version => 12)
+
+statement error con_writer
+COMMIT
+----
+Transaction conflict - attempting to compact table with index "1" - but another transaction has created a branch

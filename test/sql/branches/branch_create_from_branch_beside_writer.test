@@ -12,26 +12,6 @@ test-env DATA_PATH {TEST_DIR}
 
 include test/template/branch_create_from_branch_beside_writer.test_template
 
-# a merge of the two files of dev above its branches is open across a creation under dev and ends
-statement ok
-INSERT INTO at_dev.t VALUES (15)
-
-statement ok con_writer
-BEGIN
-
-query TII con_writer
-SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('at_dev')
-----
-t	2	1
-
-statement ok
-CALL ducklake_create_branch('dl', 'f', from_branch => 'dev', version => 12)
-
-statement error con_writer
-COMMIT
-----
-Transaction conflict - attempting to compact table with index "1" - but another transaction has created a branch
-
 # an expiry of dev that selected its snapshots 11 and 13 is open across a creation at 13 and keeps that snapshot
 statement ok con_writer
 BEGIN
