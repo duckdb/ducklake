@@ -1,0 +1,394 @@
+# name: test/sql/branches/branch_write_inlined_flush_maintenance.test
+# description: a flush on a branch commits beside a cleanup call and is refused beside an expiry or a compaction
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/table_count_by_name.test_template
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev is branch 1 and continues from snapshot 2
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev writes two files and merges them, the two sources are scheduled for deletion
+statement ok
+INSERT INTO dev.t SELECT range FROM range(100, 120)
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(200, 220)
+
+query TTII
+CALL ducklake_merge_adjacent_files('dev')
+----
+main	t	2	1
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+----
+1	6	1	ducklake_inlined_data_1_2_1	2
+
+# a flush and then a cleanup that deletes the two scheduled files commit in one transaction
+statement ok
+BEGIN
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	1
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
+----
+2
+
+statement ok
+COMMIT
+
+# the commit holds the flush alone
+query TI
+SELECT (SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+inline_flush:1	0
+
+# no row id stands twice behind the flush
+foreach attach dl dev
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {attach}.t
+----
+true
+
+endloop
+
+# two more files and a merge schedule two sources again
+statement ok
+INSERT INTO dev.t SELECT range FROM range(300, 320)
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(400, 420)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dev')
+
+statement ok
+SET VARIABLE scheduled = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query I
+SELECT getvariable('scheduled') > 0
+----
+true
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+# a cleanup that deletes files and then a flush commit in one transaction
+statement ok
+BEGIN
+
+query I
+SELECT count(*) = getvariable('scheduled') FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
+----
+true
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	1
+
+statement ok
+COMMIT
+
+query TI
+SELECT (SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+inline_flush:1	0
+
+# no row id stands twice behind the flush
+foreach attach dl dev
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {attach}.t
+----
+true
+
+endloop
+
+# a file under the data path that no row of the catalog names
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray_one.parquet' (FORMAT parquet)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+# a flush and then an orphan deletion commit in one transaction, the files of the open flush are no orphans
+statement ok
+BEGIN
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	1
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dev', cleanup_all => true)
+----
+1
+
+statement ok
+COMMIT
+
+# no row id stands twice behind the flush
+foreach attach dl dev
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {attach}.t
+----
+true
+
+endloop
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray_two.parquet' (FORMAT parquet)
+
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+# an orphan deletion and then a flush commit in one transaction
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dev', cleanup_all => true)
+----
+1
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	1
+
+statement ok
+COMMIT
+
+query TI
+SELECT (SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1),
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/stray*'))
+----
+inline_flush:1	0
+
+# no row id stands twice behind the flush
+foreach attach dl dev
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {attach}.t
+----
+true
+
+endloop
+
+query III
+SELECT count(*), count(DISTINCT rowid), sum(i) FROM dev.t
+----
+86	86	20809
+
+statement ok
+INSERT INTO dev.t VALUES (14)
+
+statement ok
+SET VARIABLE head = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a flush and then an expiry are refused where the transaction commits
+statement ok
+BEGIN
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	1
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3])
+----
+3
+
+statement error
+COMMIT
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+# neither landed, dev holds its head, its snapshot 3, its inlined row and no file of the refused flush
+query III
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1) = getvariable('head'),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 3),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1)
+----
+true	1	1
+
+query I
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) = getvariable('files')
+----
+true
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+----
+1
+
+query III
+SELECT count(*), count(DISTINCT rowid), sum(i) FROM dev.t
+----
+87	87	20823
+
+# each of the two passes in a transaction of its own
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	1
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3])
+----
+3
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 AND snapshot_id > getvariable('head') ORDER BY snapshot_id
+----
+inline_flush:1
+expired_snapshot:3
+
+# no row id stands twice behind the flush
+foreach attach dl dev
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {attach}.t
+----
+true
+
+endloop
+
+statement ok
+SET VARIABLE head = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# one statement that binds a merge of files in front of a flush that moves nothing is refused where it commits
+statement error
+SELECT k, n FROM (SELECT 'merge' AS k, files_processed AS n FROM ducklake_merge_adjacent_files('dev')
+                  UNION ALL SELECT 'flush', rows_flushed::BIGINT FROM ducklake_flush_inlined_data('dev')) ORDER BY k
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1) = getvariable('head'),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) = getvariable('files')
+----
+true	true
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+----
+1
+
+# an inlined row of dev and five deletion rows of dev on a file of dev
+statement ok
+INSERT INTO dev.t VALUES (15)
+
+statement ok
+DELETE FROM dev.t WHERE i BETWEEN 300 AND 304
+
+statement ok
+SET VARIABLE head = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+
+# one statement that binds a rewrite in front of a flush that moves a row is refused the same way
+statement error
+SELECT k, n FROM (SELECT 'rewrite' AS k, files_processed AS n
+                  FROM ducklake_rewrite_data_files('dev', delete_threshold => 0.01)
+                  UNION ALL SELECT 'flush', rows_flushed::BIGINT FROM ducklake_flush_inlined_data('dev')) ORDER BY k
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+# so is one statement that binds an expiry in front of the flush
+statement error
+SELECT k, n FROM (SELECT 'expire' AS k, snapshot_id::BIGINT AS n FROM ducklake_expire_snapshots('dev', versions => [4])
+                  UNION ALL SELECT 'flush', rows_flushed::BIGINT FROM ducklake_flush_inlined_data('dev')) ORDER BY k
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+# nothing landed, dev holds its head, its snapshot 4, its inlined row, its deletion rows and no new file
+query IIII
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1) = getvariable('head'),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 4),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1), (SELECT count(*) FROM meta.ducklake_inlined_delete_1)
+----
+true	1	1	5
+
+query I
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) = getvariable('files')
+----
+true
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+----
+1
+
+# no row is lost or doubled by any of it
+foreach attach dl dev
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {attach}.t
+----
+true
+
+endloop
+
+query II
+SELECT count(*), sum(i) FROM dev.t
+----
+83	19328
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]

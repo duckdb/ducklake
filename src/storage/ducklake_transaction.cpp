@@ -1642,8 +1642,10 @@ void DuckLakeTransaction::FlushChanges() {
 			// a transaction that flushes on a branch commits its flush alone
 			bool flush_alone = transaction_changes.tables_inserted_into.empty() &&
 			                   transaction_changes.tables_inserted_inlined.empty() &&
-			                   transaction_changes.tables_deleted_inlined.empty() && !HasDroppedFiles() &&
-			                   !state->local_changes.HasRegularDeleteFiles();
+			                   transaction_changes.tables_deleted_inlined.empty() &&
+			                   transaction_changes.tables_merge_adjacent.empty() &&
+			                   transaction_changes.tables_rewrite_delete.empty() && !HasDroppedFiles() &&
+			                   !state->local_changes.HasRegularDeleteFiles() && !ExpiresSnapshotsOnCommit();
 			if (!flush_alone) {
 				CleanupFiles();
 				ThrowBranchFlushNotAlone();
