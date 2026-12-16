@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_cherry_pick_onto_branch_held_read.test
-# description: on Quack a cherry pick onto a branch whose source is merged while a read of its call waits ends whole
+# description: on Quack a pick onto a branch ends whole beside a merge or expiry of its source inside a read of its call
 # group: [quack]
 
 require ducklake
@@ -138,7 +138,108 @@ SELECT read_beside_commit('%ducklake_sort_expression%')
 ----
 around
 
-# tgt gained no commit, the row of src stands on main by the merge alone
+# src2 has the id 3 and continues from snapshot 6 of main, its snapshot 7 inserts a row and 8 deletes it
+statement ok
+CALL ducklake_create_branch('lake', 'src2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'src2', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO src2.t VALUES (20, 20)
+
+statement ok
+DELETE FROM src2.t WHERE id = 20
+
+# the server keeps the snapshot row of 7, its expiry removes it with the file that 8 ended
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE main.kept_snapshot AS SELECT * FROM main.ducklake_snapshot
+    WHERE branch_id = 3 AND snapshot_id = 7')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('src2', versions => [7])
+----
+7
+
+statement ok
+DETACH src2
+
+# the expiry left src2 its snapshot 8 and committed 9, the two files of the table are those main reads
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 3),
+    (SELECT count(*) FROM meta.ducklake_data_file WHERE table_id = 1)
+----
+[8, 9]	2
+
+# the next pick is the first call of a new attach of tgt, which loads its catalog inside that call as well
+statement ok
+DETACH tgt
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+# an expiry by this client would end the read that waits, so the row it removed is written back and deleted by hand
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'INSERT INTO main.ducklake_snapshot SELECT * FROM main.kept_snapshot')
+
+# the next read of the sort expressions waits again, the row of 7 goes in the catalog load of the call
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# the listing names no file of the commit, the call reads its snapshot rows again and is told that one was removed
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('tgt', 'src2', 7)
+----
+<REGEX>:TransactionContext Error: Transaction conflict - attempting to cherry pick snapshot 7 of branch src2 - but another transaction has removed the snapshot\n
+
+onlyif threadid=1
+statement ok
+SELECT read_paused()
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'DELETE FROM main.ducklake_snapshot WHERE branch_id = 3 AND snapshot_id = 7')
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released'')')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# tgt lists the branches behind its head, the call read the snapshot rows again behind its listing and the branches last
+query T
+SELECT list(read ORDER BY ended) FROM (SELECT ended, CASE
+    WHEN query LIKE '%FROM %ducklake_snapshot WHERE (branch_id = 3 AND snapshot_id = 7)%' THEN 'snapshot rows'
+    WHEN query LIKE '%FROM %ducklake_branch;%' THEN 'branch rows'
+    WHEN query LIKE '%ducklake_sort_expression%' THEN 'sort expressions'
+    WHEN query LIKE '%FROM %ducklake_data_file f JOIN%' THEN 'listing' END AS read FROM logged('tgt'))
+WHERE read IS NOT NULL
+----
+[branch rows, branch rows, snapshot rows, sort expressions, listing, snapshot rows, branch rows]
+
+# the same call in a new transaction is told that the snapshot was expired
+statement error
+CALL ducklake_cherry_pick('tgt', 'src2', 7)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 7 of branch "src2": the snapshot was expired\n
+
+# tgt gained no commit by either call, the row of src stands on main by the merge alone
 query I
 SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 2
 ----
@@ -153,6 +254,22 @@ query I
 SELECT list(id ORDER BY id) FROM lake.t
 ----
 [1, 2, 10]
+
+# no call left a file, every file under the data path is one that a row of the catalog names or schedules for removal
+statement ok
+SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
+
+statement ok
+SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
+
+statement ok
+SET VARIABLE scheduled_files = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query I
+SELECT count(*) - getvariable('data_files') - getvariable('delete_files') - getvariable('scheduled_files')
+FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
 
 statement ok
 DETACH other
