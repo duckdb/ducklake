@@ -92,8 +92,8 @@ CALL disable_logging()
 statement ok
 CREATE TEMP TABLE pinned_moved AS SELECT * FROM (VALUES
     (1, '1c5b6a9d68fda66a'), (2, 'a23decc5ec4a6506'), (3, 'cfa46fdec7d02bd4'), (4, 'f001d6199067c147'),
-    (5, '7dbb39ce519a842d'), (6, '1750173329e5431e'), (7, 'eb3ae474af046f2c'), (8, 'd05845bab27d515c'),
-    (9, '0bdbb24b88050fee'), (10, '720bfbc9a8a2f9d2'), (11, 'de52d28f9fda63fd'), (12, '6a70c7d9115c9840'),
+    (5, 'aefa0f402d89dac6'), (6, '7dbb39ce519a842d'), (7, '1750173329e5431e'), (8, 'd05845bab27d515c'),
+    (9, '0bdbb24b88050fee'), (10, '30d2e9794e4aae6f'), (11, '720bfbc9a8a2f9d2'), (12, 'de52d28f9fda63fd'),
     (13, 'f277d22aca4d2504'), (14, 'dc777835bc7b72b9'), (15, '89a4bee603deebff'), (16, '4e864f86fdbefb07'),
     (17, '527ea10f505a0edb'), (18, 'ab74ce14d78f8553'), (19, '9cdea960d18c1931'), (20, '2521d9e052360e4b'),
     (21, '438a92933d32d02c'), (22, 'b9fa2705a0976ca5'), (23, 'ad6c391332454bf5'), (24, '114be522bcde9543'),
@@ -298,7 +298,7 @@ CALL disable_logging()
 statement ok
 CREATE TEMP TABLE pinned_folded AS SELECT * FROM (VALUES
     (1, '5f02798efe09f632'), (2, 'eae4ebe8ad648517'), (3, 'af7bfc0a7e3a4213'), (4, '5e40724da8c8fa15'),
-    (5, 'b92060772c0bd206'), (6, 'effeba511972f02b'), (7, 'db60d58245ad7bf3'), (8, 'caec36dba6a86cdf'),
+    (5, 'b92060772c0bd206'), (6, '61a0d59b6c59924f'), (7, 'effeba511972f02b'), (8, 'db60d58245ad7bf3'),
     (9, 'ffb2cba320b9af44'), (10, '3f97d0e686698a35'), (11, '38efb67adc789aac'), (12, 'f24acea290a61da7'),
     (13, '61c8b0ba0d935f14'), (14, '713f7a909dbc8e86'), (15, 'a052e818e6f9e86a'), (16, '025b1c0a7b34e7a5'),
     (17, '9bc901c9d922cdba'), (18, '1028fdd6f1348eca'), (19, '189a562f830ba870'), (20, '40c4e947df436364'),
@@ -373,8 +373,8 @@ CALL disable_logging()
 statement ok
 CREATE TEMP TABLE pinned_dated AS SELECT * FROM (VALUES
     (1, '155d324897687ada'), (2, '4f994aef665e936f'), (3, '1c4f7c23e714ec41'), (4, '082127a89a358cd2'),
-    (5, '482cd87dd1e509c8'), (6, 'feacb084b2aaf47c'), (7, '16271e4668f6e1ce'), (8, 'b4649db5cc3eaed2'),
-    (9, 'cbb0a58cb9d49dcd'), (10, '82de944093ba0e9e'), (11, '106b6fe89231283f'), (12, 'bf10b2e6a6bfd457'),
+    (5, '149f578c9579ee75'), (6, '482cd87dd1e509c8'), (7, 'feacb084b2aaf47c'), (8, 'b4649db5cc3eaed2'),
+    (9, 'cbb0a58cb9d49dcd'), (10, 'c467aa86de39a710'), (11, '82de944093ba0e9e'), (12, '106b6fe89231283f'),
     (13, '72b125c9e3c450d8'), (14, '69b6a9257d3d3abb'), (15, '27f822a151979d6f'), (16, '3417aac0cf1f70d3'),
     (17, 'fe970eea4a0a8cd3'), (18, '37e077cb8a5af5a6'), (19, '291508c2e5ec04da'), (20, '5531ff2dcfa49bf1'),
     (21, '98024fba0ef48fb4'), (22, '64bfd503f809df0d'), (23, 'b9b4030e20088a73'), (24, '13140963756e865a'),

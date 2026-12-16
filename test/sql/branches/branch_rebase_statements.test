@@ -192,9 +192,9 @@ query IT
 SELECT position, regexp_extract(statement, '^(\w+ (?:INTO |FROM )?\w+)', 1) FROM merge_alone
 WHERE NOT written_otherwise ORDER BY position
 ----
-10	DELETE FROM ducklake_delete_file
-11	DELETE FROM ducklake_delete_file_visibility
-12	INSERT INTO ducklake_files_scheduled_for_deletion
+10	INSERT INTO ducklake_files_scheduled_for_deletion
+11	DELETE FROM ducklake_delete_file
+12	DELETE FROM ducklake_delete_file_visibility
 13	UPDATE ducklake_table_stats
 14	WITH new_values
 85	UPDATE ducklake_table_stats
