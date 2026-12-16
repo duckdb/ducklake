@@ -58,13 +58,14 @@ MERGE INTO dl.m AS t USING src AS s ON t.id = s.id WHEN NOT MATCHED BY SOURCE TH
 statement ok
 COMMIT
 
+# the row id of the inserted row depends on which of the update and the insert registers its file first
 query IIII
-SELECT rowid, change_type, id, name FROM ducklake_table_changes('dl', 'main', 'm', getvariable('s2') + 1, getvariable('s2') + 1) ORDER BY rowid, change_type
+SELECT IF(change_type = 'insert', NULL, rowid), change_type, id, name FROM ducklake_table_changes('dl', 'main', 'm', getvariable('s2') + 1, getvariable('s2') + 1) ORDER BY rowid, change_type
 ----
 0	update_postimage	1	A
 0	update_preimage	1	a
 1	delete	2	b
-3	insert	3	c
+NULL	insert	3	c
 
 query II
 SELECT * FROM dl.m ORDER BY id
