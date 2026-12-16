@@ -304,6 +304,17 @@ WHERE snapshot_id < 8
 ----
 4	insert	3	c
 
+# old commits two rows and holds a snapshot 4 of its own, the id of the snapshot of main the expiry takes
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'old', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO old.t VALUES (90, 'x')
+
+statement ok
+INSERT INTO old.t VALUES (91, 'y')
+
 # dev drops the tag, no lineage reads it any more and the expiry of main removes the snapshot
 statement ok
 CALL ducklake_drop_tag('dev', 'inh')
@@ -325,6 +336,12 @@ FROM ducklake_snapshots_since('dev', 'old') WHERE snapshot_id < 8 OR snapshot_id
 7	false	1	{tags_dropped=[first]}	2
 16	false	1	{tags_created=[plain]}	2
 17	false	1	{tags_dropped=[inh]}	2
+
+# the one snapshot 4 that stands is the one of old
+query I
+SELECT branch_id FROM meta.ducklake_snapshot WHERE snapshot_id = 4
+----
+1
 
 # its rows are refused, through dev and through main
 statement error

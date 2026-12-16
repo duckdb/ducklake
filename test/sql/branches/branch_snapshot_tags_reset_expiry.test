@@ -263,6 +263,13 @@ SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('fay')
 ----
 late	20	false
 
+# eve commits two rows and holds a snapshot 18 of its own, the id of the snapshot of main the expiry takes
+statement ok
+INSERT INTO eve.t VALUES (43)
+
+statement ok
+INSERT INTO eve.t VALUES (44)
+
 # main drops the tag, no lineage reads the row of main any more and the expiry removes the snapshot it named
 statement ok
 CALL ducklake_drop_tag('dl', 'late')
@@ -293,6 +300,12 @@ statement error
 SELECT list(i ORDER BY i) FROM fay.t AT (VERSION => 'late')
 ----
 No snapshot found at version late
+
+# the one snapshot 18 that stands is the one of eve
+query I
+SELECT branch_id FROM meta.ducklake_snapshot WHERE snapshot_id = 18
+----
+4
 
 # a drop of the tag is the first commit of the new row, the name lists no tag and is free
 statement ok
