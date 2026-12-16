@@ -43,7 +43,8 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 
 	result->dry_run = DuckLakeTableFunctionUtil::GetBooleanOption(input, "dry_run", false);
 	if (!result->dry_run) {
-		ducklake_catalog.VerifyWritable();
+		DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, ducklake_catalog,
+		                                                DatabaseModificationType::DELETE_DATA);
 	}
 	bool cleanup_all = DuckLakeTableFunctionUtil::GetBooleanOption(input, "cleanup_all", false);
 	Value older_than;
