@@ -1,0 +1,156 @@
+# A tag change of a branch open beside an expiry of that branch from a second connection, the host attaches dl with meta
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev continues from the snapshot 2 of main and commits a row at each of its snapshots 3 to 8
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+SET SESSION ducklake_retry_wait_ms = 0
+
+loop i 10 16
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+endloop
+
+# a new tag of dev is open on its snapshot 4 while an expiry of dev takes that snapshot at 9
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('dev', 'late', version => 4)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [4])
+----
+4
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to create tag late for snapshot 4 - but another transaction has expired the snapshot
+
+query I
+SELECT count(*) FROM ducklake_tags('dev')
+----
+0
+
+# pin names 5 at 10, its drop is open while an expiry of dev finds the tag and keeps the snapshot
+statement ok
+CALL ducklake_create_tag('dev', 'pin', version => 5)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_tag('dev', 'pin')
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dev', versions => [5])
+----
+0
+
+statement ok con1
+COMMIT
+
+# behind the commit of the drop at 11 the expiry takes the snapshot at 12
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [5])
+----
+5
+
+# held names 6 at 13, its move to 7 is open while an expiry of dev takes 7 at 14
+statement ok
+CALL ducklake_create_tag('dev', 'held', version => 6)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_replace_tag('dev', 'held', version => 7)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [7])
+----
+7
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to create tag held for snapshot 7 - but another transaction has expired the snapshot
+
+# the tag stays where it was
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev')
+----
+held	6	13
+
+# brief names 8 at 15 with a time that passes
+statement ok
+CALL ducklake_create_tag('dev', 'brief', version => 8, expires_at => now()::TIMESTAMP + INTERVAL 2 SECOND)
+
+sleep 2100 milliseconds
+
+# a new time for brief is open while an expiry of dev takes the snapshot 8 and ends brief at 16
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_set_tag_expiry('dev', 'brief', TIMESTAMPTZ '2100-01-01 00:00:00+00')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [8])
+----
+8
+
+# the expiry ended brief, the open change of its time meets that end
+statement error con1
+COMMIT
+----
+attempting to create tag with name brief - but another transaction has dropped a tag with this name
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 8
+ORDER BY snapshot_id
+----
+9	expired_snapshot:4
+10	created_tag:"pin"
+11	dropped_tag:"pin"
+12	expired_snapshot:5
+13	created_tag:"held"
+14	expired_snapshot:7
+15	created_tag:"brief"
+16	dropped_tag:"brief",expired_snapshot:8
+
+# the end is a row of dev over a row of dev, dev lists its live tag alone
+query IIIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+WHERE tag_name = 'brief'
+----
+1	brief	1	15	16
+
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('dev') ORDER BY tag_name
+----
+held	6	false
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'held')
+----
+[1, 10, 11, 12, 13]
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+[3, 6, 9, 10, 11, 12, 13, 14, 15, 16]
