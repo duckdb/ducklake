@@ -230,6 +230,7 @@ public:
 	bool IsInitialized() const {
 		return initialized;
 	}
+	//! The inlining limit writers apply, 0 on an attach at a branch
 	idx_t DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	//! Returns the inlining limit (0 if the table is not eligible)
 	idx_t GetInliningLimit(ClientContext &context, DuckLakeTableEntry &table);
@@ -242,6 +243,10 @@ public:
 	bool AutoCompactEnabled(const DuckLakeOptionScope &scope = DuckLakeOptionScope()) const;
 	//! Throws when the catalog is attached at a snapshot or in read-only mode
 	void VerifyWritable() const;
+	//! Throws when a step of a CHECKPOINT reaches another attach than its own and either of them writes a branch
+	void VerifyCheckpointStep(ClientContext &context) const;
+	//! Refuses what an attach at a branch cannot do yet, the hint names the way out
+	[[noreturn]] void ThrowUnsupportedOnBranch(const string &what, const string &hint = string()) const;
 	idx_t GetTargetFileSize(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	string &Separator() {
 		return separator;
@@ -323,6 +328,7 @@ public:
 
 	bool InMemory() override;
 	string GetDBPath() override;
+	bool HasConflictingAttachOptions(const string &path, const AttachOptions &attach_options) override;
 
 	bool SupportsTimeTravel() const override {
 		return true;
@@ -406,6 +412,10 @@ public:
 	void SetAttachedChain(DuckLakeBranchChain chain) {
 		attached_chain = std::move(chain);
 	}
+	//! The row of the attached branch among the rows, fails when the branch was dropped
+	const DuckLakeBranchInfo &AttachedBranch(const vector<DuckLakeBranchInfo> &branches) const;
+	//! Fails when the rows no longer give the attached branch its chain
+	void VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const;
 
 	void OnDetach(ClientContext &context) override;
 
@@ -522,6 +532,8 @@ public:
 
 private:
 	void DropSchema(ClientContext &context, DropInfo &info) override;
+	//! The inlining limit of the options and the setting
+	idx_t ConfiguredInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	unique_ptr<DuckLakeCatalogSet> LoadSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
 	//! Look up (or load) the ObjectCache entry for a given snapshot.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
@@ -547,8 +559,8 @@ private:
 	void TrackCacheEntry(const string &key, const shared_ptr<ObjectCacheEntry> &entry);
 	//! Removes the entries of this DuckLake from the object cache, as their keys belong to this instance only
 	void EvictCacheEntries();
-	//! Fails when the name or the metadata catalog of this DuckLake belongs to another DuckLake
-	void RegisterCatalog();
+	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
+	void RegisterCatalog(ClientContext &context);
 	//! Returns whether no other DuckLake uses the metadata catalog
 	bool UnregisterCatalog();
 	//! Gives an entry loaded from the catalog the oid of its id, so it keeps its oid across snapshots

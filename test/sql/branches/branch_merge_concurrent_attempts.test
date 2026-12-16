@@ -1,0 +1,410 @@
+# name: test/sql/branches/branch_merge_concurrent_attempts.test
+# description: the attempts a commit makes when a merge or a commit that ends a merge landed behind its call
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1, continues from snapshot 2 of main and commits its snapshot 3, a drop of it is snapshot 4 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+DETACH dev
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+attempting to merge branch with name dev - but another transaction has dropped or merged it already
+
+statement ok
+CALL disable_logging()
+
+# two attempts listed the branches: the first sent its batch and lost to the snapshot of the drop
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+# dev has the id 2 and continues from snapshot 4, a merge of it by another connection ends at snapshot 7 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+DETACH dev
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok con2
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+attempting to merge branch with name dev - but another transaction has dropped or merged it already
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+# dev has the id 3 and commits its snapshots 8 and 9, a reset to its snapshot 8 takes the name from its row
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (30)
+
+statement ok
+INSERT INTO dev.t VALUES (31)
+
+statement ok
+DETACH dev
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'dev', version => 8)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+attempting to merge branch with name dev - but another transaction has reset it already
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+# far has the id 5 and continues from snapshot 9, a reset to that snapshot removes its row
+statement ok
+CALL ducklake_create_branch('dl', 'far')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS far (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'far')
+
+statement ok
+INSERT INTO far.t VALUES (40)
+
+statement ok
+DETACH far
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'far')
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'far', version => 9)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+attempting to merge branch with name far - but another transaction has dropped or merged it already
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+# wide has the id 7 and continues from snapshot 11, a merge of it lands while a transaction of the branch is open
+statement ok
+CALL ducklake_create_branch('dl', 'wide')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS wide (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'wide')
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO wide.t VALUES (60)
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'wide')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*ranch "wide".*was dropped.*
+
+statement ok
+CALL disable_logging()
+
+# the first attempt of the writer sent its batch and met the key the merge took, the second found no branch
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+statement ok
+DETACH wide
+
+# last has the id 8, continues from snapshot 13 and commits its snapshot 14, a merge of it ends at snapshot 16 of main
+statement ok
+CALL ducklake_create_branch('dl', 'last')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS last (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'last')
+
+statement ok
+INSERT INTO last.t VALUES (70)
+
+statement ok
+DETACH last
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'last', version => 13)
+
+statement ok con2
+CALL ducklake_merge_branch('dl', 'last')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+attempting to reset branch with name last - but another transaction has dropped it already
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+# near has the id 9 and inserts as its snapshot 17, main alters the table as its snapshot 18
+statement ok
+CALL ducklake_create_branch('dl', 'near')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS near (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'near')
+
+statement ok
+INSERT INTO near.t VALUES (50)
+
+statement ok
+DETACH near
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'near')
+
+statement ok con2
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "near" - but its snapshot 17 meets snapshot 18 of main - attempting to insert into table with index "1" - but another transaction has altered it
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+# of the commits that ended nothing landed
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+18	[1, 20, 70]
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	(empty)	0	7
+4	dev	3	8
+6	far	0	9
+9	near	0	16
+
+# host has the id 10, continues from snapshot 18 and commits its snapshot 19, its creation is snapshot 19 of main
+statement ok
+CALL ducklake_create_branch('dl', 'host')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS host (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'host')
+
+statement ok
+INSERT INTO host.t VALUES (80, NULL)
+
+statement ok
+DETACH host
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'host')
+
+# no function creates a branch on a branch yet, kid continues from snapshot 19 of host by hand
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (60, 'kid', 10, 19)
+
+statement ok con2
+INSERT INTO dl.t VALUES (90, NULL)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+attempting to merge branch with name host - but another transaction has created a branch that continues from it
+
+statement ok
+CALL disable_logging()
+
+# the first attempt lost to the snapshot of main, the second listed the branch that continues from host
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+20	[1, 20, 70, 90]
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id >= 10
+ORDER BY branch_id
+----
+10	host	0	18
+60	kid	10	19
+
+statement ok
+DETACH dl

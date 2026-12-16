@@ -1,0 +1,193 @@
+# Retried deletes and a rewrite of main beside a delete file and a file end of dev on dl and meta
+
+statement ok
+SET immediate_transaction_mode=true
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# four data files, file k holds the rows from 10k + 1 on
+loop k 0 4
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range({k} * 10 + 1, {k} * 10 + 7)
+
+endloop
+
+# dev forks from main at 5, three commits delete a row of file 0 each and the fourth ends file 2 at snapshot 9
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+DELETE FROM dev.t WHERE i = 4
+
+statement ok
+DELETE FROM dev.t WHERE i > 20 AND i < 30
+
+query IIIT
+SELECT 'delete file', branch_id, (SELECT data_file_id FROM meta.ducklake_delete_file d
+                                  WHERE d.delete_file_id = v.delete_file_id), is_delete::BOOLEAN
+FROM meta.ducklake_delete_file_visibility v
+UNION ALL SELECT 'data file', branch_id, data_file_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility
+WHERE branch_id = 1 ORDER BY ALL
+----
+data file	1	2	true
+delete file	1	0	false
+
+# the file conflict reads main logged, those whose two filters end in branch 0 and the others
+statement ok
+CREATE MACRO main_conflict_reads() AS TABLE
+SELECT CASE WHEN counted THEN reads ELSE 1 END AS reads, CASE WHEN counted THEN other_reads ELSE 0 END AS other_reads
+FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres') AS counted,
+             count(*) FILTER (WHERE q LIKE '%(snapshot_id > % OR delete_file_id >= %) AND branch_id = 0 )%'
+                              AND q LIKE '%WHERE is_delete AND snapshot_id > % AND branch_id = 0%') AS reads,
+             count(*) FILTER (WHERE q NOT LIKE '%AND branch_id = 0 )%') AS other_reads
+      FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS q FROM duckdb_logs_parsed('DuckLakeMetadata')
+            WHERE catalog = 'dl' AND query LIKE '%delete_file_id >= %'))
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+# two deletes of main on two files, the retried one is on the file dev deleted from
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM dl.t WHERE i = 11
+
+statement ok con2
+DELETE FROM dl.t WHERE i = 1
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query II
+FROM main_conflict_reads()
+----
+1	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the retried delete of main is on the file dev ended
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM dl.t WHERE i = 12
+
+statement ok con2
+DELETE FROM dl.t WHERE i = 21
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query II
+FROM main_conflict_reads()
+----
+1	0
+
+# two deletes of main on one file conflict as before
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM dl.t WHERE i = 3
+
+statement ok con2
+DELETE FROM dl.t WHERE i = 4
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "0" - but another transaction has deleted from it.*
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# dev replaces its delete file on file 0, the new one takes the file id the head of main records as its next
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+# main rewrites the files it deleted from, file 0 among them, a delete of main on another file commits meanwhile
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok con2
+DELETE FROM dl.t WHERE i = 31
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query II
+FROM main_conflict_reads()
+----
+1	0
+
+# file 0 is rewritten on main, the file dev ended is one a rewrite of main leaves alone
+query IT
+SELECT data_file_id, (SELECT is_delete::BOOLEAN FROM meta.ducklake_file_visibility d
+                      WHERE d.branch_id = 0 AND d.data_file_id = v.data_file_id AND d.is_delete)
+FROM meta.ducklake_file_visibility v WHERE branch_id = 0 AND NOT is_delete AND data_file_id < 4 ORDER BY data_file_id
+----
+0	true
+1	true
+2	NULL
+3	NULL
+
+# main holds its rows, dev reads the rows of its fork without the ones it deleted
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 4, 5, 6, 13, 14, 15, 16, 22, 23, 24, 25, 26, 32, 33, 34, 35, 36]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 6, 11, 12, 13, 14, 15, 16, 31, 32, 33, 34, 35, 36]
+
+foreach lake dl dev
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+endloop

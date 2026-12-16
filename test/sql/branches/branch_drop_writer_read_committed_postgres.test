@@ -1,0 +1,338 @@
+# name: test/sql/branches/branch_drop_writer_read_committed_postgres.test
+# description: a drop by main under READ COMMITTED beside a writer of the branch, one statement of the drop held
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_drop_writer_rc CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_drop_writer_rc', METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# a statement of a commit waits in the server the first time its trigger fires, until its release
+foreach hold key first row
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_drop_writer_rc.{hold}_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_drop_writer_rc.{hold}_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION branch_drop_writer_rc.hold_{hold}() RETURNS trigger
+LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''branch_drop_writer_rc.{hold}_began'') = 1 THEN
+        FOR tick IN 1..2400 LOOP
+            IF (SELECT is_called FROM branch_drop_writer_rc.{hold}_released) THEN
+                RETURN COALESCE(NEW, OLD);
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the statement of the drop was never released'';
+    END IF;
+    RETURN COALESCE(NEW, OLD);
+END $f$')
+
+endloop
+
+# the function gives held_key the id 1, the branch commits on a metadata catalog of its own at the default level
+statement ok
+CALL ducklake_create_branch('dl', 'held_key')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_key (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_drop_writer_rc', METADATA_CATALOG 'meta_writer', BRANCH 'held_key',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_writer', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read
+
+statement ok
+INSERT INTO held_key.t VALUES (10)
+
+# the key of a drop is a changes row without a change, the last statement of the changes of its commit
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER hold_key BEFORE INSERT ON branch_drop_writer_rc.ducklake_snapshot_changes
+    FOR EACH ROW WHEN (NEW.branch_id = 1 AND NEW.changes_made IS NULL)
+    EXECUTE FUNCTION branch_drop_writer_rc.hold_key()')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# the drop read the head of the branch, deleted the rows of the branch and waits at its key
+onlyif threadid=0
+statement ok
+CALL ducklake_drop_branch('dl', 'held_key')
+
+# a commit of the branch lands meanwhile and takes that key
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM branch_drop_writer_rc.key_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the drop never wrote its key'';
+END $w$')
+
+onlyif threadid=1
+statement ok
+INSERT INTO held_key.t VALUES (11)
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_drop_writer_rc.key_released''); END $r$')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the attempt of the drop failed on its key, the next one wrote the key above the commit that landed
+query I
+SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM branch_drop_writer_rc.key_began')
+----
+2
+
+# the branch held a snapshot in both attempts, so the one sent again lists again
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%DELETE FROM %ducklake_branch WHERE branch_id = 1;%'),
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (1)%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+2	4
+
+query IIII
+SELECT (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_branch WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_snapshot_changes WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_snapshot_changes k
+        WHERE k.branch_id = 1 AND k.changes_made IS NULL AND k.snapshot_id = (
+            SELECT max(c.snapshot_id) + 1 FROM meta.branch_drop_writer_rc.ducklake_snapshot_changes c
+            WHERE c.branch_id = 1 AND c.changes_made IS NOT NULL))
+----
+0	0	3	1
+
+# both files of the branch are scheduled and no file row is left without an event
+query II
+SELECT (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_data_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.branch_drop_writer_rc.ducklake_file_visibility v WHERE v.data_file_id = f.data_file_id))
+----
+2	0
+
+statement ok
+DETACH held_key
+
+# held_first has the id 2 and no snapshot, its first commit lands while the drop waits at its key
+statement ok
+CALL ducklake_create_branch('dl', 'held_first')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_first (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_drop_writer_rc', METADATA_CATALOG 'meta_writer', BRANCH 'held_first',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER hold_first BEFORE INSERT ON branch_drop_writer_rc.ducklake_snapshot_changes
+    FOR EACH ROW WHEN (NEW.branch_id = 2 AND NEW.changes_made IS NULL)
+    EXECUTE FUNCTION branch_drop_writer_rc.hold_first()')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CALL ducklake_drop_branch('dl', 'held_first')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM branch_drop_writer_rc.first_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the drop never wrote its key'';
+END $w$')
+
+onlyif threadid=1
+statement ok
+INSERT INTO held_first.t VALUES (20)
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_drop_writer_rc.first_released''); END $r$')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the attempt that read no snapshot of the branch listed no file, the one sent behind it lists and schedules
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%DELETE FROM %ducklake_branch WHERE branch_id = 2;%'),
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (2)%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+2	2
+
+query IIII
+SELECT (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_snapshot WHERE branch_id = 2),
+       (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_snapshot_changes WHERE branch_id = 2),
+       (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_data_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.branch_drop_writer_rc.ducklake_file_visibility v WHERE v.data_file_id = f.data_file_id))
+----
+0	2	3	0
+
+statement ok
+DETACH held_first
+
+# held_row has the id 3, the drop holds its key and waits at the statement behind it, the changes row of main
+statement ok
+CALL ducklake_create_branch('dl', 'held_row')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_row (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_drop_writer_rc', METADATA_CATALOG 'meta_writer', BRANCH 'held_row',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO held_row.t VALUES (30)
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER hold_row BEFORE INSERT ON branch_drop_writer_rc.ducklake_snapshot_changes
+    FOR EACH ROW WHEN (NEW.branch_id = 0 AND NEW.changes_made LIKE ''dropped_branch:%'')
+    EXECUTE FUNCTION branch_drop_writer_rc.hold_row()')
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+concurrentloop threadid 0 3
+
+onlyif threadid=0
+statement ok
+CALL ducklake_drop_branch('dl', 'held_row')
+
+# an insert of the branch begins while the drop waits, its commit waits for the drop
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM branch_drop_writer_rc.row_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the drop never wrote its changes row of main'';
+END $w$')
+
+onlyif threadid=1
+statement error
+INSERT INTO held_row.t VALUES (31)
+----
+<REGEX>:.*transaction\.\nThe branch "held_row" that DuckLake "held_row" is attached at was dropped.*
+
+# the drop goes on once a statement of the writer waits for a lock, each tick reads the sessions again
+onlyif threadid=2
+statement ok
+CALL postgres_execute('pg', 'DO $r$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        PERFORM pg_stat_clear_snapshot();
+        IF (SELECT is_called FROM branch_drop_writer_rc.row_began) AND EXISTS (
+            SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = ''Lock'' AND pid <> pg_backend_pid()) THEN
+            PERFORM nextval(''branch_drop_writer_rc.row_released'');
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the commit of the writer never waited for the drop'';
+END $r$')
+
+endloop
+
+# the drop waited once and committed, the writer left no snapshot and its file is gone
+query I
+SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM branch_drop_writer_rc.row_began')
+----
+1
+
+query I
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0
+
+query IIII
+SELECT (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_branch WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_snapshot WHERE branch_id = 3),
+       (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_snapshot_changes WHERE branch_id = 3),
+       (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_files_scheduled_for_deletion)
+----
+0	0	2	4
+
+statement error
+INSERT INTO held_row.t VALUES (32)
+----
+The branch "held_row" that DuckLake "held_row" is attached at was dropped
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+statement ok
+DETACH held_row
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_drop_writer_rc CASCADE')

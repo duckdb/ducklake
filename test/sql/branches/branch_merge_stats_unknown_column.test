@@ -1,0 +1,74 @@
+# name: test/sql/branches/branch_merge_stats_unknown_column.test
+# description: a merge leaves out the stats a file of the branch holds for a column its table does not hold
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (5)
+
+statement ok
+DETACH dev
+
+# by hand the file of the branch holds bounds for a column 4242, which the table never held
+statement ok
+CREATE TEMP TABLE unknown_stats AS
+SELECT * REPLACE (4242 AS column_id, '100' AS min_value, '200' AS max_value)
+FROM meta.ducklake_file_column_stats ORDER BY data_file_id DESC LIMIT 1
+
+statement ok
+INSERT INTO meta.ducklake_file_column_stats SELECT * FROM unknown_stats
+
+query II
+SELECT data_file_id, column_id FROM meta.ducklake_file_column_stats ORDER BY ALL
+----
+0	1
+1	1
+1	4242
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+3	4
+
+# the count and the bounds of the column hold both files, the unknown column got no row and widened no bounds
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+2
+
+query III
+SELECT column_id, min_value, max_value FROM meta.ducklake_table_column_stats
+----
+1	1	5
+
+query II
+SELECT max(i), (SELECT i FROM dl.t ORDER BY i DESC LIMIT 1) FROM dl.t
+----
+5	5
+
+statement ok
+DETACH dl

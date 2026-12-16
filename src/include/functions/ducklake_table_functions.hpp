@@ -17,6 +17,7 @@ namespace duckdb {
 class BoundAtClause;
 class DuckLakeCatalog;
 class DuckLakeTableEntry;
+struct DuckLakeBranchSide;
 struct DuckLakeSnapshotInfo;
 
 class DuckLakeTableFunctionUtil {
@@ -35,6 +36,8 @@ public:
 	//! Fails unless the timestamp is finite and in the year 1 or later
 	static void CheckTimestampOption(const string &name, const Value &value);
 	static string GetStringOption(const TableFunctionBindInput &input, const string &name);
+	//! The snapshot id of an integer option, unset when the option is not given
+	static optional_idx GetSnapshotIdOption(const TableFunctionBindInput &input, const string &name);
 	static bool GetBooleanOption(const TableFunctionBindInput &input, const string &name, bool default_value);
 	static string GetTableName(const Value &input);
 	static void VerifySnapshotIdentifier(const Value &input);
@@ -50,9 +53,19 @@ public:
 	static void RefuseSnapshotIdName(const Value &input, const char *kind);
 	//! The Success column of a function that returns no rows
 	static void SuccessReturnType(vector<LogicalType> &return_types, vector<Identifier> &names);
+	//! The AT clause of the version or timestamp option, unset when neither is given, both are refused
+	static unique_ptr<BoundAtClause> AtClauseFromOptions(const TableFunctionBindInput &input,
+	                                                     const string &function_name);
 	//! The snapshot of the version or timestamp option, or else the snapshot the transaction reads
 	static idx_t SnapshotFromOptions(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                                 const string &function_name);
+	//! Refuses a REST client, where branches are managed on the server
+	static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog);
+	//! The catalog of a branch function, no REST client and no catalog before 2.0
+	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input);
+	//! The side of the attached branch against the branch the value names
+	static DuckLakeBranchSide BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
+	                                              const Value &base_branch);
 };
 
 struct MetadataBindData : public TableFunctionData {
@@ -107,6 +120,13 @@ public:
 
 	static void GetSnapshotTypes(vector<LogicalType> &return_types, vector<Identifier> &names);
 	static vector<Value> GetSnapshotValues(const DuckLakeSnapshotInfo &snapshot);
+	//! The change list of a snapshot as the snapshots function shows it
+	static Value ChangesMadeToValue(const string &changes_made);
+};
+
+class DuckLakeSnapshotsSinceFunction : public DuckLakeBaseMetadataFunction {
+public:
+	DuckLakeSnapshotsSinceFunction();
 };
 
 class DuckLakeTableInfoFunction : public DuckLakeBaseMetadataFunction {
@@ -117,12 +137,15 @@ public:
 class DuckLakeTableInsertionsFunction {
 public:
 	static TableFunctionSet GetFunctions();
+	static TableFunction GetSinceFunction();
 	static unique_ptr<CreateMacroInfo> GetDuckLakeTableChanges();
+	static unique_ptr<CreateMacroInfo> GetDuckLakeTableChangesSince();
 };
 
 class DuckLakeTableDeletionsFunction {
 public:
 	static TableFunctionSet GetFunctions();
+	static TableFunction GetSinceFunction();
 };
 
 class DuckLakeMergeAdjacentFilesFunction : public TableFunction {
@@ -205,9 +228,24 @@ public:
 	DuckLakeDropBranchFunction();
 };
 
+class DuckLakeResetBranchFunction : public TableFunction {
+public:
+	DuckLakeResetBranchFunction();
+};
+
+class DuckLakeMergeBranchFunction : public TableFunction {
+public:
+	DuckLakeMergeBranchFunction();
+};
+
 class DuckLakeBranchesFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeBranchesFunction();
+};
+
+class DuckLakeSharedSnapshotFunction : public DuckLakeBaseMetadataFunction {
+public:
+	DuckLakeSharedSnapshotFunction();
 };
 
 class DuckLakeOptionsFunction : public DuckLakeBaseMetadataFunction {
