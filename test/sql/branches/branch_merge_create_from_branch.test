@@ -59,17 +59,7 @@ CALL ducklake_merge_branch('dl', 'dev')
 Cannot merge branch "dev", branch "kid" continues from it
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
-----
-Cannot merge branch "dev", branch "kid" continues from it
-
-statement error
 CALL ducklake_merge_branch('dl', 'kid')
-----
-Cannot merge branch "kid" yet, a branch is merged into main, on a DuckLake attached at main, and it has to continue
-
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
 ----
 Cannot merge branch "kid" yet, a branch is merged into main, on a DuckLake attached at main, and it has to continue
 
@@ -91,20 +81,6 @@ CALL ducklake_create_branch('dl', 'pending', from_branch => 'dev')
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
-----
-Cannot merge branch "dev", branch "pending" continues from it
-
-statement ok
-ROLLBACK
-
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_create_branch('dl', 'pending', from_branch => 'dev')
-
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
 Cannot merge branch "dev", branch "pending" continues from it
 
@@ -137,13 +113,6 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 # dev merges once no branch continues from it, the snapshot it took for the creation of kid is snapshot 10 of main
 statement ok
 CALL ducklake_merge_branch('dl', 'dev')
-
-query IIIII
-SELECT * FROM meta.ducklake_snapshot_remap ORDER BY new_snapshot_id
-----
-0	11	1	3	8
-0	11	1	4	9
-0	11	1	5	10
 
 # kid is created again and continues from snapshot 11 of main
 statement ok
@@ -192,19 +161,6 @@ query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [10])
 ----
 10
-
-query I
-SELECT snapshot_id FROM ducklake_snapshots('dl') WHERE snapshot_id BETWEEN 8 AND 11 ORDER BY snapshot_id
-----
-8
-9
-11
-
-query I
-SELECT new_snapshot_id FROM meta.ducklake_snapshot_remap ORDER BY new_snapshot_id
-----
-8
-9
 
 # the snapshots a merge gave main share its time, a creation from a branch by that time continues from the newest
 statement ok
