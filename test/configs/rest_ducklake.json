@@ -1091,6 +1091,7 @@
         "test/sql/branches/branch_write_inlined_merge_deletion_rows.test",
         "test/sql/branches/branch_write_inlined_merge_refused.test",
         "test/sql/branches/branch_write_inlined_merge_equal_lists.test",
+        "test/sql/branches/branch_write_inlined_merge_flush_of_main.test",
         "test/sql/branches/branch_write_inlined_merge_statements.test",
         "test/sql/branches/branch_write_inlined_reset.test",
         "test/sql/branches/branch_write_inlined_reset_fork.test",
