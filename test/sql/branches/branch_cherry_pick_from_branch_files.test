@@ -85,8 +85,9 @@ DELETE FROM dev.f WHERE id IN (11, 12)
 statement ok
 DELETE FROM dev.f WHERE id IN (20, 21)
 
+# the row id of 200 depends on which of the update and the insert of its MERGE registers its file first
 query III
-SELECT rowid, id, a FROM dev.f ORDER BY rowid
+SELECT IF(id = 200, NULL, rowid), id, a FROM dev.f ORDER BY rowid
 ----
 2	2	22
 3	3	30
@@ -94,7 +95,7 @@ SELECT rowid, id, a FROM dev.f ORDER BY rowid
 5	5	5
 6	6	6
 7	7	7
-19	200	200
+NULL	200	200
 
 # dev ended four files by an event, the second and third of main, the file it inserted and the file of its first update
 query IIIT
@@ -116,7 +117,7 @@ WHERE d.data_file_id = 0 AND v.branch_id = 1 AND NOT v.is_delete::BOOLEAN
 
 # the feed of dev, read on its attach
 query IITII
-SELECT snapshot_id, rowid, change_type, id, a FROM dev.table_changes('f', 6, 16)
+SELECT snapshot_id, IF(id = 200, NULL, rowid), change_type, id, a FROM dev.table_changes('f', 6, 16)
 ORDER BY snapshot_id, rowid, change_type
 ----
 6	0	delete	0	0
@@ -131,7 +132,7 @@ ORDER BY snapshot_id, rowid, change_type
 11	2	update_preimage	2	2
 12	3	update_postimage	3	30
 12	3	update_preimage	3	3
-12	19	insert	200	200
+12	NULL	insert	200	200
 13	2	update_postimage	2	22
 13	2	update_preimage	2	21
 14	9	delete	10	10
@@ -277,7 +278,7 @@ ORDER BY snapshot_id
 
 # dev reads what it read and holds the snapshots it held
 query III
-SELECT rowid, id, a FROM dev.f ORDER BY rowid
+SELECT IF(id = 200, NULL, rowid), id, a FROM dev.f ORDER BY rowid
 ----
 2	2	22
 3	3	30
@@ -285,7 +286,7 @@ SELECT rowid, id, a FROM dev.f ORDER BY rowid
 5	5	5
 6	6	6
 7	7	7
-19	200	200
+NULL	200	200
 
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
