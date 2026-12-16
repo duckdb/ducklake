@@ -15,6 +15,15 @@
       ]
     },
     {
+      "reason": "The file_size_bytes column of ducklake_files_scheduled_for_deletion does not exist in a DuckLake 1.0 catalog",
+      "paths": [
+        "test/sql/cleanup/scheduled_file_size.test",
+        "test/sql/cleanup/scheduled_file_size_flush.test",
+        "test/sql/cleanup/scheduled_file_size_dev1.test",
+        "test/sql/rest/rest_scheduled_file_size.test"
+      ]
+    },
+    {
       "reason": "Parquet is statically loaded in this config, test requires missing parquet",
       "paths": [
         "test/sql/general/missing_parquet.test"
@@ -392,6 +401,8 @@
         "test/sql/data_inlining/inlined_shared_visibility_layout.test",
         "test/sql/data_inlining/inlined_flush_keeps_own_deletes.test",
         "test/sql/data_inlining/inlined_ends_expire.test",
+        "test/sql/data_inlining/inlined_end_sweep_table_groups.test",
+        "test/sql/data_inlining/inlined_expire_payload_groups.test_slow",
         "test/sql/deletion_inlining/inlined_deletion_table_branch.test",
         "test/sql/deletion_inlining/inlined_delete_ends_without_probe.test",
         "test/sql/deletion_inlining/inlined_file_delete_branch_column.test",
@@ -472,6 +483,10 @@
         "test/sql/branches/branch_merge_delete_attempted.test",
         "test/sql/branches/branch_merge_delete_file.test",
         "test/sql/branches/branch_merge_dry_run_reads.test",
+        "test/sql/branches/branch_merge_equal_lists.test",
+        "test/sql/branches/branch_merge_equal_lists_files.test",
+        "test/sql/branches/branch_merge_equal_lists_inlined.test",
+        "test/sql/branches/branch_merge_equal_lists_renamed.test",
         "test/sql/branches/branch_merge_expire_record.test",
         "test/sql/branches/branch_merge_fast.test",
         "test/sql/branches/branch_merge_flushed_deletion.test",
