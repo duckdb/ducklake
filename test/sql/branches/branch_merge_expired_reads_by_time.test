@@ -76,16 +76,59 @@ SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND 
 ----
 expired_snapshot:5
 
-# main reads by a time before the merge as it did before it
+# main reads by a time before the merge as it did before it, and by the time of the merge its head
 query I
 SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('t2'))
 ----
 [1]
 
+statement ok
+SET VARIABLE merged = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 9)
+
 query I
-SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => now())
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('merged'))
 ----
 [1, 2, 10, 11, 12]
+
+# a branch by hand continues from the head of main, its snapshot 12 records the expiry of its snapshot 11
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'fast', 0, 9)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 10, NOW(), schema_version, next_catalog_id, next_file_id, 2 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 9 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 12, NOW(), schema_version, next_catalog_id, next_file_id, 2 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 9 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (10, NULL, NULL, NULL, NULL, 2), (11, NULL, NULL, NULL, NULL, 2),
+    (12, 'expired_snapshot:11', NULL, NULL, NULL, 2)
+
+# main has not committed since, the snapshots keep their ids and the copy of the record names none either
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'fast')
+----
+10	10
+11	11
+12	12
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 9
+ORDER BY snapshot_id
+----
+10	NULL
+11	NULL
+12	NULL
+13	merged_branch:"fast"
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('t2'))
+----
+[1]
 
 statement ok
 DETACH dl
