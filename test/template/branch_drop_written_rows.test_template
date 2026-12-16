@@ -16,7 +16,7 @@ WHERE branch_id = 1
 
 endloop
 
-foreach table macro tag column_tag view_column_tag
+foreach table macro tag column_tag view_column_tag snapshot_remap
 
 statement ok
 INSERT INTO dev_rows SELECT getvariable('stage'), 'ducklake_{table}', count(*) FROM meta.ducklake_{table}
