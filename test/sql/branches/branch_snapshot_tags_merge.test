@@ -120,7 +120,7 @@ ORDER BY end_snapshot
 1	rep	0	4	14
 1	gone	0	5	15
 
-# main lists its own tags, dev lists what it inherits and what it wrote
+# main lists its own tags, dev lists its own live rows and not m1 that main made behind the fork
 query TII
 SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') ORDER BY tag_name
 ----

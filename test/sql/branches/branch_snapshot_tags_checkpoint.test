@@ -157,7 +157,7 @@ SELECT (SELECT list(i ORDER BY i) FROM dv2.t AT (VERSION => 'live')), (SELECT li
 ----
 [1, 20]	[1, 20, 21, 22]
 
-# the checkpoint of dv2 touched no snapshot and no tag of dev or of main
+# the checkpoint of dv2 touched no snapshot of dev or of main
 query II
 SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id < 2
 GROUP BY branch_id ORDER BY branch_id
