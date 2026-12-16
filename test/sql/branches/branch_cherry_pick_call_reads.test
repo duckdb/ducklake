@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_call_reads.test
-# description: a cherry pick call lists the branches once, and again when it is refused for its commit or for no rows
+# description: what a cherry pick call reads of the branches and of its snapshot rows, when it passes and when refused
 # group: [branches]
 
 require ducklake
@@ -89,7 +89,7 @@ CALL disable_logging()
 statement ok
 ROLLBACK
 
-# it lists the branches once, behind the head of main and ahead of its commit, and reads its snapshot rows once
+# it lists the branches once, between the head of main and the read of its commit, and reads its snapshot rows once
 query III
 SELECT count(*) FILTER (WHERE call_read(query) = 'branch rows'),
     count(*) FILTER (WHERE call_read(query) = 'snapshot rows'), (list(call_read(query) ORDER BY timestamp))[1:3]
