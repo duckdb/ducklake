@@ -227,7 +227,8 @@ FROM (SELECT string_split(query, ';') AS statements FROM duckdb_logs_parsed('Duc
 WHERE regexp_matches(statement, '\S')
 
 # the snapshot rows move first, then the delete file of main goes and the file of the branch takes its snapshot,
-# then the stats, then the other rows of the branch, then the branch ends, and the sizes are read from the files last
+# then the stats, then the other rows of the branch, then the branch ends, and the sizes are read from the files last.
+# The delete file of main is scheduled just before its row goes, the schedule reads its size from that row.
 statement ok
 CREATE TEMP TABLE steps AS
 SELECT (SELECT position FROM filled WHERE statement LIKE 'UPDATE ducklake_snapshot SET branch_id = 0%') AS snapshots,
@@ -235,7 +236,8 @@ SELECT (SELECT position FROM filled WHERE statement LIKE 'UPDATE ducklake_snapsh
         AS backdate,
     (SELECT position FROM filled WHERE regexp_matches(statement, '^DELETE FROM ducklake_delete_file\s+WHERE'))
         AS replaced,
-    (SELECT position FROM filled WHERE statement LIKE 'INSERT INTO ducklake_files_scheduled_for_deletion %')
+    (SELECT position FROM filled
+        WHERE regexp_matches(statement, '^INSERT INTO ducklake_files_scheduled_for_deletion\s'))
         AS scheduled,
     (SELECT position FROM filled WHERE statement LIKE 'UPDATE ducklake_table_stats SET record_count%') AS stats,
     (SELECT min(position) FROM filled WHERE regexp_matches(statement, '^UPDATE \S+ SET \w+ = 0 WHERE \w+ = 8$'))
@@ -247,7 +249,7 @@ SELECT (SELECT position FROM filled WHERE statement LIKE 'UPDATE ducklake_snapsh
         AS refreshed
 
 query I
-SELECT snapshots < backdate AND backdate < replaced AND replaced < scheduled AND scheduled < stats
+SELECT snapshots < backdate AND backdate < scheduled AND scheduled < replaced AND replaced < stats
     AND stats < first_move AND last_move < ended AND ended < refreshed FROM steps
 ----
 true
