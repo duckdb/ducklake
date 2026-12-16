@@ -73,8 +73,7 @@ struct TransactionChangeInformation {
 		return ChangesNoCatalogEntry() && !HasRefChanges();
 	}
 
-	//! Whether the commit only adds data files, deletes their rows, ends them, compacts them, expires snapshots or
-	//! changes snapshot tags
+	//! Whether the commit only writes files, ends them, compacts them, expires snapshots or changes snapshot tags
 	bool OnlyWritesFiles() const {
 		return ChangesNoCatalogEntry() && created_branches.empty() && dropped_branches.empty() &&
 		       tables_set_not_null.empty() && tables_inserted_inlined.empty() && tables_deleted_inlined.empty() &&
