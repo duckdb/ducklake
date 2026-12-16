@@ -251,7 +251,7 @@ CALL disable_logging()
 statement ok
 SET VARIABLE plain_statements = (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata'))
 
-# its layout probe binds 38 columns, the expiry time of tags fifth, the merge record and the table of the branches last
+# its layout probe binds 39 columns, the expiry time of tags fifth, the merge record and the table of the branches last
 query T
 SELECT unnest([len(regexp_extract_all(query, 'probed_[0-9]+ LIMIT 0'))::VARCHAR,
                regexp_extract(query, 'FROM \S+\.(ducklake_\w+) probed_3 LIMIT', 1) || '.' ||
@@ -260,15 +260,15 @@ SELECT unnest([len(regexp_extract_all(query, 'probed_[0-9]+ LIMIT 0'))::VARCHAR,
                    regexp_extract(query, 'SELECT probed_4\.(\w+) FROM', 1),
                regexp_extract(query, 'FROM \S+\.(ducklake_\w+) probed_5 LIMIT', 1) || '.' ||
                    regexp_extract(query, 'SELECT probed_5\.(\w+) FROM', 1),
-               regexp_extract(query, 'FROM \S+\.(ducklake_\w+) probed_35 LIMIT', 1) || '.' ||
-                   regexp_extract(query, 'SELECT probed_35\.(\w+) FROM', 1),
                regexp_extract(query, 'FROM \S+\.(ducklake_\w+) probed_36 LIMIT', 1) || '.' ||
                    regexp_extract(query, 'SELECT probed_36\.(\w+) FROM', 1),
                regexp_extract(query, 'FROM \S+\.(ducklake_\w+) probed_37 LIMIT', 1) || '.' ||
-                   regexp_extract(query, 'SELECT probed_37\.(\w+) FROM', 1)])
+                   regexp_extract(query, 'SELECT probed_37\.(\w+) FROM', 1),
+               regexp_extract(query, 'FROM \S+\.(ducklake_\w+) probed_38 LIMIT', 1) || '.' ||
+                   regexp_extract(query, 'SELECT probed_38\.(\w+) FROM', 1)])
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_branch_inlined_data_tables probed_')
 ----
-38
+39
 ducklake_snapshot_tag.tag_name
 ducklake_snapshot_tag.expires_at
 ducklake_file_visibility.branch_id

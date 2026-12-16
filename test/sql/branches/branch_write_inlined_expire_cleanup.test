@@ -110,8 +110,8 @@ FROM (SELECT row_number() OVER (ORDER BY timestamp) AS position, CASE
               ' %' THEN 'versions in the table of main'
           WHEN query LIKE '%DELETE FROM %"' || branch_table || '" AS r WHERE r._ducklake_branch_id = ' || branch ||
               ' %' THEN 'versions in the table of the branch'
-          WHEN query LIKE '%DELETE FROM %ducklake_inlined_data_visibility AS e%WHERE e.branch_id = ' || branch ||
-              ' %' THEN 'ends'
+          WHEN query LIKE '%DELETE FROM %ducklake_inlined_data_visibility AS e%WHERE e.table_id IN (%) AND ' ||
+              'e.branch_id = ' || branch || ' %' THEN 'ends'
           WHEN regexp_matches(query, 'ducklake_inlined_data_\d+_\d+_\d+') THEN 'another table of a branch'
           END AS kind
       FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach)
@@ -187,6 +187,15 @@ query T
 SELECT * FROM cleanup_log('dev', 1, 'ducklake_inlined_data_1_2_1')
 ----
 [tables of main, tables of the branch, versions in the table of main, versions in the table of the branch, ends]
+
+# the one DELETE on the ends that dev logged probes the table of main and the table of dev
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%IN (1) AND e.branch_id = 1 AND%ducklake_inlined_data_1_1%' ||
+    'UNION ALL SELECT 1 AS table_id%ducklake_inlined_data_1_2_1%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dev' AND query LIKE '%DELETE FROM %ducklake_inlined_data_visibility AS e%'
+----
+1	1
 
 statement ok
 CALL truncate_duckdb_logs()
