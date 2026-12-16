@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_maintained_branch.test
-# description: a cherry pick reads the commits of a branch behind a merge, a rewrite and an expiry of that branch
+# description: a pick reads the commits of a maintained branch and commits with an expiry of main as one snapshot
 # group: [branches]
 
 require ducklake
