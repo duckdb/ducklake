@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_drop_writer_no_match.test
-# description: on Quack the commit of a write that staged nothing is refused once the branch of its attach is dropped
+# description: on Quack the commit of a write that staged nothing is refused once its branch is dropped, merged or reset
 # group: [quack]
 
 require ducklake
@@ -442,5 +442,127 @@ query I
 SELECT count(*) FROM meta.ducklake_branch WHERE branch_id <> 0
 ----
 0
+
+# to_main, to_fork and to_own fork from main and write a row of their own
+foreach branch to_main to_fork to_own
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO {branch}.t VALUES (30)
+
+endloop
+
+# the snapshot to_fork forked at and the first snapshot of to_own, which writes a second one
+statement ok
+SET VARIABLE fork = (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_name = 'to_fork')
+
+statement ok
+SET VARIABLE first_own = (SELECT id FROM to_own.current_snapshot())
+
+statement ok
+INSERT INTO to_own.t VALUES (31)
+
+# a transaction of each attach reads its head
+statement ok con_to_main
+BEGIN
+
+query I con_to_main
+SELECT list(i ORDER BY i) FROM to_main.t
+----
+[1, 2, 30]
+
+statement ok con_to_fork
+BEGIN
+
+query I con_to_fork
+SELECT list(i ORDER BY i) FROM to_fork.t
+----
+[1, 2, 30]
+
+statement ok con_to_own
+BEGIN
+
+query I con_to_own
+SELECT list(i ORDER BY i) FROM to_own.t
+----
+[1, 2, 30, 31]
+
+# main merges to_main, to_fork is reset to its fork and to_own to its first snapshot
+statement ok
+CALL ducklake_merge_branch('dl', 'to_main')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'to_fork', version => getvariable('fork'))
+
+statement ok
+CALL ducklake_reset_branch('dl', 'to_own', version => getvariable('first_own'))
+
+include test/template/branch_lake_state.test_template
+
+# behind the calls a delete of each transaction matches nothing
+query I con_to_main
+DELETE FROM to_main.t WHERE i = 99
+----
+0
+
+query I con_to_fork
+DELETE FROM to_fork.t WHERE i = 99
+----
+0
+
+query I con_to_own
+DELETE FROM to_own.t WHERE i = 99
+----
+0
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the merge and the reset to the fork removed the row of their branch, each commit is refused as behind a drop
+statement error con_to_main
+COMMIT
+----
+<REGEX>:.*Failed to commit: The branch "to_main" that DuckLake "to_main" is attached at was dropped\s*
+
+statement error con_to_fork
+COMMIT
+----
+<REGEX>:.*Failed to commit: The branch "to_fork" that DuckLake "to_fork" is attached at was dropped\s*
+
+# the reset to a snapshot of the branch left its row without the name, its commit is refused with the other text
+statement error con_to_own
+COMMIT
+----
+<REGEX>:.*Failed to commit: Branch "to_own" was dropped or changed since it was attached: detach and attach it again\s*
+
+statement ok
+CALL disable_logging()
+
+# each refused commit sent the branch listing and nothing else
+query II
+FROM sent('to_main') UNION ALL FROM sent('to_fork') UNION ALL FROM sent('to_own')
+----
+1	1
+1	1
+1	1
+
+include test/template/branch_lake_state.test_template
+
+# no row of the catalog and no file changed behind the calls, main reads the row the merge brought
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 30]
 
 include test/template/branch_write_invariants.test_template
