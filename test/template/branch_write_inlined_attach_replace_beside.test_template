@@ -95,11 +95,11 @@ FROM meta.ducklake_snapshot_changes
 ----
 12	1	0
 
-# the CHECKPOINT of that transaction runs its steps by the name, the flush of b1 lands and the expiry refuses
+# the CHECKPOINT of that transaction runs its steps by the name, the first is refused and nothing of b1 lands
 statement error con_writer
 CHECKPOINT dl
 ----
-Failed to perform CHECKPOINT; in DuckLake:  A DuckLake attached at a branch does not support expiring snapshots yet
+Failed to perform CHECKPOINT; in DuckLake:  "dl" no longer stands for the attach that this CHECKPOINT was called on
 
 statement ok con_writer
 COMMIT
@@ -108,7 +108,7 @@ query III
 SELECT count(*), count(*) FILTER (WHERE branch_id = 1), count(*) FILTER (WHERE changes_made LIKE '%inline_flush%')
 FROM meta.ducklake_snapshot_changes
 ----
-13	2	1
+12	1	0
 
 statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
@@ -119,7 +119,7 @@ SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dl.t
 ----
 [1]
 
-# a fresh attach of b1 reads the rows the flush moved, each row id once
+# a fresh attach of b1 reads its inlined rows, each row id once
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'b1', DATA_INLINING_ROW_LIMIT 10)
 
@@ -164,9 +164,9 @@ query III
 SELECT count(*), count(*) FILTER (WHERE branch_id = 3), count(*) FILTER (WHERE changes_made LIKE '%inline_flush%')
 FROM meta.ducklake_snapshot_changes
 ----
-14	3	2
+13	3	1
 
-# the flush left no inlined row of b3 and no deletion row at all, beside main the branches b1 and b3 added files
+# the flush left no inlined row of b3 and no deletion row at all, beside main b3 alone added files
 query IITT
 SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3), (SELECT count(*) FROM meta.ducklake_inlined_delete_1),
        (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_file_visibility
@@ -174,7 +174,7 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3), (SELECT count(*)
        (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_delete_file_visibility
         WHERE branch_id <> 0 AND NOT is_delete)
 ----
-0	0	[1, 3]	[3]
+0	0	[3]	[3]
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'b3', DATA_INLINING_ROW_LIMIT 10)
