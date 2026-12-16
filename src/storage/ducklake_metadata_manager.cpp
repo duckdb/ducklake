@@ -10494,7 +10494,10 @@ AND NOT EXISTS (
 	                                FileVisibilityGuard("ducklake_file_visibility", "data_file_id"), snapshot_filter));
 	vector<TableIndex> data_file_tables;
 	auto cleanup_files = read_cleanup_files(*result, data_file_tables);
-	expired_file_tables.insert(data_file_tables.begin(), data_file_tables.end());
+	if (!transaction.GetCatalog().OnBranch()) {
+		// the files that began on a branch have no inlined deletions
+		expired_file_tables.insert(data_file_tables.begin(), data_file_tables.end());
+	}
 	auto deleted_file_ids = GenerateIDList(cleanup_files);
 	vector<string> tables_to_delete_from;
 	if (!cleanup_files.empty()) {
