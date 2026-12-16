@@ -1,0 +1,82 @@
+# name: test/sql/branches/branch_expire_inherited_tag.test
+# description: an expiry on a branch leaves a tag of main that the branch inherits and that is past its time
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# main tags its snapshot 2 at 3, the tag is past its time by a time written by hand
+statement ok
+CALL ducklake_create_tag('dl', 'old', version => 2, expires_at => TIMESTAMPTZ '2100-01-01 00:00:00+00')
+
+statement ok
+UPDATE meta.ducklake_snapshot_tag SET expires_at = TIMESTAMPTZ '2000-01-01 00:00:00+00'
+
+# dev continues from 3 and reads the tag
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+# the expiry of dev ends no tag and commits nothing but its expired snapshot
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [4])
+----
+4
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1
+----
+expired_snapshot:4
+
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot_tag), (SELECT COUNT(*) FROM meta.ducklake_snapshot_tag_visibility)
+----
+1	0
+
+# an expiry of main ends it at a snapshot of main
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [1])
+----
+1
+
+query ITT
+SELECT branch_id, tag_name, end_snapshot = (SELECT MAX(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+FROM meta.ducklake_snapshot_tag_visibility
+----
+0	old	true
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10, 11]
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
