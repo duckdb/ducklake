@@ -54,6 +54,13 @@ SELECT COUNT(*) FROM ducklake_merge_adjacent_files('dl') WHERE files_processed =
 ----
 1
 
+# the sources of a merge stay until its snapshot is expired, so a later snapshot comes first
+statement ok
+CREATE SCHEMA dl.later
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
 # the merged files are scheduled with the size of their metadata rows
 query II
 SELECT COUNT(*), COUNT(*) FILTER (WHERE s.file_size_bytes = m.file_size_bytes)
