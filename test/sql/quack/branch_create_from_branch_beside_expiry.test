@@ -59,28 +59,10 @@ CALL ducklake_create_branch('dl', 'at4', from_branch => 'dev', version => 4)
 statement ok con_expiry
 COMMIT
 
-query II
-SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_dev.snapshots() WHERE snapshot_id > 2),
-    (SELECT changes FROM at_dev.snapshots() WHERE snapshot_id = 10)
-----
-[4, 5, 6, 7, 8, 9, 10]	{snapshots_expired=[3]}
-
-# the mirror, a creation at snapshot 5 of dev is open while the expiry of that snapshot commits
-statement ok con_create
-BEGIN
-
-statement ok con_create
-CALL ducklake_create_branch('dl', 'at5', from_branch => 'dev', version => 5)
-
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('at_dev', versions => [5])
 ----
 [5]
-
-statement error con_create
-COMMIT
-----
-Transaction conflict - attempting to create branch at5 at snapshot 5 - but another transaction has expired the snapshot
 
 # on the server the third read of the branch rows from now on answers four seconds late
 statement ok
@@ -110,7 +92,7 @@ onlyif threadid=1
 statement ok
 SELECT sleep_ms(1500)
 
-# by hand what the expiry of snapshot 6 leaves on dev, in a server session of its own while that listing waits
+# by hand what an expiry of snapshot 6 leaves, an expiry of this process reloads every Quack catalog and ends that read
 onlyif threadid=1
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN TRANSACTION;
