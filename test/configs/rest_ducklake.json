@@ -100,6 +100,7 @@
         "test/sql/cleanup/expire_cleanup_concurrent_commit.test",
         "test/sql/cleanup/expire_cleanup_in_transaction.test",
         "test/sql/cleanup/expire_retry_keeps_tagged_files.test",
+        "test/sql/cleanup/maintenance_read_only.test",
         "test/sql/compaction/expire_snapshot_global_option.test",
         "test/sql/compaction/expire_snapshot_table_scoped_option.test",
         "test/sql/compaction/expire_snapshots_catalog_rows.test",
