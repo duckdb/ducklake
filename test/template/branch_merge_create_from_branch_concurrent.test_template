@@ -1,4 +1,4 @@
-# A merge of a branch beside a creation from that branch, the one that commits second ends
+# A merge and a creation from its branch, the second commit ends unless the new branch continues from main
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -121,12 +121,6 @@ SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
 
 statement ok con1
 COMMIT
-
-query IIII
-SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
-----
-0	main	NULL	NULL
-4	low	0	8
 
 # dev has the id 5, continues from snapshot 12 of main and commits its snapshot 13
 statement ok

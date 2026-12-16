@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_create_from_branch_concurrent.test
-# description: a merge of a branch beside a creation from that branch, the one that commits second ends
+# description: a merge and a creation from its branch, the second commit ends unless the new branch continues from main
 # group: [branches]
 
 require ducklake
