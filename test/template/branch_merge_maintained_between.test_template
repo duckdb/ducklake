@@ -148,11 +148,15 @@ COMMIT
 ----
 snapshot 15 of the branch flushed inlined data or rewrote data files
 
-query ITT
-SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t),
-    (SELECT list(i ORDER BY i) FROM rewritten.t WHERE i > 5)
+query IT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
 ----
-13	[1, 2, 3, 4, 5]	[26, 27, 28, 29]
+13	[1, 2, 3, 4, 5]
+
+query T
+SELECT list(i ORDER BY i) FROM rewritten.t WHERE i > 5
+----
+[26, 27, 28, 29]
 
 statement ok
 DETACH rewritten
