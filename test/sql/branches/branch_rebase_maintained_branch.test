@@ -207,6 +207,13 @@ SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 5 AND 
 ----
 expired_snapshot:10,expired_snapshot:11
 
+# the remap holds a row for each commit that stands and none for the two that expired
+query IITT
+SELECT merge_snapshot_id, old_branch_id, list(old_snapshot_id ORDER BY old_snapshot_id),
+    list(new_snapshot_id ORDER BY old_snapshot_id) FROM meta.ducklake_snapshot_remap WHERE branch_id = 5 GROUP BY ALL
+----
+10	4	[10, 11, 12]	[12, 13, 14]
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS expired (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'expired', DATA_INLINING_ROW_LIMIT 0)
@@ -225,6 +232,8 @@ No snapshot found at version 11
 
 statement ok
 DETACH expired
+
+include test/template/branch_stored_files.test_template
 
 include test/template/branch_write_invariants.test_template
 
