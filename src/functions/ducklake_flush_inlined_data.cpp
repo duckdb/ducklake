@@ -1,6 +1,5 @@
 #include "functions/ducklake_table_functions.hpp"
 #include "duckdb/catalog/catalog.hpp"
-#include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -402,9 +401,7 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, TableFunctionBindInput &input,
                                                         TableIndex bind_index, vector<Identifier> &return_names) {
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, ducklake_catalog,
-	                                                DatabaseModificationType::INSERT_DATA |
-	                                                    DatabaseModificationType::DELETE_DATA);
+	DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, ducklake_catalog);
 	if (ducklake_catalog.OnBranch()) {
 		ducklake_catalog.ThrowUnsupportedOnBranch("flushing inlined data");
 	}
@@ -429,10 +426,7 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 			flushes.push_back(GenerateFlushCommand(context, ducklake_catalog, transaction, *input.binder,
 			                                       table_entry.GetTableId(), inlined_table));
 		}
-		// Delete files are written during binding, before DuckDB checks the registered write.
-		if (!MetaTransaction::Get(context).IsReadOnly()) {
-			FlushInlinedFileDeletions(context, ducklake_catalog, transaction, table_entry);
-		}
+		FlushInlinedFileDeletions(context, ducklake_catalog, transaction, table_entry);
 	}
 	if (flushes.empty()) {
 		// nothing to write - generate empty result

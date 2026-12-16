@@ -24,6 +24,9 @@ statement ok
 COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/orphan.parquet'
 
 statement ok
+PREPARE remove_orphans AS FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+
+statement ok
 BEGIN TRANSACTION READ ONLY
 
 query I
@@ -38,7 +41,7 @@ statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now(), dry_run => true)
 
 statement error
-CALL ducklake_delete_orphaned_files('dl', cleanup_all => true)
+EXECUTE remove_orphans
 ----
 transaction is launched in read-only mode
 
