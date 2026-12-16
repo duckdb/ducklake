@@ -24,6 +24,14 @@ INSERT INTO dev.t VALUES ({i})
 
 endloop
 
+# main commits six rows behind the fork, so it holds the snapshot ids the expiries take on dev
+loop j 0 6
+
+statement ok
+INSERT INTO dl.t VALUES ({j})
+
+endloop
+
 # a new tag of dev is open on its snapshot 4 while an expiry of dev takes that snapshot at 9
 statement ok con1
 BEGIN
