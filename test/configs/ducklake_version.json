@@ -668,7 +668,8 @@
         "test/sql/branches/branch_merge_reset.test",
         "test/sql/branches/branch_merge_reset_concurrent.test",
         "test/sql/branches/branch_merge_reset_nested.test",
-        "test/sql/branches/branch_merge_reset_sweep.test"
+        "test/sql/branches/branch_merge_reset_sweep.test",
+        "test/sql/cleanup/scheduled_file_size_branch_merge.test"
       ]
     }
   ]

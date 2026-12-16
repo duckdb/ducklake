@@ -1,0 +1,88 @@
+# name: test/sql/cleanup/scheduled_file_size_branch_merge.test
+# description: the sources of a merge of files on a branch and of a second merge are scheduled with their size
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dev')
+----
+main	t	2	1
+
+# the second merge takes the merged file of the first as a source
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dev')
+----
+main	t	2	1
+
+statement ok
+CREATE TABLE file_sizes AS SELECT data_file_id, file_size_bytes FROM meta.ducklake_data_file
+
+query I
+SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+statement ok
+CALL ducklake_expire_snapshots('dev', older_than => now())
+
+# the two files of dev, its first merged file and the file beside it, each with the size of its metadata row
+query II
+SELECT COUNT(*), COUNT(*) FILTER (WHERE s.file_size_bytes = f.file_size_bytes)
+FROM meta.ducklake_files_scheduled_for_deletion s
+JOIN file_sizes f USING (data_file_id)
+----
+4	4
+
+# which is the size of the file
+query I
+SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion s
+JOIN read_blob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') b ON replace(b.filename, '\', '/') LIKE '%' || s.path
+WHERE b.size = s.file_size_bytes
+----
+4
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10, 11, 12, 13]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1]
