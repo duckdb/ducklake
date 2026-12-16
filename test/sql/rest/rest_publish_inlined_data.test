@@ -28,7 +28,7 @@ SELECT status, contains(response->>'$.error.message', 'disabled') FROM ducklake_
 
 # A second prefix on the same listener publishes this catalog into the test's private directory.
 statement ok rest_db:rest_server_con
-SET VARIABLE publication_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake', prefix := 'published', files_per_page := 1, port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT, inlined_data_path := '{TEST_DIR}'))
+SET VARIABLE publication_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake', prefix := 'published', files_per_page := 1, port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT, inlined_data_path := '{TEST_DIR}/./'))
 
 set variable publication <variable:rest_server_con:publication_uri>
 
@@ -47,6 +47,12 @@ SELECT json_array_length(response->'$.files'), json_array_length(response->'$.pa
 
 statement ok
 SET VARIABLE first_object = (SELECT response->>'$.published_inlined_data.path' FROM plans)
+
+# The path handed to readers is canonical even when the configured directory contains a dot component.
+query I
+SELECT contains(replace(getvariable('first_object'), '\', '/'), '/./')
+----
+false
 
 statement ok
 SET VARIABLE first_bytes = (SELECT content FROM read_blob(getvariable('first_object')))
@@ -87,6 +93,12 @@ SELECT json_array_length(response->'$.files'), response->>'$.published_inlined_d
 statement ok
 SET VARIABLE page_token = (SELECT response->>'$.page_tokens[0]' FROM plans)
 
+# Publication can only be requested on the first page. The same token alone still works after the flush.
+query II
+SELECT status, response->>'$.error.type' FROM ducklake_rest_request('{publication}', 'POST', '/v1/published/tables/1/scan', json_object('page_token', getvariable('page_token'), 'publish_inlined_data', true)::VARCHAR)
+----
+400	Invalid Input
+
 statement ok rest_db:rest_server_con
 CALL ducklake_flush_inlined_data('rest_lake', table_name => 't')
 
@@ -124,6 +136,21 @@ query I
 SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/tables/1/scan', '{"publish_inlined_data":true}')
 ----
 400
+
+# A table created with inlining disabled has no inline table to read.
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.file_only(i INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.file_only VALUES (1), (2)
+
+query IIII
+SELECT status, json_array_length(response->'$.files'), response->>'$.published_inlined_data.row_count', json_exists(response, '$.published_inlined_data.path') FROM ducklake_rest_request('{publication}', 'POST', '/v1/published/tables/2/scan', '{"publish_inlined_data":true}')
+----
+200	1	0	false
 
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/encrypted.db' AS enc (DATA_PATH '{TEST_DIR}/encrypted_files', ENCRYPTED)
