@@ -95,7 +95,7 @@ true
 
 endloop
 
-# two more files and a merge schedule two sources again
+# two more files and a merge schedule four sources, the merged file, the flushed file and the two new ones
 statement ok
 INSERT INTO dev.t SELECT range FROM range(300, 320)
 
@@ -109,9 +109,9 @@ statement ok
 SET VARIABLE scheduled = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
 
 query I
-SELECT getvariable('scheduled') > 0
+SELECT getvariable('scheduled')
 ----
-true
+4
 
 statement ok
 INSERT INTO dev.t VALUES (11)

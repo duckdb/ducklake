@@ -209,6 +209,14 @@ SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM live.t
 ----
 [1, 2, 40, 41, 42]
 
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_3_1 ORDER BY ALL
+----
+22	5	40	1
+23	5	41	1
+27	6	42	1
+
+# the table of ended stands behind its refused merges
 query I
 {table_count_begin}ducklake_inlined_data_1_3_2{table_count_end}
 ----
