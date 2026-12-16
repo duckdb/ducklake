@@ -329,8 +329,8 @@ unique_ptr<GlobalTableFunctionState> DuckLakeRunOnceState::Init(ClientContext &c
 }
 
 static DuckLakeTableEntry &GetWritableTable(ClientContext &context, TableFunctionBindInput &input,
-                                            DuckLakeCatalog &catalog) {
-	catalog.VerifyWritable();
+                                            DuckLakeCatalog &catalog, DatabaseModificationType modification) {
+	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog, modification);
 	if (input.inputs[1].IsNull()) {
 		throw InvalidInputException("Table name cannot be NULL");
 	}
@@ -339,9 +339,10 @@ static DuckLakeTableEntry &GetWritableTable(ClientContext &context, TableFunctio
 	                                                   StringValue::Get(input.inputs[1]));
 }
 
-DuckLakeDataFilesBindData::DuckLakeDataFilesBindData(ClientContext &context, TableFunctionBindInput &input)
+DuckLakeDataFilesBindData::DuckLakeDataFilesBindData(ClientContext &context, TableFunctionBindInput &input,
+                                                     DatabaseModificationType modification)
     : catalog(DuckLakeBaseMetadataFunction::GetCatalog(context, input)),
-      table(GetWritableTable(context, input, catalog)) {
+      table(GetWritableTable(context, input, catalog, modification)) {
 }
 
 void DuckLakeDataFilesBindData::BindPaths(const Value &input) {

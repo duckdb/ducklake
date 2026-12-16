@@ -24,7 +24,13 @@ PhysicalOperator &DuckLakeCatalog::PlanMergeInto(ClientContext &context, Physica
 		throw NotImplementedException("MERGE INTO with DuckLake only supports a single UPDATE/DELETE action currently");
 	}
 	auto &merge_into = Catalog::PlanMergeInto(context, planner, op, plan).Cast<PhysicalMergeInto>();
+	// DuckLake inserts write files of their own, so multiple inserting actions can run concurrently
+	merge_into.parallel = true;
+	merge_into.serialize_actions = false;
 	for (auto &action : merge_into.actions) {
+		if (action->source) {
+			action->source->parallel = true;
+		}
 		if (action->action_type == MergeActionType::MERGE_INSERT) {
 			action->op->Cast<DuckLakeInsert>().reads_table = true;
 		}
