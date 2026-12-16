@@ -1,0 +1,66 @@
+# name: benchmark/micro/maintenance/expire_inlined_ends_many_tables.benchmark
+# description: Expire the snapshots of 200 tables that each hold a deleted inlined row, with the cleanup of their ends
+# group: [maintenance]
+
+name Expire Inlined Ends Many Tables
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+argument lake expire_inlined_ends_v1
+
+argument work expire_inlined_ends_work
+
+cache_file ${lake}_ready.marker
+
+# Three transactions create 200 tables, inline three rows into each and delete one of them
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
+CALL lake.set_option('data_inlining_row_limit', 10);
+BEGIN;
+@for k in range(200)
+CREATE TABLE lake.e@{k} (i INTEGER);
+@end
+COMMIT; BEGIN;
+@for k in range(200)
+INSERT INTO lake.e@{k} VALUES (1), (2), (3);
+@end
+COMMIT; BEGIN;
+@for k in range(200)
+DELETE FROM lake.e@{k} WHERE i = 2;
+@end
+COMMIT;
+SELECT CASE WHEN (SELECT count(*) <> 200 FROM __ducklake_metadata_lake.ducklake_inlined_data_visibility)
+OR (SELECT count(*) <> 2 FROM lake.e199)
+THEN error('unexpected expire inlined ends fixture') END;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+TO '${BENCHMARK_DIR}/${lake}_filecount.csv' (FORMAT CSV, HEADER false);
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+<> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))
+THEN error('the fixture files were not restored') END;
+
+include benchmark/micro/fixtures/restore_reload.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# The cleanup of the expiry sweeps the end of the deleted row in each of the 200 tables
+run
+SELECT count(*) AS expired FROM ducklake_expire_snapshots('lake', older_than => TIMESTAMPTZ '2999-01-01');
+
+# A missed reset changes the expired count
+result_query II
+SELECT expired, (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_visibility) FROM __answer
+----
+3	0

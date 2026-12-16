@@ -1,0 +1,86 @@
+# name: test/sql/cleanup/scheduled_file_size_versions.test
+# description: catalogs before 2.0 schedule files without their size, the migration adds the size
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.merged(i INTEGER);
+
+statement ok
+INSERT INTO dl.merged VALUES (1), (2);
+
+statement ok
+INSERT INTO dl.merged VALUES (3), (4);
+
+statement ok
+CREATE TABLE dl.dropped(i INTEGER);
+
+statement ok
+INSERT INTO dl.dropped VALUES (5);
+
+query I
+SELECT COUNT(*) FROM ducklake_merge_adjacent_files('dl') WHERE files_processed = 2
+----
+1
+
+query I
+SELECT COUNT(*) FROM duckdb_columns() WHERE database_name = '__ducklake_metadata_dl'
+AND table_name = 'ducklake_files_scheduled_for_deletion' AND column_name = 'file_size_bytes'
+----
+0
+
+query I
+SELECT COUNT(*) FROM __ducklake_metadata_dl.ducklake_files_scheduled_for_deletion
+----
+2
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    AUTOMATIC_MIGRATION TRUE)
+
+# files scheduled before the migration have no size
+query II
+SELECT COUNT(*), COUNT(file_size_bytes) FROM __ducklake_metadata_dl.ducklake_files_scheduled_for_deletion
+----
+2	0
+
+statement ok
+CREATE TABLE dropped_size AS
+SELECT data_file_id, file_size_bytes FROM __ducklake_metadata_dl.ducklake_data_file
+WHERE table_id = (SELECT table_id FROM __ducklake_metadata_dl.ducklake_table WHERE table_name = 'dropped');
+
+statement ok
+DROP TABLE dl.dropped;
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now());
+
+# files scheduled after it have the size of their metadata row
+query II
+SELECT COUNT(*), COUNT(file_size_bytes) FROM __ducklake_metadata_dl.ducklake_files_scheduled_for_deletion
+----
+3	1
+
+query I
+SELECT COUNT(*) FROM __ducklake_metadata_dl.ducklake_files_scheduled_for_deletion s
+JOIN dropped_size d USING (data_file_id) WHERE s.file_size_bytes = d.file_size_bytes
+----
+1
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true);
+
+query I
+SELECT SUM(i) FROM dl.merged
+----
+10
