@@ -800,6 +800,9 @@ CALL ducklake_cherry_pick('lake', 'dev7', 21)
 ----
 <REGEX>:Invalid Input Error: Cannot cherry pick snapshot 21 of branch "dev7": the columns of table "t7" on the attached branch are not the columns it had at that snapshot\n
 
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', expire_row(21))
+
 # no call of the four rounds left a change of the table
 query I
 SELECT list((rowid, id, a) ORDER BY rowid) FROM lake.t7
