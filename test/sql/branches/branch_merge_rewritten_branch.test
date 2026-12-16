@@ -185,11 +185,10 @@ SELECT count(DISTINCT rowid) FROM dl.t
 
 # the delete file the merge wrote again ends with its data file at the rewrite, as its predecessor did on dated
 query III
-SELECT snapshot_id, is_delete::BOOLEAN, count(*) FROM meta.ducklake_delete_file_visibility WHERE snapshot_id > 13
-GROUP BY ALL ORDER BY ALL
+SELECT count(DISTINCT delete_file_id), min(snapshot_id) FILTER (WHERE NOT is_delete::BOOLEAN),
+    max(snapshot_id) FILTER (WHERE is_delete::BOOLEAN) FROM meta.ducklake_delete_file_visibility WHERE snapshot_id > 13
 ----
-17	false	1
-18	true	1
+1	17	18
 
 query I
 SELECT delete_file_count FROM ducklake_table_info('dl') WHERE table_name = 't'
@@ -206,7 +205,7 @@ CALL ducklake_expire_snapshots('dl', versions => [14, 15, 16, 17, 18])
 statement ok
 CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
 
-# the two delete files of dev stay, main still reads the one its rewrite ended at snapshot 7
+# the two delete files of dev stay, a read of main at snapshot 7 needs the one its rewrite ended at 8
 query I
 SELECT count(*) FROM meta.ducklake_delete_file
 ----
