@@ -1,0 +1,156 @@
+# name: test/sql/branches/branch_file_list_cache_lineages.test
+# description: The file list cached for main serves no branch and no other lake and holds beside the commits of a branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_other_files',
+    METADATA_CATALOG 'other_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE other.t (i INTEGER)
+
+statement ok
+INSERT INTO other.t VALUES (100)
+
+statement ok
+INSERT INTO other.t VALUES (101)
+
+# snapshot 3 is the head of main, of dev and of the other lake, whose table has the id of t, each with other files
+query IIIII
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id <> 0),
+    (SELECT max(snapshot_id) FROM other_meta.ducklake_snapshot),
+    (SELECT table_id FROM meta.ducklake_table), (SELECT table_id FROM other_meta.ducklake_table)
+----
+3	3	3	1	1
+
+statement ok
+CREATE VIEW file_list_queries AS SELECT catalog, COUNT(*) AS n FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%data.row_id_start, data.begin_snapshot, data.partial_max%' GROUP BY catalog
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1]
+
+query T
+SELECT list(i ORDER BY i) FROM other.t
+----
+[100, 101]
+
+query T
+SELECT list(i ORDER BY i) FROM other.t
+----
+[100, 101]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1]
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10]
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10]
+
+# main and the other lake read their file lists once each, the branch at each scan
+query TI
+SELECT catalog, n FROM file_list_queries ORDER BY catalog
+----
+dev	2
+dl	1
+other	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a commit and a merge of files of the branch leave the head of main and its cached file list
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+2	1
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1]
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10, 11]
+
+query TI
+SELECT catalog, n FROM file_list_queries ORDER BY catalog
+----
+dev	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the merge of the branch moves the head of main, which reads its file list once more
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+3	4
+4	5
+5	6
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 10, 11]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 10, 11]
+
+query TI
+SELECT catalog, n FROM file_list_queries ORDER BY catalog
+----
+dl	1
