@@ -160,15 +160,11 @@ ORDER BY branch_id
 4	late	0	6
 5	kid	0	6
 
-# by hand what an expiry of snapshot 6 leaves on dev, the snapshot is gone and the next key of dev holds the expiry
-statement ok
-CALL postgres_execute('pg', 'DELETE FROM branch_from_branch_rc.ducklake_snapshot
-        WHERE branch_id = 1 AND snapshot_id = 6;
-    INSERT INTO branch_from_branch_rc.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
-        next_file_id, branch_id) SELECT 8, NOW(), schema_version, next_catalog_id, next_file_id, 1
-        FROM branch_from_branch_rc.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 7;
-    INSERT INTO branch_from_branch_rc.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
-        commit_extra_info, branch_id) VALUES (8, ''expired_snapshot:6'', NULL, NULL, NULL, 1)', prepare=FALSE)
+# an expiry removes snapshot 6 of dev, the snapshot is gone and the next key of dev holds the expiry
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', versions => [6])
+----
+6
 
 # gone continues from snapshot 8 of main, the times of three snapshots go to the threads below
 statement ok
