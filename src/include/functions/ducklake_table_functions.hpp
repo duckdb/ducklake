@@ -44,6 +44,7 @@ public:
 	static BoundAtClause AtClauseFromValue(const Value &input);
 	//! A string is the name of a snapshot tag or a branch, any other value a snapshot id
 	static BoundAtClause VersionAtClauseFromValue(const Value &input);
+	static void VerifyTransactionWritable(ClientContext &context, DuckLakeCatalog &catalog);
 	//! Maintenance may share a transaction with writes on another attach
 	static void VerifyMaintenanceWrite(ClientContext &context, DuckLakeCatalog &catalog);
 	//! Refuses a read only catalog and registers the modification of the statement

@@ -53,6 +53,26 @@ SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/orphan.parquet')
 ----
 1
 
+# a checkpoint runs the same calls on a connection of its own
+statement ok
+CALL dl.set_option('delete_older_than', '1 millisecond')
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CHECKPOINT dl
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/orphan.parquet')
+----
+1
+
 statement ok
 BEGIN TRANSACTION READ ONLY
 
