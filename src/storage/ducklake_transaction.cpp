@@ -1626,11 +1626,12 @@ void DuckLakeTransaction::FlushChanges() {
 	auto retry_config = DuckLakeRetryConfig::FromContext(*context.lock());
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
-		// a commit on a branch writes files, their events, inlined rows, their ends and file deletions, or a flush
+		// a commit on a branch writes files, their events, inlined rows, their ends and file deletions, or a flush,
+		// compacts or expires, and changes no schema, tag or option
 		bool holds_flush = HoldsBranchFlush();
 		bool flushed_nothing = GetFlushedInlinedTables().empty() && GetFlushedInlinedFileDeletions().empty();
 		bool data_changes_alone = transaction_changes.OnlyWritesData(holds_flush) && (holds_flush || flushed_nothing) &&
-		                          !HasNewNameMaps() && ConfigOptionLockSql().empty() && !ExpiresSnapshotsOnCommit();
+		                          !HasNewNameMaps() && ConfigOptionLockSql().empty();
 		if (!data_changes_alone) {
 			// LCOV_EXCL_START
 			CleanupFiles();
@@ -2628,6 +2629,10 @@ set<idx_t> DuckLakeTransaction::TaggedSnapshotsInternal() {
 
 vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::ExpiredSnapshotTagsInternal() {
 	vector<DuckLakeSnapshotTagInfo> result;
+	if (ducklake_catalog.OnBranch()) {
+		// a branch attach changes no tag, an expiry of main ends the tags past their time
+		return result;
+	}
 	for (auto &tag : GetSnapshotTagsInternal(false)) {
 		if (SnapshotTagExpired(tag)) {
 			result.push_back(std::move(tag));
