@@ -537,25 +537,29 @@ vector<pair<idx_t, idx_t>> DuckLakeTransactionState::PickedSnapshots(const DuckL
 	return snapshots;
 }
 
+void DuckLakeTransactionState::CheckPickedSnapshotRows(const DuckLakePickedCommit &commit,
+                                                       const set<pair<idx_t, idx_t>> &existing) {
+	// a drop or a merge of its branch removes the row of a commit, behind an expired snapshot its feed is not whole
+	auto snapshots = PickedSnapshots(commit);
+	for (idx_t i = 0; i < snapshots.size(); i++) {
+		if (existing.find(snapshots[i]) == existing.end()) {
+			ThrowPickConflict(commit, i == 0 ? "removed the snapshot" : "removed the snapshot before it");
+		}
+	}
+}
+
 void DuckLakeTransactionState::CheckPickedSnapshotsExist(const DuckLakeCommitContext &context) const {
 	if (picked_commits.empty()) {
 		return;
 	}
-	vector<vector<pair<idx_t, idx_t>>> snapshots;
 	vector<pair<idx_t, idx_t>> targets;
 	for (auto &commit : picked_commits) {
-		snapshots.push_back(PickedSnapshots(commit));
-		targets.insert(targets.end(), snapshots.back().begin(), snapshots.back().end());
+		auto snapshots = PickedSnapshots(commit);
+		targets.insert(targets.end(), snapshots.begin(), snapshots.end());
 	}
 	auto existing = ExistingSnapshots(context.conflict_query_executor, targets);
-	for (idx_t commit_idx = 0; commit_idx < picked_commits.size(); commit_idx++) {
-		// a drop or a merge of its branch removes the row of a commit, behind an expired snapshot its feed is not whole
-		for (idx_t i = 0; i < snapshots[commit_idx].size(); i++) {
-			if (existing.find(snapshots[commit_idx][i]) == existing.end()) {
-				ThrowPickConflict(picked_commits[commit_idx],
-				                  i == 0 ? "removed the snapshot" : "removed the snapshot before it");
-			}
-		}
+	for (auto &commit : picked_commits) {
+		CheckPickedSnapshotRows(commit, existing);
 	}
 }
 

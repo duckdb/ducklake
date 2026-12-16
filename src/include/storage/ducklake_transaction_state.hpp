@@ -282,6 +282,8 @@ public:
 	void CheckTaggedSnapshotsExist(const DuckLakeCommitContext &context) const;
 	//! The snapshot of a picked commit, then the snapshot before it in its lineage if it has one, each with its branch
 	static vector<pair<idx_t, idx_t>> PickedSnapshots(const DuckLakePickedCommit &commit);
+	//! Fails with a conflict unless the rows hold the snapshot of a picked commit and the snapshot before it
+	static void CheckPickedSnapshotRows(const DuckLakePickedCommit &commit, const set<pair<idx_t, idx_t>> &existing);
 	//! Fails when a commit picked by this transaction or the snapshot before it lost its snapshot row meanwhile
 	void CheckPickedSnapshotsExist(const DuckLakeCommitContext &context) const;
 	//! Fails with a conflict when the branch row a cherry pick listed is gone or holds another name

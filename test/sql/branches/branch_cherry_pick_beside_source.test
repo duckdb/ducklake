@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_beside_source.test
-# description: a pick on main lands or ends beside a commit, drop, reset and merge of its source, whose writer ends
+# description: a pick on main lands or ends whole beside changes and maintenance of its source, whose writer ends
 # group: [branches]
 
 require ducklake

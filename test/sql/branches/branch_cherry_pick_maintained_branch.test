@@ -173,6 +173,85 @@ CALL ducklake_cherry_pick('lake', 'dev', 12)
 ----
 it holds the change expired_snapshot:9, only inserts, updates and deletes of rows are picked
 
+# a transaction of dev that changes rows and expires commits one snapshot, 13 inserts a row and expires 7
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (12, 'z')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [7])
+----
+7
+
+statement ok
+COMMIT
+
+# 14 deletes that row and expires 8
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 12
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [8])
+----
+8
+
+statement ok
+COMMIT
+
+# 15 updates a row main holds and expires 10, 16 inserts a row and nothing else
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = 'D' WHERE i = 4
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [10])
+----
+10
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dev.t VALUES (13, 'w')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 12
+ORDER BY snapshot_id
+----
+13	inserted_into_table:1,expired_snapshot:7
+14	deleted_from_table:1,expired_snapshot:8
+15	inserted_into_table:1,deleted_from_table:1,expired_snapshot:10
+16	inserted_into_table:1
+
+# an expiry is a change of the lineage that no pick applies, a commit that holds one is refused with its rows
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 13 of branch "dev": it holds the change expired_snapshot:7, only inserts, updates and deletes of rows are picked\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 14 of branch "dev": it holds the change expired_snapshot:8, only inserts, updates and deletes of rows are picked\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 15 of branch "dev": it holds the change expired_snapshot:10, only inserts, updates and deletes of rows are picked\n
+
+# the commit above them is picked
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+main	t	1	0	0
+
 query III
 SELECT rowid, i, v FROM lake.t ORDER BY rowid
 ----
@@ -180,14 +259,16 @@ SELECT rowid, i, v FROM lake.t ORDER BY rowid
 2	3	CC
 3	4	d
 9	10	x
+20	13	w
 
 query III
 SELECT rowid, i, v FROM dev.t ORDER BY rowid
 ----
 1	2	BB
 2	3	CC
-3	4	d
+3	4	D
 4	10	x
+19	13	w
 
 include test/template/branch_named_files.test_template
 

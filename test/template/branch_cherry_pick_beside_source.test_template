@@ -1,4 +1,4 @@
-# Picks and writers beside changes of the source, needs {DUCKLAKE_CONNECTION}, {branch_meta}, {other}, lake, meta
+# Picks and writers beside source changes, maintenance, needs {DUCKLAKE_CONNECTION}, {branch_meta}, {other}, lake, meta
 
 statement ok
 CREATE TABLE lake.t (id INTEGER, a INTEGER)
@@ -447,6 +447,14 @@ COMMIT
 # main holds the row of the pick exactly when it holds its snapshot
 query I
 SELECT count(*) = (SELECT id FROM lake.current_snapshot()) - 23 FROM lake.t WHERE id = 71
+----
+true
+
+# a DuckDB file and Postgres commit what the call read, SQLite in WAL mode and Quack read the rows of now and end it
+query I
+SELECT count(*) = (SELECT count(*) FROM duckdb_databases()
+    WHERE database_name = 'meta' AND type IN ('duckdb', 'postgres'))
+FROM lake.t WHERE id = 71
 ----
 true
 

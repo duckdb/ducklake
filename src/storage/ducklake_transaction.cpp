@@ -2553,6 +2553,18 @@ shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::BindPickedCommit(ClientCon
 	return result;
 }
 
+//! The snapshot rows of a cherry pick that exist among the given ones
+static set<pair<idx_t, idx_t>> ReadPickedSnapshots(DuckLakeMetadataManager &metadata_manager,
+                                                   const vector<pair<idx_t, idx_t>> &snapshots) {
+	return DuckLakeTransactionState::ExistingSnapshots(
+	    [&](string query) {
+		    auto result = metadata_manager.Query(query);
+		    result->ThrowIfError("Failed to read the snapshots of a cherry pick from DuckLake: ");
+		    return result;
+	    },
+	    snapshots);
+}
+
 void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit) {
 	auto &metadata_manager = GetMetadataManager();
 	auto snapshot_id = commit.snapshot.snapshot_id;
@@ -2567,26 +2579,31 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit) {
 	}
 	if (snapshot_id == 0) {
 		// the first snapshot of a lineage has none before it
+		commit.snapshots_found = true;
 		return;
 	}
 	// an expiry of the snapshot before a commit can remove files the commit emptied, so its feed is whole no longer
 	commit.previous_branch_id = commit.chain.OwnerOf(snapshot_id - 1);
 	auto snapshots = DuckLakeTransactionState::PickedSnapshots(commit);
-	auto existing = DuckLakeTransactionState::ExistingSnapshots(
-	    [&](string query) {
-		    auto result = metadata_manager.Query(query);
-		    result->ThrowIfError("Failed to read the snapshots of a cherry pick from DuckLake: ");
-		    return result;
-	    },
-	    snapshots);
+	auto existing = ReadPickedSnapshots(metadata_manager, snapshots);
 	if (existing.find(snapshots.back()) == existing.end()) {
 		ThrowCannotCherryPick(commit,
 		                      StringUtil::Format("snapshot %d, the snapshot before it, was expired", snapshot_id - 1));
 	}
+	commit.snapshots_found = true;
 }
 
-void DuckLakeTransaction::CheckPickedBranchRow(const DuckLakePickedCommit &commit) {
-	DuckLakeTransactionState::CheckPickedBranchRow(GetMetadataManager().LoadBranches(), commit);
+void DuckLakeTransaction::CheckPickedSource(const DuckLakePickedCommit &commit) {
+	auto &metadata_manager = GetMetadataManager();
+	set<pair<idx_t, idx_t>> existing;
+	if (commit.snapshots_found) {
+		existing = ReadPickedSnapshots(metadata_manager, DuckLakeTransactionState::PickedSnapshots(commit));
+	}
+	// the branches are listed last and told first, a drop or a merge of the branch removes its snapshot rows too
+	DuckLakeTransactionState::CheckPickedBranchRow(metadata_manager.LoadBranches(), commit);
+	if (commit.snapshots_found) {
+		DuckLakeTransactionState::CheckPickedSnapshotRows(commit, existing);
+	}
 }
 
 void DuckLakeTransaction::SetPickQuery(idx_t query) {
