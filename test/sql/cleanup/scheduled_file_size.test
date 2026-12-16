@@ -1,0 +1,102 @@
+# name: test/sql/cleanup/scheduled_file_size.test
+# description: files scheduled for deletion record their size
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/scheduled_file_size', DATA_INLINING_ROW_LIMIT 0)
+
+# deleted from twice, the second delete file replaces the first
+statement ok
+CREATE TABLE dl.deleted(i INTEGER);
+
+statement ok
+INSERT INTO dl.deleted SELECT i FROM range(1000) t(i);
+
+statement ok
+DELETE FROM dl.deleted WHERE i % 10 = 0;
+
+# merged
+statement ok
+CREATE TABLE dl.merged(i INTEGER);
+
+loop x 0 2
+
+statement ok
+INSERT INTO dl.merged SELECT i FROM range({x} * 1000, ({x} + 1) * 1000) t(i);
+
+endloop
+
+# dropped, and then expired
+statement ok
+CREATE TABLE dl.dropped(i INTEGER);
+
+statement ok
+INSERT INTO dl.dropped SELECT i FROM range(1000) t(i);
+
+statement ok
+CREATE TABLE file_sizes AS
+SELECT data_file_id AS file_id, file_size_bytes FROM __ducklake_metadata_dl.ducklake_data_file
+UNION ALL
+SELECT delete_file_id, file_size_bytes FROM __ducklake_metadata_dl.ducklake_delete_file;
+
+statement ok
+DELETE FROM dl.deleted WHERE i % 10 = 1;
+
+query I
+SELECT COUNT(*) FROM ducklake_merge_adjacent_files('dl') WHERE files_processed = 2
+----
+1
+
+statement ok
+DROP TABLE dl.dropped;
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now());
+
+# the replaced delete file, the two merged files and the dropped file
+query I
+SELECT COUNT(*) FROM __ducklake_metadata_dl.ducklake_files_scheduled_for_deletion
+----
+4
+
+# every scheduled file has the size of its metadata row
+query I
+SELECT COUNT(*) FROM __ducklake_metadata_dl.ducklake_files_scheduled_for_deletion s
+LEFT JOIN file_sizes f ON s.data_file_id = f.file_id
+WHERE s.file_size_bytes IS DISTINCT FROM f.file_size_bytes
+----
+0
+
+# which is the size of the file
+query I
+SELECT COUNT(*) FROM __ducklake_metadata_dl.ducklake_files_scheduled_for_deletion s
+JOIN read_blob('{DATA_PATH}/scheduled_file_size/**') b ON replace(b.filename, '\', '/') LIKE '%' || s.path
+WHERE b.size = s.file_size_bytes
+----
+4
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true);
+
+query I
+SELECT COUNT(*) FROM __ducklake_metadata_dl.ducklake_files_scheduled_for_deletion
+----
+0
+
+query II
+SELECT COUNT(*), SUM(i) FROM dl.deleted
+----
+800	400400
+
+query II
+SELECT COUNT(*), SUM(i) FROM dl.merged
+----
+2000	1999000
