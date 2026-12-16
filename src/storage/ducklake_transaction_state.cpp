@@ -895,6 +895,7 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 	vector<DuckLakePath> successor_paths;
 	vector<DuckLakeOverwrittenDeleteFile> rewritten_files;
 	vector<DuckLakePath> rewritten_paths;
+	string moved_ends;
 	for (auto &file : files) {
 		auto &table_path = table_paths[file.table_id.index];
 		if (file.replaced_begin_snapshot.IsValid()) {
@@ -921,13 +922,19 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 		predecessor.path = DuckLakeMetadataManager::FromRelativePath(DuckLakePath {file.path, file.path_is_relative},
 		                                                             table_path, separator);
 		rewritten_paths.push_back(DuckLakeMetadataManager::GetRelativePath(predecessor.path, data_path, separator));
+		if (file.end_snapshot.IsValid()) {
+			// the end the branch gave the file is the end of its successor and moves with the events of the branch
+			moved_ends += DuckLakeMetadataManager::MoveDeleteFileEndSql(merge.branch.branch_id,
+			                                                            predecessor.delete_file_id, successor.id);
+		}
 		rewritten_files.push_back(std::move(predecessor));
 		// the statements below name the successor, whose event stands where it belongs
 		file.delete_file_id = successor.id;
 		file.begin_snapshot = begin_snapshot;
 		successors.push_back(std::move(successor));
 	}
-	auto result = DuckLakeMetadataManager::DeleteOverwrittenDeleteFiles(rewritten_files, rewritten_paths, true);
+	auto result =
+	    moved_ends + DuckLakeMetadataManager::DeleteOverwrittenDeleteFiles(rewritten_files, rewritten_paths, true);
 	result += DuckLakeMetadataManager::WriteNewDeleteFiles(successors, successor_paths, context.SupportsV1_1Metadata(),
 	                                                       true, context.commit_chain);
 	return result + DuckLakeMetadataManager::ReplaceMergedDeleteFilesSql(files, merge.branch.branch_id, fork, data_path,
