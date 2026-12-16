@@ -986,6 +986,43 @@ SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_de
 1	2	51	1
 1	4	53	1
 
+# h3 again, a deletion row at 55, the second flush of h3 replaces the delete file its first flush wrote
+statement ok
+CREATE TEMP TABLE replaced AS
+SELECT d.delete_file_id, d.file_size_bytes
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+JOIN meta.ducklake_table t ON t.table_id = d.table_id
+WHERE v.branch_id = {dev} AND NOT v.is_delete AND t.table_name = 'h3'
+
+statement ok
+DELETE FROM dev.h3 WHERE i = 302
+
+statement ok
+CALL ducklake_flush_inlined_data('dev', table_name => 'h3')
+
+# the written file holds the three deletions of dev and keeps the begin of the file it replaced
+query III
+SELECT d.delete_count, d.partial_max, v.snapshot_id
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+JOIN meta.ducklake_table t ON t.table_id = d.table_id
+WHERE v.branch_id = {dev} AND NOT v.is_delete AND t.table_name = 'h3'
+----
+3	55	26
+
+# the one replaced file is gone from the delete files
+query II
+SELECT (SELECT count(*) FROM replaced), count(*) FROM meta.ducklake_delete_file
+WHERE delete_file_id IN (SELECT delete_file_id FROM replaced)
+----
+1	0
+
+# and it is scheduled once with the size its row held
+query II
+SELECT count(*), count(*) FILTER (WHERE r.file_size_bytes > 0 AND s.file_size_bytes = r.file_size_bytes)
+FROM replaced r JOIN meta.ducklake_files_scheduled_for_deletion s ON s.data_file_id = r.delete_file_id
+----
+1	1
+
 include test/template/branch_write_invariants.test_template
 
 foreach attach kf ra rb c_high0 c_high c_own0 c_own c_low dev0 dev dl0 dl
