@@ -74,7 +74,7 @@ CALL quack_query('{DUCKLAKE_CONNECTION}', 'ALTER TABLE main.ducklake_branch RENA
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE VIEW main.ducklake_branch AS SELECT r.* FROM
     main.ducklake_branch_rows r
-    WHERE (SELECT sleep_ms(CASE WHEN nextval(''main.branch_reads'') = 3 THEN 4000 ELSE 0 END) IS NULL)')
+    WHERE (SELECT sleep_ms(CASE WHEN nextval(''main.branch_reads'') = 3 THEN 8000 ELSE 0 END) IS NULL)')
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
@@ -90,7 +90,7 @@ Transaction conflict - attempting to create branch at6 at snapshot 6 - but anoth
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(1500)
+SELECT sleep_ms(3000)
 
 # by hand what an expiry of snapshot 6 leaves, an expiry of this process reloads every Quack catalog and ends that read
 onlyif threadid=1
