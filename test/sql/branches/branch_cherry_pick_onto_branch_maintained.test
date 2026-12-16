@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_onto_branch_maintained.test
-# description: a cherry pick onto a branch that merged and rewrote its files, and from a branch that did, finds its rows
+# description: a pick onto a branch that compacted, and from one that did, finds its rows, one beside a compaction ends
 # group: [branches]
 
 require ducklake

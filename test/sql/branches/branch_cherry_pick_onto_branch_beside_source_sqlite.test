@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_onto_branch_beside_source_sqlite.test
-# description: on SQLite in WAL mode a cherry pick onto a branch ends behind a drop or a reset to the fork of its source
+# description: on SQLite in WAL mode a pick onto a branch ends behind a drop, merge or reset to the fork of its source
 # group: [branches]
 
 require ducklake
