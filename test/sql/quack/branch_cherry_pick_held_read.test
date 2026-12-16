@@ -554,7 +554,7 @@ SELECT list((rowid, id, a) ORDER BY rowid) FROM lake.t6
 ----
 [(0, 1, 1)]
 
-# a table of three more rounds, dev7 is a branch of the function and commits through an attach of its own
+# a table of four more rounds, dev7 is a branch of the function and commits through an attach of its own
 statement ok
 CREATE TABLE other.t7 (id INTEGER, a INTEGER) WITH (data_inlining_row_limit = 0)
 
@@ -756,7 +756,51 @@ CALL ducklake_cherry_pick('lake', 'dev7', 24)
 ----
 <REGEX>:.*Cannot cherry pick snapshot 24 of branch "dev7": snapshot 23, the snapshot before it, was expired\n
 
-# no call of the three rounds left a change of the table
+# main adds a column to the table of dev7, the next call of the lake loads its catalog again
+statement ok
+ALTER TABLE other.t7 ADD COLUMN c INTEGER
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', put_back(21))
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
+
+concurrentloop threadid 0 2
+
+# the call is refused for the columns and reads its snapshot rows again, the row of 21 went in that load
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'dev7', 21)
+----
+<REGEX>:TransactionContext Error: Transaction conflict - attempting to cherry pick snapshot 21 of branch dev7 - but another transaction has removed the snapshot\n
+
+onlyif threadid=1
+statement ok
+SELECT read_paused()
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', expire_row(21))
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released'')')
+
+endloop
+
+# with the row in its place the same call ends with the refusal of the columns
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', put_back(21))
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev7', 21)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 21 of branch "dev7": the columns of table "t7" on the attached branch are not the columns it had at that snapshot\n
+
+# no call of the four rounds left a change of the table
 query I
 SELECT list((rowid, id, a) ORDER BY rowid) FROM lake.t7
 ----
@@ -794,6 +838,7 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 21	{branches_created=[dev7]}
 22	{tables_created=[main.t8]}
 23	{tables_created=[main.t9]}
+24	{tables_altered=[7]}
 
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
