@@ -2603,13 +2603,11 @@ set<idx_t> DuckLakeTransaction::TaggedSnapshotsInternal() {
 }
 
 vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::ExpiredSnapshotTagsInternal() {
+	// an expiry ends the tags past their time that are rows of the attached branch
 	vector<DuckLakeSnapshotTagInfo> result;
-	if (ducklake_catalog.OnBranch()) {
-		// a branch attach changes no tag, an expiry of main ends the tags past their time
-		return result;
-	}
+	auto branch_id = ducklake_catalog.AttachedBranchId();
 	for (auto &tag : GetSnapshotTagsInternal(false)) {
-		if (SnapshotTagExpired(tag)) {
+		if (SnapshotTagExpired(tag) && tag.created_branch_id == branch_id) {
 			result.push_back(std::move(tag));
 		}
 	}

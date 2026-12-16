@@ -917,7 +917,7 @@ SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE tag_name = 'soo
 ----
 0
 
-# the tag stays listed and its name reads until dev drops it
+# the tag stays listed and its name reads until dev drops it or an expiry of dev ends it
 query IIII
 SELECT tag_name, snapshot_id, created_snapshot_id, expires_at < now() FROM ducklake_tags('dev') WHERE tag_name = 'soon'
 ----
