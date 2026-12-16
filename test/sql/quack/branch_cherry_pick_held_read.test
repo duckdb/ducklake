@@ -685,7 +685,7 @@ onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev7', 22)
 ----
-<REGEX>:.*cherry pick snapshot 22 of branch dev7 - but another transaction has removed the snapshot before it\n
+<REGEX>:TransactionContext Error: Transaction conflict - attempting to cherry pick snapshot 22 of branch dev7 - but another transaction has removed the snapshot before it\n
 
 onlyif threadid=1
 statement ok
