@@ -1,0 +1,167 @@
+# name: test/sql/migration/v20_branch_inlined_tables_scheduled_size_migration.test
+# description: a 2.0-dev1 catalog without the scheduled file size and the table of the branches migrates in one batch
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# a 2.0-dev1 catalog with a table of two inlined rows and a branch at its head
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+
+# the catalog loses the size of the files scheduled for deletion and the registration table of the branches
+statement ok
+ALTER TABLE meta.ducklake_files_scheduled_for_deletion DROP COLUMN file_size_bytes
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+DROP TABLE meta.ducklake_branch_inlined_data_tables
+
+statement ok
+DETACH meta
+
+# a plain attach is refused by the size of the scheduled files, the step that stands first of the two
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+----
+DuckLake catalog version is 2.0-dev1, but the catalog lacks the size of the files scheduled for deletion. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.
+
+# a branch attach is refused by the same step
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+----
+DuckLake catalog version is 2.0-dev1, but the catalog lacks the size of the files scheduled for deletion. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.
+
+# no refused attach added the column or created the table
+statement ok
+DETACH DATABASE IF EXISTS meta
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement error
+SELECT file_size_bytes FROM meta.ducklake_files_scheduled_for_deletion
+----
+file_size_bytes
+
+statement error
+SELECT * FROM meta.ducklake_branch_inlined_data_tables
+----
+does not exist
+
+statement ok
+DETACH meta
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+# a writable attach of main with the option runs both steps
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL disable_logging()
+
+# one batch adds the column and creates the table, each once and in that order, in front of the version update
+query III
+SELECT sum(len(regexp_extract_all(query, 'ducklake_files_scheduled_for_deletion ADD COLUMN file_size_bytes'))),
+       sum(len(regexp_extract_all(query, 'CREATE TABLE IF NOT EXISTS \S+ducklake_branch_inlined_data_tables\('))),
+       count(*) FILTER (WHERE regexp_matches(query,
+           'ducklake_files_scheduled_for_deletion ADD COLUMN file_size_bytes [A-Z]+;.*' ||
+           'CREATE TABLE IF NOT EXISTS \S+ducklake_branch_inlined_data_tables\(.*' ||
+           'UPDATE \S+ducklake_metadata SET value', 's'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1	1
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+2.0-dev1
+
+# the schedule holds its size column again and the table of the registrations holds no row
+query II
+SELECT (SELECT count(file_size_bytes) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables)
+----
+0	0
+
+statement ok
+DETACH dl
+
+# the next plain attach passes
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# a branch attach inlines a row into a table of its own, which the migrated catalog registers
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/table_count_by_name.test_template
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+ORDER BY ALL
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+----
+1
+
+# dev reads its row beside the two rows of main, main reads its two rows
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+10
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+1
+2
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
