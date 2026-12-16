@@ -41,7 +41,7 @@ SELECT count(*) AS statements,
                         AND query LIKE '%ducklake_branch;%') AS branch_listings
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = lake
 
-# eight transactions of the branch attach read their head before the branch is dropped
+# nine transactions of the branch attach read their head before the branch is dropped
 statement ok con_delete
 BEGIN
 
@@ -86,6 +86,14 @@ statement ok con_nothing
 BEGIN
 
 query I con_nothing
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10, 11]
+
+statement ok con_remove
+BEGIN
+
+query I con_remove
 SELECT list(i ORDER BY i) FROM dev.t
 ----
 [1, 2, 10, 11]
@@ -203,6 +211,15 @@ COMMIT
 ----
 <REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped\s*
 
+# a call that removes no data file counts as a write statement too, its commit is refused as well
+statement ok con_remove
+CALL ducklake_remove_data_files('dev', 't', []::VARCHAR[])
+
+statement error con_remove
+COMMIT
+----
+<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped\s*
+
 # a transaction that only read commits
 statement ok con_reader
 COMMIT
@@ -262,14 +279,18 @@ INSERT INTO late.t SELECT i FROM late.t WHERE i = 99
 ----
 0
 
+# so does a call that removes no data file
+statement ok
+CALL ducklake_remove_data_files('late', 't', []::VARCHAR[])
+
 statement ok
 CALL disable_logging()
 
-# each of the three listed the branches at its head read and once more at its commit
+# each of the four listed the branches at its head read and once more at its commit
 query I
 SELECT branch_listings FROM sent('late')
 ----
-6
+8
 
 statement ok
 CALL truncate_duckdb_logs()

@@ -118,6 +118,23 @@ INSERT INTO dev.t SELECT i FROM dev.t WHERE i = 99
 ----
 <REGEX>:.*Failed to commit: A DuckLake attached at a branch does not support writes while .* READ COMMITTED yet.*
 
+# so is a call that removes no data file, in autocommit and at the commit of a transaction
+statement error
+CALL ducklake_remove_data_files('dev', 't', []::VARCHAR[])
+----
+<REGEX>:.*Failed to commit: A DuckLake attached at a branch does not support writes while its metadata catalog reads at READ COMMITTED yet: attach the branch with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to write it\n
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_remove_data_files('dev', 't', []::VARCHAR[])
+
+statement error
+COMMIT
+----
+<REGEX>:.*Failed to commit: A DuckLake attached at a branch does not support writes while its metadata catalog reads at READ COMMITTED yet: attach the branch with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to write it\n
+
 # the refused commits left no file and no snapshot of dev in the lake in Postgres
 query II
 SELECT (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
