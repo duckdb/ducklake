@@ -565,4 +565,110 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2, 30]
 
+# again_drop and again_merge fork from main and write a row of their own
+foreach branch again_drop again_merge
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO {branch}.t VALUES (40)
+
+endloop
+
+# a transaction of each attach reads its head
+statement ok con_again_drop
+BEGIN
+
+query I con_again_drop
+SELECT list(i ORDER BY i) FROM again_drop.t
+----
+[1, 2, 30, 40]
+
+statement ok con_again_merge
+BEGIN
+
+query I con_again_merge
+SELECT list(i ORDER BY i) FROM again_merge.t
+----
+[1, 2, 30, 40]
+
+# main drops again_drop and creates it again, merges again_merge and creates it again
+statement ok
+CALL ducklake_drop_branch('dl', 'again_drop')
+
+statement ok
+CALL ducklake_create_branch('dl', 'again_drop')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'again_merge')
+
+statement ok
+CALL ducklake_create_branch('dl', 'again_merge')
+
+include test/template/branch_lake_state.test_template
+
+# behind the calls a delete of each transaction matches nothing
+query I con_again_drop
+DELETE FROM again_drop.t WHERE i = 99
+----
+0
+
+query I con_again_merge
+DELETE FROM again_merge.t WHERE i = 99
+----
+0
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# each name stands again under another id, each commit is refused as behind a drop
+statement error con_again_drop
+COMMIT
+----
+<REGEX>:.*Failed to commit: The branch "again_drop" that DuckLake "again_drop" is attached at was dropped\s*
+
+statement error con_again_merge
+COMMIT
+----
+<REGEX>:.*Failed to commit: The branch "again_merge" that DuckLake "again_merge" is attached at was dropped\s*
+
+statement ok
+CALL disable_logging()
+
+# each refused commit sent the branch listing and nothing else
+query II
+FROM sent('again_drop') UNION ALL FROM sent('again_merge')
+----
+1	1
+1	1
+
+# the next statement of each connection ends at its head read, which finds the name under another id
+statement error con_again_drop
+DELETE FROM again_drop.t WHERE i = 99
+----
+The branch "again_drop" that DuckLake "again_drop" is attached at was reset: detach and attach it again
+
+statement error con_again_merge
+DELETE FROM again_merge.t WHERE i = 99
+----
+The branch "again_merge" that DuckLake "again_merge" is attached at was reset: detach and attach it again
+
+include test/template/branch_lake_state.test_template
+
+# no row of the catalog and no file changed behind the calls, main reads the row the merge brought
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 30, 40]
+
 include test/template/branch_write_invariants.test_template
