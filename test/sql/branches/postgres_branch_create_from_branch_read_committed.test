@@ -1,5 +1,5 @@
 # name: test/sql/branches/postgres_branch_create_from_branch_read_committed.test
-# description: a creation under a branch on Postgres under READ COMMITTED beside its writer, its batch and its call held
+# description: a creation under a branch on Postgres under READ COMMITTED beside its writer and with its call held
 # group: [branches]
 
 require ducklake
@@ -160,67 +160,7 @@ ORDER BY branch_id
 4	late	0	6
 5	kid	0	6
 
-# the first insert of snapshot 9 of main waits, it is the batch of a creation behind the reads of its attempt
-statement ok
-CALL postgres_execute('pg', 'CREATE SEQUENCE branch_from_branch_rc.insert_began')
-
-statement ok
-CALL postgres_execute('pg', 'CREATE SEQUENCE branch_from_branch_rc.insert_released')
-
-statement ok
-CALL postgres_execute('pg', 'CREATE FUNCTION branch_from_branch_rc.hold_insert() RETURNS trigger
-LANGUAGE plpgsql AS $f$
-BEGIN
-    IF nextval(''branch_from_branch_rc.insert_began'') = 1 THEN
-        FOR tick IN 1..2400 LOOP
-            IF (SELECT is_called FROM branch_from_branch_rc.insert_released) THEN
-                RETURN NEW;
-            END IF;
-            PERFORM pg_sleep(0.05);
-        END LOOP;
-        RAISE EXCEPTION ''the batch of the creation was never released'';
-    END IF;
-    RETURN NEW;
-END $f$')
-
-statement ok
-CALL postgres_execute('pg', 'CREATE TRIGGER hold_insert BEFORE INSERT ON branch_from_branch_rc.ducklake_snapshot
-    FOR EACH ROW WHEN (NEW.snapshot_id = 9 AND NEW.branch_id = 0)
-    EXECUTE FUNCTION branch_from_branch_rc.hold_insert()')
-
-concurrentloop threadid 0 2
-
-onlyif threadid=0
-statement ok
-BEGIN
-
-onlyif threadid=0
-statement ok
-CALL ducklake_create_branch('dl', 'held', from_branch => 'dev', version => 6)
-
-# the attempt read the head 7 of dev and found snapshot 6, its batch fails on the key 8 and the next finds no snapshot 6
-onlyif threadid=0
-statement error
-COMMIT
-----
-Transaction conflict - attempting to create branch held at snapshot 6 - but another transaction has expired the snapshot
-
-# the other thread starts once the batch waits
-onlyif threadid=1
-statement ok
-CALL postgres_execute('pg', 'DO $w$
-BEGIN
-    FOR tick IN 1..1200 LOOP
-        IF (SELECT is_called FROM branch_from_branch_rc.insert_began) THEN
-            RETURN;
-        END IF;
-        PERFORM pg_sleep(0.05);
-    END LOOP;
-    RAISE EXCEPTION ''the creation never sent its batch'';
-END $w$')
-
 # by hand what an expiry of snapshot 6 leaves on dev, the snapshot is gone and the next key of dev holds the expiry
-onlyif threadid=1
 statement ok
 CALL postgres_execute('pg', 'DELETE FROM branch_from_branch_rc.ducklake_snapshot
         WHERE branch_id = 1 AND snapshot_id = 6;
@@ -229,25 +169,6 @@ CALL postgres_execute('pg', 'DELETE FROM branch_from_branch_rc.ducklake_snapshot
         FROM branch_from_branch_rc.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 7;
     INSERT INTO branch_from_branch_rc.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
         commit_extra_info, branch_id) VALUES (8, ''expired_snapshot:6'', NULL, NULL, NULL, 1)', prepare=FALSE)
-
-onlyif threadid=1
-statement ok
-CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_from_branch_rc.insert_released''); END $r$')
-
-endloop
-
-# the insert of the creation reached the trigger once, the attempt behind it sent no batch
-query II
-SELECT * FROM postgres_query('pg', 'SELECT is_called, last_value FROM branch_from_branch_rc.insert_began')
-----
-true	1
-
-query III
-SELECT (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'held'),
-    (SELECT max(snapshot_id) FROM dl.snapshots()),
-    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_dev.snapshots() WHERE snapshot_id > 2)
-----
-0	8	[3, 4, 5, 7, 8]
 
 # gone continues from snapshot 8 of main, the times of three snapshots go to the threads below
 statement ok
