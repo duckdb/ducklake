@@ -153,11 +153,12 @@ CALL ducklake_drop_tag('dl', 'held')
 
 sleep 2100 milliseconds
 
-# no expiry runs through a branch attach
-statement error
-CALL ducklake_expire_snapshots('dev', older_than => now())
+# a dry run of an expiry through the branch attach names the snapshots 3 to 5 and writes nothing
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id)
+FROM ducklake_expire_snapshots('dev', older_than => now(), dry_run => true)
 ----
-A DuckLake attached at a branch does not support expiring snapshots yet
+[3, 4, 5]
 
 # the time in the added column keeps the snapshot 3 of main for kid, the snapshot 4 is free
 query I
