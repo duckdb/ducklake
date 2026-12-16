@@ -55,11 +55,14 @@
         "test/sql/metadata/ducklake_settings.test",
         "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test",
         "test/sql/remove_orphans/metadata_in_data_path.test",
+        "test/sql/branches/branch_merge_unknown_publication_files.test",
         "test/sql/transaction/commit_unknown_publication_fatal_error.test",
         "test/sql/transaction/commit_unknown_publication_files.test",
         "test/sql/transaction/commit_unknown_publication_conflict_words.test",
         "test/sql/transaction/commit_unknown_publication_initial_database.test",
-        "test/sql/branches/branch_write_unknown_publication_files.test"
+        "test/sql/branches/branch_write_unknown_publication_files.test",
+        "test/sql/remove_orphans/orphan_cleanup_head_error.test",
+        "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow"
       ]
     },
     {
@@ -110,6 +113,10 @@
         "test/sql/retry/column_id_counter_conflict_sqlite.test",
         "test/sql/retry/id_counter_row_ids_sqlite.test",
         "test/sql/retry/id_counter_sqlite_native_cast.test",
+        "test/sql/branches/branch_reset_commit_concurrent_sqlite.test",
+        "test/sql/branches/branch_reset_drop_concurrent_sqlite.test",
+        "test/sql/branches/branch_reset_drop_concurrent_sqlite_journal.test",
+        "test/sql/branches/branch_reset_open_attach_sqlite.test",
         "test/sql/retry/commit_batch_error_conflict_words.test",
         "test/sql/branches/column_id_counter_hand_commit_read_sqlite.test",
         "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
@@ -144,7 +151,8 @@
     {
       "reason": "duckdb_columns lists every schema of the PostgreSQL database, also the catalogs of other tests",
       "paths": [
-        "test/sql/branches/branch_keyed_tables.test"
+        "test/sql/branches/branch_keyed_tables.test",
+        "test/sql/branches/branch_merge_statements.test"
       ]
     }
   ]

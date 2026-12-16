@@ -60,7 +60,7 @@ SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC L
 ----
 1
 
-# a row of another name took the id
+# a row of another name took the id, no row holds the name and the statement ends at its head read
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (1, 'other', 0, 3)
 
@@ -69,7 +69,7 @@ include test/template/branch_lake_state.test_template
 statement error
 INSERT INTO dev.t VALUES (10)
 ----
-<REGEX>:.*transaction\.\nBranch "dev" was dropped or changed since it was attached: detach and attach it again.*
+The branch "dev" that DuckLake "dev" is attached at was dropped
 
 include test/template/branch_lake_state.test_template
 

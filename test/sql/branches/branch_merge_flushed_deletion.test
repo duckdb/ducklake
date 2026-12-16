@@ -1,0 +1,92 @@
+# name: test/sql/branches/branch_merge_flushed_deletion.test
+# description: a branch insert meets a flush of main, whose snapshot records the deletion it wrote to a file as a delete
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# one data file of 40 rows in each table
+statement ok
+INSERT INTO dl.t SELECT * FROM range(40)
+
+statement ok
+INSERT INTO dl.u SELECT * FROM range(40)
+
+# the delete of one row of t is inlined, snapshot 5
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# the creation is snapshot 6 of main, dev continues from 5 and inserts into both tables
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t SELECT * FROM range(100, 140)
+
+statement ok
+INSERT INTO dev.u SELECT * FROM range(100, 140)
+
+statement ok
+DETACH dev
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+6	7	NULL
+7	8	NULL
+
+# the flush writes the deletion of snapshot 5 to a delete file: no row changes, its snapshot records a delete
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	inlined_delete:1
+6	created_branch:"dev"
+7	deleted_from_table:1
+
+query II
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t)
+----
+39	39
+
+# the insert into t meets the flush as an insert meets a delete, the insert into u does not
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+6	8	snapshot 7 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+7	9	NULL
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*attempting to merge branch "dev" - but its snapshot 6 meets snapshot 7 of main - attempting to insert into table with index "1" - but another transaction has deleted from it.*
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+----
+39	1
+
+statement ok
+DETACH dl

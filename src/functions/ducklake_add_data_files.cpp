@@ -36,7 +36,7 @@ static unique_ptr<FunctionData> DuckLakeAddDataFilesBind(ClientContext &context,
 	if (catalog.OnBranch() && !catalog.GetAttached().IsReadOnly()) {
 		catalog.ThrowUnsupportedOnBranch("adding data files");
 	}
-	auto result = make_uniq<DuckLakeAddDataFilesData>(context, input);
+	auto result = make_uniq<DuckLakeAddDataFilesData>(context, input, DatabaseModificationType::INSERT_DATA);
 	if (result->catalog.IsEncrypted()) {
 		// every data file of an encrypted catalog is read with its own key, which an added file does not have
 		throw NotImplementedException("ducklake_add_data_files is not supported for an encrypted DuckLake catalog");
