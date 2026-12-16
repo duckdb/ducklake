@@ -77,6 +77,9 @@ INSERT INTO end_{table}.{table} SELECT range FROM range(500, 520)
 
 endloop
 
+# the invariants hold in front of the expiries, which take the snapshot a registration began at
+include test/template/branch_write_invariants.test_template
+
 # and each expires the one snapshot that read its two rows
 statement ok
 CALL ducklake_expire_snapshots('end_t', versions => [10])
