@@ -1,0 +1,13 @@
+# name: test/sql/branches/branch_merge_replay_delete_files_failed.test
+# description: a merge whose attempts fail at their batch removes the delete file each of them wrote
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_merge_replay_delete_files_failed.test_template

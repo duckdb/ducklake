@@ -1,0 +1,47 @@
+# Setup of the retried commit test of a branch on dl and meta, a table of main, the branch dev and the log macros
+
+statement ok
+SET immediate_transaction_mode=true
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev forks from main at 2 and has no snapshot of its own
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the statements the commits of dev logged in their order, a batch can be a literal with doubled quotes
+statement ok
+CREATE MACRO dev_log() AS TABLE
+SELECT row_number() OVER (ORDER BY timestamp) AS position,
+       regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q,
+       query LIKE '%ducklake_snapshot_changes c%' AS conflict_read
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+
+# the conflict reads of the retried commits of dev and whether the last one stands ahead of the reads of both counters
+statement ok
+CREATE MACRO retry_reads() AS TABLE
+SELECT CASE WHEN counted THEN conflict_reads ELSE 1 END AS conflict_reads,
+       CASE WHEN counted THEN own_changes ELSE 1 END AS own_changes,
+       CASE WHEN counted THEN main_stats ELSE 1 END AS main_stats,
+       CASE WHEN counted THEN last_read < id_read AND id_read < row_read AND row_read < batch ELSE true END AS in_order
+FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres', 'quack') AS counted,
+             count(*) FILTER (WHERE conflict_read) AS conflict_reads,
+             count(*) FILTER (WHERE conflict_read AND q LIKE '%c.snapshot_id > % AND c.branch_id = 1 %') AS own_changes,
+             count(*) FILTER (WHERE conflict_read AND q LIKE '%FROM %ducklake_table_stats LEFT JOIN %'
+                              AND q LIKE '%ducklake_table_column_stats USING (table_id) ORDER BY %') AS main_stats,
+             max(position) FILTER (WHERE conflict_read) AS last_read,
+             max(position) FILTER (WHERE q LIKE '%SELECT next_catalog_id, next_file_id FROM %') AS id_read,
+             max(position) FILTER (WHERE q LIKE '%SELECT table_id, next_row_id FROM %') AS row_read,
+             max(position) FILTER (WHERE q LIKE '%INSERT INTO %ducklake_snapshot_changes %') AS batch
+      FROM dev_log())

@@ -53,12 +53,13 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_att
 ----
 No branch with the name "1" exists
 
-# a branch attach cannot be read write
-statement error
+# a branch attach can be read write
+statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_attach_read_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', READ_WRITE)
-----
-BRANCH can only be used in read-only mode
+
+statement ok
+DETACH dl
 
 # main as a branch name is a plain attach and stays writable
 statement ok
@@ -76,7 +77,7 @@ DETACH dl
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_attach_read_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
 
 # the branch head is the fork, the later insert and delete of main are not visible
 query I
@@ -100,7 +101,7 @@ SELECT * FROM dl.t AT (VERSION => 3)
 ----
 No snapshot found at version 3
 
-# the branch is read only
+# the attach is read only
 statement error
 INSERT INTO dl.t VALUES (4)
 ----
