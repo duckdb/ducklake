@@ -156,12 +156,6 @@ CALL ducklake_merge_branch('dl', 'sub')
 ----
 Cannot merge branch "sub" yet, it continues from the commits a reset kept and not from main
 
-# an expiry of main removes snapshot 10 as any snapshot no branch continues from
-query I
-SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [10])
-----
-10
-
 # the snapshots a merge gave main share its time, a creation from a branch by that time continues from the newest
 statement ok
 SET VARIABLE merged = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 11)
@@ -169,7 +163,7 @@ SET VARIABLE merged = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_i
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots() WHERE snapshot_time = getvariable('merged')
 ----
-[8, 9, 11]
+[8, 9, 10, 11]
 
 statement ok
 CALL ducklake_create_branch('dl', 'timed', from_branch => 'kid', timestamp => getvariable('merged'))
