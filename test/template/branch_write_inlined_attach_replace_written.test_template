@@ -481,7 +481,7 @@ Failed to perform CHECKPOINT; in DuckLake:  "file_lake" no longer stands for the
 statement ok con2
 COMMIT
 
-# in a transaction that wrote the branch it is refused by the attach the transaction began on
+# in a transaction that wrote the branch it is refused at main
 statement ok con2
 BEGIN
 
