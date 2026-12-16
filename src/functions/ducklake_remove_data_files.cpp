@@ -11,7 +11,7 @@ namespace duckdb {
 static unique_ptr<FunctionData> DuckLakeRemoveDataFilesBind(ClientContext &context, TableFunctionBindInput &input,
                                                             vector<LogicalType> &return_types,
                                                             vector<Identifier> &names) {
-	auto result = make_uniq<DuckLakeDataFilesBindData>(context, input);
+	auto result = make_uniq<DuckLakeDataFilesBindData>(context, input, DatabaseModificationType::DELETE_DATA);
 	result->BindPaths(input.inputs[2]);
 	names.emplace_back("filename");
 	return_types.emplace_back(LogicalType::VARCHAR);

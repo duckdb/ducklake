@@ -87,7 +87,8 @@ struct DuckLakeRunOnceState : public GlobalTableFunctionState {
 //! The table and the paths that ducklake_add_data_files and ducklake_remove_data_files are called with
 struct DuckLakeDataFilesBindData : public TableFunctionData {
 	//! Binds the table, whose catalog has to be writable
-	DuckLakeDataFilesBindData(ClientContext &context, TableFunctionBindInput &input);
+	DuckLakeDataFilesBindData(ClientContext &context, TableFunctionBindInput &input,
+	                          DatabaseModificationType modification);
 	//! Reads a path or a list of paths
 	void BindPaths(const Value &input);
 	//! The overloads of a function for a path and for a list of paths
@@ -120,6 +121,8 @@ public:
 
 	static void GetSnapshotTypes(vector<LogicalType> &return_types, vector<Identifier> &names);
 	static vector<Value> GetSnapshotValues(const DuckLakeSnapshotInfo &snapshot);
+	//! The change list of a snapshot as the snapshots function shows it
+	static Value ChangesMadeToValue(const string &changes_made);
 };
 
 class DuckLakeSnapshotsSinceFunction : public DuckLakeBaseMetadataFunction {
@@ -229,6 +232,11 @@ public:
 class DuckLakeResetBranchFunction : public TableFunction {
 public:
 	DuckLakeResetBranchFunction();
+};
+
+class DuckLakeMergeBranchFunction : public TableFunction {
+public:
+	DuckLakeMergeBranchFunction();
 };
 
 class DuckLakeBranchesFunction : public DuckLakeBaseMetadataFunction {

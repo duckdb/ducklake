@@ -1,0 +1,119 @@
+# name: test/sql/branches/branch_merge_expired_changes.test
+# description: a merge is refused where main holds no changes row for a snapshot since the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# t and z are the tables 1 and 2, t holds six inlined rows at 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(6)
+
+# the creation is snapshot 4, dev continues from 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main inlines six more rows at 5 and flushes at 6: one data file holds rows from before and behind the fork
+statement ok
+INSERT INTO dl.t SELECT range FROM range(6, 12)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+# dev reads its six rows through that file and removes the file at 4
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[0, 1, 2, 3, 4, 5]
+
+statement ok
+SET VARIABLE removed = (SELECT data_file FROM ducklake_list_files('dl', 't'))
+
+statement ok
+CALL ducklake_remove_data_files('dev', 't', [getvariable('removed')])
+
+statement ok
+DETACH dev
+
+# with a changes row for each snapshot of main the removal meets the insert of main
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	7	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# an expiry keeps the changes row of the snapshot it removes, at 7: the removal still meets the insert
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [5])
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	8	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# by hand, what a release before 2.0 left of that expiry: the changes row is gone with the snapshot row
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5 AND branch_id = 0
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Cannot merge branch "dev", main holds no changes row for 1 of its 4 snapshots since snapshot 3
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", main holds no changes row for 1 of its 4 snapshots since snapshot 3
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+
+# late continues from 7, above the snapshot without a changes row, and merges behind a commit of main
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO late.t VALUES (100)
+
+statement ok
+DETACH late
+
+statement ok
+INSERT INTO dl.z VALUES (1)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'late')
+----
+8	10
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 100]
+
+statement ok
+DETACH dl

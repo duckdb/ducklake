@@ -1,0 +1,477 @@
+# name: test/sql/branches/branch_merge_replay.test
+# description: a merge replays the snapshots of a branch above what main committed since the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.o VALUES (10)
+
+statement ok
+CREATE TEMP TABLE fork_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE fork_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+# the snapshots 5 to 13 become the commits of a branch that forks at 4
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CREATE TABLE dl.n (a INTEGER)
+
+statement ok
+INSERT INTO dl.n VALUES (7)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN k INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (5, 50)
+
+statement ok
+CALL ducklake_create_tag('dl', 'mark', version => 8)
+
+# the end of a column row the branch wrote and the end of a column row of main
+statement ok
+ALTER TABLE dl.t RENAME COLUMN k TO kk
+
+statement ok
+ALTER TABLE dl.t RENAME COLUMN i TO ii
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, t_rows VARCHAR, n_rows VARCHAR)
+
+loop v 5 14
+
+statement ok
+INSERT INTO want SELECT {v}, (SELECT list(r ORDER BY r)::VARCHAR FROM (FROM dl.t AT (VERSION => {v})) r), NULL
+
+endloop
+
+loop v 7 14
+
+statement ok
+UPDATE want SET n_rows = (SELECT list(r ORDER BY r)::VARCHAR FROM (FROM dl.n AT (VERSION => {v})) r) WHERE v = {v}
+
+endloop
+
+query ITT
+SELECT * FROM want ORDER BY v
+----
+5	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]	NULL
+6	[{'i': 2}, {'i': 3}, {'i': 4}]	NULL
+7	[{'i': 2}, {'i': 3}, {'i': 4}]	NULL
+8	[{'i': 2}, {'i': 3}, {'i': 4}]	[{'a': 7}]
+9	[{'i': 2, 'k': NULL}, {'i': 3, 'k': NULL}, {'i': 4, 'k': NULL}]	[{'a': 7}]
+10	[{'i': 2, 'k': NULL}, {'i': 3, 'k': NULL}, {'i': 4, 'k': NULL}, {'i': 5, 'k': 50}]	[{'a': 7}]
+11	[{'i': 2, 'k': NULL}, {'i': 3, 'k': NULL}, {'i': 4, 'k': NULL}, {'i': 5, 'k': 50}]	[{'a': 7}]
+12	[{'i': 2, 'kk': NULL}, {'i': 3, 'kk': NULL}, {'i': 4, 'kk': NULL}, {'i': 5, 'kk': 50}]	[{'a': 7}]
+13	[{'ii': 2, 'kk': NULL}, {'ii': 3, 'kk': NULL}, {'ii': 4, 'kk': NULL}, {'ii': 5, 'kk': 50}]	[{'a': 7}]
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 4
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 4
+
+foreach kind file_visibility delete_file_visibility
+
+statement ok
+UPDATE meta.ducklake_{kind} SET branch_id = 1 WHERE snapshot_id > 4
+
+endloop
+
+foreach kind schema table view column partition_info sort_info macro tag column_tag view_column_tag schema_versions
+
+statement ok
+UPDATE meta.ducklake_{kind} SET branch_id = 1 WHERE begin_snapshot > 4
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_snapshot_tag SET branch_id = 1, snapshot_branch_id = 1
+
+foreach kind schema table view column partition sort macro tag column_tag view_column_tag snapshot_tag
+
+statement ok
+UPDATE meta.ducklake_{kind}_visibility SET branch_id = 1 WHERE end_snapshot > 4
+
+statement ok
+UPDATE meta.ducklake_{kind}_visibility SET row_branch_id = 1 WHERE row_snapshot > 4
+
+endloop
+
+# every branch numbers the rows of a table from its stats row, the counter stays where the branch left it
+statement ok
+CREATE TEMP TABLE head_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+DELETE FROM meta.ducklake_table_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_stats SELECT table_id, CASE WHEN f.table_id IS NULL THEN 0 ELSE f.record_count END,
+    coalesce(h.next_row_id, f.next_row_id), coalesce(f.file_size_bytes, 0)
+FROM head_stats h FULL JOIN fork_stats f USING (table_id)
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_column_stats SELECT * FROM fork_column_stats
+
+# main numbers its next entries and files above those of the branch, as one counter for the catalog does
+statement ok
+UPDATE meta.ducklake_snapshot SET next_catalog_id = (SELECT max(next_catalog_id) FROM meta.ducklake_snapshot),
+    next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot) WHERE branch_id = 0 AND snapshot_id = 4
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main commits the snapshots 5 to 7 of its own, one of them changes the schema
+statement ok
+INSERT INTO dl.o VALUES (11)
+
+statement ok
+CREATE TABLE dl.m (x INTEGER)
+
+statement ok
+INSERT INTO dl.m VALUES (1)
+
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id ORDER BY 1
+----
+0	[0, 1, 2, 3, 4, 5, 6, 7]
+1	[5, 6, 7, 8, 9, 10, 11, 12, 13]
+
+foreach kind file_visibility delete_file_visibility schema_versions snapshot_tag
+
+statement ok
+CREATE TEMP TABLE before_{kind} AS SELECT * FROM meta.ducklake_{kind}
+
+endloop
+
+foreach kind schema table view column tag
+
+statement ok
+CREATE TEMP TABLE before_{kind} AS SELECT * FROM meta.ducklake_{kind}
+
+statement ok
+CREATE TEMP TABLE before_{kind}_visibility AS SELECT * FROM meta.ducklake_{kind}_visibility
+
+endloop
+
+statement ok
+CREATE TEMP TABLE before_snapshot AS SELECT snapshot_id, schema_version, branch_id FROM meta.ducklake_snapshot
+
+statement ok
+CREATE TEMP TABLE before_changes AS SELECT snapshot_id, changes_made, branch_id FROM meta.ducklake_snapshot_changes
+
+# every snapshot of the branch lands three above its id, none meets a conflict
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+5	8	NULL
+6	9	NULL
+7	10	NULL
+8	11	NULL
+9	12	NULL
+10	13	NULL
+11	14	NULL
+12	15	NULL
+13	16	NULL
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
+----
+9
+
+# the snapshot of the merge follows them, the schema versions of the branch lie above the one main added
+query III
+SELECT snapshot_id, schema_version, branch_id FROM meta.ducklake_snapshot WHERE snapshot_id > 4 ORDER BY ALL
+----
+5	2	0
+6	3	0
+7	3	0
+8	3	0
+9	3	0
+10	4	0
+11	4	0
+12	5	0
+13	5	0
+14	5	0
+15	6	0
+16	7	0
+17	7	0
+
+statement ok
+CREATE TEMP TABLE got_snapshot AS SELECT snapshot_id, schema_version, branch_id FROM meta.ducklake_snapshot
+
+query I
+SELECT count(*) FROM ((SELECT * REPLACE (snapshot_id + 3 AS snapshot_id, schema_version + 1 AS schema_version,
+    0 AS branch_id) FROM before_snapshot WHERE branch_id = 1) EXCEPT SELECT * FROM got_snapshot)
+----
+0
+
+# main reads at every replayed snapshot what the branch read three snapshots earlier, and its own tables beside
+loop v 5 14
+
+query I
+SELECT (SELECT t_rows FROM want WHERE v = {v}) IS NOT DISTINCT FROM (SELECT list(r ORDER BY r)::VARCHAR
+    FROM (FROM dl.t AT (VERSION => {v} + 3)) r)
+----
+true
+
+query I
+SELECT list(i ORDER BY i) FROM dl.o AT (VERSION => {v} + 3)
+----
+[10, 11]
+
+endloop
+
+loop v 7 14
+
+query I
+SELECT (SELECT n_rows FROM want WHERE v = {v}) IS NOT DISTINCT FROM (SELECT list(r ORDER BY r)::VARCHAR
+    FROM (FROM dl.n AT (VERSION => {v} + 3)) r)
+----
+true
+
+endloop
+
+# the snapshots main held before read what they read
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)), (SELECT list(i ORDER BY i) FROM dl.o AT (VERSION => 4)),
+    (SELECT count(*) FROM dl.m AT (VERSION => 7))
+----
+[1, 2, 3]	[10]	1
+
+statement error
+SELECT * FROM dl.n AT (VERSION => 7)
+----
+does not exist
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.n), (SELECT count(*) FROM dl.o), (SELECT count(*) FROM dl.m)
+----
+4	1	2	1
+
+query I
+SELECT list(ii ORDER BY ii) FROM dl.t WHERE kk >= 50
+----
+[5]
+
+# the tag of the branch names the snapshot it named, three above
+query TI
+SELECT tag_name, snapshot_id FROM ducklake_tags('dl')
+----
+mark	11
+
+query I
+SELECT a FROM dl.n AT (VERSION => 'mark')
+----
+7
+
+# every row of the branch is a row of main with its snapshots moved by three, the rows of main are as they were
+foreach kind file_visibility delete_file_visibility
+
+statement ok
+CREATE TEMP TABLE got_{kind} AS SELECT * FROM meta.ducklake_{kind}
+
+query II
+SELECT count(*), (SELECT count(*) > 0 FROM before_{kind} WHERE branch_id = 1) FROM (
+    (SELECT * REPLACE (CASE WHEN branch_id = 1 THEN snapshot_id + 3 ELSE snapshot_id END AS snapshot_id, 0 AS branch_id)
+    FROM before_{kind} EXCEPT SELECT * FROM got_{kind}) UNION ALL (SELECT * FROM got_{kind} EXCEPT
+    SELECT * REPLACE (CASE WHEN branch_id = 1 THEN snapshot_id + 3 ELSE snapshot_id END AS snapshot_id, 0 AS branch_id)
+    FROM before_{kind}))
+----
+0	true
+
+endloop
+
+foreach kind schema table view column tag
+
+statement ok
+CREATE TEMP TABLE got_{kind} AS SELECT * FROM meta.ducklake_{kind}
+
+query I
+SELECT count(*) FROM ((SELECT * REPLACE (CASE WHEN branch_id = 1 THEN begin_snapshot + 3 ELSE begin_snapshot END
+    AS begin_snapshot, 0 AS branch_id) FROM before_{kind} EXCEPT SELECT * FROM got_{kind}) UNION ALL
+    (SELECT * FROM got_{kind} EXCEPT SELECT * REPLACE (CASE WHEN branch_id = 1 THEN begin_snapshot + 3
+    ELSE begin_snapshot END AS begin_snapshot, 0 AS branch_id) FROM before_{kind}))
+----
+0
+
+statement ok
+CREATE TEMP TABLE got_{kind}_visibility AS SELECT * FROM meta.ducklake_{kind}_visibility
+
+statement ok
+CREATE TEMP TABLE want_{kind}_visibility AS SELECT * REPLACE (CASE WHEN branch_id = 1 THEN end_snapshot + 3
+    ELSE end_snapshot END AS end_snapshot, 0 AS branch_id, CASE WHEN row_branch_id = 1 THEN row_snapshot + 3
+    ELSE row_snapshot END AS row_snapshot, 0 AS row_branch_id) FROM before_{kind}_visibility
+
+query I
+SELECT count(*) FROM ((SELECT * FROM want_{kind}_visibility EXCEPT SELECT * FROM got_{kind}_visibility) UNION ALL
+    (SELECT * FROM got_{kind}_visibility EXCEPT SELECT * FROM want_{kind}_visibility))
+----
+0
+
+endloop
+
+# the branch wrote a table row, column rows of two tables and two ends, of a column row of its own and of one of main
+query IIII
+SELECT (SELECT count(*) FROM before_table WHERE branch_id = 1), (SELECT count(*) FROM before_column WHERE branch_id = 1),
+    (SELECT list((row_branch_id, row_snapshot, end_snapshot) ORDER BY end_snapshot) FROM before_column_visibility
+    WHERE branch_id = 1), (SELECT list((row_branch_id, row_snapshot, end_snapshot) ORDER BY end_snapshot)
+    FROM got_column_visibility)
+----
+1	4	[(1, 9, 12), (0, 1, 13)]	[(0, 12, 15), (0, 1, 16)]
+
+# the schema versions of the branch moved by the one version main added, behind its snapshot
+statement ok
+CREATE TEMP TABLE got_schema_versions AS SELECT * FROM meta.ducklake_schema_versions
+
+query I
+SELECT count(*) FROM ((SELECT * REPLACE (CASE WHEN branch_id = 1 THEN begin_snapshot + 3 ELSE begin_snapshot END
+    AS begin_snapshot, CASE WHEN branch_id = 1 THEN schema_version + 1 ELSE schema_version END AS schema_version,
+    0 AS branch_id) FROM before_schema_versions EXCEPT SELECT * FROM got_schema_versions) UNION ALL
+    (SELECT * FROM got_schema_versions EXCEPT SELECT * REPLACE (CASE WHEN branch_id = 1 THEN begin_snapshot + 3
+    ELSE begin_snapshot END AS begin_snapshot, CASE WHEN branch_id = 1 THEN schema_version + 1 ELSE schema_version END
+    AS schema_version, 0 AS branch_id) FROM before_schema_versions))
+----
+0
+
+statement ok
+CREATE TEMP TABLE got_snapshot_tag AS SELECT * FROM meta.ducklake_snapshot_tag
+
+query I
+SELECT count(*) FROM (SELECT * REPLACE (begin_snapshot + 3 AS begin_snapshot, snapshot_id + 3 AS snapshot_id,
+    0 AS branch_id, 0 AS snapshot_branch_id) FROM before_snapshot_tag EXCEPT SELECT * FROM got_snapshot_tag)
+----
+0
+
+# main holds a copy of every change list of the branch three snapshots above, the branch keeps its rows and its fence
+statement ok
+CREATE TEMP TABLE got_changes AS SELECT snapshot_id, changes_made, branch_id FROM meta.ducklake_snapshot_changes
+
+query I
+SELECT count(*) FROM (SELECT snapshot_id + 3, changes_made, 0 FROM before_changes WHERE branch_id = 1
+    EXCEPT SELECT * FROM got_changes)
+----
+0
+
+query IT
+SELECT snapshot_id, changes_made FROM got_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+5	inserted_into_table:1
+6	deleted_from_table:1
+7	created_table:"main"."n"
+8	inserted_into_table:3
+9	altered_table:1
+10	inserted_into_table:1
+11	created_tag:"mark"
+12	altered_table:1
+13	altered_table:1
+14	NULL
+
+query IT
+SELECT snapshot_id, changes_made FROM got_changes WHERE branch_id = 0 AND snapshot_id > 13 ORDER BY snapshot_id
+----
+14	created_tag:"mark"
+15	altered_table:1
+16	altered_table:1
+17	merged_branch:"dev"
+
+query I
+SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'
+----
+0
+
+# the record of the merge names every snapshot of the branch under the id it had and the id it has on main
+query IIITT
+SELECT branch_id, merge_snapshot_id, old_branch_id, list(old_snapshot_id ORDER BY old_snapshot_id),
+    list(new_snapshot_id ORDER BY old_snapshot_id) FROM meta.ducklake_snapshot_remap GROUP BY ALL
+----
+0	17	1	[5, 6, 7, 8, 9, 10, 11, 12, 13]	[8, 9, 10, 11, 12, 13, 14, 15, 16]
+
+# main goes on above the ids, the rows and the versions of both
+statement ok
+INSERT INTO dl.t VALUES (6, 60)
+
+statement ok
+CREATE TABLE dl.z (c INTEGER)
+
+statement ok
+INSERT INTO dl.n VALUES (8)
+
+query III
+SELECT (SELECT list(ii ORDER BY ii) FROM dl.t), (SELECT list(a ORDER BY a) FROM dl.n), (SELECT count(*) FROM dl.z)
+----
+[2, 3, 4, 5, 6]	[7, 8]	0
+
+query I
+SELECT count(*) = count(DISTINCT rowid) FROM dl.t
+----
+true
+
+statement ok
+CREATE TEMP TABLE ids AS SELECT DISTINCT table_id AS id FROM meta.ducklake_table
+
+statement ok
+INSERT INTO ids SELECT DISTINCT schema_id FROM meta.ducklake_schema
+
+query II
+SELECT count(*) = count(DISTINCT id), (SELECT count(*) = count(DISTINCT data_file_id) FROM meta.ducklake_data_file)
+FROM ids
+----
+true	true
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT list(ii ORDER BY ii) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 9))
+----
+[2, 3, 4, 5, 6]	[2, 3, 4]
+
+statement ok
+DETACH dl
