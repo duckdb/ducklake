@@ -4246,14 +4246,21 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	if (context.KeepsTableStats()) {
 		auto compacted = local_changes.GetCompactedTables();
 		refreshed_record_counts.insert(compacted.begin(), compacted.end());
+		refreshed_table_sizes.insert(compacted.begin(), compacted.end());
 		for (auto &entry : dropped_file_stats) {
 			refreshed_record_counts.insert(entry.first);
 		}
 	}
 	bool has_table_data_changes = local_changes.HasChanges();
-	NewDataInfo new_data;
+	map<TableIndex, idx_t> pending_inlined_rows;
 	if (has_table_data_changes) {
-		new_data = GetNewDataFiles(batch_queries, commit_state, get_stats_map(), context, attempt_dropped_file_stats);
+		auto new_data =
+		    GetNewDataFiles(batch_queries, commit_state, get_stats_map(), context, attempt_dropped_file_stats);
+		if (!refreshed_record_counts.empty()) {
+			for (auto &entry : new_data.new_inlined_data) {
+				pending_inlined_rows[entry.table_id] += entry.data->Count();
+			}
+		}
 		batch_queries += write_data_files_sql(new_data.new_files);
 		batch_queries += context.write_inlined_data(commit_snapshot, new_data.new_inlined_data, new_tables_result,
 		                                            new_inlined_data_tables_result);
@@ -4339,12 +4346,6 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 				commit_state.TakeFileId();
 			}
 		}
-
-		if (context.KeepsTableStats()) {
-			// compacted files differ in size from their sources
-			auto compacted_tables = local_changes.GetCompactedTables();
-			refreshed_table_sizes.insert(compacted_tables.begin(), compacted_tables.end());
-		}
 	}
 	// runs after this commit writes its files and table stats, so it clears those too
 	batch_queries += DuckLakeMetadataManager::WriteRefinedTimestampStats(commit_state.refined_timestamp_columns,
@@ -4373,24 +4374,30 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			}
 		}
 	}
-	map<TableIndex, idx_t> pending_inlined_rows;
-	for (auto &entry : new_data.new_inlined_data) {
-		pending_inlined_rows[entry.table_id] += entry.data->Count();
-	}
 	set<TableIndex> file_totals;
 	for (auto &table_id : refreshed_record_counts) {
-		auto has_inlined_file_deletions = context.inlined_file_deletion_table_exists(table_id);
+		// The unfiltered listing covers exactly the files at its snapshot. A retry over a newer
+		// head or a write to this table must count the resulting file set again.
+		using FileRows = DuckLakeMetadataManager::FileRows;
+		auto file_rows = FileRows::DATA_FILES;
+		auto dropped = dropped_file_stats.find(table_id);
+		if (dropped != dropped_file_stats.end() && dropped->second.all_files_dropped_at.IsValid() &&
+		    dropped->second.all_files_dropped_at.GetIndex() + 1 == commit_snapshot.snapshot_id &&
+		    !local_changes.HasAnyLocalChanges(table_id)) {
+			file_rows = FileRows::NONE;
+		} else if (context.inlined_file_deletion_table_exists(table_id)) {
+			file_rows = FileRows::WITH_INLINED_DELETIONS;
+		}
 		auto refresh_file_size = refreshed_table_sizes.erase(table_id) > 0;
-		if (row_count_inlined_tables[table_id].empty() && pending_inlined_rows[table_id] == 0 &&
-		    !has_inlined_file_deletions && refresh_file_size) {
+		if (file_rows == FileRows::DATA_FILES && refresh_file_size && row_count_inlined_tables[table_id].empty() &&
+		    pending_inlined_rows[table_id] == 0) {
 			file_totals.insert(table_id);
 			continue;
 		}
 		batch_queries += DuckLakeMetadataManager::RefreshTableRowCountSql(
 		    table_id, row_count_inlined_tables[table_id], pending_inlined_rows[table_id], context.InlinedColNames(),
-		    context.SupportsV1_1Metadata(), has_inlined_file_deletions, refresh_file_size,
-		    context.supports_data_modifying_cte, context.SupportsFileVisibilityEvents(),
-		    context.SupportsRowVisibility());
+		    context.SupportsV1_1Metadata(), file_rows, refresh_file_size, context.supports_data_modifying_cte,
+		    context.SupportsFileVisibilityEvents(), context.SupportsRowVisibility());
 	}
 	batch_queries += DuckLakeMetadataManager::RefreshTableFileTotalsSql(file_totals, context.SupportsV1_1Metadata(),
 	                                                                    context.supports_data_modifying_cte,

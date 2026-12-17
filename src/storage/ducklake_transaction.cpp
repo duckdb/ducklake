@@ -3359,6 +3359,10 @@ void DuckLakeTransaction::DropFile(TableIndex table_id, DataFileIndex data_file_
 	stats.file_size_bytes += file_size_bytes;
 }
 
+void DuckLakeTransaction::MarkAllFilesDropped(TableIndex table_id, idx_t snapshot_id) {
+	state->dropped_file_stats.at(table_id).all_files_dropped_at = snapshot_id;
+}
+
 void DuckLakeTransaction::MarkDeleteAttempted(TableIndex table_id) {
 	lock_guard<mutex> guard(delete_attempted_lock);
 	state->tables_delete_attempted.insert(table_id);

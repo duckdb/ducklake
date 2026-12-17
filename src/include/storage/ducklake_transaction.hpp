@@ -75,6 +75,8 @@ struct FlushedInlinedTableInfo {
 };
 
 struct DroppedDataFileStats {
+	//! Set only after matching every committed file in an unfiltered listing.
+	optional_idx all_files_dropped_at;
 	idx_t row_count = 0;
 	idx_t file_size_bytes = 0;
 };
@@ -439,6 +441,7 @@ public:
 		return new_name_maps;
 	}
 	bool FileIsDropped(const string &path) const;
+	void MarkAllFilesDropped(TableIndex table_id, idx_t snapshot_id);
 	//! Check if there are any uncommitted changes for this table (inserts, deletes, or dropped files)
 	bool HasAnyLocalChanges(TableIndex table_id) const;
 

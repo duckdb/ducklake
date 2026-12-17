@@ -9571,32 +9571,38 @@ static string SumRowCountsSql(vector<string> counts) {
 string DuckLakeMetadataManager::RefreshTableRowCountSql(TableIndex table_id, const set<string> &inlined_tables,
                                                         idx_t pending_inlined_rows,
                                                         const DuckLakeInlinedColNames &col_names,
-                                                        bool include_exactness, bool has_inlined_file_deletions,
+                                                        bool include_exactness, FileRows file_rows,
                                                         bool refresh_file_size, bool supports_data_modifying_cte,
                                                         bool file_events, bool row_visibility) {
 	auto data_files = DataFileSource(file_events, "{METADATA_CATALOG}", table_id.index);
 	auto delete_files = DeleteFileSource(file_events, "{METADATA_CATALOG}", table_id.index);
 	vector<string> counts;
 	vector<string> deleted_counts;
-	counts.push_back(StringUtil::Format(R"(SELECT
+	if (file_rows == FileRows::NONE) {
+		// Even an empty file set can have stored inlined rows and deletions.
+		counts.push_back("SELECT 0 AS n");
+		deleted_counts.push_back("SELECT 0 AS n");
+	} else {
+		counts.push_back(StringUtil::Format(R"(SELECT
 CASE WHEN COUNT(record_count) = COUNT(*) THEN COALESCE(SUM(record_count), 0) ELSE NULL END AS n
 FROM %s data
 WHERE table_id = %d AND end_snapshot IS NULL)",
-	                                    data_files, table_id.index));
-	deleted_counts.push_back(StringUtil::Format(R"(SELECT COALESCE(SUM(del.delete_count), 0) AS n
+		                                    data_files, table_id.index));
+		deleted_counts.push_back(StringUtil::Format(R"(SELECT COALESCE(SUM(del.delete_count), 0) AS n
 FROM %s del
 JOIN %s data ON del.data_file_id = data.data_file_id
 WHERE data.table_id = %d AND data.end_snapshot IS NULL AND del.end_snapshot IS NULL)",
-	                                            delete_files, data_files, table_id.index));
-	if (has_inlined_file_deletions) {
-		// the files and inlined rows above are those of main, so are the deletions
-		deleted_counts.push_back(StringUtil::Format(
-		    R"(SELECT COUNT(*) AS n
+		                                            delete_files, data_files, table_id.index));
+		if (file_rows == FileRows::WITH_INLINED_DELETIONS) {
+			// the files and inlined rows above are those of main, so are the deletions
+			deleted_counts.push_back(StringUtil::Format(
+			    R"(SELECT COUNT(*) AS n
 FROM {METADATA_CATALOG}.%s del
 JOIN %s data ON del.file_id = data.data_file_id
 WHERE data.table_id = %d AND data.end_snapshot IS NULL AND %s)",
-		    SQLQuotedIdentifier::ToString(InlinedFileDeletionTableName(table_id)), data_files, table_id.index,
-		    InlinedDeletionView(row_visibility, DuckLakeBranchChain::Main(), "del", "{SNAPSHOT_ID}")));
+			    SQLQuotedIdentifier::ToString(InlinedFileDeletionTableName(table_id)), data_files, table_id.index,
+			    InlinedDeletionView(row_visibility, DuckLakeBranchChain::Main(), "del", "{SNAPSHOT_ID}")));
+		}
 	}
 	for (auto &table_name : inlined_tables) {
 		auto inlined_rows = InlinedRowSource(Identifier(table_name), col_names, row_visibility);
@@ -9615,7 +9621,9 @@ WHERE data.table_id = %d AND data.end_snapshot IS NULL AND %s)",
 	auto exactness = include_exactness ? ", min_is_exact=NULL, max_is_exact=NULL" : "";
 	auto row_count = SumRowCountsSql(std::move(counts));
 	string file_size;
-	if (refresh_file_size) {
+	if (file_rows == FileRows::NONE) {
+		file_size = ", file_size_bytes = 0";
+	} else if (refresh_file_size) {
 		file_size = StringUtil::Format(R"(, file_size_bytes = (
     SELECT COALESCE(SUM(data.file_size_bytes), 0)
     FROM %s data

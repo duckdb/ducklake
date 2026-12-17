@@ -812,11 +812,11 @@ public:
 	//! Refresh tables without inlined rows or inlined file deletions together.
 	static string RefreshTableFileTotalsSql(const set<TableIndex> &table_ids, bool include_exactness,
 	                                        bool supports_data_modifying_cte, bool file_events);
+	enum class FileRows : uint8_t { NONE, DATA_FILES, WITH_INLINED_DELETIONS };
 	static string RefreshTableRowCountSql(TableIndex table_id, const set<string> &inlined_tables,
 	                                      idx_t pending_inlined_rows, const DuckLakeInlinedColNames &col_names,
-	                                      bool include_exactness, bool has_inlined_file_deletions,
-	                                      bool refresh_file_size, bool supports_data_modifying_cte, bool file_events,
-	                                      bool row_visibility);
+	                                      bool include_exactness, FileRows file_rows, bool refresh_file_size,
+	                                      bool supports_data_modifying_cte, bool file_events, bool row_visibility);
 	static SnapshotChangeInfo
 	GetSnapshotAndStatsAndChanges(SnapshotAndStats &current_snapshot,
 	                              const std::function<unique_ptr<QueryResult>(string)> &executor, const string &query,
