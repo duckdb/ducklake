@@ -213,16 +213,15 @@ bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, Global
 			auto &filter = static_cast<DuckLakeDeleteFilter &>(*deletion_filter);
 			vector<idx_t> deleted_ordinals;
 			auto &deleted_row_ids = filter.delete_data->deleted_rows;
-			idx_t current_idx = 0;
 			idx_t ordinal_position = 0;
 			for (auto &chunk : data->data->Chunks()) {
 				auto &row_id_vector = chunk.data.back();
 				auto row_id_data = FlatVector::GetData<int64_t>(row_id_vector);
 				for (idx_t r = 0; r < chunk.size(); r++) {
+					// the rows of a REST catalog are not in row id order
 					auto row_id = NumericCast<idx_t>(row_id_data[r]);
-					if (current_idx < deleted_row_ids.size() && deleted_row_ids[current_idx] == row_id) {
+					if (std::binary_search(deleted_row_ids.begin(), deleted_row_ids.end(), row_id)) {
 						deleted_ordinals.push_back(ordinal_position);
-						current_idx++;
 					}
 					ordinal_position++;
 				}
