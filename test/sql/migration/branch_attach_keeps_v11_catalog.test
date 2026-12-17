@@ -1,0 +1,80 @@
+# name: test/sql/migration/branch_attach_keeps_v11_catalog.test
+# description: a BRANCH attach migrates no catalog, a 1.1 catalog keeps its version and its layout
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+DETACH dl
+
+# with the migration option the attach would migrate the catalog before it finds no branch of that name
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', AUTOMATIC_MIGRATION TRUE)
+----
+A BRANCH attach does not create or migrate a DuckLake - attach the catalog without BRANCH first
+
+statement ok
+DETACH DATABASE IF EXISTS meta
+
+# without the option the catalog loads at its own version, which has no branches
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement ok
+DETACH DATABASE IF EXISTS meta
+
+# the catalog kept its version, its snapshot tables were not renamed and it got no branch table
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT value FROM meta.ducklake_metadata WHERE key = 'version'
+----
+1.1
+
+query I
+SELECT list(table_name ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'meta'
+    AND schema_name IN ('main', 'public') AND (table_name LIKE 'ducklake_snapshot%' OR table_name = 'ducklake_branch')
+----
+[ducklake_snapshot, ducklake_snapshot_changes]
+
+query I
+SELECT i FROM dl.t
+----
+42
+
+statement ok
+DETACH dl
+
+# main as a branch name is a plain attach and migrates the catalog
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'main', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT value FROM meta.ducklake_metadata WHERE key = 'version'
+----
+2.0-dev1
+
+query I
+SELECT i FROM dl.t
+----
+42

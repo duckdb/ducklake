@@ -66,6 +66,12 @@
         "test/sql/delete/delete_file_corrupt.test",
         "test/sql/table_changes/ducklake_table_deletions_corrupt_delete_file.test"
       ]
+    },
+    {
+      "reason": "Writes and reads 9000 small files, which the object store of this job answers with connection errors; the statement texts it pins do not depend on the store.",
+      "paths": [
+        "test/sql/branches/branchless_file_event_list_texts.test"
+      ]
     }
   ]
 }

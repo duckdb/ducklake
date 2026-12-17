@@ -1,0 +1,1206 @@
+# name: test/sql/branches/branch_reset.test
+# description: a reset moves the name of a branch to a new branch id that continues from a snapshot of its lineage
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# a time at which snapshot 1 of main was its head, and one for its snapshot 2
+statement ok
+SET VARIABLE time_behind_main_1 = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 1)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+statement ok
+SET VARIABLE time_behind_main_2 = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 2)
+
+# dev continues from snapshot 2 of main, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# nothing commits on a branch yet, dev holds the snapshots 3 to 7 by hand and each adds a file with ten times its id
+loop k 3 8
+
+statement ok
+COPY (SELECT ({k} * 10)::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_{k}.parquet'
+    (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, 1000, 1000 + {k}, 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, 'inserted_into_table:1', NULL, NULL, NULL, 1)
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1000 + {k}, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_{k}.parquet', false,
+    'parquet', 1, file_size_bytes, {k} * 100 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_{k}.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1000 + {k}, {k}, false)
+
+# a time at which this snapshot was the head of dev
+statement ok
+SET VARIABLE time_behind_{k} = (SELECT snapshot_time::TIMESTAMPTZ FROM meta.ducklake_snapshot
+    WHERE branch_id = 1 AND snapshot_id = {k})
+
+endloop
+
+# main commits its snapshot 4, plain continues from it and holds no snapshot of its own
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+statement ok
+CALL ducklake_create_branch('dl', 'plain')
+
+# no function creates a branch on a branch yet, kid continues from snapshot 5 of dev and holds a snapshot 6 by hand
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (3, 'kid', 1, 5)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 6, NOW(), schema_version, 1000, 1010, 3 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, NULL, NULL, NULL, NULL, 3)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	plain	0	4
+3	kid	1	5
+
+# the attaches name no mode, a read only attach of a DuckDB file catalog does not stand beside its writable attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query III
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_dev.snapshots())
+----
+7	[1, 2, 3, 4, 30, 40, 50, 60, 70]	[0, 1, 2, 3, 4, 5, 6, 7]
+
+statement ok
+DETACH at_dev
+
+# the function returns no rows in one column
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_reset_branch('dl', 'dev', version => 2))
+----
+Success	BOOLEAN
+
+# a statement that asks no row of the function does not run it, the branch rows and the head of main stay
+statement ok
+SELECT * FROM ducklake_reset_branch('dl', 'dev', version => 4) LIMIT 0
+
+statement ok
+SELECT * FROM ducklake_reset_branch('dl', 'dev', version => 4) WHERE false
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	plain	0	4
+3	kid	1	5
+
+query I
+SELECT max(snapshot_id) FROM ducklake_snapshots('dl')
+----
+5
+
+# a call names its branch and the snapshot to go back to, the name is asked for first
+statement error
+CALL ducklake_reset_branch('dl', NULL, version => 2)
+----
+Branch name cannot be NULL or empty
+
+statement error
+CALL ducklake_reset_branch('dl', '')
+----
+Branch name cannot be NULL or empty
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev')
+----
+ducklake_reset_branch: specify version or timestamp
+
+# the snapshot is asked for ahead of every check of the branch
+statement error
+CALL ducklake_reset_branch('dl', 'main')
+----
+ducklake_reset_branch: specify version or timestamp
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => NULL)
+----
+The version option must be a non-null integer.
+
+# a snapshot id is not negative, the option is cast as the version of a creation is
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => -1)
+----
+Type INT64 with value -1 can't be cast because the value is out of range for the destination type UINT64
+
+# a version and a timestamp each name the snapshot, a call gives one of them
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 2, timestamp => getvariable('time_behind_3'))
+----
+ducklake_reset_branch: specify either version or timestamp, not both
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => NULL)
+----
+The timestamp option must be a non-null timestamp.
+
+# the head a caller expects is a snapshot id
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 2, expected_snapshot => NULL)
+----
+The expected_snapshot option must be a non-null integer.
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 2, expected_snapshot => -1)
+----
+Type INT64 with value -1 can't be cast because the value is out of range for the destination type UINT64
+
+# main is never reset, in any case
+statement error
+CALL ducklake_reset_branch('dl', 'main', version => 1)
+----
+The main branch cannot be reset
+
+statement error
+CALL ducklake_reset_branch('dl', 'MAIN', version => 1)
+----
+The main branch cannot be reset
+
+statement error
+CALL ducklake_reset_branch('dl', 'nope', version => 1)
+----
+A branch with the name "nope" does not exist
+
+# the version is read in the lineage of the branch, 9 lies above the head 7 of dev
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 9)
+----
+No snapshot found at version 9 of branch "dev"
+
+# main holds a snapshot 5, the lineage of plain ends at 4, the text names the branch as its row spells it
+statement error
+CALL ducklake_reset_branch('dl', 'PLAIN', version => 5)
+----
+No snapshot found at version 5 of branch "plain"
+
+# a branch is not reset to its head
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 7)
+----
+Branch "dev" is at snapshot 7 already
+
+statement error
+CALL ducklake_reset_branch('dl', 'Plain', version => 4)
+----
+Branch "plain" is at snapshot 4 already
+
+# a time before the first snapshot names no snapshot, a time ahead of now is refused as time travel refuses it
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => TIMESTAMPTZ '2000-01-01 00:00:00+00')
+----
+No snapshot found at timestamp 2000-01-01 00:00:00+00
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => TIMESTAMPTZ '2100-01-01 00:00:00+00')
+----
+Cannot time travel to a future timestamp: 2100-01-01 00:00:00+00
+
+# the time of the call names the head, as does a time at which the head was the head
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => now())
+----
+Branch "dev" is at snapshot 7 already
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_7'))
+----
+Branch "dev" is at snapshot 7 already
+
+# a caller names the head it saw, a branch at another head is not reset
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 4, expected_snapshot => 6)
+----
+Branch "dev" is at snapshot 7, not the expected snapshot 6
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_4'), expected_snapshot => 8)
+----
+Branch "dev" is at snapshot 7, not the expected snapshot 8
+
+# the head of plain is the snapshot of main it continues from
+statement error
+CALL ducklake_reset_branch('dl', 'PLAIN', version => 2, expected_snapshot => 5)
+----
+Branch "plain" is at snapshot 4, not the expected snapshot 5
+
+# a snapshot outside the lineage and the head itself are told ahead of another head than the expected one
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 9, expected_snapshot => 6)
+----
+No snapshot found at version 9 of branch "dev"
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 7, expected_snapshot => 6)
+----
+Branch "dev" is at snapshot 7 already
+
+# a time is read in the lineage of dev, behind its snapshot 3 it names that snapshot and not the one main committed
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_3'))
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+2	plain	0	4
+3	kid	1	5
+NULL	dev	1	3
+
+statement ok
+ROLLBACK
+
+# at the expected head a time goes back to the snapshot that was the head of dev then
+statement ok
+BEGIN
+
+# main stood at its snapshot 3 at that time, the reset does not take what main read by it in the transaction
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('time_behind_5'))
+----
+[1, 2, 3, 4]
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_5'), expected_snapshot => 7)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+2	plain	0	4
+3	kid	1	5
+NULL	dev	1	5
+
+statement ok
+ROLLBACK
+
+# what the reset reads by a time over the chain of dev is not kept for main, whose snapshot 5 holds a fifth row
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_5'))
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('time_behind_5'))),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5))
+----
+[1, 2, 3, 4]	[1, 2, 3, 4, 5]
+
+statement ok
+ROLLBACK
+
+# a time at which main stood at its snapshot 2 names the snapshot dev continues from
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', timestamp => getvariable('time_behind_main_2'), expected_snapshot => 7)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+2	plain	0	4
+3	kid	1	5
+NULL	dev	0	2
+
+statement ok
+ROLLBACK
+
+# 4 names the snapshot dev committed itself and not the one of main, the new row continues from the row of dev
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+2	plain	0	4
+3	kid	1	5
+NULL	dev	1	4
+
+# the new row reads a snapshot of dev, which main does not hold, so main does not read the name
+statement error
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
+statement ok
+ROLLBACK
+
+# the transaction that reset dev to its own snapshot does not drop dev
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement error
+CALL ducklake_drop_branch('dl', 'DEV')
+----
+Branch "dev" is reset by this transaction and can be dropped after its commit
+
+statement ok
+ROLLBACK
+
+# kid continues from dev, a reset of dev to the snapshot dev continues from is accepted beside it
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+2	plain	0	4
+3	kid	1	5
+NULL	dev	0	2
+
+statement ok
+ROLLBACK
+
+# the refused calls and the transactions that were rolled back changed nothing
+query II
+SELECT (SELECT list(branch_id ORDER BY branch_id) FROM ducklake_branches('dl')),
+    (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+----
+[0, 1, 2, 3]	5
+
+# snapshot 4 of the lineage of kid is a snapshot of dev, the new row continues from the branch that owns it
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 4)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	plain	0	4
+4	kid	1	4
+
+# the old id of kid is dropped, the changes row of its snapshot stays and the reset took the key above it
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_branch WHERE branch_id = 3),
+    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 3),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 3)
+----
+0	0	[6, 7]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid')
+
+query III
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_kid.snapshots())
+----
+4	[1, 2, 3, 4, 30, 40]	[0, 1, 2, 3, 4]
+
+statement ok
+DETACH at_kid
+
+# snapshot 1 is a snapshot of main, kid continues from main and its chain gets shorter
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 1)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	plain	0	4
+5	kid	0	1
+
+# a branch with snapshots of its own is not read by name on main, plain is
+statement error
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'plain')
+----
+[1, 2, 3, 4, 5]
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'plain', version => 2)
+
+# the listing leaves out the rows that held the names, the new rows list last without an id
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+5	kid	0	1
+NULL	dev	0	2
+NULL	plain	0	2
+
+# inside the transaction both names read the snapshot they were reset to
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'plain'))
+----
+[1, 2, 3, 4]	[1, 2, 3, 4]
+
+statement error
+CALL ducklake_reset_branch('dl', 'DEV', version => 1)
+----
+Branch "dev" is reset by this transaction and can be reset again after its commit
+
+statement ok
+ROLLBACK
+
+# a rollback takes the resets back
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	plain	0	4
+5	kid	0	1
+
+query II
+SELECT (SELECT max(snapshot_id) FROM ducklake_snapshots('dl')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'plain'))
+----
+7	[1, 2, 3, 4, 5]
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+[3, 4, 5, 6, 7]
+
+# the reset to the snapshot dev continues from
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+# the name stands under a new id, one above the highest id a branch holds or held
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+2	plain	0	4
+5	kid	0	1
+6	dev	0	2
+
+# the old id is dropped, its changes rows stay and the reset took the key above its head
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_branch WHERE branch_id = 1),
+    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1)
+----
+0	0	0	[3, 4, 5, 6, 7, 8]
+
+query IIIII
+SELECT changes_made, author, commit_message, commit_extra_info, branch_id FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 AND snapshot_id = 8
+----
+NULL	NULL	NULL	NULL	1
+
+# the new id holds no row of its own
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 6),
+    (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 6),
+    (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 6)
+----
+0	0	0
+
+# the reset is one snapshot of main that records the name as created and as dropped
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 8
+----
+created_branch:"dev",dropped_branch:"dev"
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 5 ORDER BY snapshot_id
+----
+5	{branches_created=[plain]}
+6	{branches_created=[kid], branches_dropped=[kid]}
+7	{branches_created=[kid], branches_dropped=[kid]}
+8	{branches_created=[dev], branches_dropped=[dev]}
+
+# a new attach of the name reads what main held at snapshot 2
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query III
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_dev.snapshots())
+----
+2	[1, 2, 3, 4]	[0, 1, 2]
+
+statement error
+SELECT i FROM at_dev.t AT (VERSION => 3)
+----
+No snapshot found at version 3
+
+statement ok
+DETACH at_dev
+
+# the name reads on main again
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[1, 2, 3, 4]
+
+# a reset below the snapshot the branch continues from, the function returns no row
+query I
+SELECT count(*) FROM ducklake_reset_branch('dl', 'dev', version => 1)
+----
+0
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+2	plain	0	4
+5	kid	0	1
+7	dev	0	1
+
+# the id 6 held no snapshot, its key is the one above the snapshot it continued from
+query IIIIII
+SELECT snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id
+FROM meta.ducklake_snapshot_changes WHERE branch_id = 6
+----
+3	NULL	NULL	NULL	NULL	6
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query III
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT count(*) FROM at_dev.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_dev.snapshots())
+----
+1	0	[0, 1]
+
+statement ok
+DETACH at_dev
+
+# a reset does not go forward, snapshot 2 is no snapshot of the lineage any more
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+----
+No snapshot found at version 2 of branch "dev"
+
+# the name is found in any case and keeps the spelling of its row
+statement ok
+CALL ducklake_reset_branch('dl', 'PLAIN', version => 3)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+5	kid	0	1
+7	dev	0	1
+8	plain	0	3
+
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 10
+----
+created_branch:"plain",dropped_branch:"plain"
+
+# a prepared reset reads its branch when it is executed, late is created behind the statement
+statement ok
+PREPARE reset_prepared AS SELECT * FROM ducklake_reset_branch('dl', 'late', version => 2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+EXECUTE reset_prepared
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name = 'late'
+----
+10	late	0	2
+
+statement error
+EXECUTE reset_prepared
+----
+Branch "late" is at snapshot 2 already
+
+# a reset beside a new table of its transaction, with an author and a message for the commit
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.beside (j INTEGER)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'late', version => 1)
+
+statement ok
+CALL ducklake_set_commit_message('dl', 'an author', 'a message')
+
+statement ok
+COMMIT
+
+query IIIII
+SELECT snapshot_id, changes_made, author, commit_message, branch_id FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+----
+13	created_table:"main"."beside",created_branch:"late",dropped_branch:"late"	an author	a message	0
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name = 'late'
+----
+11	late	0	1
+
+# a branch this transaction creates is reset after its commit
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'fresh', version => 2)
+
+statement error
+CALL ducklake_reset_branch('dl', 'FRESH', version => 1)
+----
+Branch "fresh" is created by this transaction and can be reset after its commit
+
+statement ok
+ROLLBACK
+
+# so is a branch it dropped and created again
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'late')
+
+statement ok
+CALL ducklake_create_branch('dl', 'late', version => 2)
+
+statement error
+CALL ducklake_reset_branch('dl', 'late', version => 1)
+----
+Branch "late" is created by this transaction and can be reset after its commit
+
+statement ok
+ROLLBACK
+
+# a branch this transaction reset is dropped after its commit
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'late', version => 0)
+
+statement error
+CALL ducklake_drop_branch('dl', 'late')
+----
+Branch "late" is reset by this transaction and can be dropped after its commit
+
+statement ok
+ROLLBACK
+
+# a creation of its name is refused, also in another spelling
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'late', version => 0)
+
+statement error
+CALL ducklake_create_branch('dl', 'LATE')
+----
+A branch with the name "LATE" already exists
+
+statement ok
+ROLLBACK
+
+# a branch this transaction dropped has no name to reset
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'late')
+
+statement error
+CALL ducklake_reset_branch('dl', 'late', version => 0)
+----
+A branch with the name "late" does not exist
+
+statement ok
+ROLLBACK
+
+# x continues from snapshot 3 of main, no branch continues from snapshot 2 any more
+statement ok
+CALL ducklake_create_branch('dl', 'x', version => 3)
+
+# a branch is not reset to a snapshot of main its transaction expired
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement error
+CALL ducklake_reset_branch('dl', 'x', version => 2)
+----
+Cannot reset to snapshot 2, it is expired by this transaction
+
+statement ok
+ROLLBACK
+
+# an expiry removes the snapshot and its commit time at once, on a Quack catalog when its transaction commits
+statement ok
+SET VARIABLE expired_by_time = (SELECT CASE type
+    WHEN 'quack' THEN 'Cannot reset to snapshot 2, it is expired by this transaction'
+    ELSE 'snapshot 2 was expired and its commit time is not kept' END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable expired_by_time <variable:expired_by_time>
+
+# nor is it reset to that snapshot by a time at which it was the head
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement error
+CALL ducklake_reset_branch('dl', 'x', timestamp => getvariable('time_behind_main_2'))
+----
+{expired_by_time}
+
+statement ok
+ROLLBACK
+
+# x stands at snapshot 3, a caller that expects another head is told so
+statement error
+CALL ducklake_reset_branch('dl', 'x', version => 2, expected_snapshot => 4)
+----
+Branch "x" is at snapshot 3, not the expected snapshot 4
+
+# the snapshot its transaction expired is told ahead of that head, by a version and by a time
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement error
+CALL ducklake_reset_branch('dl', 'x', version => 2, expected_snapshot => 4)
+----
+Cannot reset to snapshot 2, it is expired by this transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement error
+CALL ducklake_reset_branch('dl', 'x', timestamp => getvariable('time_behind_main_2'), expected_snapshot => 4)
+----
+{expired_by_time}
+
+statement ok
+ROLLBACK
+
+# an expiry behind the reset in its transaction keeps the snapshot the new row continues from
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'x', version => 2)
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+0
+
+statement ok
+ROLLBACK
+
+# the rolled back transactions removed nothing and no branch moved
+query II
+SELECT (SELECT count(*) FROM ducklake_snapshots('dl') WHERE snapshot_id = 2),
+    (SELECT list(parent_branch_snapshot ORDER BY branch_id) FROM ducklake_branches('dl') WHERE branch_id <> 0)
+----
+1	[1, 1, 3, 1, 3]
+
+# the row of main under another name is not reset either
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (0, 'trunk', NULL, NULL)
+
+statement error
+CALL ducklake_reset_branch('dl', 'trunk', version => 1)
+----
+The main branch cannot be reset
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (0, 'main', NULL, NULL)
+
+# a branch row by hand without a parent and without a snapshot has no snapshot to go back to
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (50, 'empty', NULL, NULL)
+
+statement error
+CALL ducklake_reset_branch('dl', 'empty', version => 0)
+----
+No snapshot found at version 0 of branch "empty"
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 50
+
+# every reset was one snapshot of main
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 8 ORDER BY snapshot_id
+----
+8	{branches_created=[dev], branches_dropped=[dev]}
+9	{branches_created=[dev], branches_dropped=[dev]}
+10	{branches_created=[plain], branches_dropped=[plain]}
+11	{branches_created=[late]}
+12	{branches_created=[late], branches_dropped=[late]}
+13	{tables_created=[main.beside], branches_created=[late], branches_dropped=[late]}
+14	{branches_created=[x]}
+
+# a name with quotes, a comma, a colon and a placeholder of the commit batch moves to the new row as it is stored
+statement ok
+CALL ducklake_create_branch('dl', 'o''k "q",c:{SNAPSHOT_ID}')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'O''K "q",c:{SNAPSHOT_ID}', version => 3)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name LIKE 'o%'
+----
+14	o'k "q",c:{SNAPSHOT_ID}	0	3
+
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 16
+----
+created_branch:"o'k ""q"",c:{SNAPSHOT_ID}",dropped_branch:"o'k ""q"",c:{SNAPSHOT_ID}"
+
+statement error
+CALL ducklake_reset_branch('dl', 'o''k "q",c:{SNAPSHOT_ID}', version => 3)
+----
+Branch "o'k "q",c:{SNAPSHOT_ID}" is at snapshot 3 already
+
+# dev holds the snapshots 2 and 3 by hand, tip is a row by hand that continues from snapshot 3 of dev
+loop k 2 4
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 7
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 7)
+
+# a time at which this snapshot was the head of dev
+statement ok
+SET VARIABLE time_behind_dev_{k} = (SELECT snapshot_time::TIMESTAMPTZ FROM meta.ducklake_snapshot
+    WHERE branch_id = 7 AND snapshot_id = {k})
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (60, 'tip', 7, 3)
+
+# the new row of a reset continues from dev, which its transaction then does not drop
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'tip', version => 2)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name IN ('dev', 'tip')
+----
+7	dev	0	1
+NULL	tip	7	2
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+Cannot drop branch "dev", branch "tip" continues from it
+
+statement ok
+ROLLBACK
+
+# main holds no snapshot 2 of dev, inside that transaction it does not read tip by its name
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'tip', version => 2)
+
+statement error
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'tip')
+----
+Reading branch "tip" requires attaching it with the BRANCH option
+
+statement ok
+ROLLBACK
+
+# it resets dev to the snapshot dev continues from, the new row of tip keeps the row that held the name dev
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'tip', version => 2)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 1)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name IN ('dev', 'tip')
+----
+NULL	tip	7	2
+NULL	dev	0	1
+
+statement ok
+ROLLBACK
+
+# the new row of tip continues from snapshot 2 of dev, an expiry behind the reset removes snapshot 2 of main
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'tip', version => 2)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement ok
+ROLLBACK
+
+# main expires its snapshot 2, a time at which snapshot 2 of dev was its head names that snapshot for tip all the same
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement ok
+CALL ducklake_reset_branch('dl', 'tip', timestamp => getvariable('time_behind_dev_2'))
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name = 'tip'
+----
+NULL	tip	7	2
+
+statement ok
+ROLLBACK
+
+# main expires its snapshot 2, snapshot 2 of the lineage of tip is the one of dev and tip is reset to it
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement ok
+CALL ducklake_reset_branch('dl', 'tip', version => 2)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name = 'tip'
+----
+NULL	tip	7	2
+
+statement ok
+COMMIT
+
+# the commit expired snapshot 2 of main and kept snapshot 2 of dev, from which tip continues
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name = 'tip'
+----
+61	tip	7	2
+
+query III
+SELECT (SELECT count(*) FROM ducklake_snapshots('dl') WHERE snapshot_id = 2),
+    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 7 AND snapshot_id = 2),
+    (SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 17)
+----
+0	1	{branches_created=[tip], branches_dropped=[tip], snapshots_expired=[2]}
+
+# moved to a snapshot of main tip no longer continues from dev, the same transaction drops dev
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'tip', version => 1)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name IN ('dev', 'tip')
+----
+NULL	tip	0	1
+
+statement ok
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+    WHERE branch_name IN ('dev', 'tip')
+----
+62	tip	0	1
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 18
+----
+{branches_created=[tip], branches_dropped=[dev, tip]}
+
+# tip holds the snapshots 2 and 3 by hand, a reset to its own snapshot 2 leaves its row without the name
+loop k 2 4
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 62
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 62)
+
+endloop
+
+statement ok
+CALL ducklake_reset_branch('dl', 'tip', version => 2)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id >= 62
+----
+62	(empty)	0	1
+63	tip	62	2
+
+# the row keeps its snapshots and its changes rows, the reset took the key above its head
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 62),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 62)
+----
+[2, 3]	[2, 3, 4]
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 19
+----
+{branches_created=[tip], branches_dropped=[tip]}
+
+# the lineage of x holds the expired snapshot 2 of main, a time ahead of that gap names no snapshot of x
+statement error
+CALL ducklake_reset_branch('dl', 'x', timestamp => getvariable('time_behind_main_1'))
+----
+snapshot 2 was expired and its commit time is not kept
+
+# the version of the snapshot before the gap names it
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'x', version => 1)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'x'
+----
+NULL	x	0	1
+
+statement ok
+ROLLBACK
+
+# snapshot 2 of the lineage of tip is the one of the row without a name, the same time names snapshot 1 of main for tip
+statement ok
+CALL ducklake_reset_branch('dl', 'tip', timestamp => getvariable('time_behind_main_1'), expected_snapshot => 2)
+
+# the row of the id 63 is dropped and the row without a name swept, no named branch continues from either
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id >= 62
+----
+64	tip	0	1
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 20
+----
+{branches_created=[tip], branches_dropped=[tip]}
+
+# every branch row names a parent that exists
+query I
+SELECT count(*) FROM meta.ducklake_branch
+WHERE parent_id IS NOT NULL AND parent_id NOT IN (SELECT branch_id FROM meta.ducklake_branch)
+----
+0
