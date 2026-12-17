@@ -29,6 +29,7 @@
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
+#include "storage/ducklake_transaction_state.hpp"
 
 namespace duckdb {
 
@@ -154,6 +155,19 @@ RESTConfigResponse DuckLakeRESTEndpoints::Config(DuckLakeRESTRequest &request, c
 	for (auto &route : DuckLakeRESTAPI::GetRoutes()) {
 		result.endpoints.push_back(route.method + " " + route.path);
 	}
+	if (request.catalog->OnBranch()) {
+		// a catalog at a branch answers the request that names its branch, main in any case names none
+		auto &served = request.catalog->AttachedBranchName();
+		auto asked = StringUtil::CIEquals(parameters.branch_name, "main") ? string() : parameters.branch_name;
+		if (!StringUtil::CIEquals(asked, served)) {
+			auto other = asked.empty() ? string("main") : StringUtil::Format("branch \"%s\"", asked);
+			auto advice = asked.empty() ? "attach it with BRANCH " + SQLString::ToString(served)
+			                            : string("a branch is served under a prefix of its own");
+			throw InvalidInputException("The DuckLake REST server serves branch \"%s\" under \"%s\", not %s: %s",
+			                            served, request.prefix, other, advice);
+		}
+		result.branch_name = served;
+	}
 	return result;
 }
 
@@ -190,7 +204,8 @@ static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncl
 			}
 		}
 	}
-	if (include_stats) {
+	// the statistics of the tables are those of main
+	if (include_stats && !request.catalog->OnBranch()) {
 		result.stats = metadata_manager.GetGlobalTableStats(snapshot);
 	}
 }
@@ -349,7 +364,7 @@ static void RemoveUnreadFields(Vector &column, idx_t count, const DuckLakeFieldI
 static unique_ptr<RESTInlinedRows>
 ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                 const std::function<unique_ptr<QueryResult>(const Identifier &, const vector<string> &)> &read_rows,
-                const RESTOptional<vector<RESTColumnIdentifier>> &projection) {
+                const RESTOptional<vector<RESTColumnIdentifier>> &projection, bool has_end_snapshot) {
 	auto inlined_tables = table.GetInlinedDataTables(*request.transaction, snapshot);
 	if (inlined_tables.empty()) {
 		return nullptr;
@@ -396,6 +411,10 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 		vector<string> columns;
 		for (idx_t i = 0; i < DuckLakeInlinedColNames::COLUMN_COUNT; i++) {
 			columns.push_back(SQLIdentifier::ToString(names[i]));
+		}
+		if (!has_end_snapshot) {
+			// the end snapshot is the last of the metadata columns
+			columns.back() = "CAST(NULL AS BIGINT)";
 		}
 		for (auto &field : fields) {
 			auto written = table_at_version->GetFieldData().GetByFieldIndex(field.get().GetFieldIndex());
@@ -513,7 +532,11 @@ static bool TryGetMinMax(const DuckLakeColumnStats &column_stats, bool is_min, V
 //! Answers aggregates over a table from its statistics where that is exact, and returns whether all were answered
 static bool AnswerAggregates(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                              const vector<RESTAggregate> &aggregates, vector<RESTAggregateResult> &results) {
-	auto net_count = request.GetMetadataManager().GetNetRowCount(table, snapshot);
+	// the net count is exact on main alone, a catalog at a branch answers no count
+	optional_idx net_count;
+	if (!request.catalog->OnBranch()) {
+		net_count = request.GetMetadataManager().GetNetRowCount(table, snapshot);
+	}
 	// the statistics of the table are the ones of the latest snapshot
 	bool is_latest = snapshot.snapshot_id == request.transaction->GetSnapshot().snapshot_id;
 	shared_ptr<DuckLakeTableStats> table_stats;
@@ -611,12 +634,13 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 	               parameters.known_column_mappings, result.page_tokens);
 	result.column_mappings =
 	    GetColumnMappings(request, result.files, result.extended_files, parameters.known_column_mappings);
+	// the scan of a branch reads the rows without their end
 	result.inlined_data = ReadInlinedRows(
 	    request, table, snapshot,
 	    [&](const Identifier &inlined_table_name, const vector<string> &columns) {
 		    return metadata_manager.ReadInlinedData(snapshot, inlined_table_name, columns);
 	    },
-	    parameters.columns);
+	    parameters.columns, !request.catalog->OnBranch());
 	return result;
 }
 
@@ -679,6 +703,7 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 	}
 	result.column_mappings =
 	    GetColumnMappings(request, result.insertions, result.deletions, parameters.known_column_mappings);
+	// the insertions of a branch are read without their end
 	result.inlined_data = ReadInlinedRows(
 	    request, table, snapshot,
 	    [&](const Identifier &inlined_table_name, const vector<string> &columns) {
@@ -687,11 +712,14 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 		    }
 		    return metadata_manager.ReadInlinedDataInsertions(start_snapshot, snapshot, inlined_table_name, columns);
 	    },
-	    parameters.columns);
+	    parameters.columns, deletions || !request.catalog->OnBranch());
 	return result;
 }
 
 RESTCompactResponse DuckLakeRESTEndpoints::Compact(DuckLakeRESTRequest &request, const RESTCompactRequest &parameters) {
+	if (request.catalog->OnBranch()) {
+		throw NotImplementedException("Maintaining a branch through a DuckLake REST server is not supported yet");
+	}
 	// the compaction runs in transactions of its own
 	auto catalog_name = request.catalog->GetName().GetIdentifierName();
 	auto &db = DatabaseInstance::GetDatabase(*request.connection.context);
@@ -775,6 +803,9 @@ public:
 	explicit DuckLakeRESTCommit(DuckLakeRESTRequest &request)
 	    : request(request), transaction(*request.transaction), catalog(*request.catalog),
 	      context(*request.connection.context) {
+		if (catalog.OnBranch()) {
+			throw NotImplementedException("Committing to a branch through a DuckLake REST server is not supported yet");
+		}
 		// the client wrote the files of the transaction, and cleans them up itself
 		transaction.SetFilesOwnedByClient();
 	}
@@ -1088,6 +1119,14 @@ void DuckLakeRESTCommit::Alter(RESTAlterRequest &parameters) {
 	}
 	AlterEntryData entry(GetEntryQualifiedName(name.schema_path, name.name), OnEntryNotFound::THROW_EXCEPTION);
 	auto info = DuckLakeRESTCatalogChanges::ReadAlter(context, *parameters.alter, entry);
+	if (parameters.next_column_id.IsValid() && parameters.entry_id >= 0 && name.type == CatalogType::TABLE_ENTRY &&
+	    catalog.SupportsBranching()) {
+		// the counter of the table has to hold the number the client numbered its columns from
+		auto table_id = GetTableId(parameters.entry_id);
+		if (transaction.ReadNextColumnId(table_id) != parameters.next_column_id.GetIndex()) {
+			DuckLakeTransactionState::ThrowIndexConflict(table_id.index, "alter table", "altered it");
+		}
+	}
 	transaction.SetInitialDefault(GetAddedInitialDefault(context, *parameters.alter));
 	catalog.Alter(context, *info);
 	transaction.SetInitialDefault(Value());

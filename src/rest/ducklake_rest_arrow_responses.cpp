@@ -7,6 +7,7 @@
 
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "storage/ducklake_catalog.hpp"
 
 namespace duckdb {
 
@@ -36,6 +37,27 @@ unique_ptr<RESTInlinedRows> ReadInlinedRows(ClientContext &context, const shared
 	return result;
 }
 
+template <class ENTRY>
+string WriteFiles(DuckLakeRESTRequest &request, const vector<ENTRY> &files) {
+	return RESTArrowFiles::Write(*request.connection.context, files, request.catalog->OnBranch());
+}
+
+//! The extended files have no bounds
+string WriteFiles(DuckLakeRESTRequest &request, const vector<DuckLakeFileListExtendedEntry> &files) {
+	return RESTArrowFiles::Write(*request.connection.context, files);
+}
+
+template <class ENTRY>
+void ReadFiles(RESTHttpResponse &response, const shared_ptr<const string> &body, const RESTMultipartPart &part,
+               vector<ENTRY> &result) {
+	RESTArrowFiles::Read(*response.context, body, part.offset, part.size, result, response.branch_columns);
+}
+
+void ReadFiles(RESTHttpResponse &response, const shared_ptr<const string> &body, const RESTMultipartPart &part,
+               vector<DuckLakeFileListExtendedEntry> &result) {
+	RESTArrowFiles::Read(*response.context, body, part.offset, part.size, result);
+}
+
 //! The response with two lists of files: a multipart response with a part for each list, if the client accepts them
 template <class RESPONSE, class FIRST, class SECOND>
 string WriteLists(DuckLakeRESTRequest &request, RESPONSE &value, vector<FIRST> RESPONSE::*first_member,
@@ -52,10 +74,10 @@ string WriteLists(DuckLakeRESTRequest &request, RESPONSE &value, vector<FIRST> R
 	second.swap(value.*second_member);
 	multipart.AddPart("response", "application/json", DuckLakeRESTSerializer::ToJSON(value));
 	if (!first.empty()) {
-		multipart.AddPart(first_name, REST_ARROW_STREAM, RESTArrowFiles::Write(context, first));
+		multipart.AddPart(first_name, REST_ARROW_STREAM, WriteFiles(request, first));
 	}
 	if (!second.empty()) {
-		multipart.AddPart(second_name, REST_ARROW_STREAM, RESTArrowFiles::Write(context, second));
+		multipart.AddPart(second_name, REST_ARROW_STREAM, WriteFiles(request, second));
 	}
 	if (value.inlined_data) {
 		multipart.AddPart("inlined_data", REST_ARROW_STREAM, WriteInlinedRows(context, *value.inlined_data));
@@ -78,11 +100,11 @@ RESPONSE ReadLists(RESTHttpResponse &response, vector<FIRST> RESPONSE::*first_me
 	auto &context = *response.context;
 	auto first = RESTMultipart::TryFind(parts, first_name);
 	if (first) {
-		RESTArrowFiles::Read(context, body, first->offset, first->size, result.*first_member);
+		ReadFiles(response, body, *first, result.*first_member);
 	}
 	auto second = RESTMultipart::TryFind(parts, second_name);
 	if (second) {
-		RESTArrowFiles::Read(context, body, second->offset, second->size, result.*second_member);
+		ReadFiles(response, body, *second, result.*second_member);
 	}
 	auto inlined_data = RESTMultipart::TryFind(parts, "inlined_data");
 	if (inlined_data) {
