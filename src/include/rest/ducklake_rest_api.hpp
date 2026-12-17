@@ -189,6 +189,8 @@ struct RESTSetOptionRequest;
 struct RESTInsertRowsRequest;
 struct RESTInsertFilesRequest;
 struct RESTDeleteDataRequest;
+struct RESTCreateBranchRequest;
+struct RESTDropBranchRequest;
 
 //! A part of an HTTP request besides its JSON document, e.g. a table as an Arrow IPC stream
 struct RESTBodyPart {
@@ -202,6 +204,8 @@ struct RESTHttpResponse {
 	string content_type;
 	//! The context for the conversions of the body
 	optional_ptr<ClientContext> context;
+	//! Whether the tables files, insertions and deletions have the columns of a catalog at a branch
+	bool branch_columns = false;
 };
 
 //! Conversion of the structures of the REST API to and from JSON
@@ -264,6 +268,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeDeleteScanEntry &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDropNotNull &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDroppedFile &value);
+	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeEarlierDeleteFile &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTErrorInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTErrorResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeFileColumnStats &value);
@@ -337,6 +342,8 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTInsertRowsRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTInsertFilesRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDeleteDataRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTCreateBranchRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTDropBranchRequest &value);
 };
 
 template <>
@@ -381,6 +388,8 @@ template <>
 RESTDropNotNull DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTDroppedFile DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+DuckLakeEarlierDeleteFile DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTErrorInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -527,6 +536,10 @@ template <>
 RESTInsertFilesRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTDeleteDataRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTCreateBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTDropBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 
 template <class T>
 struct RESTObjectCodec : public RESTCodec<RESTObjectCodec<T>> {
@@ -579,6 +592,8 @@ enum class RESTCommitRequestType : uint8_t {
 	INSERT_ROWS,
 	INSERT_FILES,
 	DELETE_DATA,
+	CREATE_BRANCH,
+	DROP_BRANCH,
 };
 
 //! A request of a commit_transaction
@@ -1084,6 +1099,8 @@ struct RESTSnapshotIncludes {
 struct RESTConfigRequest {
 	//! The name that the catalog is served under. The catalog of the server if it serves exactly one.
 	string catalog_name;
+	//! The branch that the client attaches the catalog at, absent for `main`.
+	string branch_name;
 };
 
 struct RESTConfigResponse {
@@ -1093,6 +1110,8 @@ struct RESTConfigResponse {
 	map<string, string> overrides;
 	//! The requests that the server supports.
 	vector<string> endpoints;
+	//! The name of the branch that the catalog is attached at, absent for `main`.
+	string branch_name;
 };
 
 struct RESTGetLatestSnapshotRequest : public RESTSnapshotIncludes {};
@@ -1332,6 +1351,8 @@ struct RESTAlterRequest : public RESTCommitRequest {
 	unique_ptr<RESTAlteration> alter;
 	//! For `set_partitioned_by`: an id of the client for the new partitioning (as for `create_table`).
 	optional_idx partition_id;
+	//! The next column id of the table that the client numbered its new columns and fields from.
+	optional_idx next_column_id;
 };
 
 //! The `drop` request of a commit.
@@ -1413,6 +1434,32 @@ struct RESTDeleteDataRequest : public RESTCommitRequest {
 	bool delete_attempted = false;
 };
 
+//! The `create_branch` request of a commit.
+struct RESTCreateBranchRequest : public RESTCommitRequest {
+	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::CREATE_BRANCH;
+
+	RESTCreateBranchRequest() : RESTCommitRequest(TYPE) {
+	}
+
+	//! The name of the branch.
+	string branch_name;
+	//! The snapshot that the branch continues from.
+	idx_t snapshot_id = 0;
+};
+
+//! The `drop_branch` request of a commit.
+struct RESTDropBranchRequest : public RESTCommitRequest {
+	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::DROP_BRANCH;
+
+	RESTDropBranchRequest() : RESTCommitRequest(TYPE) {
+	}
+
+	//! The name of the branch.
+	string branch_name;
+	//! The id of the branch, as `branches` returns it.
+	idx_t branch_id = 0;
+};
+
 //===--------------------------------------------------------------------===//
 // Server
 //===--------------------------------------------------------------------===//
@@ -1468,6 +1515,8 @@ protected:
 	virtual void InsertRows(RESTInsertRowsRequest &request) = 0;
 	virtual void InsertFiles(RESTInsertFilesRequest &request) = 0;
 	virtual void DeleteData(RESTDeleteDataRequest &request) = 0;
+	virtual void CreateBranch(RESTCreateBranchRequest &request) = 0;
+	virtual void DropBranch(RESTDropBranchRequest &request) = 0;
 };
 
 //! Handles the JSON body of a request to an endpoint, returns the JSON body of the response
