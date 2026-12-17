@@ -25,6 +25,10 @@ struct DuckLakeBranchData : public TableFunctionData {
 static DuckLakeCatalog &GetBranchChangeCatalog(ClientContext &context, TableFunctionBindInput &input) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	if (DuckLakeTransaction::Get(context, catalog).GetMetadataManager().IsRemote()) {
+		if (input.named_parameters.find("from_branch") != input.named_parameters.end()) {
+			// the creation in its commit carries a snapshot id and no branch to continue from
+			throw NotImplementedException("DuckLake REST catalogs do not support the from_branch option");
+		}
 		// the server checks the version of the DuckLake
 		return catalog;
 	}

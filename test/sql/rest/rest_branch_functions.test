@@ -15,6 +15,12 @@ query I
 CALL ducklake_create_branch('dl', 'dev')
 ----
 
+# the refusal answers ahead of the branch to create from
+statement error
+CALL ducklake_create_branch('dl', 'dev', from_branch => '')
+----
+DuckLake REST catalogs do not support the from_branch option
+
 # the call binds on a REST catalog, it returns no rows in one column
 query II
 SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_create_branch('dl', 'described'))
