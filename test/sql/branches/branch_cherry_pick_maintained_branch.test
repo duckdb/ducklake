@@ -270,6 +270,10 @@ SELECT rowid, i, v FROM dev.t ORDER BY rowid
 4	10	x
 19	13	w
 
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
 # snapshots 17 and 18 of dev insert a row each
 statement ok
 INSERT INTO dev.t VALUES (14, 'u')
