@@ -3035,6 +3035,11 @@ idx_t DuckLakeTransaction::ReadNextColumnId(TableIndex table_id) {
 	return entry->second;
 }
 
+optional_idx DuckLakeTransaction::NumberedFrom(const DuckLakeTableEntry &table) {
+	lock_guard<mutex> guard(next_column_id_lock);
+	return state->NumberedFrom(table);
+}
+
 bool DuckLakeTransaction::HasTransactionLocalInserts(TableIndex table_id) const {
 	return state->local_changes.HasTransactionLocalInserts(table_id);
 }

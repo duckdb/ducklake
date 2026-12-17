@@ -29,6 +29,7 @@
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
+#include "storage/ducklake_transaction_state.hpp"
 
 namespace duckdb {
 
@@ -1088,6 +1089,14 @@ void DuckLakeRESTCommit::Alter(RESTAlterRequest &parameters) {
 	}
 	AlterEntryData entry(GetEntryQualifiedName(name.schema_path, name.name), OnEntryNotFound::THROW_EXCEPTION);
 	auto info = DuckLakeRESTCatalogChanges::ReadAlter(context, *parameters.alter, entry);
+	if (parameters.next_column_id.IsValid() && parameters.entry_id >= 0 && name.type == CatalogType::TABLE_ENTRY &&
+	    catalog.SupportsBranching()) {
+		// the counter of the table has to hold the number the client numbered its columns from
+		auto table_id = GetTableId(parameters.entry_id);
+		if (transaction.ReadNextColumnId(table_id) != parameters.next_column_id.GetIndex()) {
+			DuckLakeTransactionState::ThrowIndexConflict(table_id.index, "alter table", "altered it");
+		}
+	}
 	transaction.SetInitialDefault(GetAddedInitialDefault(context, *parameters.alter));
 	catalog.Alter(context, *info);
 	transaction.SetInitialDefault(Value());

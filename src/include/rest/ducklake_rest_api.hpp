@@ -1332,6 +1332,8 @@ struct RESTAlterRequest : public RESTCommitRequest {
 	unique_ptr<RESTAlteration> alter;
 	//! For `set_partitioned_by`: an id of the client for the new partitioning (as for `create_table`).
 	optional_idx partition_id;
+	//! The next column id of the table that the client numbered its new columns and fields from.
+	optional_idx next_column_id;
 };
 
 //! The `drop` request of a commit.

@@ -294,6 +294,10 @@ void ConflictCheck(const case_insensitive_map_t<reference_set_t<CatalogEntry>> &
 
 } // namespace
 
+void DuckLakeTransactionState::ThrowIndexConflict(idx_t index, const char *action, const char *conflict_action) {
+	ThrowConflict(TableIndex(index), action, conflict_action);
+}
+
 //! The renamed and dropped tables or views that other transactions renamed since the snapshot
 static set<TableIndex> GetRenamedAfterSnapshot(const string &kind, const set<TableIndex> &renamed,
                                                const set<TableIndex> &dropped, const DuckLakeCommitContext &context) {
@@ -4626,6 +4630,16 @@ SnapshotAndStats DuckLakeTransactionState::CheckForConflicts(const TransactionCh
 	return snapshot_and_stats;
 }
 
+optional_idx DuckLakeTransactionState::NumberedFrom(const DuckLakeTableEntry &table) const {
+	// the newest entry of a table holds the number its alters ended at, a created table read none
+	auto read = next_column_ids.find(table.GetTableId());
+	auto ended = table.LocalNextColumnId();
+	if (read == next_column_ids.end() || !ended.IsValid() || ended.GetIndex() <= read->second) {
+		return optional_idx();
+	}
+	return read->second;
+}
+
 map<TableIndex, DuckLakeColumnCounterMove> DuckLakeTransactionState::GetNumberedTables() const {
 	map<TableIndex, DuckLakeColumnCounterMove> result;
 	for (auto &schema_entry : new_tables) {
@@ -4633,16 +4647,14 @@ map<TableIndex, DuckLakeColumnCounterMove> DuckLakeTransactionState::GetNumbered
 			if (entry.second->type != CatalogType::TABLE_ENTRY) {
 				continue;
 			}
-			// the newest entry of a table holds the number its alters ended at, a created table read none
 			auto &table = entry.second->Cast<DuckLakeTableEntry>();
-			auto read = next_column_ids.find(table.GetTableId());
-			auto ended = table.LocalNextColumnId();
-			if (read == next_column_ids.end() || !ended.IsValid() || ended.GetIndex() <= read->second) {
+			auto read = NumberedFrom(table);
+			if (!read.IsValid()) {
 				continue;
 			}
 			DuckLakeColumnCounterMove move;
-			move.read = read->second;
-			move.ended = ended.GetIndex();
+			move.read = read.GetIndex();
+			move.ended = table.LocalNextColumnId().GetIndex();
 			result.emplace(table.GetTableId(), move);
 		}
 	}

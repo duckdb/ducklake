@@ -2176,6 +2176,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTAlt
 	result.Add("alter", RESTWriteValue<RESTAlterationCodec>(writer, value.alter));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "partition_id", value.partition_id,
 	                                   !RESTIsNull(value.partition_id));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "next_column_id", value.next_column_id,
+	                                   !RESTIsNull(value.next_column_id));
 	return result;
 }
 
@@ -2186,6 +2188,7 @@ RESTAlterRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadValue<RESTInt64Codec>(in.Get("entry_id"), result.entry_id);
 	RESTReadValue<RESTAlterationCodec>(in.Get("alter"), result.alter);
 	RESTReadOptional<RESTUInt64Codec>(in, "partition_id", result.partition_id);
+	RESTReadOptional<RESTUInt64Codec>(in, "next_column_id", result.next_column_id);
 	return result;
 }
 
