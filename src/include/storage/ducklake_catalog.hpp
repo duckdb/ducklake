@@ -241,6 +241,8 @@ public:
 	bool OwnsMetadataDatabase() const {
 		return metadata_type != "rest";
 	}
+	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
+	bool SharesMetadataCatalog();
 	bool IsInitialized() const {
 		return initialized;
 	}
