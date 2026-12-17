@@ -18,7 +18,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/add_files_cached_path_reused')
 
 statement ok
-COPY (SELECT 2 AS id, 'new' AS v) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
+COPY (SELECT * FROM (VALUES (2, 'new'), (3, 'now')) t(id, v)) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
 
 statement ok
 CREATE TABLE lake.t (id INTEGER, v VARCHAR)
@@ -28,17 +28,67 @@ CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/add_files_cached_path_reu
 
 # the path holds another file for a while, which this process reads and caches
 statement ok
-COPY (SELECT 1 AS id, 'old' AS v) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
+COPY (SELECT * FROM (VALUES (1, 'old'), (4, 'odd')) t(id, v)) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
 
 query IT
-FROM '{DATA_PATH}/add_files_cached_path_reused.parquet'
+FROM '{DATA_PATH}/add_files_cached_path_reused.parquet' ORDER BY id
 ----
 1	old
+4	odd
 
 statement ok
-COPY (SELECT 2 AS id, 'new' AS v) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
+COPY (SELECT * FROM (VALUES (2, 'new'), (3, 'now')) t(id, v)) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
 
 query IT
-FROM lake.t
+FROM lake.t ORDER BY id
 ----
 2	new
+3	now
+
+# a DELETE by a value of the cached file finds no row of the added file
+statement ok
+COPY (SELECT * FROM (VALUES (1, 'old'), (4, 'odd')) t(id, v)) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
+
+query IT
+FROM '{DATA_PATH}/add_files_cached_path_reused.parquet' ORDER BY id
+----
+1	old
+4	odd
+
+statement ok
+COPY (SELECT * FROM (VALUES (2, 'new'), (3, 'now')) t(id, v)) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
+
+query I
+DELETE FROM lake.t WHERE contains(v, 'old')
+----
+0
+
+query IT
+FROM lake.t ORDER BY id
+----
+2	new
+3	now
+
+# an UPDATE by a value of the cached file finds no row of the added file
+statement ok
+COPY (SELECT * FROM (VALUES (1, 'old'), (4, 'odd')) t(id, v)) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
+
+query IT
+FROM '{DATA_PATH}/add_files_cached_path_reused.parquet' ORDER BY id
+----
+1	old
+4	odd
+
+statement ok
+COPY (SELECT * FROM (VALUES (2, 'new'), (3, 'now')) t(id, v)) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
+
+query I
+UPDATE lake.t SET v = v || '!' WHERE contains(v, 'odd')
+----
+0
+
+query IT
+FROM lake.t ORDER BY id
+----
+2	new
+3	now
