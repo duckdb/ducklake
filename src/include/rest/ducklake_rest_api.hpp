@@ -143,6 +143,7 @@ struct RESTFileOrder;
 struct RESTFileRowDeletes;
 struct RESTInlinedRows;
 struct RESTOptionSetting;
+struct RESTPublishedInlinedData;
 struct RESTRemoveColumn;
 struct RESTRemoveField;
 struct RESTRenameColumn;
@@ -289,6 +290,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTOptionSetting &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakePartitionFieldInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakePartitionInfo &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTPublishedInlinedData &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTRemoveColumn &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTRemoveField &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTRenameColumn &value);
@@ -430,6 +432,8 @@ template <>
 DuckLakePartitionFieldInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakePartitionInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTPublishedInlinedData DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTRemoveColumn DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -904,6 +908,14 @@ struct RESTRowSet {
 //! A set of rows, e.g. the rows of an inlined data table, as the table of an Arrow IPC stream. The columns of the table
 struct RESTInlinedRows : public RESTRowSet {};
 
+//! The inline rows returned by one scan. The stream has the same schema as the multipart `inlined_data` part.
+struct RESTPublishedInlinedData {
+	//! The number of rows in the stream. Zero if the scan returns no inline rows.
+	idx_t row_count = 0;
+	//! The location of the completed Arrow IPC stream. Absent when the row count is zero.
+	string path;
+};
+
 struct RESTRemoveColumn : public RESTAlteration {
 	static constexpr const RESTAlterationType TYPE = RESTAlterationType::REMOVE_COLUMN;
 
@@ -1163,6 +1175,8 @@ struct RESTSelectRequest : public RESTSnapshotReference {
 	string page_token;
 	//! Aggregates over the whole table that the server answers from statistics if it can. Not with `filters`.
 	vector<RESTAggregate> aggregates;
+	//! Ask the catalog to write the projected inline rows to its publication directory. The first response
+	bool publish_inlined_data = false;
 	//! Return the extended file list used to plan deletes and updates in `extended_files`, instead of `files`.
 	bool extended = false;
 	//! Filters to prune files with.
@@ -1180,6 +1194,8 @@ struct RESTSelectResponse {
 	vector<DuckLakeFileListExtendedEntry> extended_files;
 	//! The inlined rows of the table, absent if it has no inlined data.
 	unique_ptr<RESTInlinedRows> inlined_data;
+	//! Where to read the inline rows of this scan when publication was requested. Absent on subsequent pages.
+	unique_ptr<RESTPublishedInlinedData> published_inlined_data;
 	//! The tokens of the other pages of the files of the scan, if there are many. The files of the scan are the files
 	vector<string> page_tokens;
 	//! The results of the `aggregates` of the request, in their order.
