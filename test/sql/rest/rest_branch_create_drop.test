@@ -1,0 +1,626 @@
+# name: test/sql/rest/rest_branch_create_drop.test
+# description: A REST client creates and drops branches with the branch functions, the changes travel in its commit
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+include test/template/rest_branch_function_statements.test_template
+
+# the replay of a commit lists the branches as the statement of its client did, once more than the branch function
+statement ok rest_db:rest_server_con
+CREATE MACRO with_replay_listing(statements) AS list_sort(statements ||
+    list_filter(statements, lambda statement: statement LIKE '%ducklake_branch;')[:1])
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS lake
+
+# the client loads the catalog and the statistics, its next head read is one statement of the server
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2]
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('native_lake', 'dev')
+
+# a creation in autocommit is a commit whose only change is the branch
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server issued the statements of ducklake_create_branch for the head read, the listing and the commit
+query II rest_db:rest_server_con
+SELECT len(logged_statements('rest_lake')) > 0,
+    logged_statements('rest_lake') = with_replay_listing(logged_statements('native_lake'))
+----
+true	true
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query IIII rest_db:rest_server_con
+FROM ducklake_branches('rest_lake')
+----
+0	main	NULL	NULL
+1	dev	0	3
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('native_lake', 'dev')
+
+statement ok
+CALL ducklake_drop_branch('lake', 'dev')
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server issued the statements of ducklake_drop_branch
+query II rest_db:rest_server_con
+SELECT len(logged_statements('rest_lake')) > 0,
+    logged_statements('rest_lake') = with_replay_listing(logged_statements('native_lake'))
+----
+true	true
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query II rest_db:rest_server_con
+SELECT snapshot_id, changes FROM ducklake_snapshots('rest_lake') WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	{branches_created=[dev]}
+5	{branches_dropped=[dev]}
+
+# a creation names a snapshot of main by its id or by a time
+statement ok
+CALL ducklake_create_branch('lake', 'old', version => 2)
+
+statement ok
+SET VARIABLE at_two = (SELECT snapshot_time FROM ducklake_snapshots('lake') WHERE snapshot_id = 2)
+
+statement ok
+CALL ducklake_create_branch('lake', 'timed', timestamp => getvariable('at_two'))
+
+query IIII
+FROM ducklake_branches('lake')
+----
+0	main	NULL	NULL
+2	old	0	2
+3	timed	0	2
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+SELECT count(*) FROM (SELECT * FROM ducklake_create_branch('lake', 'a')
+    UNION ALL SELECT * FROM ducklake_create_branch('lake', 'b')
+    UNION ALL SELECT * FROM ducklake_create_branch('lake', 'c')
+    UNION ALL SELECT * FROM ducklake_create_branch('lake', 'd'))
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# four creations of one statement are one commit with four requests, its batch inserts one snapshot and the branches
+query II rest_db:rest_server_con
+SELECT count(*), sum(len(regexp_extract_all(query, 'INSERT INTO \S+ducklake_branch\b')))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot\b')
+----
+1	4
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query IIII rest_db:rest_server_con
+SELECT list(branch_name ORDER BY branch_name), min(branch_id), max(branch_id),
+    list_distinct(list(parent_branch_snapshot))
+FROM ducklake_branches('rest_lake') WHERE branch_id > 3
+----
+[a, b, c, d]	4	7	[7]
+
+# four drops of one statement are one commit as well
+statement ok
+SELECT count(*) FROM (SELECT * FROM ducklake_drop_branch('lake', 'a')
+    UNION ALL SELECT * FROM ducklake_drop_branch('lake', 'b')
+    UNION ALL SELECT * FROM ducklake_drop_branch('lake', 'c')
+    UNION ALL SELECT * FROM ducklake_drop_branch('lake', 'd'))
+
+query II rest_db:rest_server_con
+SELECT snapshot_id, changes FROM ducklake_snapshots('rest_lake') WHERE snapshot_id > 7 ORDER BY snapshot_id
+----
+8	{branches_created=[a, b, c, d]}
+9	{branches_dropped=[a, b, c, d]}
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (9)
+
+statement ok
+CALL ducklake_create_branch('lake', 'beside')
+
+# the listing asks the server and adds the branch of the transaction, which has no id until the commit
+query IIII
+FROM ducklake_branches('lake')
+----
+0	main	NULL	NULL
+2	old	0	2
+3	timed	0	2
+NULL	beside	0	9
+
+statement ok
+COMMIT
+
+# the insert and the branch are one snapshot of main
+query III rest_db:rest_server_con
+SELECT snapshot_id, changes['branches_created'], cardinality(changes)
+FROM ducklake_snapshots('rest_lake') WHERE snapshot_id > 9
+----
+10	[beside]	2
+
+# a rollback leaves nothing
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('lake', 'rolled')
+
+statement ok
+CALL ducklake_drop_branch('lake', 'timed')
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('lake', 'both')
+
+statement ok
+CALL ducklake_drop_branch('lake', 'BOTH')
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# nothing is sent for a branch that its transaction created and dropped, the server issued no statement
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0
+
+query IIII rest_db:rest_server_con
+FROM ducklake_branches('rest_lake')
+----
+0	main	NULL	NULL
+2	old	0	2
+3	timed	0	2
+8	beside	0	9
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('lake', 'old')
+
+# the listing leaves out a branch this transaction drops
+query I
+SELECT count(*) FROM ducklake_branches('lake') WHERE branch_name = 'old'
+----
+0
+
+statement ok
+CALL ducklake_create_branch('lake', 'OLD', version => 2)
+
+statement ok
+CALL ducklake_set_commit_message('lake', 'an author', 'a message')
+
+statement ok
+COMMIT
+
+# the drop goes first and the name is a new branch, the snapshot has the author and the message of the client
+query IIII
+SELECT snapshot_id, changes, author, commit_message FROM ducklake_snapshots('lake') WHERE snapshot_id > 10
+----
+11	{branches_created=[OLD], branches_dropped=[old]}	an author	a message
+
+query IIII
+FROM ducklake_branches('lake')
+----
+0	main	NULL	NULL
+3	timed	0	2
+8	beside	0	9
+9	OLD	0	2
+
+# the statements answer the texts of a direct attach
+statement error
+CALL ducklake_create_branch('lake', 'BESIDE')
+----
+A branch with the name "BESIDE" already exists
+
+statement error
+CALL ducklake_create_branch('lake', 'main')
+----
+A branch cannot be named "main"
+
+statement error
+CALL ducklake_create_branch('lake', '42')
+----
+A branch cannot be named like a snapshot id, got "42"
+
+statement error
+CALL ducklake_create_branch('lake', '')
+----
+Branch name cannot be NULL or empty
+
+statement error
+CALL ducklake_drop_branch('lake', NULL)
+----
+Branch name cannot be NULL or empty
+
+statement error
+CALL ducklake_drop_branch('lake', 'nope')
+----
+A branch with the name "nope" does not exist
+
+statement error
+CALL ducklake_drop_branch('lake', 'main')
+----
+The main branch cannot be dropped
+
+# a branch written by hand continues from beside
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (10, 'child', 8, 10)
+
+statement error
+CALL ducklake_drop_branch('lake', 'beside')
+----
+Cannot drop branch "beside", branch "child" continues from it
+
+statement ok rest_db:rest_server_con
+DELETE FROM __ducklake_metadata_rest_lake.ducklake_branch WHERE branch_id = 10
+
+# a client that is attached read only answers the read only text
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS read_only_lake (READ_ONLY)
+
+statement error
+CALL ducklake_create_branch('read_only_lake', 'dev')
+----
+Cannot write to "read_only_lake", which is attached in read-only mode
+
+statement error
+CALL ducklake_drop_branch('read_only_lake', 'beside')
+----
+Cannot write to "read_only_lake", which is attached in read-only mode
+
+statement ok
+DETACH read_only_lake
+
+# a read by a name this transaction created or dropped is refused, another name reads
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('lake', 'fresh')
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => 'old')
+----
+[1]
+
+statement error
+SELECT * FROM lake.t AT (VERSION => 'FRESH')
+----
+A DuckLake REST catalog does not read branch "FRESH" by its name in the transaction that creates or drops it: commit first
+
+# the refusal ended the transaction
+statement error
+SELECT count(*) FROM ducklake_branches('lake')
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('lake', 'beside')
+
+statement error
+SELECT * FROM lake.t AT (VERSION => 'beside')
+----
+A DuckLake REST catalog does not read branch "beside" by its name in the transaction that creates or drops it: commit first
+
+statement ok
+ROLLBACK
+
+# no refused statement left a branch or a snapshot
+query I rest_db:rest_server_con
+SELECT max(snapshot_id) FROM ducklake_snapshots('rest_lake')
+----
+11
+
+# the client sends the text of a version of any type and the server reads it as a name, each type is refused
+statement ok
+CALL ducklake_create_branch('lake', '2026-12-09', version => 2)
+
+foreach type BLOB ENUM('2026-12-09','2026-12-10') DATE
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('lake', '2026-12-09')
+
+statement error
+SELECT * FROM lake.t AT (VERSION => '2026-12-09'::{type})
+----
+A DuckLake REST catalog does not read branch "2026-12-09" by its name in the transaction that creates or drops it: commit first
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('lake', '2026-12-10')
+
+statement error
+SELECT * FROM lake.t AT (VERSION => '2026-12-10'::{type})
+----
+A DuckLake REST catalog does not read branch "2026-12-10" by its name in the transaction that creates or drops it: commit first
+
+statement ok
+ROLLBACK
+
+endloop
+
+# an insert that reads the branch its transaction drops is refused, the commit behind it lands nothing
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('lake', '2026-12-09')
+
+statement error
+INSERT INTO lake.t SELECT i + 1000 FROM lake.t AT (VERSION => '2026-12-09'::BLOB)
+----
+A DuckLake REST catalog does not read branch "2026-12-09" by its name in the transaction that creates or drops it: commit first
+
+statement ok
+COMMIT
+
+query III rest_db:rest_server_con
+SELECT max(snapshot_id), (SELECT list(i ORDER BY i) FROM rest_lake.t),
+    (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('rest_lake'))
+FROM ducklake_snapshots('rest_lake')
+----
+12	[1, 2, 9]	[main, timed, beside, OLD, 2026-12-09]
+
+# the client sends the text of a BOOLEAN as well, true reads the branch of that name
+statement ok
+CALL ducklake_create_branch('lake', 'true', version => 2)
+
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => true)
+----
+[1]
+
+statement ok
+CALL ducklake_drop_branch('lake', 'true')
+
+# the drop forgot what true read, the version 1 compares equal to true and reads its own snapshot
+query I
+SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => 1)
+----
+NULL
+
+# the value true casts to a snapshot id, its text is the name of the dropped branch and is refused
+statement error
+SELECT * FROM lake.t AT (VERSION => true)
+----
+A DuckLake REST catalog does not read branch "true" by its name in the transaction that creates or drops it: commit first
+
+statement ok
+ROLLBACK
+
+# a creation forgets as well, the server drops the branch that true read and the client creates the name
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => true)
+----
+[1]
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'true')
+
+statement ok
+CALL ducklake_create_branch('lake', 'true')
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => 1)
+----
+NULL
+
+statement error
+SELECT * FROM lake.t AT (VERSION => true)
+----
+A DuckLake REST catalog does not read branch "true" by its name in the transaction that creates or drops it: commit first
+
+statement ok
+ROLLBACK
+
+# a direct attach reads no name from a BLOB, it casts the value to a snapshot id
+statement ok rest_db:rest_server_con
+BEGIN
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('native_lake', 'fresh')
+
+statement error rest_db:rest_server_con
+SELECT * FROM native_lake.t AT (VERSION => 'fresh'::BLOB)
+----
+Unimplemented type for cast (BLOB -> UBIGINT)
+
+statement ok rest_db:rest_server_con
+ROLLBACK
+
+# a direct attach keeps what the string read ahead of the drop, the BLOB compares equal to it and reads the same
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('native_lake', 'true', version => 2)
+
+statement ok rest_db:rest_server_con
+BEGIN
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM native_lake.t AT (VERSION => 'true')
+----
+[1]
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('native_lake', 'true')
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM native_lake.t AT (VERSION => 'true'::BLOB)
+----
+[1]
+
+# the direct attach keeps it behind a creation of the name as well
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('native_lake', 'true')
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM native_lake.t AT (VERSION => 'true'::BLOB)
+----
+[1]
+
+statement ok rest_db:rest_server_con
+ROLLBACK
+
+# the branch attached on the server reads its fork
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS fork (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'OLD')
+
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM fork.t), (SELECT list(i ORDER BY i) FROM rest_lake.t)
+----
+[1]	[1, 2, 9]
+
+# the branch commits a file through that attach
+statement ok rest_db:rest_server_con
+INSERT INTO fork.t VALUES (30)
+
+statement ok rest_db:rest_server_con
+DETACH fork
+
+# the client drops the branch that wrote, it lists the branches that are left and reads the rows of main
+statement ok
+CALL ducklake_drop_branch('lake', 'OLD')
+
+query II
+SELECT (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('lake')),
+    (SELECT list(i ORDER BY i) FROM lake.t)
+----
+[main, timed, beside, 2026-12-09]	[1, 2, 9]
+
+# the commit removed the file rows of the branch and scheduled its file, as the drop of a direct attach does
+query III rest_db:rest_server_con
+SELECT (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_file_visibility WHERE branch_id = 9),
+    count(*), count(f.data_file_id)
+FROM __ducklake_metadata_rest_lake.ducklake_files_scheduled_for_deletion
+LEFT JOIN __ducklake_metadata_rest_lake.ducklake_data_file f USING (data_file_id)
+----
+0	1	0
+
+statement ok
+DETACH lake
+
+foreach version 1.1 1.0
+
+# the server serves a lake before 2.0 under the name of the template, a client attaches
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS rest_lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files', DUCKLAKE_VERSION '{version}')
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS stay
+
+# the listing of such a lake is empty, a creation passes at its statement and the commit answers the version text
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('stay', 'dev')
+
+statement error
+COMMIT
+----
+<REGEX>:.*Failed to commit: DuckLake 1\.[01] does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE to migrate the catalog to a newer version.*
+
+# in autocommit the statement answers it
+statement error
+CALL ducklake_create_branch('stay', 'dev')
+----
+<REGEX>:.*Failed to commit: DuckLake 1\.[01] does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE to migrate the catalog to a newer version.*
+
+# a drop finds no branch in the listing
+statement error
+CALL ducklake_drop_branch('stay', 'dev')
+----
+A branch with the name "dev" does not exist
+
+# the server migrates the lake to 2.0 and serves it under the same name, the client stays attached
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS rest_lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files', AUTOMATIC_MIGRATION true)
+
+# the client holds the version of its attach, its binds ask none and its changes land
+statement ok
+CALL ducklake_create_branch('stay', 'dev')
+
+statement ok
+CALL ducklake_create_branch('stay', 'other')
+
+statement ok
+CALL ducklake_drop_branch('stay', 'dev')
+
+query IIII rest_db:rest_server_con
+FROM ducklake_branches('rest_lake')
+----
+0	main	NULL	NULL
+2	other	0	1
+
+statement ok
+DETACH stay
+
+endloop
+
+include test/template/rest_teardown.test_template
