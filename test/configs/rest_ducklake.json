@@ -1120,7 +1120,6 @@
       ]
     },
     {
-      "reason": "Creates, drops or merges branches, which a REST client cannot",
       "reason": "Resets or merges branches, or creates or drops branches and reads the metadata catalog, attaches a BRANCH, expires or tags, which a REST client of this configuration cannot",
       "paths": [
         "test/sql/branches/branch_attach_replace.test",
