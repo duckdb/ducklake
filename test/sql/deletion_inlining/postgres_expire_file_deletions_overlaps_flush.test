@@ -1,0 +1,104 @@
+# name: test/sql/deletion_inlining/postgres_expire_file_deletions_overlaps_flush.test
+# description: An expiry of a rewritten file and a flush of the inlined deletions of its table both commit on Postgres
+# group: [deletion_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/expire_file_deletions_overlaps_flush', METADATA_CATALOG 'meta',
+	DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(100)
+
+# the rewrite replaces the file with its inlined deletions, the flush has one more inlined deletion to write
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.t WHERE i = 50
+
+# the flush commits between the first read of the transaction and its expiry
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+94
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok con1
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok con1
+COMMIT
+
+# a second table in the same state
+statement ok
+CREATE TABLE dl.u AS SELECT range AS i FROM range(100)
+
+statement ok
+DELETE FROM dl.u WHERE i < 5
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'u', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.u WHERE i = 50
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+# the flush commits while the transaction of the expiry is open
+onlyif threadid=0
+statement ok
+SELECT sleep_ms(800)
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(400)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u)
+----
+94	94
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_1), (SELECT count(*) FROM meta.ducklake_inlined_delete_2)
+----
+0	0

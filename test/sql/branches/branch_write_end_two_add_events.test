@@ -1,0 +1,64 @@
+# name: test/sql/branches/branch_write_end_two_add_events.test
+# description: a branch ends a data file whose view holds two add events with one delete event
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# dev forks from main at 2 and commits snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+# a second add event of the inherited file is written by hand on dev
+statement ok
+INSERT INTO meta.ducklake_file_visibility SELECT 1, table_id, data_file_id, 3, FALSE
+FROM meta.ducklake_file_visibility WHERE branch_id = 0 AND NOT is_delete
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10]
+
+# dev deletes every row of the inherited file, which ends it once
+statement ok
+DELETE FROM dev.t WHERE i <= 2
+
+query IIT
+SELECT branch_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility
+WHERE data_file_id = (SELECT min(data_file_id) FROM meta.ducklake_data_file) ORDER BY ALL
+----
+0	2	false
+1	3	false
+1	4	true
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[10]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]

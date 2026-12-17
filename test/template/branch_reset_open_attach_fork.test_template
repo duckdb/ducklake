@@ -1,0 +1,176 @@
+# Open attaches behind a reset to the fork, needs {DUCKLAKE_CONNECTION} and what the first part leaves attached and open
+
+statement ok con1
+COMMIT
+
+# the next transaction finds no row of its branch id and the name under another id
+statement error con1
+SELECT list(i ORDER BY i) FROM at_new.t
+----
+The branch "dev" that DuckLake "at_new" is attached at was reset: detach and attach it again
+
+# the attaches of the id 1 stay ended, the attach of kid reads on
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+statement error
+SELECT list(i ORDER BY i) FROM at_pin.t
+----
+The branch "DEV" that DuckLake "at_pin" is attached at was reset: detach and attach it again
+
+# the row of the id 3 is gone and the name stands under the id 4, a transaction that begins with a dry run ends too
+statement error
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_new', dry_run => true, versions => [3, 4, 5])
+----
+The branch "dev" that DuckLake "at_new" is attached at was reset: detach and attach it again
+
+query III
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_kid.snapshots())
+----
+5	[1, 2, 3, 4, 30, 40, 50]	[0, 1, 2, 3, 4, 5]
+
+# detached and attached again the branch reads the snapshot it was reset to
+statement ok
+DETACH at_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query III
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_dev.snapshots())
+----
+2	[1, 2, 3, 4]	[0, 1, 2]
+
+# main lists both resets as a creation and a drop of the name
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 3 ORDER BY snapshot_id
+----
+3	{branches_created=[dev]}
+4	{branches_created=[dev], branches_dropped=[dev]}
+5	{branches_created=[dev], branches_dropped=[dev]}
+
+# the name is dropped, no row holds it and every attach of it ends with the text of a drop
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	kid	1	5
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+The branch "dev" that DuckLake "at_dev" is attached at was dropped
+
+# the row of the id 1 stands without a name, its attach ends as the attach of a row that is gone
+statement error
+SELECT list(i ORDER BY i) FROM at_pin.t
+----
+The branch "DEV" that DuckLake "at_pin" is attached at was dropped
+
+statement error
+SELECT list(i ORDER BY i) FROM at_new.t
+----
+The branch "dev" that DuckLake "at_new" is attached at was dropped
+
+# a transaction that begins with the dry run of an expiry ends where the row of its attach stands without the name
+statement error
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_pin', dry_run => true, versions => [3, 4, 5, 6, 7])
+----
+The branch "DEV" that DuckLake "at_pin" is attached at was dropped
+
+# where the row of its attach is gone the dry run lists no snapshot, as on the attach of a dropped branch
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('at_new', dry_run => true, versions => [3, 4, 5, 6, 7])
+----
+0
+
+query II
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t)
+----
+5	[1, 2, 3, 4, 30, 40, 50]
+
+# no row holds the name and the row of the id 1 stands, a spelling the open transaction has not read yet reads its head
+query II con2
+SELECT (SELECT id FROM at_long.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_long.t AT (VERSION => 'DEV'))
+----
+7	[1, 2, 3, 4, 30, 40, 50, 60, 70]
+
+# the dry run of an expiry answers in the open transaction, kid keeps snapshot 5 of the row and the row its head
+query I con2
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('at_long', dry_run => true,
+    versions => [3, 4, 5, 6, 7])
+----
+[3, 4, 6]
+
+# by hand the row of the id 1 takes another name, it is no row of its attach and no row holds the name dev
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = 'other' WHERE branch_id = 1
+
+statement error
+SELECT list(i ORDER BY i) FROM at_pin.t
+----
+The branch "DEV" that DuckLake "at_pin" is attached at was dropped
+
+statement error
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_pin', dry_run => true, versions => [3, 4, 5, 6, 7])
+----
+The branch "DEV" that DuckLake "at_pin" is attached at was dropped
+
+# the name is created again and stands under a new id, the attach of the id 1 ends with the text of a reset
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement error
+SELECT list(i ORDER BY i) FROM at_pin.t
+----
+The branch "DEV" that DuckLake "at_pin" is attached at was reset: detach and attach it again
+
+# a third spelling asks the rows again, the id 1 stands under another name and the open transaction reads its head
+query II con2
+SELECT (SELECT id FROM at_long.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_long.t AT (VERSION => 'Dev'))
+----
+7	[1, 2, 3, 4, 30, 40, 50, 60, 70]
+
+# the transaction read its head by the name to its end, its next transaction ends
+statement ok con2
+COMMIT
+
+statement error con2
+SELECT list(i ORDER BY i) FROM at_long.t
+----
+The branch "dev" that DuckLake "at_long" is attached at was reset: detach and attach it again
+
+# a second row of the name kid by hand, the attach of kid finds the row of its id with the name and reads on
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'kid', 0, 2)
+
+query II
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t)
+----
+5	[1, 2, 3, 4, 30, 40, 50]
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_pin
+
+statement ok
+DETACH at_new
+
+statement ok
+DETACH at_long
+
+statement ok
+DETACH at_kid
+
+statement ok
+DETACH dl

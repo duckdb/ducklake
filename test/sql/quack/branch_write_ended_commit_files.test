@@ -1,0 +1,172 @@
+# name: test/sql/quack/branch_write_ended_commit_files.test
+# description: on a Quack catalog a commit that another attach of the process ends keeps the files it wrote
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+# each attach has a metadata catalog of its own and with it a server session of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'm0',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (who VARCHAR, i INTEGER)
+
+# one data file that every branch inherits
+statement ok
+INSERT INTO dl.t SELECT 'seed', range FROM range(1000)
+
+statement ok
+CALL ducklake_create_branch('dl', 'b1')
+
+statement ok
+CALL ducklake_create_branch('dl', 'b2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b1 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'm1',
+    BRANCH 'b1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'm2',
+    BRANCH 'b2', DATA_INLINING_ROW_LIMIT 0)
+
+# the statements that reported success, the row an INSERT wrote or a DELETE removed
+statement ok
+CREATE TABLE done (lake VARCHAR, deleted BOOLEAN, i INTEGER)
+
+# one connection leaves a delete file of each lake and rows of done for certain in front of the threads
+statement ok
+DELETE FROM dl.t WHERE i = 0; INSERT INTO done VALUES ('dl', true, 0)
+
+# a branch writes two rows into one file and deletes one of them, its seed rows stay for the rounds
+foreach lake b1 b2
+
+statement ok
+INSERT INTO {lake}.t VALUES ('{lake}', 20000), ('{lake}', 20001); INSERT INTO done VALUES ('{lake}', false, 20000)
+
+statement ok
+DELETE FROM {lake}.t WHERE i = 20001; INSERT INTO done VALUES ('{lake}', true, 20001)
+
+endloop
+
+# the threads start at once and each sends its statements one behind the other through an attach of its own
+concurrentloop threadid 0 3
+
+loop round 0 36
+
+# a delete of main in the rounds rewrites the delete file and commits in the client like a commit of a branch
+onlyif threadid=0
+statement maybe
+DELETE FROM dl.t WHERE i = {round}; INSERT INTO done VALUES ('dl', true, {round})
+----
+<REGEX>:.*(superseded by a new query|query failed|Current transaction is aborted|It is unknown whether).*
+
+# a cache clear of one attach ends the requests of the others, so a statement may fail with a text of its session
+onlyif threadid=1
+statement maybe
+INSERT INTO b1.t VALUES ('b1', 10000 + {round}); INSERT INTO done VALUES ('b1', false, 10000 + {round})
+----
+<REGEX>:.*(superseded by a new query|query failed|Current transaction is aborted|It is unknown whether).*
+
+# a commit batch that was ended is of unknown publication
+onlyif threadid=2
+statement maybe
+INSERT INTO b2.t VALUES ('b2', 10000 + {round}); INSERT INTO done VALUES ('b2', false, 10000 + {round})
+----
+<REGEX>:.*(superseded by a new query|query failed|Current transaction is aborted|It is unknown whether).*
+
+onlyif threadid=2
+statement maybe
+DELETE FROM b2.t WHERE i = {round}; INSERT INTO done VALUES ('b2', true, {round})
+----
+<REGEX>:.*(superseded by a new query|query failed|Current transaction is aborted|It is unknown whether).*
+
+# the session is rolled back by hand, an ended ROLLBACK leaves it inside a transaction that fails the other commits
+statement maybe
+CALL quack_query_by_name('m{threadid}', 'ROLLBACK')
+----
+<REGEX>:.*(no transaction is active|superseded by a new query|query failed).*
+
+endloop
+
+endloop
+
+# an ended statement can leave its session inside a transaction, so the lake is read through attaches made new
+statement ok
+DETACH b2
+
+statement ok
+DETACH b1
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b1 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'n1',
+    BRANCH 'b1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'n2',
+    BRANCH 'b2', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE stored AS
+SELECT regexp_extract(file, '[^/\\]+$') AS name FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# every data file and every delete file the metadata names is in the data path
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE regexp_extract(path, '[^/\\]+$') NOT IN (SELECT name FROM stored))
+FROM meta.ducklake_data_file
+----
+true	0
+
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE regexp_extract(path, '[^/\\]+$') NOT IN (SELECT name FROM stored))
+FROM meta.ducklake_delete_file
+----
+true	0
+
+# the table scans through main and through each branch
+statement ok
+CREATE TABLE state (lake VARCHAR, who VARCHAR, i INTEGER, row_id BIGINT)
+
+foreach lake dl b1 b2
+
+statement ok
+INSERT INTO state SELECT '{lake}', who, i, rowid FROM {lake}.t
+
+endloop
+
+# no row id and no row stands twice, a lineage holds no row of another and every seed row no DELETE of it named
+query TIIII
+SELECT lake, count(*) - count(DISTINCT row_id), count(*) - count(DISTINCT i),
+       count(*) FILTER (WHERE who NOT IN ('seed', lake)),
+       count(*) FILTER (WHERE who = 'seed' AND (i >= 36 OR lake = 'b1'))
+FROM state GROUP BY lake ORDER BY lake
+----
+b1	0	0	0	1000
+b2	0	0	0	964
+dl	0	0	0	964
+
+# every row of an INSERT that reported success is there and every row of a DELETE that reported success is gone
+query III
+SELECT count(*) > 0,
+       count(*) FILTER (WHERE NOT deleted AND NOT EXISTS (FROM state s WHERE s.lake = d.lake AND s.i = d.i)),
+       count(*) FILTER (WHERE deleted AND EXISTS (FROM state s WHERE s.lake = d.lake AND s.i = d.i))
+FROM done d
+----
+true	0	0
+
+include test/template/branch_write_invariants.test_template

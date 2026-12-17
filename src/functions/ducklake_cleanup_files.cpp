@@ -43,7 +43,7 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 
 	result->dry_run = DuckLakeTableFunctionUtil::GetBooleanOption(input, "dry_run", false);
 	if (!result->dry_run) {
-		ducklake_catalog.VerifyWritable();
+		DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, ducklake_catalog);
 	}
 	bool cleanup_all = DuckLakeTableFunctionUtil::GetBooleanOption(input, "cleanup_all", false);
 	Value older_than;
@@ -72,6 +72,12 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 			throw InvalidInputException("%s cannot delete files in a transaction that expired snapshots, since a "
 			                            "rollback of the expiry would keep the snapshots without their files. Commit "
 			                            "the expiry first",
+			                            result->GetFunctionName());
+		}
+		if (type == CleanupType::ORPHANED_FILES && transaction.MigratedCatalog()) {
+			throw InvalidInputException("%s cannot run in the transaction that migrated the DuckLake, since it "
+			                            "reads the committed catalog for the files of other transactions. Commit "
+			                            "the migration first",
 			                            result->GetFunctionName());
 		}
 		auto &metadata_manager = transaction.GetMetadataManager();

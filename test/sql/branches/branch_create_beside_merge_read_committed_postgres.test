@@ -1,0 +1,201 @@
+# name: test/sql/branches/branch_create_beside_merge_read_committed_postgres.test
+# description: a merge of main under READ COMMITTED whose transaction overlaps the creation of a branch is refused
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_create_merge_rc CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_create_merge_rc', METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_main
+SET ducklake_retry_wait_ms = 0
+
+# a table holds four files of three rows, file k holds the rows 10k + 1 to 10k + 3
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+loop k 0 4
+
+statement ok
+INSERT INTO dl.a SELECT range FROM range({k} * 10 + 1, {k} * 10 + 4)
+
+endloop
+
+# the merge of a is planned and run in an open transaction
+statement ok con_main
+BEGIN
+
+query III con_main
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'a')
+----
+a	4	1
+
+# a branch is created behind it and writes through a metadata catalog of its own at the default level
+statement ok
+CALL ducklake_create_branch('dl', 'dev_a')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_a (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_create_merge_rc', METADATA_CATALOG 'meta_writer', BRANCH 'dev_a',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_writer', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read
+
+statement ok
+DELETE FROM dev_a.a WHERE i = 2
+
+statement ok
+DELETE FROM dev_a.a WHERE i BETWEEN 11 AND 13
+
+statement ok
+UPDATE dev_a.a SET i = i + 1000 WHERE i = 22
+
+# the commit of the merge is sent again behind the creation and is the conflict
+statement error con_main
+COMMIT
+----
+Transaction conflict - attempting to compact table with index "1" - but another transaction has created a branch
+
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('dl', 'a')), (SELECT list(i ORDER BY i) FROM dl.a)
+----
+4	[1, 2, 3, 11, 12, 13, 21, 22, 23, 31, 32, 33]
+
+query I
+SELECT list(i ORDER BY i) FROM dev_a.a
+----
+[1, 3, 21, 23, 31, 32, 33, 1022]
+
+# the call again takes no file
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'a')
+----
+
+# the transaction of main reads first, then a branch is created and writes, then the merge of b is planned
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+loop k 0 4
+
+statement ok
+INSERT INTO dl.b SELECT range FROM range({k} * 10 + 1, {k} * 10 + 4)
+
+endloop
+
+statement ok con_main
+BEGIN
+
+query I con_main
+SELECT count(*) FROM dl.b
+----
+12
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev_b')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_b (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_create_merge_rc', METADATA_CATALOG 'meta_writer', BRANCH 'dev_b',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev_b.b WHERE i = 2
+
+statement ok
+DELETE FROM dev_b.b WHERE i BETWEEN 11 AND 13
+
+statement ok
+UPDATE dev_b.b SET i = i + 1000 WHERE i = 22
+
+# under READ COMMITTED the merge sees the branch, takes no file and commits
+query III con_main
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'b')
+----
+
+statement ok con_main
+COMMIT
+
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('dl', 'b')), (SELECT count(*) FROM dl.b)
+----
+4	12
+
+query I
+SELECT list(i ORDER BY i) FROM dev_b.b
+----
+[1, 3, 21, 23, 31, 32, 33, 1022]
+
+# a branch created at an older snapshot reads no file of c, the merge of c is refused all the same
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+loop k 0 4
+
+statement ok
+INSERT INTO dl.c SELECT range FROM range({k} * 10 + 1, {k} * 10 + 4)
+
+endloop
+
+statement ok con_main
+BEGIN
+
+query III con_main
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'c')
+----
+c	4	1
+
+statement ok
+CALL ducklake_create_branch('dl', 'old', version => 3)
+
+statement error con_main
+COMMIT
+----
+<REGEX>:.*attempting to compact table with index "\d+" - but another transaction has created a branch.*
+
+# the call again merges the four files
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'c')
+----
+c	4	1
+
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('dl', 'c')), (SELECT count(*) FROM dl.c)
+----
+1	12
+
+statement ok
+DETACH dev_a
+
+statement ok
+DETACH dev_b
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_create_merge_rc CASCADE')
