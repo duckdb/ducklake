@@ -15,6 +15,10 @@ This document describes the API as implemented by the reference server in this r
 ATTACH 'ducklake:metadata.ducklake' AS lake (DATA_PATH 'data/');
 SELECT listen_uri FROM ducklake_rest_serve('lake', host := 'localhost', port := 8181);
 
+-- serve a branch of the same DuckLake under a prefix of its own
+ATTACH 'ducklake:metadata.ducklake' AS lake_dev (METADATA_CATALOG '__ducklake_metadata_lake', BRANCH 'dev');
+SELECT listen_uri FROM ducklake_rest_serve('lake_dev', port := 8181);
+
 -- or attach the DuckLake in a database of its own, isolated from the caller
 SELECT listen_uri FROM ducklake_rest_serve('ducklake:metadata.ducklake', port := 8181,
                                            attach_options := 'DATA_PATH ''data/''');
@@ -39,6 +43,7 @@ The function returns the `listen_uri` of the catalog: the address of the server 
 process adds it to that server, under its own prefix. Serving a catalog under a prefix that is served already replaces the
 catalog. `ducklake_rest_stop` stops serving the catalog of a `listen_uri` with a prefix, and stops the server for a URI
 without one (`http://localhost:8181`).
+A catalog that is attached at a branch is served like any other, under a prefix of its own, see [Branches](#branches).
 
 `ducklake_rest_request(listen_uri, method, path, body)` sends an HTTP request to a server and returns the status code,
 the response and its content type, which is useful to explore the API. The request asks for JSON; the `accept` option sets
@@ -59,6 +64,10 @@ The client starts with a request to `GET /v1/config`, which is never prefixed, a
 the `catalog` of the request is the `META_CATALOG` option of the `ATTACH` (`ATTACH 'ducklake:rest:http://localhost:8181'
 AS lake (META_CATALOG 'sales')`), or the path of the URL, which is the name that the catalog is served under. A URL
 without a path and without `META_CATALOG` connects to the catalog of a server that serves exactly one catalog.
+A client that attaches at a branch names the catalog that is served at that branch, and the branch:
+`ATTACH 'ducklake:rest:http://localhost:8181/lake_dev' AS dev (BRANCH 'dev')`. The `branch` of the request is the
+`BRANCH` option. The response has the name of the branch, and the client does not connect to a server that does not
+return it.
 
 The response of the server has the `prefix` of the catalog in its `overrides`, which the client puts in the URLs of all
 other requests (`/v1/<prefix>/...`). The other `defaults` and `overrides` are properties for the client: the client uses a
@@ -79,18 +88,45 @@ client directly, so the data path has to be accessible from both the client and 
 
 ### Branches
 
-A server serves the `main` branch of its DuckLake. A catalog that is attached at a branch is not served, and when
-the served catalog is attached again at a branch while the server runs, every request fails with a `501` until it
-is attached at `main` again. A client cannot attach with a `BRANCH` other than `main`. Branches are created and
-dropped on the DuckLake that the server serves. A client lists them with `ducklake_branches` (`GET /v1/branches`)
-and reads `main`, a snapshot tag or a branch by its name wherever it names a version; a branch that holds a
-snapshot of its own is not read through the server.
+A served catalog reads one branch of its DuckLake: `main`, or the branch that it is attached at. A branch is served as
+`main` is: a catalog that is attached with `BRANCH` in the database of the server is served by its name, under a prefix
+of its own, and the requests under that prefix answer for that branch. No request but `config` names the branch that it
+is for: the prefix does. A branch is not served from a `ducklake:` path, and a server whose catalog is on another
+server serves `main` alone. The server has no request that lists its prefixes: the operator tells the clients the prefix
+of each branch.
+
+On a DuckDB file all attachments of one DuckLake are in one database, and each names the `METADATA_CATALOG` of the
+first (`__ducklake_metadata_<name>` if the first names none). A DuckLake on a DuckDB file that is served from a
+`ducklake:` path is attached nowhere else in the process: two databases on one file lose commits.
+
+A client attaches such a catalog with the same branch. It names the branch once, in `config`. A catalog at a branch
+fails a `config` that names another branch or none, and returns the name of its branch. A catalog at `main` returns no
+name, and a client that named a branch does not connect without it. So a client that names no branch connects to a
+catalog at `main` only. A branch that no catalog is served at is read through a catalog at `main` by its name, as long
+as its head is a snapshot of `main`.
+
+A catalog at a branch differs from a catalog at `main` in this. It is read only through the API: `commit_transaction`,
+`group_commit_transaction` and `compact` fail with a `501`. `snapshots/latest` and `snapshots/at` return no statistics
+and `scan` answers no aggregate, as the statistics of the tables are those of `main`. The tables `files`, `insertions`
+and `deletions` have the columns of the bounds of a branch (see [Arrow](#arrow)). The inlined rows of a `scan` and of
+`insertions` have no end snapshot.
+
+A prefix keeps its branch. When the served catalog is attached again at another branch while the server runs, every
+request under its prefix fails with a `501` until it is attached at the branch it was served at. A branch that was
+dropped, merged or reset fails every request under its prefix, with a `400` in place of an answer, and a branch that was
+reset or created again is another branch. Such a prefix is stopped with `ducklake_rest_stop`, and the other branch is
+served under a prefix of its own: clients that are attached to a prefix keep what they loaded for its branch, so a
+prefix that is served again at another branch answers them for a branch they did not attach.
+
+Branches are created, dropped, merged and reset on the DuckLake that the server serves. A client lists them with
+`ducklake_branches` (`GET /v1/branches`) and reads `main`, a snapshot tag or a branch by its name wherever it
+names a version.
 
 ### Commit scheduling
 
 The requests of `commit_transaction` and `group_commit_transaction` for the same attached catalog wait in one queue within the server process and run one at a time. The queue is shared across URL prefixes and listeners that serve that catalog. The metadata transaction of a commit starts when it is its turn, so it sees earlier publications.
 
-The commit at the front of the queue runs next. A `commit_transaction` runs alone and publishes a snapshot of its own. A `group_commit_transaction` that only appends rows or files runs together with the other such requests in the queue, also those behind requests that cannot join: they are published as one snapshot. A group has at most 256 requests. Its requests came in through the same listener and prefix and ask for the same response format (Arrow or JSON). Requests that differ in one of these wait for a group of their own. The responses of a group return the same snapshot, which has the commit information of the first of its requests. Conflicts of a group are checked against the oldest snapshot that one of its transactions started from. If the group cannot commit, its commits run one by one.
+The commit at the front of the queue runs next. A `commit_transaction` runs alone and publishes a snapshot of its own. A `group_commit_transaction` that only appends rows or files runs together with the other such requests in the queue, also those behind requests that cannot join: they are published as one snapshot. A group has at most 256 requests. Its requests came in through the same listener and prefix, which was served at the same [branch](#branches) when each came in, and ask for the same response format (Arrow or JSON). Requests that differ in one of these wait for a group of their own. The responses of a group return the same snapshot, which has the commit information of the first of its requests. Conflicts of a group are checked against the oldest snapshot that one of its transactions started from. If the group cannot commit, its commits run one by one.
 
 A commit that was published is never run again. If the server fails after the publication, for example while it builds the response, the request fails with an IO error that says that the transaction was committed.
 
@@ -164,14 +200,19 @@ SELECT * FROM ducklake_rest_rows('http://localhost:8181', 'POST', '/v1/tables/1/
 ```
 
 The tables of files have one row per entry of the list, and a column for each member of the entry, with the name of the
-member. Members that have their default value are `NULL`, and the members of a file (`file`, `delete_file`,
+member. The members that only a catalog at a branch sets (`delete_snapshot_filter_max` of a file;
+`previous_delete_snapshot_max`, `row_snapshot_max` and `earlier_delete_files` of a deletion) are the last columns, and
+only the tables of a catalog at a branch have them.
+Members that have their default value are `NULL`, and the members of a file (`file`, `delete_file`,
 `previous_delete_file`) are structs with the members `path`, `encryption_key`, `file_size_bytes`, `footer_size` and
 `format`. `column_min_max` is a list of structs with the members `column_id`, `min`, `max` and `contains_nan`, and
-`inlined_file_deletions` of a deletion is a list of structs with the members `row_id` and `snapshot_id`. Lists that are
-empty are `NULL`.
+`inlined_file_deletions` of a deletion is a list of structs with the members `row_id` and `snapshot_id`, and
+`earlier_delete_files` is a list of structs with the members of a file, then `begin_snapshot` and `snapshot_max`.
+Lists that are empty are `NULL`.
 
 The table of `inlined_data` has the row id, the begin and the end snapshot of the rows, and the columns of the table,
-with the Arrow types of their DuckLake types. Types that Arrow does not have are
+with the Arrow types of their DuckLake types. In the rows of a `scan` and of `insertions` of a catalog at a branch the
+end snapshot is `NULL`. Types that Arrow does not have are
 [extension types](https://arrow.apache.org/docs/format/Columnar.html#extension-types) of the Arrow implementation of
 DuckDB (e.g. `uuid`, `int128`, `timetz`, `geometry`, `variant`). The table is part of the response if the table has
 inlined data, also if it has no rows. The table of an `insert_rows` request has the columns of the table.
@@ -223,6 +264,10 @@ value of its own, and the `overrides` are used whatever the client has. The `pre
 catalog in the URLs of all other requests. The `endpoints` are the requests that the server supports, as the method and
 the path without prefix (e.g. `GET /v1/snapshots`).
 
+A catalog is attached at `main` or at a branch of its DuckLake, see [Branches](#branches). A client that attaches at
+a branch names it with `branch`, and connects only if the response has the `branch_name` of that branch. A catalog
+at a branch fails a request that names another branch or none.
+
 `GET /v1/config`
 
 Parameters in the URL (the other fields of the request are the JSON body):
@@ -230,6 +275,7 @@ Parameters in the URL (the other fields of the request are the JSON body):
 | Parameter | In | Type | Description |
 |-----------|----|------|-------------|
 | `catalog` | query | `string` | The name that the catalog is served under. The catalog of the server if it serves exactly one. |
+| `branch` | query | `string` | The branch that the client attaches the catalog at, absent for `main`. A catalog that is attached at a branch fails the request with a `400` unless it names that branch. A catalog at `main` does not read it. |
 
 Request: no body.
 
@@ -240,6 +286,7 @@ Response:
 | `defaults` | object of `string` (default `{}`) | Properties that the client uses if it has no value for them. |
 | `overrides` | object of `string` (default `{}`) | Properties that the client uses instead of its own values, e.g. `prefix`. |
 | `endpoints` | list of `string` (default `[]`) | The requests that the server supports. |
+| `branch_name` | `string` (optional) | The name of the branch that the catalog is attached at, absent for `main`. A client that named a branch does not connect unless the response has it. |
 
 ### `get_latest_snapshot`
 
@@ -608,6 +655,7 @@ Request:
 | `entry_id` | `int64` | The table or view. A negative id is the placeholder id of an entry created in the transaction. |
 | `alter` | [`Alteration`](#alteration) | The change. |
 | `partition_id` | `uint64` (optional) | For `set_partitioned_by`: an id of the client for the new partitioning (as for `create_table`). |
+| `next_column_id` | `uint64` (optional) | The next column id of the table that the client numbered its new columns and fields from. It is absent if the transaction numbered none or drops the table. The alters of a table that name it in one commit name the same number, which does not advance with the columns that the commit adds. The server numbers them again from the counter of the table and answers `409` if the two numbers differ, since another commit numbered a column of the table in between. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
 
@@ -996,6 +1044,9 @@ A data file whose rows were deleted between two snapshots.
 | `file_deleted` | `bool` (default `false`) | Whether the data file was deleted entirely. |
 | `start_snapshot` | `uint64` (optional) | The first snapshot of the range. |
 | `end_snapshot` | `uint64` (optional) | The last snapshot of the range. |
+| `previous_delete_snapshot_max` | `uint64` (optional) | Only the deletes of the previous delete file that are dated up to this snapshot were made before the range. Set for a catalog at a branch when a branch that it continues from wrote the previous delete file. |
+| `row_snapshot_max` | `uint64` (optional) | Only the rows of the data file that were inserted up to this snapshot are rows of the served branch. Set for a catalog at a branch, for a data file of a branch that it continues from whose rows carry their own snapshots. |
+| `earlier_delete_files` | list of [`EarlierDeleteFile`](#earlierdeletefile) (optional) | The earlier delete files of the data file. They date the deleted rows that the delete file copied from them. Set for a catalog at a branch when the delete file carries no snapshots and was added in the range. |
 | `file_id` | `uint64` (optional) | The id of the data file. |
 | `inlined_file_deletions` | list of `uint64` (default `[]`) | Entries of `row_id` and `snapshot_id`. The deleted rows of the file that are inlined in the catalog, with the snapshot that deleted them. |
 
@@ -1027,6 +1078,17 @@ A data file that is deleted entirely.
 | `path` | `path` | The path of the file. |
 | `record_count` | `uint64` | The number of rows of the file. |
 | `file_size_bytes` | `uint64` | The size of the file. |
+
+### `EarlierDeleteFile`
+
+An earlier delete file of a data file. A later delete file that carries no snapshots copied its deleted rows,
+the earlier file tells when they were deleted.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `file` | [`FileData`](#filedata) | The delete file. |
+| `begin_snapshot` | `uint64` | The snapshot that added the delete file, the snapshot of its deleted rows that carry none. |
+| `snapshot_max` | `uint64` | Only the deleted rows of the file that are dated up to this snapshot count. |
 
 ### `ErrorInfo`
 
@@ -1100,6 +1162,7 @@ A data file of a table that is visible in a snapshot, together with its deletes.
 | `snapshot_filter_max` | `uint64` (optional) | Only read rows that were inserted up to this snapshot. |
 | `snapshot_filter_min` | `uint64` (optional) | Only read rows that were inserted from this snapshot. |
 | `snapshot_filter_excluded` | list of `uint64` (default `[]`) | Skip the rows that these snapshots wrote, which rewrote rows that other files hold as well. |
+| `delete_snapshot_filter_max` | `uint64` (optional) | Only apply the deletes of the delete file that are dated up to this snapshot. |
 | `mapping_id` | `uint64` (optional) | The name map of the file. |
 | `partition_id` | `uint64` (optional) | The partitioning that the file was written with, absent if the table was not partitioned then. The partition keys of the values are those of this partitioning, which is not necessarily the current one. |
 | `partition_values` | list of [`FilePartitionValue`](#filepartitionvalue) (default `[]`) | The values of the partition keys of the file, as text. |
