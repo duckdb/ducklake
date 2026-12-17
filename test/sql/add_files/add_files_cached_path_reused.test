@@ -26,12 +26,16 @@ CREATE TABLE lake.t (id INTEGER, v VARCHAR)
 statement ok
 CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/add_files_cached_path_reused.parquet')
 
+# the path as the lake lists it, which is the key of the cache entry
+statement ok
+SET VARIABLE added_file = (SELECT data_file FROM ducklake_list_files('lake', 't'))
+
 # the path holds another file for a while, which this process reads and caches
 statement ok
 COPY (SELECT * FROM (VALUES (1, 'old'), (4, 'odd')) t(id, v)) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
 
 query IT
-FROM '{DATA_PATH}/add_files_cached_path_reused.parquet' ORDER BY id
+FROM read_parquet(getvariable('added_file')) ORDER BY id
 ----
 1	old
 4	odd
@@ -50,7 +54,7 @@ statement ok
 COPY (SELECT * FROM (VALUES (1, 'old'), (4, 'odd')) t(id, v)) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
 
 query IT
-FROM '{DATA_PATH}/add_files_cached_path_reused.parquet' ORDER BY id
+FROM read_parquet(getvariable('added_file')) ORDER BY id
 ----
 1	old
 4	odd
@@ -74,7 +78,7 @@ statement ok
 COPY (SELECT * FROM (VALUES (1, 'old'), (4, 'odd')) t(id, v)) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
 
 query IT
-FROM '{DATA_PATH}/add_files_cached_path_reused.parquet' ORDER BY id
+FROM read_parquet(getvariable('added_file')) ORDER BY id
 ----
 1	old
 4	odd
