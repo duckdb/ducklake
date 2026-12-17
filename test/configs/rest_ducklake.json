@@ -1100,6 +1100,7 @@
     {
       "reason": "Loses the reply of the metadata catalog to a COMMIT with a debug setting, but a REST client does not talk to the metadata catalog: the REST server commits",
       "paths": [
+        "test/sql/transaction/lost_commit_reply_added_file_delete.test",
         "test/sql/transaction/lost_commit_reply_attach_option_reload.test",
         "test/sql/transaction/lost_commit_reply_compaction_outcome.test",
         "test/sql/transaction/lost_commit_reply_compaction_registration.test",
