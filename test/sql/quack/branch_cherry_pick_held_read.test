@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_cherry_pick_held_read.test
-# description: on Quack a pick ends whole beside a drop, reset, merge or expiry of its branch inside a read of its call
+# description: on Quack a pick ends whole if its branch is dropped, reset or merged or a snapshot row goes inside a read
 # group: [quack]
 
 require ducklake

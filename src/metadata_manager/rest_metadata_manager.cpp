@@ -673,7 +673,7 @@ vector<DuckLakeSnapshotInfo> RESTMetadataManager::GetAllSnapshots(const DuckLake
 
 // LCOV_EXCL_START
 // the bind of the expiry refuses REST catalogs
-void RESTMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots) {
+void RESTMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) {
 	ThrowMaintenanceOnServer("expiring snapshots");
 }
 // LCOV_EXCL_STOP
@@ -1011,12 +1011,15 @@ void RESTMetadataManager::OnEntryChanged(CatalogEntry &entry) {
 		return;
 	}
 	auto &table = entry.Cast<DuckLakeTableEntry>();
+	auto &last_request = *catalog_requests.back();
+	if (last_request.type == RESTAlterRequest::TYPE) {
+		last_request.Cast<RESTAlterRequest>().next_column_id = transaction.NumberedFrom(table);
+	}
 	auto partition_data = table.GetPartitionData();
 	if (!partition_data || !DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id)) {
 		return;
 	}
 	// files written for the new partitioning refer to it by this id
-	auto &last_request = *catalog_requests.back();
 	if (last_request.type == RESTCreateTableRequest::TYPE) {
 		last_request.Cast<RESTCreateTableRequest>().partition_id = partition_data->partition_id;
 	} else if (last_request.type == RESTAlterRequest::TYPE) {
@@ -1146,7 +1149,16 @@ void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tran
 	auto &requests = request.requests;
 	// deletes go first, as the catalog changes of the transaction can depend on them (e.g. SET NOT NULL)
 	AddDeletes(transaction_changes, requests);
+	auto &dropped_tables = transaction_changes.dropped_tables;
 	for (auto &catalog_request : catalog_requests) {
+		if (catalog_request->type == RESTAlterRequest::TYPE) {
+			auto &alter = catalog_request->Cast<RESTAlterRequest>();
+			if (alter.entry_id >= 0 &&
+			    dropped_tables.find(TableIndex(NumericCast<idx_t>(alter.entry_id))) != dropped_tables.end()) {
+				// the alters of a table that the transaction drops name no number
+				alter.next_column_id = optional_idx();
+			}
+		}
 		requests.push_back(std::move(catalog_request));
 	}
 	catalog_requests.clear();

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_maintained_branch.test
-# description: a cherry pick reads the commits of a branch behind a merge, a rewrite and an expiry of that branch
+# description: a pick reads the commits of a maintained branch and commits with an expiry of main as one snapshot
 # group: [branches]
 
 require ducklake
@@ -269,6 +269,84 @@ SELECT rowid, i, v FROM dev.t ORDER BY rowid
 3	4	D
 4	10	x
 19	13	w
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+# snapshots 17 and 18 of dev insert a row each
+statement ok
+INSERT INTO dev.t VALUES (14, 'u')
+
+statement ok
+INSERT INTO dev.t VALUES (15, 't')
+
+# the snapshots of main, its rows of t and the files under the data path that no row of the catalog names
+statement ok
+CREATE MACRO lake_state() AS TABLE SELECT
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')) AS snapshots,
+    (SELECT list((i, v) ORDER BY i) FROM lake.t) AS t_rows,
+    (SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)) AS unnamed
+
+# an expiry of main shares the statement of a pick and its snapshot, the fork of dev and the head of main stay
+query TI
+SELECT p.table_name, e.snapshot_id FROM ducklake_cherry_pick('lake', 'dev', 17) p,
+    ducklake_expire_snapshots('lake', versions => [2, 5, 9]) e
+----
+t	5
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 9
+----
+10	inserted_into_table:1,expired_snapshot:5
+
+query TTI
+FROM lake_state()
+----
+[0, 1, 2, 3, 4, 6, 7, 8, 9, 10]	[(2, BB), (3, CC), (4, d), (10, x), (13, w), (14, u)]	0
+
+# and the transaction of a pick, the head stays too, 6 and 7 were the last to read the file 5 wrote and 8 emptied
+statement ok
+BEGIN
+
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('lake', versions => [6, 7, 10])
+----
+[6, 7]
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 18)
+----
+main	t	1	0	0
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
+----
+11	inserted_into_table:1,expired_snapshot:6,expired_snapshot:7
+
+query TTI
+FROM lake_state()
+----
+[0, 1, 2, 3, 4, 8, 9, 10, 11]	[(2, BB), (3, CC), (4, d), (10, x), (13, w), (14, u), (15, t)]	0
+
+# the cleanup removes that file, its delete file and the file the rewrite of dev wrote, main and dev read their rows
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+3
+
+query TTI
+FROM lake_state()
+----
+[0, 1, 2, 3, 4, 8, 9, 10, 11]	[(2, BB), (3, CC), (4, d), (10, x), (13, w), (14, u), (15, t)]	0
+
+query T
+SELECT list((i, v) ORDER BY i) FROM dev.t
+----
+[(2, BB), (3, CC), (4, D), (10, x), (13, w), (14, u), (15, t)]
 
 include test/template/branch_named_files.test_template
 

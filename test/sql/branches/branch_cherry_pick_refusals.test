@@ -808,7 +808,7 @@ ROLLBACK
 statement ok
 DEALLOCATE bound_pick
 
-# the refusal is the error of a bind, which ends a transaction with the picks made before it
+# the refusal is a binder error, which ends a transaction with the picks made before it
 statement ok
 BEGIN
 
@@ -830,7 +830,7 @@ Current transaction is aborted
 statement ok
 ROLLBACK
 
-# where the error of a bind leaves a transaction open, the refused statement wrote nothing and the next one picks
+# where a binder error leaves a transaction open, the refused statement wrote nothing and the next one picks
 statement ok
 SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
 
@@ -859,6 +859,107 @@ SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gon
 
 statement ok
 ROLLBACK
+
+# a transaction that inserted and picked stays open behind a binder error, the next statement reads both
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (7, 'i')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	gone	1	0	0
+
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 11)
+----
+Binder Error: ducklake_cherry_pick: one call per statement, call it again for the next commit
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gone)
+----
+[1, 7]	1
+
+# a refusal for the kind of the commit is an invalid input error and ends the transaction with its insert and its pick
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+Invalid Input Error: Cannot cherry pick snapshot 12 of branch "dev": it holds the change created_table:"main"."x"
+
+statement error
+SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gone)
+----
+TransactionContext Error: Current transaction is aborted (please ROLLBACK)
+
+statement ok
+COMMIT
+
+# so does a refusal for a commit that changed no rows, the list of snapshot 6 holds no entry by hand
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = '' WHERE snapshot_id = 6 AND branch_id = 1
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (7, 'i')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	gone	1	0	0
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+Invalid Input Error: Cannot cherry pick snapshot 6 of branch "dev": it changed no rows
+
+statement error
+SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gone)
+----
+TransactionContext Error: Current transaction is aborted (please ROLLBACK)
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1'
+    WHERE snapshot_id = 6 AND branch_id = 1
+
+# and a refusal for a snapshot the branch does not hold
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (7, 'i')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	gone	1	0	0
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 99)
+----
+Invalid Input Error: No snapshot found at version 99 of branch "dev"
+
+statement error
+SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gone)
+----
+TransactionContext Error: Current transaction is aborted (please ROLLBACK)
+
+statement ok
+COMMIT
+
+# the three commits landed nothing, main holds its snapshots and its rows and the data path no file that no row names
+query TITI
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')),
+    (SELECT count(*) FROM lake.gone), (SELECT list((id, s) ORDER BY id) FROM lake.t),
+    (SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true))
+----
+[0, 1, 2, 3, 4, 5]	0	[(1, a)]	0
 
 statement ok
 RESET default_transaction_invalidation_policy
