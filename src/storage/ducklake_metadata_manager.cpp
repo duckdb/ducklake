@@ -3398,10 +3398,10 @@ LIMIT 1)",
 		}
 		return snapshot;
 	}
-	return GetTableCreationSnapshot(table_id);
+	return GetTableCreationSnapshot(table_id, schema_version);
 }
 
-DuckLakeSnapshot DuckLakeMetadataManager::GetTableCreationSnapshot(TableIndex table_id) {
+DuckLakeSnapshot DuckLakeMetadataManager::GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version) {
 	// without a version row the table is read as created, under the schema version of its creation: the schema
 	// is cached per version, and a snapshot with another version would cache this one under that version
 	auto begin_snapshot = GetBeginSnapshotForTable(table_id);
@@ -3411,7 +3411,9 @@ DuckLakeSnapshot DuckLakeMetadataManager::GetTableCreationSnapshot(TableIndex ta
 	for (auto &row : *result) {
 		return DuckLakeSnapshot(begin_snapshot, row.GetValue<idx_t>(0), 0, 0);
 	}
-	throw InvalidInputException("Failed to get the schema version of snapshot %d from DuckLake", begin_snapshot);
+	// the creation snapshot was expired (a catalog without version rows, migrated from before they existed): its
+	// version is unknown, so the table is read as created under the version that was asked for
+	return DuckLakeSnapshot(begin_snapshot, schema_version, 0, 0);
 }
 
 DuckLakeSnapshot DuckLakeMetadataManager::GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version) {
@@ -3432,7 +3434,7 @@ LIMIT 1)",
 	for (auto &row : *result) {
 		return DuckLakeSnapshot(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1), 0, 0);
 	}
-	return GetTableCreationSnapshot(table_id);
+	return GetTableCreationSnapshot(table_id, schema_version);
 }
 
 string DuckLakeMetadataManager::GetNetDataFileRowCountSql(TableIndex table_id, const Identifier &inlined_deletion_table,
