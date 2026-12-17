@@ -371,6 +371,7 @@ public:
 	virtual string GetCreateTableStatements();
 	virtual string GetSnapshotTableStatement();
 	virtual string GetSnapshotChangesTableStatement();
+	virtual string GetFilesScheduledForDeletionTableStatement();
 	//! The columns of the snapshot tables keyed by branch and snapshot, from 2.0 on
 	static string BranchedSnapshotTableColumns();
 	static string BranchedSnapshotChangesTableColumns();
@@ -783,11 +784,13 @@ public:
 	//! Caller supplies one resolved path per compaction, in the same order.
 	static string WriteMergeAdjacent(const vector<DuckLakeCompactedFileInfo> &compactions,
 	                                 const vector<DuckLakePath> &resolved_paths, bool file_events);
-	static string WriteDeleteRewrites(const vector<DuckLakeCompactedFileInfo> &compactions, bool file_events);
+	static string WriteDeleteRewrites(const vector<DuckLakeCompactedFileInfo> &compactions, bool file_events,
+	                                  const DuckLakeBranchChain &chain);
 	//! For MERGE_ADJACENT_TABLES, resolved_paths is one path per compaction; for REWRITE_DELETES it
 	//! is ignored.
 	static string WriteCompactions(const vector<DuckLakeCompactedFileInfo> &compactions, CompactionType type,
-	                               const vector<DuckLakePath> &resolved_paths, bool file_events);
+	                               const vector<DuckLakePath> &resolved_paths, bool file_events,
+	                               const DuckLakeBranchChain &chain);
 	//! SQL templates with {METADATA_CATALOG} / {SNAPSHOT_ID} / {BRANCH_ID} placeholders, shared with the
 	//! server-side commit path.
 	static string InsertSnapshotSql(bool write_branch_id);
@@ -926,13 +929,24 @@ public:
 	static string DeleteSnapshotsSql(const vector<DuckLakeSnapshotInfo> &snapshots, bool branch_aware,
 	                                 const string &branch_id = "{BRANCH_ID}");
 	//! Deletes the snapshots once the caller checked the catalog version
-	virtual void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots);
+	virtual void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
 	//! Deletes the metadata that only the deleted snapshots referenced, once the caller checked the catalog version
-	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots);
+	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
+	//! Deletes the versions of inlined rows that no snapshot reads any more, and their ends
+	void DeleteUnreachableInlinedRows();
+	//! Deletes the inlined deletions of unlisted files in the tables an expiry of this transaction took files from
+	void DeleteExpiredFileDeletions();
+	//! Whether DeleteExpiredFileDeletions has tables to visit
+	bool HasExpiredFileTables() const {
+		return !expired_file_tables.empty();
+	}
 	//! Deletes the ends of a kind whose version row is gone
 	void DeleteOrphanRowEnds(const RowVisibilityKind &kind);
 	//! The statement that deletes those ends, a branch drop runs it in its commit batch
 	static string DeleteOrphanRowEndsSql(const RowVisibilityKind &kind);
+	//! Deletes the ends of a branch on its inlined versions of the tables that none of their payloads holds any more
+	void DeleteOrphanInlinedRowEnds(const set<idx_t> &table_ids, const map<idx_t, vector<Identifier>> &payloads,
+	                                idx_t listed_snapshot, idx_t branch_id);
 	virtual vector<DuckLakeTableSizeInfo> GetTableSizes(DuckLakeSnapshot snapshot);
 	//! The tables with more than one live data file within the size bounds of the merge
 	unordered_set<idx_t> GetTablesWithMergeCandidates(const DuckLakeMergeAdjacentOptions &options);
@@ -971,6 +985,8 @@ public:
 	                                         const string &file_id_column);
 	static string GetSnapshotTagTableStatement();
 	static string GetBranchTableStatement();
+	//! The record of the snapshots that merges renumbered
+	static string GetSnapshotRemapTableStatement(bool if_not_exists = false);
 	//! Inserts the row of the main branch unless the table has it
 	static string GetMainBranchRowStatement();
 	//! The table whose one row holds the catalog id and file id counters
@@ -1011,6 +1027,8 @@ public:
 	struct BranchKeyedTable {
 		string table;
 		vector<string> branch_columns;
+		//! The column that holds the snapshot of each branch column, none for a table a merge leaves to the drop
+		vector<string> snapshot_columns;
 	};
 	//! The catalog tables with a branch column, the branch row last, a branch drop clears all but the snapshot changes
 	static vector<BranchKeyedTable> BranchKeyedTables();
@@ -1023,6 +1041,68 @@ public:
 	//! Deletes the rows of the files a branch drop listed and schedules the files under their resolved paths
 	static string DropBranchFiles(const DuckLakeBranchFiles &files, const vector<DuckLakePath> &data_file_paths,
 	                              const vector<DuckLakePath> &delete_file_paths);
+	//! The statement that reads the newest snapshot a branch holds itself and the highest schema version it recorded
+	static string BranchHeadQuery(idx_t branch_id);
+	//! The statements that tell whether an inlined data table holds a row of the branch, one per group of tables
+	static vector<string> BranchInlinedRowsQueries(const vector<Identifier> &payloads, idx_t branch_id);
+	//! Whether an inlined data table of the catalog holds a row of the branch
+	bool BranchHoldsInlinedRows(idx_t branch_id);
+	//! The statement that counts the data files of a table that main reads at its head
+	static string LiveDataFileCountQuery(TableIndex table_id);
+	//! A branch to merge with what the row of BranchHeadQuery holds
+	static DuckLakeBranchMerge ReadBranchMerge(const DuckLakeBranchInfo &branch, QueryResult &result);
+	//! A branch to merge with the newest snapshot it holds
+	DuckLakeBranchMerge LoadBranchMerge(const DuckLakeBranchInfo &branch);
+	//! The statement that reads the changes rows of a branch above a snapshot and up to its head, oldest first
+	static string BranchChangesQuery(idx_t branch_id, idx_t after_snapshot, idx_t head);
+	//! The snapshots in the rows of BranchChangesQuery, each with the snapshot it becomes when it moves by the offset
+	static vector<DuckLakeMergedSnapshot> ReadMergedSnapshots(QueryResult &result, idx_t offset);
+	//! The statement that reads the schema version and the next file id a snapshot recorded
+	static string SnapshotRecordQuery(idx_t branch_id, idx_t snapshot_id);
+	//! The statement that reads the data files a branch added that hold the snapshot of each of their rows
+	static string MergedDatedDataFilesQuery(idx_t branch_id);
+	static vector<DuckLakeMergedDataFile> ReadMergedDatedDataFiles(QueryResult &result);
+	//! The statement that reads the variant columns of such files with shredded fields in the catalog
+	static string MergedVariantColumnsQuery(idx_t branch_id);
+	//! The statement that reads the views, macros and defaults a branch wrote above a snapshot as texts
+	static string MergedVersionTextsQuery(idx_t branch_id, idx_t after_snapshot);
+	//! The statements that let the rows of such files name the files a merge wrote for them
+	static string ReplaceMergedDataFilesSql(const vector<DuckLakeMergedDataFile> &files,
+	                                        const vector<DuckLakePath> &written_paths,
+	                                        const vector<DuckLakePath> &scheduled_paths,
+	                                        const vector<idx_t> &scheduled_ids, idx_t fork, idx_t offset);
+	//! The statement that reads the version rows of tables or views a branch wrote, on the target above the fork
+	static string MergedVersionRowsQuery(const string &table, const string &id_column, idx_t branch_id, idx_t target,
+	                                     idx_t fork);
+	//! The statement that reads the tables in which the branch set a column that allowed NULL to NOT NULL
+	static string MergedNotNullColumnsQuery(idx_t branch_id);
+	//! The statement that reads the tables whose inlined rows the branch ended
+	static string MergedInlinedRowEndsQuery(idx_t branch_id);
+	//! The statement that reads every schema with its name and the schema it lies in
+	static string SchemaPathsQuery();
+	//! The statement that reads the data files a branch deleted from or ended, each with the snapshots that date it
+	static string MergedFileChangesQuery(idx_t branch_id, idx_t after_snapshot, idx_t next_file_id);
+	//! The statement that reads the data files with inlined deletions of a branch above a snapshot, newest first
+	static string MergedInlinedFileChangesQuery(const Identifier &deletion_table, idx_t branch_id,
+	                                            idx_t after_snapshot);
+	//! The statement that reads the delete files a branch added, each with the live one of main on its data file
+	static string MergedDeleteFilesQuery(idx_t branch_id);
+	static vector<DuckLakeMergedDeleteFile> ReadMergedDeleteFiles(QueryResult &result);
+	//! The statement that reads the earliest inlined deletion of main per data file up to the fork of a branch
+	static string MergedInlinedDeletionsQuery(TableIndex table_id, const set<DataFileIndex> &data_files, idx_t fork);
+	//! The statements that let the delete files of a merged branch stand in for the delete files of main
+	static string ReplaceMergedDeleteFilesSql(const vector<DuckLakeMergedDeleteFile> &files, idx_t branch_id,
+	                                          idx_t fork, const string &data_path, const string &separator);
+	//! The statement that reads the data file events of a branch
+	static string MergedDataFilesQuery(idx_t branch_id);
+	//! The statement that reads the column stats of the given data files in the columns of the stats of a table
+	static string FileColumnStatsQuery(const set<DataFileIndex> &file_ids, bool include_exactness);
+	//! The statement that records the snapshots of a merged branch with the ids they had and the ids they get
+	static string RecordMergedSnapshotsSql(const DuckLakeBranchMerge &merge);
+	//! The statement that gives the snapshots of a merged branch to the branch it continues from
+	static string MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge);
+	//! The statements that give it the other rows of the merged branch, the changes rows as copies
+	static string MoveBranchRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
 	//! The resolved chain of every branch other than main, fails for a reset or dropped attach that read no head yet
@@ -1055,6 +1135,8 @@ public:
 		bool snapshot_tag_expiry = false;
 		bool branch_table = true;
 		vector<V2_0SnapshotTable> tables_to_rebuild;
+		//! The size column of the files scheduled for deletion, which a 2.0-dev1 catalog of an older dev build lacks
+		bool scheduled_deletion_file_size = true;
 	};
 	V2_0SnapshotAdditions ProbeV2_0SnapshotAdditions();
 	//! The first batch of a rebuild, which takes the snapshot tables away by name and commits
@@ -1147,6 +1229,13 @@ public:
 	V2_0ColumnIdCounter ProbeV2_0ColumnIdCounter();
 	//! Builds the column id counter table a catalog lacks from the column ids it holds, an interrupted step starts over
 	static string V2_0ColumnIdCounterSql(const V2_0ColumnIdCounter &column_id_counter);
+	//! The record of the snapshots that merges renumbered, probed so an interrupted step resumes
+	struct V2_0SnapshotRemap {
+		bool has_table = false;
+	};
+	V2_0SnapshotRemap ProbeV2_0SnapshotRemap();
+	//! Creates the record of the merged snapshots when the catalog lacks it
+	static string V2_0SnapshotRemapSql(const V2_0SnapshotRemap &remap);
 	//! The shape of the catalog against the steps of 2.0, one probe of the metadata schema
 	struct V2_0Layout {
 		V2_0SnapshotAdditions additions;
@@ -1156,6 +1245,7 @@ public:
 		V2_0InlinedCompanion inlined;
 		V2_0IdCounter id_counter;
 		V2_0ColumnIdCounter column_id_counter;
+		V2_0SnapshotRemap remap;
 	};
 	V2_0Layout ProbeV2_0Layout();
 	//! Refuses the names and columns the inlined step cannot take and the inlined rows it does not convert
@@ -1210,6 +1300,10 @@ protected:
 	virtual string GetLatestSnapshotQuery() const;
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
+	//! The same for the snapshots of the attached branch
+	string AttachedSnapshotFilter() const;
+	//! The conjunct that keeps the files that began on the attached branch, empty on main
+	string OwnSegmentFilter(const string &begin_segment) const;
 	//! The WHERE conditions of a snapshot filter, the latest snapshot is the head of the attached branch from 2.0 on
 	string SnapshotFilterSql(const DuckLakeSnapshotFilter &filter) const;
 	//! The snapshots of the range that recorded a rewrite of the table and still exist
@@ -1370,6 +1464,8 @@ private:
 	unordered_set<idx_t> delete_inlined_table_cache;
 	//! The inlined deletion tables listed for the running commit attempt
 	unique_ptr<unordered_set<string>> committed_inlined_deletion_tables;
+	//! The tables whose data files an expiry of this transaction removed from the catalog
+	set<TableIndex> expired_file_tables;
 
 protected:
 	DuckLakeTransaction &transaction;
