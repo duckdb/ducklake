@@ -147,6 +147,7 @@
         "test/sql/compaction/merge_adjacent_keeps_row_ids.test",
         "test/sql/compaction/merge_adjacent_max_files_partitioned.test",
         "test/sql/compaction/merge_adjacent_older_than.test",
+        "test/sql/data_inlining/data_inlining_default_collation.test",
         "test/sql/data_inlining/data_inlining_epoch_partitions.test",
         "test/sql/data_inlining/data_inlining_flush.test",
         "test/sql/data_inlining/data_inlining_flush_default_order.test",

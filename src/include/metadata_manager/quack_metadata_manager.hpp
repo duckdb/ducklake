@@ -50,6 +50,7 @@ public:
 
 protected:
 	string MetadataExistsQuery() const override;
+	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
 	string SnapshotTimeSql() const override {
 		// the server's clock, the commit batch runs in a new server transaction
 		return "NOW()";
