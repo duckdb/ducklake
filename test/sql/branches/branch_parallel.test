@@ -1,0 +1,58 @@
+# name: test/sql/branches/branch_parallel.test
+# description: the creations and the drops of one statement execute on several threads
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+SET threads = 8
+
+loop i 0 40
+
+statement ok
+SELECT COUNT(*) FROM (SELECT * FROM ducklake_create_branch('dl', 'a{i}')
+    UNION ALL SELECT * FROM ducklake_create_branch('dl', 'b{i}')
+    UNION ALL SELECT * FROM ducklake_create_branch('dl', 'c{i}')
+    UNION ALL SELECT * FROM ducklake_create_branch('dl', 'd{i}'))
+
+endloop
+
+# every branch has an id of its own, the four of a statement continue from the snapshot it read
+query IIIII
+SELECT COUNT(*), COUNT(DISTINCT branch_id), MIN(branch_id), MAX(branch_id), COUNT(DISTINCT parent_branch_snapshot)
+FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+160	160	1	160	40
+
+query II
+SELECT MIN(parent_branch_snapshot), MAX(parent_branch_snapshot) FROM ducklake_branches('dl')
+----
+1	40
+
+loop i 0 10
+
+statement ok
+SELECT COUNT(*) FROM (SELECT * FROM ducklake_drop_branch('dl', 'a{i}')
+    UNION ALL SELECT * FROM ducklake_drop_branch('dl', 'b{i}')
+    UNION ALL SELECT * FROM ducklake_drop_branch('dl', 'c{i}')
+    UNION ALL SELECT * FROM ducklake_drop_branch('dl', 'd{i}'))
+
+endloop
+
+# the four drops of each statement went, the other branches keep their ids
+query II
+SELECT COUNT(*), COUNT(DISTINCT branch_id) FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+120	120

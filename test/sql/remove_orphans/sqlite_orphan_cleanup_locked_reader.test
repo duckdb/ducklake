@@ -1,0 +1,69 @@
+# name: test/sql/remove_orphans/sqlite_orphan_cleanup_locked_reader.test
+# description: on a SQLite catalog orphan cleanup fails in a transaction that only read and is locked out of the head
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which only the statements that expect one may raise
+set ignore_error_messages
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_orphan_cleanup_locked_reader.db' AS dl (DATA_PATH '{TEST_DIR}/sqlite_orphan_cleanup_locked_reader', METADATA_CATALOG 'meta', META_JOURNAL_MODE 'delete', META_BUSY_TIMEOUT 10, DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CREATE TABLE meta.lock_holder (i INTEGER)
+
+statement ok
+INSERT INTO meta.lock_holder VALUES (0)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT sum(i) FROM dl.t
+----
+1
+
+# a commit that waits for the reader keeps its lock on the catalog
+statement ok con2
+BEGIN
+
+statement ok con2
+UPDATE meta.lock_holder SET i = 1
+
+statement error con2
+SELECT * FROM sqlite_query('meta', 'COMMIT')
+----
+database is locked
+
+# the transaction wrote nothing, so no view stands in for the head it cannot read
+statement error con1
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+database is locked
+
+statement ok con2
+ROLLBACK
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+query I
+SELECT i FROM dl.t
+----
+1

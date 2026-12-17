@@ -1,0 +1,87 @@
+# name: test/sql/branches/branch_concurrent_commits.test
+# description: branches created and dropped by connections that commit at once, a commit that loses is sent again
+# group: [branches]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET ducklake_retry_wait_ms=100
+
+statement ok
+SET ducklake_retry_backoff=2.0
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# every commit is a snapshot of main, so the commits of the four connections race for the same snapshot id
+concurrentloop i 0 4
+
+statement ok
+CALL ducklake_create_branch('dl', 'left{i}')
+
+statement ok
+CALL ducklake_create_branch('dl', 'right{i}')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'left{i}')
+
+endloop
+
+# the twelve commits stand behind the two of the setup
+query I
+SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
+----
+14
+
+# every creation and every drop is recorded once
+query I
+SELECT list(name ORDER BY name)
+FROM (SELECT unnest(changes['branches_created']) AS name FROM ducklake_snapshots('dl'))
+----
+[left0, left1, left2, left3, right0, right1, right2, right3]
+
+query I
+SELECT list(name ORDER BY name)
+FROM (SELECT unnest(changes['branches_dropped']) AS name FROM ducklake_snapshots('dl'))
+----
+[left0, left1, left2, left3]
+
+query I
+SELECT list(branch_name ORDER BY branch_name) FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+[right0, right1, right2, right3]
+
+# the eight creations took the ids 1 to 8, none of them twice
+query III
+SELECT COUNT(DISTINCT branch_id), MIN(branch_id) >= 1, MAX(branch_id) <= 8
+FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+4	true	true
+
+statement ok
+CALL ducklake_create_branch('dl', 'next')
+
+query I
+SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'next'
+----
+9
+
+query I
+SELECT i FROM dl.t
+----
+1

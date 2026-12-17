@@ -42,18 +42,37 @@ struct TransactionChangeInformation {
 	set<TableIndex> tables_inserted_inlined;
 	set<TableIndex> tables_deleted_inlined;
 	set<TableIndex> tables_flushed_inlined;
-	set<TableIndex> tables_compacted;
 	set<TableIndex> tables_merge_adjacent;
 	set<TableIndex> tables_rewrite_delete;
 	//! The snapshot tags created and dropped, by name
 	case_insensitive_set_t created_snapshot_tags;
 	case_insensitive_set_t dropped_snapshot_tags;
+	//! The branches created, dropped and merged, by name
+	case_insensitive_set_t created_branches;
+	case_insensitive_set_t dropped_branches;
+	case_insensitive_set_t merged_branches;
 	//! The snapshots the commit expires, read in each commit attempt
 	set<idx_t> expired_snapshots;
 
 	//! Whether the commit changes catalog-wide names, which every commit attempt validates
 	bool HasRefChanges() const {
-		return !created_snapshot_tags.empty() || !dropped_snapshot_tags.empty();
+		return !created_snapshot_tags.empty() || !dropped_snapshot_tags.empty() || !created_branches.empty() ||
+		       !dropped_branches.empty() || !merged_branches.empty();
+	}
+
+	//! Whether the commit changes no schema, table, view, macro or catalog-wide name
+	bool IsDataOnly() const {
+		return created_schemas.empty() && dropped_schemas.empty() && created_tables.empty() &&
+		       created_scalar_macros.empty() && created_table_macros.empty() && altered_tables.empty() &&
+		       altered_tables_with_schema_version_changes.empty() && altered_views.empty() && dropped_tables.empty() &&
+		       dropped_views.empty() && dropped_scalar_macros.empty() && dropped_table_macros.empty() &&
+		       !HasRefChanges();
+	}
+
+	//! Whether the commit only adds data files, deletes their rows, ends them, compacts them or expires snapshots
+	bool OnlyWritesFiles() const {
+		return IsDataOnly() && tables_set_not_null.empty() && tables_inserted_inlined.empty() &&
+		       tables_deleted_inlined.empty() && tables_flushed_inlined.empty();
 	}
 
 	//! The tables whose data or schema the transaction changes
@@ -62,7 +81,7 @@ struct TransactionChangeInformation {
 		for (auto tables :
 		     {&altered_tables, &altered_tables_with_schema_version_changes, &tables_set_not_null, &tables_inserted_into,
 		      &tables_deleted_from, &tables_delete_attempted, &tables_inserted_inlined, &tables_deleted_inlined,
-		      &tables_flushed_inlined, &tables_compacted, &tables_merge_adjacent, &tables_rewrite_delete}) {
+		      &tables_flushed_inlined, &tables_merge_adjacent, &tables_rewrite_delete}) {
 			result.insert(tables->begin(), tables->end());
 		}
 		return vector<TableIndex>(result.begin(), result.end());
@@ -84,6 +103,8 @@ struct SnapshotChangeInformation {
 	set<MacroIndex> dropped_table_macros;
 	set<TableIndex> inserted_tables;
 	set<TableIndex> tables_deleted_from;
+	//! Tables a commit of a branch tried to delete from without deleting a row
+	set<TableIndex> tables_delete_attempted;
 	set<TableIndex> tables_compacted;
 	set<TableIndex> tables_merge_adjacent;
 	set<TableIndex> tables_rewrite_delete;
@@ -92,8 +113,13 @@ struct SnapshotChangeInformation {
 	set<TableIndex> tables_flushed_inlined;
 	case_insensitive_set_t created_snapshot_tags;
 	case_insensitive_set_t dropped_snapshot_tags;
+	case_insensitive_set_t created_branches;
+	case_insensitive_set_t dropped_branches;
+	case_insensitive_set_t merged_branches;
 	set<idx_t> expired_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
+	//! The change list with every expired snapshot above the given one moved by the offset
+	static string MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset);
 };
 
 } // namespace duckdb

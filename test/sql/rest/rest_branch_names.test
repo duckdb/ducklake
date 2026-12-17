@@ -1,0 +1,130 @@
+# name: test/sql/rest/rest_branch_names.test
+# description: A REST client reads main and the branches of the served DuckLake by name, the server resolves the names
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE dl.t(i INTEGER)
+
+# every insert adds the id of its snapshot
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t VALUES (2)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t VALUES (3)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t VALUES (4)
+
+# dev continues from snapshot 2, its creation is snapshot 5
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('dl', 'dev', version => 2)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+# the server resolves the name of a branch and the name main for a client
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'dev')
+----
+[2]
+
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'DEV')
+----
+[2]
+
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'main')
+----
+[2, 3, 4]
+
+statement error
+SELECT * FROM client.t AT (VERSION => 'nope')
+----
+No snapshot tag with the name "nope" exists, nor does a branch
+
+# the name main reads the head the transaction of the client sees, not a snapshot the server commits meanwhile
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM client.t
+----
+[2, 3, 4]
+
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t VALUES (6)
+
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'main')
+----
+[2, 3, 4]
+
+statement ok
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'main')
+----
+[2, 3, 4, 6]
+
+# a request that names no newest snapshot reads the head of main and the snapshot dev continues from
+query II
+SELECT status, response->>'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=version&value=main', '')
+----
+200	6
+
+query II
+SELECT status, response->>'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=version&value=dev', '')
+----
+200	2
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=version&value=nope', '')
+----
+400	No snapshot tag with the name "nope" exists, nor does a branch
+
+# with a snapshot of its own, written by hand, dev is read by an attach at the branch alone, which the server refuses
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 3, NOW(), s.schema_version, s.next_catalog_id, s.next_file_id, b.branch_id
+    FROM meta.ducklake_snapshot s, meta.ducklake_branch b
+    WHERE s.snapshot_id = 2 AND s.branch_id = 0 AND b.branch_name = 'dev'
+
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_snapshot_changes SELECT 3, NULL, NULL, NULL, NULL, branch_id FROM meta.ducklake_branch
+    WHERE branch_name = 'dev'
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=version&value=dev', '')
+----
+501	Reading branch "dev" requires attaching it with the BRANCH option
+
+statement error
+SELECT * FROM client.t AT (VERSION => 'dev')
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
+statement ok
+DETACH client
+
+include test/template/rest_teardown.test_template

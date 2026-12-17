@@ -1,0 +1,144 @@
+# name: test/sql/branches/branch_merge_replay_inlined_deletions.test
+# description: a merge replays the inlined deletions of a branch above the commits of main and meets those of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# two data files, the rows 0 to 39 and 100 to 139
+statement ok
+INSERT INTO dl.t SELECT * FROM range(40)
+
+statement ok
+INSERT INTO dl.t SELECT * FROM range(100, 140)
+
+# snapshot 4 becomes the commit of a branch that forks at 3, it deletes a row of the first file inlined
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1
+----
+0	0	4	0
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 3
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 3
+
+statement ok
+UPDATE meta.ducklake_inlined_delete_1 SET branch_id = 1 WHERE begin_snapshot > 3
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# main deletes a row of the second file inlined as its snapshot 4, and a row of another table as 5
+statement ok
+DELETE FROM dl.t WHERE i = 100
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+query I
+SELECT count(*) FROM dl.t
+----
+79
+
+# the two deleted from different files of the table, so the snapshot of the branch meets nothing and lands at 6
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6	NULL
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY begin_snapshot
+----
+1	0	4	0
+0	0	6	0
+
+query III
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t AT (VERSION => 5)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 3))
+----
+78	79	80
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t WHERE i < 2 OR i BETWEEN 100 AND 101
+----
+[1, 101]
+
+# snapshot 8 becomes the commit of a branch that forks at 7, main then deletes from the same file
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'dev', 0, 7)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 2 WHERE snapshot_id > 7
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 2 WHERE snapshot_id > 7
+
+statement ok
+UPDATE meta.ducklake_inlined_delete_1 SET branch_id = 2 WHERE begin_snapshot > 7
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+8	9	snapshot 8 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+attempting to merge branch "dev" - but its snapshot 8 meets snapshot 8 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+query I
+SELECT count(*) FROM dl.t
+----
+77
+
+statement ok
+DETACH dl

@@ -1,0 +1,65 @@
+# name: test/sql/branches/branch_expire_dropped_rewrite_marker.test
+# description: the rewrite marker a dropped branch leaves in the snapshot changes keeps no file of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t(i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+DELETE FROM lake.t
+
+# the delete of main ends file 0 at 3
+query III
+SELECT data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility
+    ORDER BY data_file_id, snapshot_id
+----
+0	2	false
+0	3	true
+
+# gone forks main at 1, its snapshot 3 records a rewrite of the table
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'gone', 0, 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 3, NOW(), schema_version, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 1 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, 'rewrite_delete:1', NULL, NULL, NULL, 1)
+
+# the drop leaves the marker of gone in the snapshot changes
+statement ok
+CALL ducklake_drop_branch('lake', 'gone')
+
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 3
+----
+rewrite_delete:1
+
+# the expiry leaves no snapshot of main in the range of file 0, the marker gone left behind does not keep it
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [2])
+
+query I
+SELECT count(*) FROM meta.ducklake_data_file
+----
+0
+
+statement ok
+DETACH lake

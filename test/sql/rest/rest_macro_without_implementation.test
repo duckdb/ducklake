@@ -1,0 +1,80 @@
+# name: test/sql/rest/rest_macro_without_implementation.test
+# description: A client reads and replaces a macro of the served lake whose implementations are missing in the catalog
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (id INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1), (2)
+
+statement ok rest_db:rest_server_con
+CREATE MACRO rest_lake.plus_one(x) AS x + 1
+
+statement ok rest_db:rest_server_con
+CREATE MACRO rest_lake.kept(x) AS x * 2
+
+# the implementation of one macro is deleted by hand before the lake is served
+statement ok rest_db:rest_server_con
+DELETE FROM __ducklake_metadata_rest_lake.ducklake_macro_parameters WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_rest_lake.ducklake_macro WHERE macro_name = 'plus_one')
+
+statement ok rest_db:rest_server_con
+DELETE FROM __ducklake_metadata_rest_lake.ducklake_macro_impl WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_rest_lake.ducklake_macro WHERE macro_name = 'plus_one')
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query I
+SELECT dl.kept(id) FROM dl.t ORDER BY ALL
+----
+2
+4
+6
+
+statement error
+SELECT dl.plus_one()
+----
+<REGEX>:.*Binder Error.*Macro plus_one has no implementation that DuckDB can call, the catalog has none.*
+
+statement ok
+CREATE OR REPLACE MACRO dl.plus_one(x) AS x + 1
+
+query I
+SELECT dl.plus_one(1)
+----
+2
+
+query I rest_db:rest_server_con
+SELECT rest_lake.plus_one(id) FROM rest_lake.t ORDER BY ALL
+----
+2
+3
+4
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template
