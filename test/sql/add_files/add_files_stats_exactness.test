@@ -118,3 +118,94 @@ WHERE t.table_name = 'unsigned'
 ----
 NULL	NULL	NULL	NULL
 NULL	NULL	NULL	NULL
+
+# a max that is no valid UTF-8 is no bound, the min of the same column stays
+statement ok
+CREATE TABLE ducklake.invalid_utf8 AS
+SELECT location FROM 'duckdb/data/parquet-testing/invalid_utf8_stats.parquet' LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'invalid_utf8', 'duckdb/data/parquet-testing/invalid_utf8_stats.parquet',
+                             ignore_extra_columns => true)
+
+query IIII
+SELECT s.min_value, s.max_value, s.min_is_exact::BOOLEAN, s.max_is_exact::BOOLEAN
+FROM metadata.ducklake_file_column_stats s
+JOIN metadata.ducklake_table t USING (table_id)
+WHERE t.table_name = 'invalid_utf8'
+----
+Chicago, Illinois	NULL	false	NULL
+
+# a min that is no valid UTF-8 is no bound either, both statistics of this file end inside a character
+statement ok
+CREATE TABLE ducklake.invalid_both AS SELECT * FROM 'duckdb/data/parquet-testing/invalid.parquet' LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'invalid_both', 'duckdb/data/parquet-testing/invalid.parquet')
+
+query II
+SELECT s.min_value, s.max_value
+FROM metadata.ducklake_file_column_stats s
+JOIN metadata.ducklake_table t USING (table_id)
+WHERE t.table_name = 'invalid_both'
+----
+NULL	NULL
+
+# values with characters outside ASCII are bounds
+statement ok
+COPY (SELECT unnest([chr(233), chr(252)]) AS s) TO '{TEST_DIR}/add_files_stats_exactness_non_ascii.parquet'
+
+statement ok
+CREATE TABLE ducklake.non_ascii (s VARCHAR)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'non_ascii', '{TEST_DIR}/add_files_stats_exactness_non_ascii.parquet')
+
+query II
+SELECT s.min_value = chr(233), s.max_value = chr(252)
+FROM metadata.ducklake_file_column_stats s
+JOIN metadata.ducklake_table t USING (table_id)
+WHERE t.table_name = 'non_ascii'
+----
+true	true
+
+# a value that reads like such a statistic is no bound either, and is still found
+statement ok
+COPY (SELECT unnest(['A', 'TREL\xC3']) AS s) TO '{TEST_DIR}/add_files_stats_exactness_literal.parquet'
+
+statement ok
+CREATE TABLE ducklake.literal (s VARCHAR)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'literal', '{TEST_DIR}/add_files_stats_exactness_literal.parquet')
+
+query II
+SELECT s.min_value, s.max_value
+FROM metadata.ducklake_file_column_stats s
+JOIN metadata.ducklake_table t USING (table_id)
+WHERE t.table_name = 'literal'
+----
+A	NULL
+
+query I
+SELECT count(*) FROM ducklake.literal WHERE s = 'TREL\xC3'
+----
+1
+
+# the text of a blob is the bound of a BLOB column
+statement ok
+COPY (SELECT unnest(['\xE6'::BLOB, '\xE7'::BLOB]) AS b) TO '{TEST_DIR}/add_files_stats_exactness_blob.parquet'
+
+statement ok
+CREATE TABLE ducklake.blobs (b BLOB)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'blobs', '{TEST_DIR}/add_files_stats_exactness_blob.parquet')
+
+query II
+SELECT s.min_value, s.max_value
+FROM metadata.ducklake_file_column_stats s
+JOIN metadata.ducklake_table t USING (table_id)
+WHERE t.table_name = 'blobs'
+----
+\xE6	\xE7

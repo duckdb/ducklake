@@ -13,6 +13,8 @@
 #include "duckdb/common/hive_partitioning.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/common/types/blob.hpp"
+#include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "storage/ducklake_geo_stats.hpp"
@@ -214,6 +216,22 @@ static bool IsNewBound(const VectorIterator<string_t>::ValueEntry &bound,
 	return new_bound.IsValid() && bound.GetValue() == new_bound.GetValue();
 }
 
+// The footer shows a string statistic that is no valid UTF-8 as the text of a blob, which bounds no string
+static bool IsInvalidString(const LogicalType &type, const string_t &bound) {
+	if (type.id() != LogicalTypeId::VARCHAR) {
+		return false;
+	}
+	string error;
+	CastParameters parameters(false, &error);
+	idx_t size;
+	if (!Blob::TryGetBlobSize(bound, size, parameters)) {
+		return false;
+	}
+	auto bytes = make_unsafe_uniq_array_uninitialized<char>(size);
+	Blob::ToBlob(bound, data_ptr_cast(bytes.get()));
+	return !Value::StringIsValid(bytes.get(), size);
+}
+
 // Negative counts signal a parquet reader underflow
 static bool TryGetCount(const VectorIterator<int64_t>::ValueEntry &entry, idx_t &result) {
 	return entry.IsValid() && TryCast::Operation<int64_t, idx_t>(entry.GetValue(), result);
@@ -411,7 +429,8 @@ FROM parquet_full_metadata(%s)
 			auto read_deprecated = DeprecatedStatsAreBounds(physical_type, column.duckdb_type);
 			auto stats_min = stats_entry.GetChildValue<1>();
 			if (read_bounds && stats_min.IsValid() &&
-			    (read_deprecated || IsNewBound(stats_min, stats_entry.GetChildValue<10>()))) {
+			    (read_deprecated || IsNewBound(stats_min, stats_entry.GetChildValue<10>())) &&
+			    !IsInvalidString(column.duckdb_type, stats_min.GetValue())) {
 				stats.has_min = true;
 				stats.min = stats_min.GetValue().GetString();
 				// files without the footer flag conservatively count as truncated
@@ -421,7 +440,8 @@ FROM parquet_full_metadata(%s)
 
 			auto stats_max = stats_entry.GetChildValue<2>();
 			if (read_bounds && stats_max.IsValid() &&
-			    (read_deprecated || IsNewBound(stats_max, stats_entry.GetChildValue<11>()))) {
+			    (read_deprecated || IsNewBound(stats_max, stats_entry.GetChildValue<11>())) &&
+			    !IsInvalidString(column.duckdb_type, stats_max.GetValue())) {
 				stats.has_max = true;
 				stats.max = stats_max.GetValue().GetString();
 				auto max_is_exact = stats_entry.GetChildValue<9>();
