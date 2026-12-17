@@ -621,6 +621,9 @@ structure FileListEntry {
     /// Skip the rows that these snapshots wrote, which rewrote rows that other files hold as well.
     snapshot_filter_excluded: UInt64List = []
 
+    /// Only apply the deletes of the delete file that are dated up to this snapshot.
+    delete_snapshot_filter_max: UInt64
+
     /// The name map of the file.
     mapping_id: UInt64
 
@@ -785,6 +788,23 @@ enum CompactionType {
     FLUSH_INLINED_DATA = "flush_inlined_data"
 }
 
+/// An earlier delete file of a data file. A later delete file that carries no snapshots copied its deleted rows,
+/// the earlier file tells when they were deleted.
+@cppClass("DuckLakeEarlierDeleteFile")
+structure EarlierDeleteFile {
+    /// The delete file.
+    @required
+    file: FileData
+
+    /// The snapshot that added the delete file, the snapshot of its deleted rows that carry none.
+    @required
+    begin_snapshot: UInt64
+
+    /// Only the deleted rows of the file that are dated up to this snapshot count.
+    @required
+    snapshot_max: UInt64
+}
+
 /// A data file whose rows were deleted between two snapshots.
 @cppClass("DuckLakeDeleteScanEntry")
 structure DeleteScanEntry {
@@ -823,6 +843,19 @@ structure DeleteScanEntry {
 
     /// The last snapshot of the range.
     end_snapshot: UInt64
+
+    /// Only the deletes of the previous delete file that are dated up to this snapshot were made before the range.
+    /// Set for a catalog at a branch when a branch that it continues from wrote the previous delete file.
+    previous_delete_snapshot_max: UInt64
+
+    /// Only the rows of the data file that were inserted up to this snapshot are rows of the served branch. Set for
+    /// a catalog at a branch, for a data file of a branch that it continues from whose rows carry their own
+    /// snapshots.
+    row_snapshot_max: UInt64
+
+    /// The earlier delete files of the data file. They date the deleted rows that the delete file copied from
+    /// them. Set for a catalog at a branch when the delete file carries no snapshots and was added in the range.
+    earlier_delete_files: EarlierDeleteFileList
 
     /// The id of the data file.
     file_id: UInt64
@@ -1074,6 +1107,10 @@ list DeleteScanEntryList {
 
 list DroppedFileList {
     member: DroppedFile
+}
+
+list EarlierDeleteFileList {
+    member: EarlierDeleteFile
 }
 
 list FileColumnStatsEntryList {

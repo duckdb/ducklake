@@ -36,8 +36,8 @@ public:
 	shared_ptr<ClientContext> GetContext() override;
 
 	//! Asks the server how to connect to a catalog: the properties of the server are merged with the properties of the
-	//! client, which finds the prefix of the catalog. The catalog is the one the URL names, if the name is empty
-	void Discover(const string &catalog_name);
+	//! client, which finds the prefix. An empty name is the catalog of the URL, a named branch has to be confirmed
+	void Discover(const string &catalog_name, const string &branch_name);
 	//! The value of a property: the value of the server if it overrides it, the client value if it has one, else the
 	//! default
 	string GetProperty(const string &name, const string &client_value = string()) const;
@@ -80,6 +80,8 @@ private:
 	string server_url;
 	string prefix;
 	string token;
+	//! Whether the server confirmed the branch that the client named
+	bool at_branch = false;
 	//! The database for the contexts of the conversions of Arrow. A context holds its database, so the client, which
 	//! the database owns, cannot hold a context
 	weak_ptr<DatabaseInstance> db;

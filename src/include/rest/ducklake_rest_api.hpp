@@ -204,6 +204,8 @@ struct RESTHttpResponse {
 	string content_type;
 	//! The context for the conversions of the body
 	optional_ptr<ClientContext> context;
+	//! Whether the tables files, insertions and deletions have the columns of a catalog at a branch
+	bool branch_columns = false;
 };
 
 //! Conversion of the structures of the REST API to and from JSON
@@ -266,6 +268,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeDeleteScanEntry &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDropNotNull &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDroppedFile &value);
+	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeEarlierDeleteFile &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTErrorInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTErrorResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeFileColumnStats &value);
@@ -385,6 +388,8 @@ template <>
 RESTDropNotNull DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTDroppedFile DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+DuckLakeEarlierDeleteFile DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTErrorInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -1094,6 +1099,8 @@ struct RESTSnapshotIncludes {
 struct RESTConfigRequest {
 	//! The name that the catalog is served under. The catalog of the server if it serves exactly one.
 	string catalog_name;
+	//! The branch that the client attaches the catalog at, absent for `main`.
+	string branch_name;
 };
 
 struct RESTConfigResponse {
@@ -1103,6 +1110,8 @@ struct RESTConfigResponse {
 	map<string, string> overrides;
 	//! The requests that the server supports.
 	vector<string> endpoints;
+	//! The name of the branch that the catalog is attached at, absent for `main`.
+	string branch_name;
 };
 
 struct RESTGetLatestSnapshotRequest : public RESTSnapshotIncludes {};
@@ -1342,6 +1351,8 @@ struct RESTAlterRequest : public RESTCommitRequest {
 	unique_ptr<RESTAlteration> alter;
 	//! For `set_partitioned_by`: an id of the client for the new partitioning (as for `create_table`).
 	optional_idx partition_id;
+	//! The next column id of the table that the client numbered its new columns and fields from.
+	optional_idx next_column_id;
 };
 
 //! The `drop` request of a commit.

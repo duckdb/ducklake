@@ -39,6 +39,8 @@ struct DuckLakeRESTRequestContext {
 	//! The server and the prefix of the catalog that the request is for
 	optional_ptr<DuckLakeRESTServer> server;
 	string prefix;
+	//! The branch the catalog was served at under the prefix when the request arrived, 0 for main
+	idx_t branch_id = 0;
 	//! Whether the lists of the response are Arrow IPC streams in a multipart response, rather than JSON
 	bool accepts_arrow = false;
 	//! The parts of the request that are tables, if it is a multipart request, and the data they are regions of
@@ -100,6 +102,7 @@ struct DuckLakeRESTCommitGroup {
 //! The state of a single REST request, which runs in its own transaction on the served catalog
 class DuckLakeRESTRequest : public DuckLakeRESTRequestContext {
 public:
+	//! Throws if the catalog is a REST client at a branch or is attached at another branch than the one it is served at
 	DuckLakeRESTRequest(DatabaseInstance &db, const string &catalog_name,
 	                    DuckLakeRESTRequestContext request_context = DuckLakeRESTRequestContext());
 
@@ -155,8 +158,8 @@ public:
 	DuckLakeRESTServer();
 	~DuckLakeRESTServer();
 
-	//! Serves a catalog under the prefix, replacing the catalog that was served under it
-	void AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name);
+	//! Serves a catalog at its branch under the prefix, replacing the catalog that was served under it
+	void AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name, idx_t branch_id);
 	//! Stops serving the catalog under the prefix, returns whether there was one
 	bool RemoveCatalog(const string &prefix);
 	//! The number of files of the first response of a scan, and of every other page of the scan
@@ -213,6 +216,8 @@ private:
 		shared_ptr<DatabaseInstance> db;
 		string catalog_name;
 		shared_ptr<DuckLakeRESTCommitQueue> commit_queue;
+		//! The branch the catalog was attached at when it was served, 0 for main
+		idx_t branch_id = 0;
 	};
 	//! The catalog of a request, throws if there is none
 	ServedCatalog GetCatalog(optional_ptr<const string> prefix);

@@ -14,6 +14,10 @@ use ducklake.rest.codegen#noPrefix
 /// value of its own, and the `overrides` are used whatever the client has. The `prefix` override is the prefix of the
 /// catalog in the URLs of all other requests. The `endpoints` are the requests that the server supports, as the method and
 /// the path without prefix (e.g. `GET /v1/snapshots`).
+///
+/// A catalog is attached at `main` or at a branch of its DuckLake, see [Branches](#branches). A client that attaches at
+/// a branch names it with `branch`, and connects only if the response has the `branch_name` of that branch. A catalog
+/// at a branch fails a request that names another branch or none.
 @http(method: "GET", uri: "/v1/config")
 @readonly
 @noPrefix
@@ -22,6 +26,12 @@ operation Config {
         /// The name that the catalog is served under. The catalog of the server if it serves exactly one.
         @httpQuery("catalog")
         catalog_name: String
+
+        /// The branch that the client attaches the catalog at, absent for `main`.
+        /// A catalog that is attached at a branch fails the request with a `400` unless it names that branch. A catalog
+        /// at `main` does not read it.
+        @httpQuery("branch")
+        branch_name: String
     }
 
     output := {
@@ -33,6 +43,10 @@ operation Config {
 
         /// The requests that the server supports.
         endpoints: StringList = []
+
+        /// The name of the branch that the catalog is attached at, absent for `main`.
+        /// A client that named a branch does not connect unless the response has it.
+        branch_name: String
     }
 }
 
