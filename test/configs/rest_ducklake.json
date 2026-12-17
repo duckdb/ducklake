@@ -881,7 +881,7 @@
       ]
     },
     {
-      "reason": "Attaches a BRANCH of the DuckLake, which a REST client cannot",
+      "reason": "Attaches a BRANCH of the DuckLake, which the server of this configuration does not serve",
       "paths": [
         "test/sql/branches/branch_attach_compacted.test",
         "test/sql/branches/branch_attach_inlined.test",
