@@ -808,7 +808,7 @@ ROLLBACK
 statement ok
 DEALLOCATE bound_pick
 
-# the refusal is the error of a bind, which ends a transaction with the picks made before it
+# the refusal is a binder error, which ends a transaction with the picks made before it
 statement ok
 BEGIN
 
@@ -830,7 +830,7 @@ Current transaction is aborted
 statement ok
 ROLLBACK
 
-# where the error of a bind leaves a transaction open, the refused statement wrote nothing and the next one picks
+# where a binder error leaves a transaction open, the refused statement wrote nothing and the next one picks
 statement ok
 SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
 
@@ -860,7 +860,7 @@ SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gon
 statement ok
 ROLLBACK
 
-# a transaction that inserted and picked stays open behind the error of a bind, the next statement reads both
+# a transaction that inserted and picked stays open behind a binder error, the next statement reads both
 statement ok
 BEGIN
 
@@ -882,7 +882,7 @@ SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT count(*) FROM lake.gon
 ----
 [1, 7]	1
 
-# a refusal for the kind of the commit is another error and ends the transaction with its insert and its pick
+# a refusal for the kind of the commit is an invalid input error and ends the transaction with its insert and its pick
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 12)
 ----
