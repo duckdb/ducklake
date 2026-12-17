@@ -1,0 +1,325 @@
+# name: test/sql/add_files/add_files_next_column_id.test
+# description: ducklake_add_data_files reads the row of the column id counter once per transaction and moves nothing
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (a INTEGER, b VARCHAR)
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter
+----
+1	3
+
+# files with the field ids of the table
+loop k 1 11
+
+statement ok
+COPY (SELECT {k} AS a, 'own{k}' AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_own{k}.parquet' (FIELD_IDS {a: 1, b: 2})
+
+endloop
+
+# files of another writer, whose id of b the table has not given out when they are written
+loop k 3 6
+
+statement ok
+COPY (SELECT {k}0 AS a, 'other{k}' AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_other{k}.parquet' (FIELD_IDS {a: 1, b: {k}})
+
+endloop
+
+# the reads of the row in the log and the statements that move it
+statement ok
+CREATE MACRO logged_reads() AS (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE query LIKE '%SELECT table^_id, next^_column^_id FROM %ducklake^_column^_id^_counter WHERE table^_id IN (1);%'
+    ESCAPE '^')
+
+statement ok
+CREATE MACRO logged_moves() AS (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE contains(query, 'ducklake_column_id_counter SET'))
+
+statement ok
+CREATE MACRO logged_statements() AS (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE contains(query, 'ducklake_column_id_counter'))
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# two added files of two transactions, the second holds the field id 3, which lies at the row
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own1.parquet')
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_other3.parquet')
+
+# two added files of one transaction
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own2.parquet')
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own3.parquet')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# each of the three transactions read the row once, no other statement named the counter and the row stayed
+query III
+SELECT logged_reads(), logged_moves(), logged_statements()
+----
+3	0	3
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter
+----
+1	3
+
+query II
+SELECT a, b FROM dl.t ORDER BY a
+----
+1	own1
+2	own2
+3	own3
+30	other3
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# dev forks main at its head and adds a column to t by hand, it takes the number 3 and moves the row
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+
+statement ok
+BEGIN
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter WHERE table_id IN (1)
+----
+1	3
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 5, NOW(), 2, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 4
+
+statement ok
+UPDATE meta.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 3 THEN '4' ELSE 'Transaction conflict - another commit moved the column id counter of table 1' END AS BIGINT) WHERE table_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_column (column_id, begin_snapshot, table_id, column_order, column_name, column_type,
+    initial_default, default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, branch_id)
+    VALUES (3, 5, 1, 3, 'y', 'varchar', NULL, NULL, true, NULL, 'literal', 'duckdb', 1)
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions (begin_snapshot, schema_version, table_id, branch_id) VALUES (5, 2, 1, 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (5, 'altered_table:1', NULL, NULL, NULL, 1)
+
+statement ok
+COMMIT
+
+# the table gave the id 3 out, so a file that names it is no file of another writer and 3 is no column of main
+statement error
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_other3.parquet')
+----
+field ID 3 is not a live field in table "t"
+
+# a file whose id lies at the moved row is still the file of another writer and is added by name
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_other4.parquet')
+
+query II
+SELECT a, b FROM dl.t WHERE a >= 30 ORDER BY a
+----
+30	other3
+40	other4
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# an added file and an ALTER of one transaction share the read of the file, the ALTER numbers behind the column of dev
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own4.parquet')
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN c INTEGER
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the read of the added file, the read of the one attempt and its move
+query III
+SELECT logged_reads(), logged_moves(), logged_statements()
+----
+2	1	3
+
+query III
+SELECT column_id, column_name, branch_id FROM meta.ducklake_column WHERE table_id = 1 ORDER BY column_id
+----
+1	a	0
+2	b	0
+3	y	1
+4	c	0
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter
+----
+1	5
+
+# a file of another writer starts at the row again
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_other5.parquet', allow_missing => true)
+
+query III
+SELECT a, b, c FROM dl.t ORDER BY a
+----
+1	own1	NULL
+2	own2	NULL
+3	own3	NULL
+4	own4	NULL
+30	other3	NULL
+40	other4	NULL
+50	other5	NULL
+
+# files that hold the three columns of the table under their ids
+loop k 0 9
+
+statement ok
+COPY (SELECT 6{k} AS a, 'par{k}' AS b, {k} AS c) TO '{TEST_DIR}/{BASE_TEST_NAME}_par{k}.parquet'
+    (FIELD_IDS {a: 1, b: 2, c: 4})
+
+endloop
+
+# the first lands alone, the files of the statement below map their columns by its committed name map
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_par0.parquet')
+
+statement ok
+SET threads = 8
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# eight calls of one statement run on the threads of one transaction, one reads the row and the others wait for it
+query I
+SELECT count(*) FROM (
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_par1.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_par2.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_par3.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_par4.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_par5.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_par6.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_par7.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_par8.parquet'))
+----
+0
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT logged_reads(), logged_moves(), logged_statements()
+----
+1	0	1
+
+query III
+SELECT count(*), min(b), sum(c) FROM dl.t WHERE a >= 60
+----
+9	par0	36
+
+# a 1.1 catalog reads the two maxima for the first added file of a schema version and keeps the number for the next
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v11.db' AS old (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v11_files',
+    DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE old.t (a INTEGER, b VARCHAR)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own1.parquet')
+
+statement ok
+CALL ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own2.parquet')
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%MAX(column_id)%'), logged_statements()
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+# the catalog is attached again, so the entry of its table holds no number
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v11.db' AS old (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v11_files',
+    DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# eight calls of one statement read the two maxima once between them
+query I
+SELECT count(*) FROM (
+    SELECT * FROM ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own3.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own4.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own5.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own6.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own7.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own8.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own9.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('old', 't', '{TEST_DIR}/{BASE_TEST_NAME}_own10.parquet'))
+----
+0
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%MAX(column_id)%'), logged_statements()
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+query II
+SELECT count(*), sum(a) FROM old.t
+----
+10	55

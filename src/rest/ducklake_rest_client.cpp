@@ -9,18 +9,20 @@
 
 namespace duckdb {
 
-DuckLakeRESTClient::DuckLakeRESTClient(DatabaseInstance &db_p, string base_url_p, string token_p)
-    : base_url(std::move(base_url_p)), token(std::move(token_p)), db(db_p.shared_from_this()) {
+DuckLakeRESTClient::DuckLakeRESTClient(DatabaseInstance &db_p, string base_url, string token_p)
+    : token(std::move(token_p)), db(db_p.shared_from_this()) {
 	StringUtil::RTrim(base_url, "/");
+	server_url = ServerAddress(base_url);
 	// the path of the URL is the prefix of the catalog on the server
-	auto scheme_end = base_url.find("://");
-	auto path_start = base_url.find('/', scheme_end == string::npos ? 0 : scheme_end + 3);
-	if (path_start != string::npos) {
-		prefix = base_url.substr(path_start + 1);
-		server_url = base_url.substr(0, path_start);
-	} else {
-		server_url = base_url;
+	if (server_url.size() < base_url.size()) {
+		prefix = base_url.substr(server_url.size() + 1);
 	}
+}
+
+string DuckLakeRESTClient::ServerAddress(const string &uri) {
+	auto scheme_end = uri.find("://");
+	auto path_start = uri.find('/', scheme_end == string::npos ? 0 : scheme_end + 3);
+	return path_start == string::npos ? uri : uri.substr(0, path_start);
 }
 
 DuckLakeRESTClient::~DuckLakeRESTClient() {
@@ -58,6 +60,12 @@ unique_ptr<duckdb_httplib::Client> DuckLakeRESTClient::GetConnection(bool &reuse
 	}
 	reused = false;
 	auto connection = make_uniq<duckdb_httplib::Client>(server_url);
+	if (!connection->is_valid()) {
+		// httplib creates a client that cannot be used when the port of the URL is not one
+		throw InvalidInputException("\"%s\" is not a valid URL of a DuckLake REST server: the port has to be a number "
+		                            "from 1 to 65535",
+		                            server_url);
+	}
 	connection->set_keep_alive(true);
 	connection->set_tcp_nodelay(true);
 	connection->set_read_timeout(300, 0);
@@ -113,10 +121,11 @@ void DuckLakeRESTClient::SetPathMapping(string client_path, string server_path) 
 	path_mapper = make_uniq<RESTPathMapper>(std::move(client_path), std::move(server_path));
 }
 
-void DuckLakeRESTClient::Discover(const string &catalog_name) {
+void DuckLakeRESTClient::Discover(const string &catalog_name, const string &branch_name) {
 	RESTConfigRequest request;
 	// the name in the URL is the name of the catalog if there is none
 	request.catalog_name = catalog_name.empty() ? prefix : catalog_name;
+	request.branch_name = branch_name;
 	auto response = Config(request);
 	defaults = std::move(response.defaults);
 	overrides = std::move(response.overrides);
@@ -125,6 +134,13 @@ void DuckLakeRESTClient::Discover(const string &catalog_name) {
 		endpoints.insert(route);
 	}
 	prefix = GetProperty("prefix", prefix);
+	// a catalog at a branch returns its name, a catalog at main and a server that knows no branches return none
+	if (!StringUtil::CIEquals(response.branch_name, branch_name)) {
+		throw InvalidInputException("The DuckLake REST server does not serve branch \"%s\" under \"%s\": a branch is "
+		                            "served under a prefix of its own",
+		                            branch_name.empty() ? string("main") : branch_name, prefix);
+	}
+	at_branch = !branch_name.empty();
 }
 
 string DuckLakeRESTClient::GetProperty(const string &name, const string &client_value) const {
@@ -151,6 +167,7 @@ RESTHttpResponse DuckLakeRESTClient::Call(const string &endpoint, const string &
 	string body;
 	auto target = route.ClientTarget(json, prefix, body);
 	RESTHttpResponse result;
+	result.branch_columns = at_branch;
 	auto &response = result.body;
 	string request_content_type = "application/json";
 	if (!parts.empty()) {

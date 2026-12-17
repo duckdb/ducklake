@@ -1,0 +1,210 @@
+# name: test/sql/branches/branch_read_only.test
+# description: a read only attach at a branch the function created writes nothing, the attach of main creates branches
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', READ_WRITE)
+
+statement ok
+DETACH dev
+
+# an attach at a branch that names READ_ONLY is read only
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
+
+query I
+SELECT i FROM dev.t
+----
+1
+
+statement error
+INSERT INTO dev.t VALUES (2)
+----
+read-only mode
+
+statement error
+CALL ducklake_create_branch('dev', 'child')
+----
+Cannot write to "dev", which is attached in read-only mode
+
+# the refusal answers ahead of the checks of the name and of the options
+statement error
+CALL ducklake_create_branch('dev', NULL, version => 1, timestamp => now())
+----
+Cannot write to "dev", which is attached in read-only mode
+
+# nor does it drop one, the attached branch or another
+statement error
+CALL ducklake_drop_branch('dev', 'dev')
+----
+Cannot write to "dev", which is attached in read-only mode
+
+statement error
+CALL ducklake_drop_branch('dev', NULL)
+----
+Cannot write to "dev", which is attached in read-only mode
+
+# nor does it reset one, the refusal answers ahead of the checks of the name and of the option
+statement error
+CALL ducklake_reset_branch('dev', 'dev', version => 0)
+----
+Cannot write to "dev", which is attached in read-only mode
+
+statement error
+CALL ducklake_reset_branch('dev', NULL)
+----
+Cannot write to "dev", which is attached in read-only mode
+
+statement error
+CALL ducklake_reset_branch('dev', 'dev', version => 0, timestamp => now(), expected_snapshot => 1)
+----
+Cannot write to "dev", which is attached in read-only mode
+
+# the listing shows every branch of the catalog
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dev')
+----
+0	main	NULL	NULL
+1	dev	0	1
+
+statement ok
+DETACH dev
+
+# a read only attach of main and an attach at a snapshot do not create branches either
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ro (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', READ_ONLY)
+
+statement error
+CALL ducklake_create_branch('ro', 'child')
+----
+Cannot write to "ro", which is attached in read-only mode
+
+statement error
+CALL ducklake_drop_branch('ro', 'dev')
+----
+Cannot write to "ro", which is attached in read-only mode
+
+statement error
+CALL ducklake_reset_branch('ro', 'dev', version => 0)
+----
+Cannot write to "ro", which is attached in read-only mode
+
+statement ok
+DETACH ro
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 1)
+
+statement error
+CALL ducklake_create_branch('at_one', 'child')
+----
+Cannot write to "at_one", which is attached in read-only mode
+
+statement error
+CALL ducklake_drop_branch('at_one', 'dev')
+----
+Cannot write to "at_one", which is attached in read-only mode
+
+statement error
+CALL ducklake_reset_branch('at_one', 'dev', version => 0)
+----
+Cannot write to "at_one", which is attached in read-only mode
+
+statement ok
+DETACH at_one
+
+# main named as the branch is the attach of main, which takes a mode and creates branches
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'MAIN', READ_WRITE)
+
+statement ok
+CALL ducklake_create_branch('dl', 'second')
+
+# a read only transaction on the writable attach creates no branch
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_create_branch('dl', 'third')
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+# and drops none
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_drop_branch('dl', 'second')
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+# and resets none
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_reset_branch('dl', 'second', version => 1)
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	dev	0	1
+2	second	0	2
+
+# the attach of main drops the branch that was attached above
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+2	second	0	2
+
+# and resets the other one
+statement ok
+CALL ducklake_reset_branch('dl', 'second', version => 1)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+3	second	0	1

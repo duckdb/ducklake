@@ -1,0 +1,171 @@
+# name: test/sql/branches/branch_stale_tag.test
+# description: a branch reads the tags that were live at its fork, also one whose snapshot was expired since
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+# a tag of snapshot 2 is dropped and its snapshot expired, each in a transaction of its own
+statement ok
+CALL ducklake_create_tag('dl', 'first', version => 2)
+
+statement ok
+CALL ducklake_drop_tag('dl', 'first')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+# a branch is created at snapshot 5, where the tag was live
+statement ok
+CALL ducklake_create_branch('dl', 'after_expiry', version => 5)
+
+statement ok
+DETACH dl
+
+# the tag lists without the time of its snapshot and does not read
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'after_expiry', READ_ONLY)
+
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('br')
+----
+first	2	true
+
+statement error
+SELECT i FROM br.t AT (VERSION => 'first')
+----
+No snapshot found at version first
+
+statement ok
+DETACH br
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a creation at snapshot 9 is open while another connection drops the tag of snapshot 3 and expires the snapshot
+statement ok
+CALL ducklake_create_tag('dl', 'second', version => 3)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'beside_expiry', version => 9)
+
+statement ok con2
+CALL ducklake_drop_tag('dl', 'second')
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [3])
+----
+3
+
+statement ok con1
+COMMIT
+
+# one transaction drops the tag of snapshot 4, expires the snapshot and creates a branch at the head
+statement ok
+CALL ducklake_create_tag('dl', 'third', version => 4)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_tag('dl', 'third')
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4])
+----
+4
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'retried')
+
+statement ok con2
+INSERT INTO dl.t VALUES (4)
+
+# the commit is retried behind the insert and selects again, now the branch keeps the snapshot of the tag it reads
+statement ok con1
+COMMIT
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
+----
+[0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+query I
+SELECT COUNT(*) FROM ducklake_tags('dl')
+----
+0
+
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
+ORDER BY branch_id
+----
+after_expiry	0	5
+beside_expiry	0	9
+retried	0	13
+
+statement ok
+DETACH dl
+
+# the same for the tag that was dropped and its snapshot expired while the creation was open
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'beside_expiry', READ_ONLY)
+
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('br')
+----
+second	3	true
+
+statement error
+SELECT i FROM br.t AT (VERSION => 'second')
+----
+No snapshot found at version second
+
+statement ok
+DETACH br
+
+# the snapshot the retried commit kept reads through the tag
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'retried', READ_ONLY)
+
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('br')
+----
+third	4	false
+
+query I
+SELECT list(i ORDER BY i) FROM br.t AT (VERSION => 'third')
+----
+[1, 2, 3]
+
+statement ok
+DETACH br

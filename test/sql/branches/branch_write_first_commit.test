@@ -1,0 +1,200 @@
+# name: test/sql/branches/branch_write_first_commit.test
+# description: the first commit through a branch attach takes the snapshot after the head of its chain, on its branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# dev forks from main at its head and has no snapshot of its own, the head of its chain is a row of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT id FROM dev.current_snapshot()
+----
+3
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+# the commit is snapshot 4 of branch 1 and records the pair the id counter row holds behind it
+query IIII
+SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+1	4	2	3
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
+----
+1	4	inserted_into_table:1
+
+query IIIT
+SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE branch_id = 1
+----
+1	2	4	false
+
+query I
+SELECT id FROM dev.current_snapshot()
+----
+4
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+4
+
+query II
+SELECT i, rowid FROM dev.t ORDER BY i
+----
+1	0
+2	1
+10	2
+
+# own holds a first snapshot of its own, written with the counters of main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'own', 0, 3)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 2 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'own', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO own.t VALUES (20)
+
+query IIII
+SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 2
+    ORDER BY snapshot_id
+----
+2	4	2	2
+2	5	2	4
+
+query II
+SELECT i, rowid FROM own.t ORDER BY i
+----
+1	0
+2	1
+20	3
+
+# feature forks from dev at the snapshot dev wrote, the head of its chain is a row of dev
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (3, 'feature', 1, 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS feature (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'feature', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO feature.t VALUES (30)
+
+query IIII
+SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 3
+----
+3	5	2	5
+
+query II
+SELECT i, rowid FROM feature.t ORDER BY i
+----
+1	0
+2	1
+10	2
+30	4
+
+# below forks from dev below the fork of dev, the head of its chain is the row of main at 2
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, 'below', 1, 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS below (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'below', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO below.t VALUES (40)
+
+query IIII
+SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 4
+----
+4	3	2	6
+
+query II
+SELECT i, rowid FROM below.t ORDER BY i
+----
+1	0
+40	5
+
+# every commit left its changes row and the add event of its file on its own branch
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0 ORDER BY ALL
+----
+1	4	inserted_into_table:1
+2	4	NULL
+2	5	inserted_into_table:1
+3	5	inserted_into_table:1
+4	3	inserted_into_table:1
+
+query IIIT
+SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE branch_id <> 0
+    ORDER BY ALL
+----
+1	2	4	false
+2	3	5	false
+3	4	5	false
+4	5	3	false
+
+# the head of main and every row of main are what they were, no reader of a branch saw a row of another
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(DISTINCT main) FROM lake_state)
+----
+4	1
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10]
+
+foreach lake dl dev own feature below
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+endloop

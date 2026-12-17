@@ -1,0 +1,190 @@
+# name: test/sql/quack/branch_create_beside_expiry.test
+# description: Quack selects an expiry at its commit, a branch created meanwhile keeps the snapshot it continues from
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the snapshots 2, 4 and 6 each read a file no other snapshot reads, the head 8 reads the fourth file
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+8	4
+
+# the statement of an open expiry answers the snapshots it would take and expires nothing yet
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [2, 3])
+----
+[2, 3]
+
+# a cleanup behind the expiry is not refused, it finds no file and the transaction goes on
+query I con1
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+0
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'held', version => 2)
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[4]
+
+# the commit selects with the branch, it keeps snapshot 2 and expires snapshot 3
+statement ok con1
+COMMIT
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
+----
+[0, 1, 2, 4, 5, 6, 7, 8, 9, 10]
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 8 ORDER BY snapshot_id
+----
+9	{branches_created=[held]}
+10	{snapshots_expired=[3]}
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+0
+
+# the mirror, a creation is open while the expiry of its snapshot commits and a cleanup deletes the file
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'dev', version => 4)
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [4])
+----
+[4]
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to create branch dev at snapshot 4 - but another transaction has expired the snapshot
+
+query II
+SELECT (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl'))
+----
+[main, held]	[0, 1, 2, 5, 6, 7, 8, 9, 10, 11]
+
+# an open expiry by time answers every snapshot but the head and the one the branch continues from
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+[0, 1, 5, 6, 7, 8, 9, 10]
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'by_time', version => 6)
+
+# selected again the expiry keeps snapshot 6 and takes the former head 11, which the creation moved
+statement ok con1
+COMMIT
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
+----
+[2, 6, 12, 13]
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 13
+----
+{snapshots_expired=[0, 1, 5, 7, 8, 9, 10, 11]}
+
+# no file a branch reads is scheduled, the files of the snapshots 2 and 6 and of the head stay on disk
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+0
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+3
+
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
+ORDER BY branch_id
+----
+held	0	2
+by_time	0	6
+
+statement ok
+DETACH dl
+
+# every branch reads the rows of the snapshot it continues from
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', BRANCH 'held',
+    READ_ONLY)
+
+query II
+SELECT id, (SELECT list(i ORDER BY i) FROM br.t) FROM br.current_snapshot()
+----
+2	[1]
+
+statement ok
+DETACH br
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', BRANCH 'by_time',
+    READ_ONLY)
+
+query II
+SELECT id, (SELECT list(i ORDER BY i) FROM br.t) FROM br.current_snapshot()
+----
+6	[3]
+
+statement ok
+DETACH br

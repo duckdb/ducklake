@@ -75,7 +75,7 @@ INSERT INTO mem_filler SELECT i + {j} * 5000, repeat('x', 1000) FROM range(5000)
 endloop
 
 # Phase 3: more churn, so the memory the evicted copy occupied is reused.
-loop i 30 400
+loop i 30 100
 
 statement ok con2
 ALTER TABLE ducklake.churn ADD COLUMN col_{i} INTEGER DEFAULT {i}

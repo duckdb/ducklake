@@ -36,6 +36,10 @@ enum class DeleteFileSource : uint8_t {
 struct DuckLakeOverwrittenDeleteFile {
 	DataFileIndex delete_file_id;
 	string path;
+	//! The branch that wrote the file, main where a listing names no branch
+	idx_t branch_id = 0;
+	//! The snapshot of the add event of the file, only set by the scan of a branch
+	optional_idx begin_snapshot;
 };
 
 struct DuckLakeDeleteFile {
@@ -62,6 +66,20 @@ struct DuckLakeDeleteFile {
 	}
 };
 
+//! An end another branch wrote on a row a flush moved, the deletion row of the written file at that branch
+struct DuckLakeRehomedDeletion {
+	idx_t position;
+	idx_t snapshot_id;
+	idx_t branch_id;
+};
+
+//! The key of such an end in the shared companion of the inlined rows
+struct DuckLakeRehomedEnd {
+	idx_t branch_id;
+	idx_t row_id;
+	idx_t row_snapshot;
+};
+
 struct DuckLakeDataFile {
 	string file_name;
 	idx_t row_count;
@@ -78,8 +96,15 @@ struct DuckLakeDataFile {
 	optional_idx max_partial_file_snapshot;
 	//! The row_id_start extracted from the file (for flushed files that have embedded row_ids)
 	optional_idx flush_row_id_start;
+	//! The ends of other branches on the rows of a flushed file
+	vector<DuckLakeRehomedDeletion> rehomed_deletions;
 	//! If the file was created by ducklake
 	bool created_by_ducklake = true;
+
+	//! The rows the file adds to its table, none for a flushed file, whose rows were inlined before
+	idx_t AddedRowCount() const {
+		return max_partial_file_snapshot.IsValid() ? 0 : row_count;
+	}
 };
 
 } // namespace duckdb

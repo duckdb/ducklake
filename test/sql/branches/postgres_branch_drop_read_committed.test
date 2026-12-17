@@ -1,0 +1,348 @@
+# name: test/sql/branches/postgres_branch_drop_read_committed.test
+# description: a drop under READ COMMITTED beside a new inlined table and a commit of its branch, over a missing table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(100)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok con1
+BEGIN
+
+# the read lists the deletion tables at the snapshot of the transaction, there are none yet
+query I con1
+SELECT COUNT(*) FROM dl.t
+----
+100
+
+# a variable belongs to its connection
+statement ok con2
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+# another connection creates a table whose inlined delete creates its deletion table, with a deletion of dev
+statement ok con2
+CREATE TABLE dl.u AS SELECT range AS i FROM range(100)
+
+statement ok con2
+DELETE FROM dl.u WHERE i = 5
+
+query II con2
+SELECT table_id, table_name FROM meta.ducklake_table ORDER BY table_id
+----
+1	t
+2	u
+
+statement ok con2
+INSERT INTO meta.ducklake_inlined_delete_2
+SELECT file_id, 6, begin_snapshot, getvariable('dev') FROM meta.ducklake_inlined_delete_2
+
+# an inlined insert creates the inlined table of u, into which dev inserts a row and ends the row of main
+statement ok con2
+INSERT INTO dl.u VALUES (1000)
+
+statement ok con2
+INSERT INTO meta.ducklake_inlined_data_2_2 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+SELECT _ducklake_row_id + 1, _ducklake_begin_snapshot + 1, 1001, getvariable('dev')
+FROM meta.ducklake_inlined_data_2_2
+
+statement ok con2
+INSERT INTO meta.ducklake_inlined_data_visibility
+SELECT 2, _ducklake_row_id, _ducklake_branch_id, _ducklake_begin_snapshot, getvariable('dev'),
+    _ducklake_begin_snapshot + 1
+FROM meta.ducklake_inlined_data_2_2 WHERE i = 1000
+
+query III con2
+SELECT (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_2_2 WHERE _ducklake_branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_visibility
+        WHERE table_id = 2 AND branch_id = getvariable('dev'))
+----
+1	1	1
+
+# the drop sees the newer head, the tables of u are not in the listings of the snapshot it started from
+statement ok con1
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok con1
+COMMIT
+
+query I
+SELECT branch_name FROM ducklake_branches('dl')
+----
+main
+
+# the deletion of the dropped branch is gone from the table created after the transaction began, that of main stays
+query II con2
+SELECT (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = 0)
+----
+0	1
+
+# so are the inlined row of the dropped branch and the end it wrote, the row of main stays
+query IIII con2
+SELECT (SELECT COUNT(*) FROM meta.ducklake_inlined_data_2_2 WHERE _ducklake_branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_visibility
+        WHERE branch_id = getvariable('dev') OR row_branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_visibility),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_2_2)
+----
+0	0	0	1
+
+query I
+SELECT COUNT(*) FROM dl.u
+----
+100
+
+# a second connection writes the rows of a commit of the branch by hand in one transaction
+statement ok
+CALL ducklake_create_branch('dl', 'again')
+
+statement ok con2
+SET VARIABLE again = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'again')
+
+statement ok con2
+SET VARIABLE head = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'again')
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('again')
+----
+0
+
+# the drop commits while that transaction is open
+statement ok con1
+CALL ducklake_drop_branch('dl', 'again')
+
+# the snapshot of the commit is one above the head it read, the drop left no snapshot of the branch for it to meet
+statement ok con2
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT getvariable('head') + 1, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('again')
+FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_id = 0
+
+# its changes row has the key the drop took
+statement error con2
+INSERT INTO meta.ducklake_snapshot_changes
+VALUES (getvariable('head') + 1, NULL, 'behind', NULL, NULL, getvariable('again'))
+----
+duplicate key value violates unique constraint
+
+statement ok con2
+ROLLBACK
+
+# the changes row of the drop is the one row of the branch
+query III con2
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('again')),
+    (SELECT list(snapshot_id - getvariable('head')) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = getvariable('again')),
+    (SELECT list(author) FROM meta.ducklake_snapshot_changes WHERE branch_id = getvariable('again'))
+----
+0	[1]	[NULL]
+
+# the other order, the commit of the branch lands while the drop is open
+statement ok
+CALL ducklake_create_branch('dl', 'again')
+
+statement ok con2
+SET VARIABLE again = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'again')
+
+statement ok con2
+SET VARIABLE head = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'again')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'again')
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT getvariable('head') + 1, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('again')
+FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_id = 0
+
+statement ok con2
+INSERT INTO meta.ducklake_snapshot_changes
+VALUES (getvariable('head') + 1, NULL, 'ahead', NULL, NULL, getvariable('again'))
+
+statement ok con2
+COMMIT
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the first attempt of the drop sees that commit and takes the key above the head it moved
+query I con2
+SELECT list(regexp_extract(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \((\d+), ', 1)::BIGINT
+        - getvariable('head') ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (%'
+----
+[2]
+
+# the snapshot of that commit is gone, its changes row stays below the one of the drop
+query III con2
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('again')),
+    (SELECT list(snapshot_id - getvariable('head') ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = getvariable('again')),
+    (SELECT list(author ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = getvariable('again'))
+----
+0	[1, 2]	[ahead, NULL]
+
+query I
+SELECT branch_name FROM ducklake_branches('dl')
+----
+main
+
+# a third order, the commit read its head before another commit of the branch landed ahead of the drop
+statement ok
+CALL ducklake_create_branch('dl', 'again')
+
+statement ok con2
+SET VARIABLE again = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'again')
+
+statement ok con2
+SET VARIABLE head = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'again')
+
+statement ok con3
+SET VARIABLE again = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'again')
+
+statement ok con3
+SET VARIABLE head = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'again')
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('again')
+----
+0
+
+# the other commit takes the key above the head both read
+statement ok con3
+BEGIN
+
+statement ok con3
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT getvariable('head') + 1, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('again')
+FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_id = 0
+
+statement ok con3
+INSERT INTO meta.ducklake_snapshot_changes
+VALUES (getvariable('head') + 1, NULL, 'ahead', NULL, NULL, getvariable('again'))
+
+statement ok con3
+COMMIT
+
+# the drop takes the key above that snapshot, deletes the snapshot and keeps its changes row
+statement ok con1
+CALL ducklake_drop_branch('dl', 'again')
+
+# the snapshot of the open commit meets no row, its number is the one of the snapshot the drop deleted
+statement ok con2
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT getvariable('head') + 1, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('again')
+FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('head') AND branch_id = 0
+
+# its changes row fails on the changes row of the other commit, which the drop kept
+statement error con2
+INSERT INTO meta.ducklake_snapshot_changes
+VALUES (getvariable('head') + 1, NULL, 'stale', NULL, NULL, getvariable('again'))
+----
+duplicate key value violates unique constraint
+
+statement ok con2
+ROLLBACK
+
+# no snapshot of the dropped branch is left, its changes rows are those of the commit that landed and of the drop
+query III con2
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('again')),
+    (SELECT list(snapshot_id - getvariable('head') ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = getvariable('again')),
+    (SELECT list(author ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = getvariable('again'))
+----
+0	[1, 2]	[ahead, NULL]
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_drop_missing_table CASCADE')
+
+# the rows of this catalog go to files, so it has no inlined table
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_plain_files',
+    METADATA_SCHEMA 'branch_drop_missing_table', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# a drop over a registration without its table fails with the error of the server and is not sent again
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO branch_drop_missing_table.ducklake_inlined_data_tables
+    VALUES (999, ''ducklake_inlined_data_999_1'', 1)')
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+<REGEX>:.*DuckLake transaction.\sFailed to flush changes into DuckLake.*ducklake_inlined_data_999_1" does not exist.*
+
+statement ok
+CALL postgres_execute('pg',
+    'DELETE FROM branch_drop_missing_table.ducklake_inlined_data_tables WHERE table_id = 999')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+
+statement ok
+DETACH dl

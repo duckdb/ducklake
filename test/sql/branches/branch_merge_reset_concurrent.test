@@ -1,0 +1,167 @@
+# name: test/sql/branches/branch_merge_reset_concurrent.test
+# description: what a merge meets when a reset of its branch lands between its call and its commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+# a reset to a snapshot of the branch retires its row while the merge is open
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement error con1
+COMMIT
+----
+attempting to merge branch with name dev - but another transaction has reset it already
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	2
+2	dev	1	3
+
+# a reset to the fork removes the row of the branch while the merge is open, which reads as a drop of it
+statement ok
+CALL ducklake_create_branch('dl', 'far')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS far (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'far')
+
+statement ok
+INSERT INTO far.t VALUES (20)
+
+statement ok
+DETACH far
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'far')
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'far', version => 4)
+
+statement error con1
+COMMIT
+----
+attempting to merge branch with name far - but another transaction has dropped or merged it already
+
+# nothing of either merge landed, the new branch of the name merges
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+6	[1, 2, 3]
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'far')
+----
+0
+
+# a merge of the branch lands while a reset of it is open, which reads as a drop of it
+statement ok
+CALL ducklake_create_branch('dl', 'near')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS near (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'near')
+
+statement ok
+INSERT INTO near.t VALUES (25)
+
+statement ok
+DETACH near
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'near', version => 7)
+
+statement ok con2
+CALL ducklake_merge_branch('dl', 'near')
+
+statement error con1
+COMMIT
+----
+attempting to reset branch with name near - but another transaction has dropped it already
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+10	[1, 2, 3, 25]
+
+# a writer of a branch that is open across a reset and a merge of the new branch of the name ends at its commit
+statement ok
+CALL ducklake_create_branch('dl', 'wip')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS wip (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'wip')
+
+statement ok
+INSERT INTO wip.t VALUES (30)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO wip.t VALUES (31)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'wip', version => 10)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'wip')
+
+statement error con1
+COMMIT
+----
+was dropped
+
+statement ok
+DETACH wip
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(branch_id ORDER BY branch_id) FROM ducklake_branches('dl'))
+----
+[1, 2, 3, 25]	[0, 1, 2]

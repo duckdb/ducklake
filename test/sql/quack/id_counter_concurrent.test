@@ -1,0 +1,125 @@
+# name: test/sql/quack/id_counter_concurrent.test
+# description: on a Quack catalog threads of main and of two branches take ids from one row and no id stands twice
+# group: [quack]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+# the commits of main come from this attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/id_counter_state.test_template
+
+include test/template/id_counter_concurrent_setup.test_template
+
+# two threads commit by hand as the branches dev and qa, in the second stage two threads of main commit as well
+loop stage 0 2
+
+# the threads of a round end before the next round starts, so a round starts with no commit open
+loop round 0 8
+
+concurrentloop threadid 0 4
+
+# two threads commit on main, a table on the client loop and an insert the server commits
+onlyif threadid<2
+onlyif stage=1
+statement ok
+CREATE TABLE dl.m_{threadid}_{round} (i INTEGER)
+
+onlyif threadid<2
+onlyif stage=1
+statement ok
+INSERT INTO dl.t VALUES ({threadid} * 100 + {round} + 1)
+
+# a batch that takes ids may fail only with a text of a lost commit, the cast of its move or the open move of another
+loop i 0 4
+
+# a commit that takes ids reads the head of its lineage, the row and the row counter of t, a server session per call
+onlyif threadid>1
+statement ok
+SET VARIABLE head = (SELECT {'s': snapshot_id, 'v': schema_version, 'c': next_catalog_id, 'f': next_file_id}
+    FROM quack_query('{DUCKLAKE_CONNECTION}', 'SELECT snapshot_id, schema_version, next_catalog_id, next_file_id
+    FROM main.ducklake_snapshot WHERE branch_id = {threadid} - 1 OR (branch_id = 0 AND snapshot_id = 2)
+    ORDER BY branch_id DESC, snapshot_id DESC LIMIT 1'))
+
+onlyif threadid>1
+statement ok
+SET VARIABLE pair = (SELECT {'c': next_catalog_id, 'f': next_file_id} FROM quack_query('{DUCKLAKE_CONNECTION}',
+    'SELECT next_catalog_id, next_file_id FROM main.ducklake_id_counter'))
+
+onlyif threadid>1
+statement ok
+SET VARIABLE row_counter = (SELECT next_row_id FROM quack_query('{DUCKLAKE_CONNECTION}',
+    'SELECT table_id, next_row_id FROM main.ducklake_table_stats WHERE table_id IN (1)'))
+
+# its batch is one call, {0} to {7} are its snapshot, the ids read and the counters behind, nothing reads its file
+onlyif threadid>1
+statement maybe
+CALL quack_query('{DUCKLAKE_CONNECTION}', format($batch$BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES ({0}, NOW(), {1}, {5}, {6}, {threadid} - 1);
+UPDATE main.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = {2} AND next_file_id = {3} THEN '{5}' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = {6};
+INSERT INTO main.ducklake_table VALUES ({2}, uuid(), {0}, 0, 'h_{stage}_{threadid}_{round}_{i}',
+    'h_{stage}_{threadid}_{round}_{i}/', true, {threadid} - 1);
+INSERT INTO main.ducklake_column VALUES (1, {0}, {2}, 1, 'k', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb',
+    {threadid} - 1);
+INSERT INTO main.ducklake_schema_versions VALUES ({0}, {1}, {2}, {threadid} - 1);
+UPDATE main.ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = {4} THEN '{7}' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1;
+INSERT INTO main.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) VALUES ({3}, 1, 'h_{stage}_{threadid}_{round}_{i}.parquet', true, 'parquet', 1, 1,
+    {4});
+INSERT INTO main.ducklake_file_visibility VALUES ({threadid} - 1, 1, {3}, {0}, false);
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES ({0}, 'created_table:"main"."h_{stage}_{threadid}_{round}_{i}",inserted_into_table:1', NULL, NULL,
+    NULL, {threadid} - 1);
+COMMIT;$batch$,
+    getvariable('head').s + 1, getvariable('head').v + 1, getvariable('pair').c, getvariable('pair').f,
+    getvariable('row_counter'), getvariable('pair').c + 1, getvariable('pair').f + 1,
+    getvariable('row_counter') + 1))
+----
+<REGEX>:.*(Could not convert string 'Transaction conflict - another commit moved the id counter' to INT64|Conflict on update!).*
+
+# a commit of the same branch that takes no id writes rows of its branch alone, the record of its head and the stage
+onlyif threadid>1
+statement ok
+SET VARIABLE head = (SELECT {'s': snapshot_id, 'v': schema_version, 'c': next_catalog_id, 'f': next_file_id}
+    FROM quack_query('{DUCKLAKE_CONNECTION}', 'SELECT snapshot_id, schema_version, next_catalog_id, next_file_id
+    FROM main.ducklake_snapshot WHERE branch_id = {threadid} - 1 OR (branch_id = 0 AND snapshot_id = 2)
+    ORDER BY branch_id DESC, snapshot_id DESC LIMIT 1'))
+
+onlyif threadid>1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', format($batch$BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES ({0}, NOW(), {1}, {2}, {3}, {threadid} - 1);
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES ({0}, NULL, NULL, 'stage {stage}', NULL, {threadid} - 1);
+COMMIT;$batch$,
+    getvariable('head').s + 1, getvariable('head').v, getvariable('head').c, getvariable('head').f))
+
+endloop
+
+endloop
+
+endloop
+
+# no id is held twice and nothing is off behind each stage, the first is the work of the branches alone
+query II
+SELECT twice, off FROM ({id_counter_state})
+----
+0	0
+
+endloop
+
+include test/template/id_counter_concurrent_checks.test_template

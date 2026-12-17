@@ -22,13 +22,16 @@
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "common/ducklake_util.hpp"
+#include "common/ducklake_version.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include <algorithm>
+#include "functions/ducklake_table_functions.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
+#include "storage/ducklake_transaction_state.hpp"
 
 namespace duckdb {
 
@@ -119,7 +122,6 @@ static void SplitIntoPages(DuckLakeRESTRequest &request, TableIndex table_id, ve
 	}
 }
 
-//! Adds the column mappings that the files refer to, except for the ones that the client has
 template <class T>
 static void AddMappingIds(const vector<T> &entries, set<idx_t> &mapping_ids) {
 	for (auto &entry : entries) {
@@ -129,8 +131,14 @@ static void AddMappingIds(const vector<T> &entries, set<idx_t> &mapping_ids) {
 	}
 }
 
-static vector<DuckLakeColumnMappingInfo> GetColumnMappings(DuckLakeRESTRequest &request, set<idx_t> mapping_ids,
+//! The column mappings that the files of two lists refer to, except for the ones that the client has
+template <class FIRST, class SECOND>
+static vector<DuckLakeColumnMappingInfo> GetColumnMappings(DuckLakeRESTRequest &request, const vector<FIRST> &first,
+                                                           const vector<SECOND> &second,
                                                            const set<idx_t> &known_mappings) {
+	set<idx_t> mapping_ids;
+	AddMappingIds(first, mapping_ids);
+	AddMappingIds(second, mapping_ids);
 	for (auto known : known_mappings) {
 		mapping_ids.erase(known);
 	}
@@ -148,6 +156,19 @@ RESTConfigResponse DuckLakeRESTEndpoints::Config(DuckLakeRESTRequest &request, c
 	result.overrides["prefix"] = request.prefix;
 	for (auto &route : DuckLakeRESTAPI::GetRoutes()) {
 		result.endpoints.push_back(route.method + " " + route.path);
+	}
+	if (request.catalog->OnBranch()) {
+		// a catalog at a branch answers the request that names its branch, main in any case names none
+		auto &served = request.catalog->AttachedBranchName();
+		auto asked = StringUtil::CIEquals(parameters.branch_name, "main") ? string() : parameters.branch_name;
+		if (!StringUtil::CIEquals(asked, served)) {
+			auto other = asked.empty() ? string("main") : StringUtil::Format("branch \"%s\"", asked);
+			auto advice = asked.empty() ? "attach it with BRANCH " + SQLString::ToString(served)
+			                            : string("a branch is served under a prefix of its own");
+			throw InvalidInputException("The DuckLake REST server serves branch \"%s\" under \"%s\", not %s: %s",
+			                            served, request.prefix, other, advice);
+		}
+		result.branch_name = served;
 	}
 	return result;
 }
@@ -185,7 +206,8 @@ static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncl
 			}
 		}
 	}
-	if (include_stats) {
+	// the statistics of the tables are those of main
+	if (include_stats && !request.catalog->OnBranch()) {
 		result.stats = metadata_manager.GetGlobalTableStats(snapshot);
 	}
 }
@@ -206,7 +228,7 @@ RESTSnapshotData DuckLakeRESTEndpoints::GetSnapshotAt(DuckLakeRESTRequest &reque
 		if (TryCast::Operation<string_t, idx_t>(string_t(parameters.value), snapshot_id)) {
 			value = Value::UBIGINT(snapshot_id);
 		} else {
-			// the name of a snapshot tag
+			// the name of a snapshot tag or a branch
 			value = Value(parameters.value);
 		}
 	} else {
@@ -344,7 +366,7 @@ static void RemoveUnreadFields(Vector &column, idx_t count, const DuckLakeFieldI
 static unique_ptr<RESTInlinedRows>
 ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                 const std::function<unique_ptr<QueryResult>(const Identifier &, const vector<string> &)> &read_rows,
-                const RESTOptional<vector<RESTColumnIdentifier>> &projection) {
+                const RESTOptional<vector<RESTColumnIdentifier>> &projection, bool has_end_snapshot) {
 	auto inlined_tables = table.GetInlinedDataTables(*request.transaction, snapshot);
 	if (inlined_tables.empty()) {
 		return nullptr;
@@ -391,6 +413,10 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 		vector<string> columns;
 		for (idx_t i = 0; i < DuckLakeInlinedColNames::COLUMN_COUNT; i++) {
 			columns.push_back(SQLIdentifier::ToString(names[i]));
+		}
+		if (!has_end_snapshot) {
+			// the end snapshot is the last of the metadata columns
+			columns.back() = "CAST(NULL AS BIGINT)";
 		}
 		for (auto &field : fields) {
 			auto written = table_at_version->GetFieldData().GetByFieldIndex(field.get().GetFieldIndex());
@@ -508,7 +534,11 @@ static bool TryGetMinMax(const DuckLakeColumnStats &column_stats, bool is_min, V
 //! Answers aggregates over a table from its statistics where that is exact, and returns whether all were answered
 static bool AnswerAggregates(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                              const vector<RESTAggregate> &aggregates, vector<RESTAggregateResult> &results) {
-	auto net_count = request.GetMetadataManager().GetNetRowCount(table, snapshot);
+	// the net count is exact on main alone, a catalog at a branch answers no count
+	optional_idx net_count;
+	if (!request.catalog->OnBranch()) {
+		net_count = request.GetMetadataManager().GetNetRowCount(table, snapshot);
+	}
 	// the statistics of the table are the ones of the latest snapshot
 	bool is_latest = snapshot.snapshot_id == request.transaction->GetSnapshot().snapshot_id;
 	shared_ptr<DuckLakeTableStats> table_stats;
@@ -575,10 +605,7 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 		RESTSelectResponse page;
 		GetPage(plan->files, plan->page_size, page_index, page.files);
 		GetPage(plan->extended_files, plan->page_size, page_index, page.extended_files);
-		set<idx_t> mapping_ids;
-		AddMappingIds(page.files, mapping_ids);
-		AddMappingIds(page.extended_files, mapping_ids);
-		page.column_mappings = GetColumnMappings(request, std::move(mapping_ids), plan->known_mappings);
+		page.column_mappings = GetColumnMappings(request, page.files, page.extended_files, plan->known_mappings);
 		return page;
 	}
 	auto snapshot = request.GetSnapshot(parameters);
@@ -607,16 +634,22 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 	               parameters.known_column_mappings, result.page_tokens);
 	SplitIntoPages(request, table.GetTableId(), result.extended_files, &DuckLakeRESTPlan::extended_files,
 	               parameters.known_column_mappings, result.page_tokens);
-	set<idx_t> mapping_ids;
-	AddMappingIds(result.files, mapping_ids);
-	AddMappingIds(result.extended_files, mapping_ids);
-	result.column_mappings = GetColumnMappings(request, std::move(mapping_ids), parameters.known_column_mappings);
+	result.column_mappings =
+	    GetColumnMappings(request, result.files, result.extended_files, parameters.known_column_mappings);
+	// the scan of a branch reads the rows without their end
 	result.inlined_data = ReadInlinedRows(
 	    request, table, snapshot,
 	    [&](const Identifier &inlined_table_name, const vector<string> &columns) {
 		    return metadata_manager.ReadInlinedData(snapshot, inlined_table_name, columns);
 	    },
-	    parameters.columns);
+	    parameters.columns, !request.catalog->OnBranch());
+	return result;
+}
+
+RESTListBranchesResponse DuckLakeRESTEndpoints::ListBranches(DuckLakeRESTRequest &request,
+                                                             const RESTListBranchesRequest &parameters) {
+	RESTListBranchesResponse result;
+	result.branches = request.transaction->GetBranches();
 	return result;
 }
 
@@ -627,6 +660,8 @@ RESTListSnapshotsResponse DuckLakeRESTEndpoints::ListSnapshots(DuckLakeRESTReque
 	filter.older_than = parameters.older_than;
 	filter.has_snapshot_ids = parameters.snapshot_ids.has_value;
 	filter.snapshot_ids = parameters.snapshot_ids.value;
+	// the listing and its pages hold the lineage of the served catalog, as ducklake_snapshots does
+	filter.chain_only = true;
 	RESTListSnapshotsResponse result;
 	result.snapshots = request.GetMetadataManager().GetAllSnapshots(filter);
 	GetKeyPage(
@@ -647,10 +682,7 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 		RESTTableChangesResponse page;
 		GetPage(plan->insertions, plan->page_size, page_index, page.insertions);
 		GetPage(plan->deletions, plan->page_size, page_index, page.deletions);
-		set<idx_t> mapping_ids;
-		AddMappingIds(page.insertions, mapping_ids);
-		AddMappingIds(page.deletions, mapping_ids);
-		page.column_mappings = GetColumnMappings(request, std::move(mapping_ids), plan->known_mappings);
+		page.column_mappings = GetColumnMappings(request, page.insertions, page.deletions, plan->known_mappings);
 		return page;
 	}
 	if (parameters.changes.empty()) {
@@ -671,10 +703,9 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 		SplitIntoPages(request, table.GetTableId(), result.insertions, &DuckLakeRESTPlan::insertions,
 		               parameters.known_column_mappings, result.page_tokens);
 	}
-	set<idx_t> mapping_ids;
-	AddMappingIds(result.insertions, mapping_ids);
-	AddMappingIds(result.deletions, mapping_ids);
-	result.column_mappings = GetColumnMappings(request, std::move(mapping_ids), parameters.known_column_mappings);
+	result.column_mappings =
+	    GetColumnMappings(request, result.insertions, result.deletions, parameters.known_column_mappings);
+	// the insertions of a branch are read without their end
 	result.inlined_data = ReadInlinedRows(
 	    request, table, snapshot,
 	    [&](const Identifier &inlined_table_name, const vector<string> &columns) {
@@ -683,11 +714,14 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 		    }
 		    return metadata_manager.ReadInlinedDataInsertions(start_snapshot, snapshot, inlined_table_name, columns);
 	    },
-	    parameters.columns);
+	    parameters.columns, deletions || !request.catalog->OnBranch());
 	return result;
 }
 
 RESTCompactResponse DuckLakeRESTEndpoints::Compact(DuckLakeRESTRequest &request, const RESTCompactRequest &parameters) {
+	if (request.catalog->OnBranch()) {
+		throw NotImplementedException("Maintaining a branch through a DuckLake REST server is not supported yet");
+	}
 	// the compaction runs in transactions of its own
 	auto catalog_name = request.catalog->GetName().GetIdentifierName();
 	auto &db = DatabaseInstance::GetDatabase(*request.connection.context);
@@ -771,6 +805,9 @@ public:
 	explicit DuckLakeRESTCommit(DuckLakeRESTRequest &request)
 	    : request(request), transaction(*request.transaction), catalog(*request.catalog),
 	      context(*request.connection.context) {
+		if (catalog.OnBranch()) {
+			throw NotImplementedException("Committing to a branch through a DuckLake REST server is not supported yet");
+		}
 		// the client wrote the files of the transaction, and cleans them up itself
 		transaction.SetFilesOwnedByClient();
 	}
@@ -792,8 +829,12 @@ protected:
 	void InsertRows(RESTInsertRowsRequest &parameters) override;
 	void InsertFiles(RESTInsertFilesRequest &parameters) override;
 	void DeleteData(RESTDeleteDataRequest &parameters) override;
+	void CreateBranch(RESTCreateBranchRequest &parameters) override;
+	void DropBranch(RESTDropBranchRequest &parameters) override;
 
 private:
+	//! Checks the version, the writable attach and the name as the branch binds do, returns the name
+	string VerifyBranchChange(const string &branch_name);
 	void RemapNameMap(DuckLakeDataFile &file);
 	//! Deletes inlined rows, which are in the inlined data of any schema version of the table
 	void AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids);
@@ -835,8 +876,6 @@ private:
 	map<int64_t, vector<string>> schema_paths;
 	//! The names of the entries that the requests refer to, by their ids
 	map<int64_t, RESTEntryName> entry_names;
-	//! The schemas of the tables created by the transaction
-	map<TableIndex, SchemaIndex> local_table_schemas;
 	//! The name maps of the client transaction, by their id in the client transaction
 	map<idx_t, MappingIndex> name_map_ids;
 	//! The partitionings set by the client transaction, by their id in the client transaction
@@ -852,32 +891,21 @@ void DuckLakeRESTCommit::AddCreatedEntry(optional_ptr<CatalogEntry> entry, int64
 }
 
 DuckLakeSchemaEntry &DuckLakeRESTCommit::GetSchema(const vector<string> &schema_path) {
-	vector<Identifier> path;
-	for (auto &name : schema_path) {
-		path.emplace_back(name);
-	}
-	D_ASSERT(!path.empty());
-	auto schema = catalog.GetSchema(catalog.GetCatalogTransaction(context), path, OnEntryNotFound::THROW_EXCEPTION);
+	D_ASSERT(!schema_path.empty());
+	auto schema = catalog.GetSchema(catalog.GetCatalogTransaction(context), StringsToIdentifiers(schema_path),
+	                                OnEntryNotFound::THROW_EXCEPTION);
 	return schema->Cast<DuckLakeSchemaEntry>();
 }
 
 QualifiedName DuckLakeRESTCommit::GetEntryQualifiedName(const vector<string> &schema_path, const string &name) {
-	vector<Identifier> path;
-	path.push_back(catalog.GetName());
-	for (auto &schema_name : schema_path) {
-		path.emplace_back(schema_name);
-	}
-	D_ASSERT(path.size() > 1);
+	D_ASSERT(!schema_path.empty());
+	auto path = StringsToIdentifiers(schema_path);
+	path.insert(path.begin(), catalog.GetName());
 	return QualifiedName(std::move(path), Identifier(name));
 }
 
 QualifiedName DuckLakeRESTCommit::GetSchemaName(const vector<string> &schema_path) {
-	vector<Identifier> path;
-	path.push_back(catalog.GetName());
-	for (auto &name : schema_path) {
-		path.emplace_back(name);
-	}
-	return QualifiedName(std::move(path), Identifier());
+	return GetEntryQualifiedName(schema_path, string());
 }
 
 static vector<string> GetPathOfSchema(DuckLakeSchemaEntry &schema) {
@@ -959,28 +987,14 @@ TableIndex DuckLakeRESTCommit::GetTableId(int64_t table_id) {
 }
 
 DuckLakeTableEntry &DuckLakeRESTCommit::GetTable(TableIndex table_id) {
-	if (!DuckLakeTransaction::IsTransactionLocal(table_id.index)) {
-		auto entry = catalog.GetEntryById(transaction, transaction.GetSnapshot(), table_id);
-		if (entry && entry->type == CatalogType::TABLE_ENTRY) {
-			return entry->Cast<DuckLakeTableEntry>();
-		}
+	// tables created by the transaction are not in the id map of their catalog set
+	auto entry = DuckLakeTransaction::IsTransactionLocal(table_id.index)
+	                 ? transaction.GetLocalEntryById(table_id)
+	                 : catalog.GetEntryById(transaction, transaction.GetSnapshot(), table_id);
+	if (!entry || entry->type != CatalogType::TABLE_ENTRY) {
 		throw CatalogException("Table with id %llu does not exist", table_id.index);
 	}
-	// tables created by the transaction are not in the id map of their catalog set
-	auto schema_id = local_table_schemas.find(table_id);
-	if (schema_id != local_table_schemas.end()) {
-		auto local_entries = transaction.GetTransactionLocalEntries(CatalogType::TABLE_ENTRY, schema_id->second);
-		if (local_entries) {
-			for (auto &local_entry : local_entries->GetEntries()) {
-				auto &catalog_entry = *local_entry.second;
-				if (catalog_entry.type == CatalogType::TABLE_ENTRY &&
-				    catalog_entry.Cast<DuckLakeTableEntry>().GetTableId() == table_id) {
-					return catalog_entry.Cast<DuckLakeTableEntry>();
-				}
-			}
-		}
-	}
-	throw CatalogException("Table with id %llu does not exist", table_id.index);
+	return entry->Cast<DuckLakeTableEntry>();
 }
 
 void DuckLakeRESTCommit::CreateSchema(RESTCreateSchemaRequest &parameters) {
@@ -1045,10 +1059,8 @@ void DuckLakeRESTCommit::CreateTable(RESTCreateTableRequest &parameters) {
 	}
 	AddCreatedEntry(entry, parameters.placeholder_id);
 	auto &table = entry->Cast<DuckLakeTableEntry>();
-	auto table_id = table.GetTableId();
-	local_table_schemas[table_id] = schema.GetSchemaId();
 	RegisterPartition(table, parameters.partition_id);
-	placeholder_ids[parameters.placeholder_id] = table_id;
+	placeholder_ids[parameters.placeholder_id] = table.GetTableId();
 	AddPlaceholder(parameters.placeholder_id, CatalogType::TABLE_ENTRY, schema_path, parameters.table_name);
 }
 
@@ -1062,9 +1074,7 @@ void DuckLakeRESTCommit::CreateView(RESTCreateViewRequest &parameters) {
 	auto info = make_uniq<CreateViewInfo>(schema, Identifier(parameters.view_name));
 	auto parser = Parser::GetBuiltinParser();
 	info->query = CreateViewInfo::ParseSelect(parser, parameters.sql);
-	for (auto &alias : parameters.column_aliases) {
-		info->aliases.emplace_back(alias);
-	}
+	info->aliases = StringsToIdentifiers(parameters.column_aliases);
 	if (parameters.comment.has_value) {
 		info->comment = Value(parameters.comment.value);
 	}
@@ -1077,9 +1087,17 @@ void DuckLakeRESTCommit::CreateView(RESTCreateViewRequest &parameters) {
 }
 
 void DuckLakeRESTCommit::CreateMacro(RESTCreateMacroRequest &parameters) {
+	for (const auto &implementation : parameters.macro.implementations) {
+		if (implementation.dialect != "duckdb") {
+			throw NotImplementedException("Unsupported macro dialect \"%s\"", implementation.dialect);
+		}
+	}
 	CheckPlaceholderId(parameters.placeholder_id);
 	auto schema_path = GetSchemaPath(parameters.schema_id);
 	auto &schema = GetSchema(schema_path);
+	if (parameters.macro.implementations.empty()) {
+		throw InvalidInputException("create_macro requires an implementation");
+	}
 	auto info = CreateMacroInfoFromDucklake(context, parameters.macro, schema.name);
 	auto entry = schema.CreateFunction(catalog.GetCatalogTransaction(context), *info);
 	AddCreatedEntry(entry, parameters.placeholder_id);
@@ -1107,6 +1125,14 @@ void DuckLakeRESTCommit::Alter(RESTAlterRequest &parameters) {
 	}
 	AlterEntryData entry(GetEntryQualifiedName(name.schema_path, name.name), OnEntryNotFound::THROW_EXCEPTION);
 	auto info = DuckLakeRESTCatalogChanges::ReadAlter(context, *parameters.alter, entry);
+	if (parameters.next_column_id.IsValid() && parameters.entry_id >= 0 && name.type == CatalogType::TABLE_ENTRY &&
+	    catalog.SupportsBranching()) {
+		// the counter of the table has to hold the number the client numbered its columns from
+		auto table_id = GetTableId(parameters.entry_id);
+		if (transaction.ReadNextColumnId(table_id) != parameters.next_column_id.GetIndex()) {
+			DuckLakeTransactionState::ThrowIndexConflict(table_id.index, "alter table", "altered it");
+		}
+	}
 	transaction.SetInitialDefault(GetAddedInitialDefault(context, *parameters.alter));
 	catalog.Alter(context, *info);
 	transaction.SetInitialDefault(Value());
@@ -1216,6 +1242,11 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 		// a delete file replaces the delete file that its data file has
 		set<idx_t> data_file_ids;
 		for (auto &file : parameters.delete_files) {
+			// the transaction keeps its delete files by the path of their data file
+			if (file.data_file_path.empty()) {
+				throw InvalidInputException("Delete file \"%s\" needs the path of its data file in data_file_path",
+				                            file.file_name);
+			}
 			if (file.data_file_id.IsValid() && !DuckLakeTransaction::IsTransactionLocal(file.data_file_id.index)) {
 				data_file_ids.insert(file.data_file_id.index);
 			}
@@ -1331,6 +1362,25 @@ void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 		RemapPartition(table, file);
 	}
 	transaction.AppendFiles(table.GetTableId(), std::move(parameters.files));
+}
+
+string DuckLakeRESTCommit::VerifyBranchChange(const string &branch_name) {
+	if (!transaction.SupportsBranches()) {
+		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
+	}
+	catalog.VerifyWritable();
+	return DuckLakeTableFunctionUtil::NameFromInput(Value(branch_name), "Branch");
+}
+
+void DuckLakeRESTCommit::CreateBranch(RESTCreateBranchRequest &parameters) {
+	auto name = VerifyBranchChange(parameters.branch_name);
+	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(Value(name), "branch");
+	transaction.CreateBranch(name, parameters.snapshot_id);
+}
+
+void DuckLakeRESTCommit::DropBranch(RESTDropBranchRequest &parameters) {
+	auto name = VerifyBranchChange(parameters.branch_name);
+	transaction.DropBranch(name, parameters.branch_id);
 }
 
 void DuckLakeRESTCommit::Configure(const RESTCommitTransactionRequest &parameters) {

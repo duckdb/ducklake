@@ -1,0 +1,351 @@
+# Threads of the concurrent column id counter test, needs the setup, {unshared_retry_count}, the state check, gate_wait
+
+# the text a commit by hand that lost ends with, a conflict, a lock or a serialization failure
+statement ok
+SET VARIABLE lost_text = (SELECT CASE type WHEN 'postgres' THEN 'could not serialize access due to concurrent update'
+    WHEN 'sqlite' THEN 'database is locked' ELSE 'Conflict on update!' END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable lost_text <variable:lost_text>
+
+statement ok
+SET ducklake_max_retry_count = {unshared_retry_count}
+
+# the first stage, every thread numbers the columns of a table of its own, six rounds and no thread waits for another
+loop round 0 6
+
+concurrentloop threadid 0 3
+
+# main adds a column to x and creates a table, the ALTER comes first in the first three rounds
+onlyif threadid=0
+onlyif round<3
+statement ok
+ALTER TABLE dl.x ADD COLUMN c_{round} INTEGER
+
+onlyif threadid=0
+statement ok
+CREATE TABLE dl.m_{round} (i INTEGER)
+
+onlyif threadid=0
+onlyif round>2
+statement ok
+ALTER TABLE dl.x ADD COLUMN c_{round} INTEGER
+
+# dev sends sixteen commits by hand on the table a and qa on b
+loop i 0 16
+
+# a commit reads the head of its lineage and the row of its table
+onlyif threadid>0
+statement ok
+BEGIN
+
+onlyif threadid>0
+statement ok
+SET VARIABLE head = (SELECT {'s': snapshot_id, 'v': schema_version, 'c': next_catalog_id, 'f': next_file_id}
+    FROM meta.ducklake_snapshot WHERE branch_id = {threadid} OR (branch_id = 0 AND snapshot_id = 4)
+    ORDER BY branch_id DESC, snapshot_id DESC LIMIT 1)
+
+onlyif threadid>0
+statement ok
+SET VARIABLE counter = (SELECT next_column_id FROM meta.ducklake_column_id_counter WHERE table_id IN ({threadid}))
+
+# its snapshot with the record of the snapshot it continues, the move, its column, its schema version and its changes
+onlyif threadid>0
+statement maybe
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (getvariable('head').s + 1, NOW(), getvariable('head').v + 1, getvariable('head').c,
+    getvariable('head').f, {threadid});
+UPDATE meta.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = getvariable('counter') THEN CAST(getvariable('counter') + 1 AS VARCHAR) ELSE 'Transaction conflict - another commit moved the column id counter of table {threadid}' END AS BIGINT) WHERE table_id = {threadid};
+INSERT INTO meta.ducklake_column VALUES (getvariable('counter'), getvariable('head').s + 1, {threadid},
+    getvariable('counter'), 'own_{round}_{i}', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb',
+    {threadid});
+INSERT INTO meta.ducklake_schema_versions VALUES (getvariable('head').s + 1, getvariable('head').v + 1, {threadid},
+    {threadid});
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (getvariable('head').s + 1, 'altered_table:{threadid}', NULL, NULL, NULL, {threadid});
+COMMIT;
+----
+{lost_text}
+
+# a commit that lost ends here, one that landed left no transaction
+onlyif threadid>0
+statement maybe
+ROLLBACK
+----
+cannot rollback - no transaction is active
+
+endloop
+
+endloop
+
+endloop
+
+# behind the first stage no column id is held twice and main holds its 17 snapshots alone
+query IIII
+SELECT twice, off, main_snapshots, main_changes FROM ({column_id_counter_state})
+----
+0	0	17	17
+
+# an attempt of main that fails at a row a commit by hand moved is retried, the retry reads the moved row
+statement ok
+SET ducklake_max_retry_count = 200
+
+# the second stage, three rounds on the table t, a thread tells the others where it is with a file
+loop round 0 3
+
+concurrentloop threadid 0 3
+
+# main adds a column in a transaction it holds open, its ALTER has read the row of t
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+ALTER TABLE dl.t ADD COLUMN m_{round} INTEGER
+
+onlyif threadid=0
+statement ok
+COPY (SELECT {round} AS round) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_read_0.csv'
+
+# it waits until both branches have ended their first commit
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_ended_[12].csv', 2, {wait})
+
+endloop
+
+# its commit behind a commit by hand ends as the later of two alters of one table
+onlyif threadid=0
+statement error
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "4" - but another transaction has altered it
+
+# the statement run again reads the row then and takes the next number
+onlyif threadid=0
+statement ok
+ALTER TABLE dl.t ADD COLUMN m_{round} INTEGER
+
+# then main waits until dev has read the row of t once more and adds another column
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_read_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=0
+statement ok
+ALTER TABLE dl.t ADD COLUMN n_{round} INTEGER
+
+onlyif threadid=0
+statement ok
+COPY (SELECT {round} AS round) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_ended_0.csv'
+
+# dev and qa add a column to t at once when main has read the row
+loop wait 0 60
+
+onlyif threadid>0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_read_0.csv', 1, {wait})
+
+endloop
+
+onlyif threadid>0
+statement ok
+BEGIN
+
+onlyif threadid>0
+statement ok
+SET VARIABLE head = (SELECT {'s': snapshot_id, 'v': schema_version, 'c': next_catalog_id, 'f': next_file_id}
+    FROM meta.ducklake_snapshot WHERE branch_id = {threadid} OR (branch_id = 0 AND snapshot_id = 4)
+    ORDER BY branch_id DESC, snapshot_id DESC LIMIT 1)
+
+onlyif threadid>0
+statement ok
+SET VARIABLE counter = (SELECT next_column_id FROM meta.ducklake_column_id_counter WHERE table_id IN (4))
+
+# each waits until the other has read the row as well, so both batches name one number and one of them lands
+onlyif threadid>0
+statement ok
+COPY (SELECT {round} AS round) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_raced_{threadid}.csv'
+
+loop wait 0 60
+
+onlyif threadid>0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_raced_[12].csv', 2, {wait})
+
+endloop
+
+# the commit that comes second to the row ends with the text of its catalog
+onlyif threadid>0
+statement maybe
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (getvariable('head').s + 1, NOW(), getvariable('head').v + 1, getvariable('head').c,
+    getvariable('head').f, {threadid});
+UPDATE meta.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = getvariable('counter') THEN CAST(getvariable('counter') + 1 AS VARCHAR) ELSE 'Transaction conflict - another commit moved the column id counter of table 4' END AS BIGINT) WHERE table_id = 4;
+INSERT INTO meta.ducklake_column VALUES (getvariable('counter'), getvariable('head').s + 1, 4,
+    getvariable('counter'), 'race_{round}_{threadid}', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb',
+    {threadid});
+INSERT INTO meta.ducklake_schema_versions VALUES (getvariable('head').s + 1, getvariable('head').v + 1, 4,
+    {threadid});
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (getvariable('head').s + 1, 'altered_table:4', NULL, NULL, NULL, {threadid});
+COMMIT;
+----
+{lost_text}
+
+onlyif threadid>0
+statement maybe
+ROLLBACK
+----
+cannot rollback - no transaction is active
+
+onlyif threadid>0
+statement ok
+COPY (SELECT {round} AS round) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_ended_{threadid}.csv'
+
+# dev reads the row of t in a transaction that main then adds a column behind
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+SET VARIABLE head = (SELECT {'s': snapshot_id, 'v': schema_version, 'c': next_catalog_id, 'f': next_file_id}
+    FROM meta.ducklake_snapshot WHERE branch_id = {threadid} OR (branch_id = 0 AND snapshot_id = 4)
+    ORDER BY branch_id DESC, snapshot_id DESC LIMIT 1)
+
+onlyif threadid=1
+statement ok
+SET VARIABLE counter = (SELECT next_column_id FROM meta.ducklake_column_id_counter WHERE table_id IN (4))
+
+onlyif threadid=1
+statement ok
+COPY (SELECT {round} AS round) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_read_1.csv'
+
+# dev waits until the second ALTER of main has landed
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{round}_ended_0.csv', 1, {wait})
+
+endloop
+
+# the batch of the transaction that is older than that ALTER ends with the text of its catalog
+onlyif threadid=1
+statement error
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (getvariable('head').s + 1, NOW(), getvariable('head').v + 1, getvariable('head').c,
+    getvariable('head').f, {threadid});
+UPDATE meta.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = getvariable('counter') THEN CAST(getvariable('counter') + 1 AS VARCHAR) ELSE 'Transaction conflict - another commit moved the column id counter of table 4' END AS BIGINT) WHERE table_id = 4;
+INSERT INTO meta.ducklake_column VALUES (getvariable('counter'), getvariable('head').s + 1, 4,
+    getvariable('counter'), 'older_{round}', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb',
+    {threadid});
+INSERT INTO meta.ducklake_schema_versions VALUES (getvariable('head').s + 1, getvariable('head').v + 1, 4,
+    {threadid});
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (getvariable('head').s + 1, 'altered_table:4', NULL, NULL, NULL, {threadid});
+COMMIT;
+----
+{lost_text}
+
+onlyif threadid=1
+statement ok
+ROLLBACK
+
+# a batch that begins behind that ALTER and names the number of before fails by the cast of its move
+onlyif threadid=1
+statement error
+BEGIN;
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (getvariable('head').s + 1, NOW(), getvariable('head').v + 1, getvariable('head').c,
+    getvariable('head').f, {threadid});
+UPDATE meta.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = getvariable('counter') THEN CAST(getvariable('counter') + 1 AS VARCHAR) ELSE 'Transaction conflict - another commit moved the column id counter of table 4' END AS BIGINT) WHERE table_id = 4;
+INSERT INTO meta.ducklake_column VALUES (getvariable('counter'), getvariable('head').s + 1, 4,
+    getvariable('counter'), 'stale_{round}', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb',
+    {threadid});
+INSERT INTO meta.ducklake_schema_versions VALUES (getvariable('head').s + 1, getvariable('head').v + 1, 4,
+    {threadid});
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (getvariable('head').s + 1, 'altered_table:4', NULL, NULL, NULL, {threadid});
+COMMIT;
+----
+Could not convert string 'Transaction conflict - another commit moved the column id counter of table 4' to INT64
+
+onlyif threadid=1
+statement ok
+ROLLBACK
+
+endloop
+
+endloop
+
+# the third stage, three rounds on the table t and no thread waits, how many commits land depends on which of them meet
+loop round 0 3
+
+concurrentloop threadid 0 3
+
+# main runs three ALTERs on t per round, one that lost against a commit by hand ends with the alter conflict
+loop attempt 0 3
+
+onlyif threadid=0
+statement maybe
+ALTER TABLE dl.t ADD COLUMN f_{round}_{attempt} INTEGER
+----
+Transaction conflict - attempting to alter table with index "4" - but another transaction has altered it
+
+endloop
+
+# dev and qa send eight commits by hand each
+loop i 0 8
+
+onlyif threadid>0
+statement ok
+BEGIN
+
+onlyif threadid>0
+statement ok
+SET VARIABLE head = (SELECT {'s': snapshot_id, 'v': schema_version, 'c': next_catalog_id, 'f': next_file_id}
+    FROM meta.ducklake_snapshot WHERE branch_id = {threadid} OR (branch_id = 0 AND snapshot_id = 4)
+    ORDER BY branch_id DESC, snapshot_id DESC LIMIT 1)
+
+onlyif threadid>0
+statement ok
+SET VARIABLE counter = (SELECT next_column_id FROM meta.ducklake_column_id_counter WHERE table_id IN (4))
+
+# a commit that lost ends with a text of its catalog, the last is the Postgres scanner behind a cache clear
+onlyif threadid>0
+statement maybe
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (getvariable('head').s + 1, NOW(), getvariable('head').v + 1, getvariable('head').c,
+    getvariable('head').f, {threadid});
+UPDATE meta.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = getvariable('counter') THEN CAST(getvariable('counter') + 1 AS VARCHAR) ELSE 'Transaction conflict - another commit moved the column id counter of table 4' END AS BIGINT) WHERE table_id = 4;
+INSERT INTO meta.ducklake_column VALUES (getvariable('counter'), getvariable('head').s + 1, 4,
+    getvariable('counter'), 'free_{round}_{i}_{threadid}', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb',
+    {threadid});
+INSERT INTO meta.ducklake_schema_versions VALUES (getvariable('head').s + 1, getvariable('head').v + 1, 4,
+    {threadid});
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (getvariable('head').s + 1, 'altered_table:4', NULL, NULL, NULL, {threadid});
+COMMIT;
+----
+<REGEX>:.*(Conflict on update!|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
+
+onlyif threadid>0
+statement maybe
+ROLLBACK
+----
+cannot rollback - no transaction is active
+
+endloop
+
+endloop
+
+endloop
