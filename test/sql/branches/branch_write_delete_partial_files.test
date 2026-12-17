@@ -194,11 +194,11 @@ SELECT count(DISTINCT main) FROM lake_state
 ----
 1
 
-# nothing is scheduled for deletion
+# the three files scheduled for deletion are the files main merged
 query I
 SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 ----
-0
+3
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t

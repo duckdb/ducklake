@@ -1,5 +1,5 @@
 # Needs meta. Gives the merged files of main the form of a catalog written before a merge ended its sources.
-# The merged file begins at its first row, the rows and events of its sources are gone.
+# The merged file begins at its first row, the rows and events of its sources are gone, their files scheduled.
 # One merge per table and snapshot. A file with a delete file of main is the source of a rewrite and stays.
 
 statement ok
@@ -27,6 +27,15 @@ statement ok
 INSERT INTO meta.ducklake_file_visibility
 SELECT 0, m.table_id, m.data_file_id, min(s.begin_snapshot), FALSE
 FROM merged_files m JOIN merged_sources s ON s.merged_file_id = m.data_file_id GROUP BY ALL
+
+# the older merge scheduled the files of its sources under their path from the data path
+statement ok
+INSERT INTO meta.ducklake_files_scheduled_for_deletion
+SELECT f.data_file_id, s.path || t.path || f.path, f.path_is_relative, NOW(), f.file_size_bytes
+FROM meta.ducklake_data_file f JOIN meta.ducklake_table t USING (table_id)
+JOIN meta.ducklake_schema s USING (schema_id)
+WHERE f.data_file_id IN (SELECT data_file_id FROM merged_sources)
+QUALIFY row_number() OVER (PARTITION BY f.data_file_id ORDER BY t.begin_snapshot DESC, s.begin_snapshot DESC) = 1
 
 foreach file_table ducklake_file_visibility ducklake_file_column_stats ducklake_file_partition_value
 

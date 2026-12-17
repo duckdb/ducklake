@@ -28,6 +28,16 @@ INSERT INTO __ducklake_metadata_rest_lake.ducklake_file_visibility
 SELECT 0, m.table_id, m.data_file_id, min(s.begin_snapshot), FALSE
 FROM merged_files m JOIN merged_sources s ON s.merged_file_id = m.data_file_id GROUP BY ALL
 
+# the older merge scheduled the files of its sources under their path from the data path
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_files_scheduled_for_deletion
+SELECT f.data_file_id, s.path || t.path || f.path, f.path_is_relative, NOW(), f.file_size_bytes
+FROM __ducklake_metadata_rest_lake.ducklake_data_file f
+JOIN __ducklake_metadata_rest_lake.ducklake_table t USING (table_id)
+JOIN __ducklake_metadata_rest_lake.ducklake_schema s USING (schema_id)
+WHERE f.data_file_id IN (SELECT data_file_id FROM merged_sources)
+QUALIFY row_number() OVER (PARTITION BY f.data_file_id ORDER BY t.begin_snapshot DESC, s.begin_snapshot DESC) = 1
+
 foreach file_table ducklake_file_visibility ducklake_file_column_stats ducklake_file_partition_value
 
 statement ok rest_db:rest_server_con
