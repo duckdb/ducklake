@@ -60,3 +60,61 @@ SELECT length(min_value), length(max_value), min_is_exact::BOOLEAN, max_is_exact
 5	5	true	true
 256	256	false	false
 4	4	true	true
+
+# the deprecated min and max of an old writer bound a signed integer, not an INT96 timestamp or a string
+statement ok
+CREATE TABLE ducklake.old_writer AS
+SELECT id, registration_dttm, comments FROM 'duckdb/data/parquet-testing/userdata1.parquet' LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'old_writer', 'duckdb/data/parquet-testing/userdata1.parquet',
+                             ignore_extra_columns => true)
+
+query IIIII
+SELECT c.column_name, s.min_value, s.max_value, s.min_is_exact::BOOLEAN, s.max_is_exact::BOOLEAN
+FROM metadata.ducklake_file_column_stats s
+JOIN metadata.ducklake_column c USING (table_id, column_id)
+JOIN metadata.ducklake_table t USING (table_id)
+WHERE t.table_name = 'old_writer' ORDER BY c.column_name
+----
+comments	NULL	NULL	NULL	NULL
+id	1	1000	true	true
+registration_dttm	NULL	NULL	NULL	NULL
+
+# a newer writer has min_value and max_value, which bound a string but not an INT96 timestamp
+statement ok
+CREATE TABLE ducklake.newer_writer AS
+SELECT stringval, timestampval FROM 'duckdb/data/parquet-testing/data-types.parquet' LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'newer_writer', 'duckdb/data/parquet-testing/data-types.parquet',
+                             ignore_extra_columns => true)
+
+query IIIII
+SELECT c.column_name, s.min_value, s.max_value, s.min_is_exact::BOOLEAN, s.max_is_exact::BOOLEAN
+FROM metadata.ducklake_file_column_stats s
+JOIN metadata.ducklake_column c USING (table_id, column_id)
+JOIN metadata.ducklake_table t USING (table_id)
+WHERE t.table_name = 'newer_writer' ORDER BY c.column_name
+----
+stringval	49	49	false	false
+timestampval	NULL	NULL	NULL	NULL
+
+# unsigned integers get no bounds from a deprecated min and max, or from a min_value and max_value that differ from them
+statement ok
+CREATE TABLE ducklake.unsigned (u UINTEGER)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'unsigned', 'data/parquet/unsigned_deprecated_stats.parquet')
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'unsigned', 'data/parquet/unsigned_differing_stats.parquet')
+
+query IIII
+SELECT s.min_value, s.max_value, s.min_is_exact::BOOLEAN, s.max_is_exact::BOOLEAN
+FROM metadata.ducklake_file_column_stats s
+JOIN metadata.ducklake_table t USING (table_id)
+WHERE t.table_name = 'unsigned'
+----
+NULL	NULL	NULL	NULL
+NULL	NULL	NULL	NULL
