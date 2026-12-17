@@ -6,6 +6,8 @@ require ducklake
 
 require parquet
 
+require json
+
 test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
 
 test-env DATA_PATH {TEST_DIR}
@@ -44,3 +46,23 @@ query I
 SELECT count(*) FROM ducklake_list_files('ducklake', 'files')
 ----
 1
+
+# a map key without a time zone cannot become an instant, two of them can be one in the time zone of a reader
+statement ok
+CREATE TABLE ducklake.keys (c MAP(TIMESTAMP, VARCHAR), d MAP(DATE, VARCHAR), e MAP(TIMESTAMPTZ_NS, VARCHAR))
+
+# and an instant cannot become text, which depends on the calendar of a reader
+statement error
+ALTER TABLE ducklake.keys ALTER e SET DATA TYPE MAP(JSON, VARCHAR)
+----
+<REGEX>:.*(a map key cannot change from TIMESTAMPTZ_NS to JSON, different keys could become equal|only widening type promotions are allowed).*
+
+statement error
+ALTER TABLE ducklake.keys ALTER c SET DATA TYPE MAP(TIMESTAMPTZ_NS, VARCHAR)
+----
+<REGEX>:.*a map key cannot change from TIMESTAMP to TIMESTAMPTZ_NS, different keys could become equal.*
+
+statement error
+ALTER TABLE ducklake.keys ALTER d SET DATA TYPE MAP(TIMESTAMPTZ_NS, VARCHAR)
+----
+<REGEX>:.*a map key cannot change from DATE to TIMESTAMPTZ_NS, different keys could become equal.*
