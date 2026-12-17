@@ -294,6 +294,10 @@ void ConflictCheck(const case_insensitive_map_t<reference_set_t<CatalogEntry>> &
 
 } // namespace
 
+void DuckLakeTransactionState::ThrowIndexConflict(idx_t index, const char *action, const char *conflict_action) {
+	ThrowConflict(TableIndex(index), action, conflict_action);
+}
+
 //! The renamed and dropped tables or views that other transactions renamed since the snapshot
 static set<TableIndex> GetRenamedAfterSnapshot(const string &kind, const set<TableIndex> &renamed,
                                                const set<TableIndex> &dropped, const DuckLakeCommitContext &context) {
@@ -4446,8 +4450,8 @@ static set<DataFileIndex> GetFilesWithInlinedDeletesAfterSnapshot(TableIndex tab
 	return result;
 }
 
-//! The given data files that a merge removed from the metadata
-static set<DataFileIndex> GetMergedDataFiles(const set<DataFileIndex> &files, const DuckLakeCommitContext &context) {
+//! The given data files that are no longer in the metadata
+static set<DataFileIndex> GetRemovedDataFiles(const set<DataFileIndex> &files, const DuckLakeCommitContext &context) {
 	set<DataFileIndex> result = files;
 	if (files.empty()) {
 		// LCOV_EXCL_START
@@ -4455,7 +4459,7 @@ static set<DataFileIndex> GetMergedDataFiles(const set<DataFileIndex> &files, co
 		// LCOV_EXCL_STOP
 	}
 	auto query_result = context.conflict_query_executor(DuckLakeMetadataManager::GetExistingDataFilesSql(files));
-	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get merged files for conflict "
+	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get removed files for conflict "
 	                           "resolution:");
 	for (auto &row : *query_result) {
 		result.erase(DataFileIndex(row.GetValue<idx_t>(0)));
@@ -4520,14 +4524,14 @@ void DuckLakeTransactionState::CheckFileConflicts(const TransactionChangeInforma
 		ConflictCheck(
 		    compacted_files, "compact file",
 		    {{other_files.deleted_from_files, compaction_deleted_by_other ? "deleted from it" : "compacted it"}});
-	}
-	if (compacted_by_other || compaction_compacted_by_other) {
-		// a merge removes its source files from the metadata
+		// a merge removes its source files from the metadata, and so does the expiry of a dropped file
 		set<DataFileIndex> own_files = deleted_from_files;
 		own_files.insert(compacted_files.begin(), compacted_files.end());
-		auto merged_files = GetMergedDataFiles(own_files, context);
-		ConflictCheck(deleted_from_files, "delete from file", {{merged_files, "compacted it"}});
-		ConflictCheck(compacted_files, "compact file", {{merged_files, "compacted it"}});
+		auto removed_files = GetRemovedDataFiles(own_files, context);
+		ConflictCheck(deleted_from_files, "delete from file",
+		              {{removed_files, compacted_by_other ? "compacted it" : "deleted from it"}});
+		ConflictCheck(compacted_files, "compact file",
+		              {{removed_files, compaction_compacted_by_other ? "compacted it" : "deleted from it"}});
 	}
 	if (files_against_inlined_deletes.empty() && compacted_files.empty()) {
 		return;
@@ -4626,6 +4630,16 @@ SnapshotAndStats DuckLakeTransactionState::CheckForConflicts(const TransactionCh
 	return snapshot_and_stats;
 }
 
+optional_idx DuckLakeTransactionState::NumberedFrom(const DuckLakeTableEntry &table) const {
+	// the newest entry of a table holds the number its alters ended at, a created table read none
+	auto read = next_column_ids.find(table.GetTableId());
+	auto ended = table.LocalNextColumnId();
+	if (read == next_column_ids.end() || !ended.IsValid() || ended.GetIndex() <= read->second) {
+		return optional_idx();
+	}
+	return read->second;
+}
+
 map<TableIndex, DuckLakeColumnCounterMove> DuckLakeTransactionState::GetNumberedTables() const {
 	map<TableIndex, DuckLakeColumnCounterMove> result;
 	for (auto &schema_entry : new_tables) {
@@ -4633,16 +4647,14 @@ map<TableIndex, DuckLakeColumnCounterMove> DuckLakeTransactionState::GetNumbered
 			if (entry.second->type != CatalogType::TABLE_ENTRY) {
 				continue;
 			}
-			// the newest entry of a table holds the number its alters ended at, a created table read none
 			auto &table = entry.second->Cast<DuckLakeTableEntry>();
-			auto read = next_column_ids.find(table.GetTableId());
-			auto ended = table.LocalNextColumnId();
-			if (read == next_column_ids.end() || !ended.IsValid() || ended.GetIndex() <= read->second) {
+			auto read = NumberedFrom(table);
+			if (!read.IsValid()) {
 				continue;
 			}
 			DuckLakeColumnCounterMove move;
-			move.read = read->second;
-			move.ended = ended.GetIndex();
+			move.read = read.GetIndex();
+			move.ended = table.LocalNextColumnId().GetIndex();
 			result.emplace(table.GetTableId(), move);
 		}
 	}
