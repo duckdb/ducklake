@@ -350,6 +350,8 @@ public:
 	const Identifier &GetNameAtStart() const {
 		return name_at_start;
 	}
+	//! Whether the DuckLake supports branches, a REST catalog can hold a stale version, so its server answers
+	bool SupportsBranches() const;
 	//! Whether an attach at a branch can write, a catalog that shows concurrent commits must commit each statement
 	bool SupportsBranchWrites() const;
 	//! Refuses the writes of an attach at a branch that cannot write
@@ -399,7 +401,7 @@ public:
 	//! Creates a branch that continues from the snapshot of the attached branch
 	void CreateBranch(const string &name, idx_t parent_branch_snapshot);
 	//! Drops the branch of the name unless it is main, a named branch continues from it or this transaction reset it
-	void DropBranch(const string &name);
+	void DropBranch(const string &name, optional_idx expected_branch_id = optional_idx());
 	//! Moves the name of a branch to a new branch at the snapshot of the AT clause in its lineage, at the expected head
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
 	//! The snapshots a merge of the branch gives main, the commit of the transaction merges unless it is a dry run
@@ -408,6 +410,8 @@ public:
 	bool ChangesMadeBesidesMerges() const;
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
+	//! The branches this transaction creates in the order of their creation
+	const vector<DuckLakeBranchInfo> &GetNewBranches() const;
 	//! The committed branches this transaction drops or resets
 	vector<DuckLakeBranchInfo> GetDroppedBranches();
 
@@ -507,13 +511,18 @@ private:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time = true);
 	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
 	optional_idx ResolveChangedSnapshotName(const string &name);
+	//! The version as the catalog looks it up, where a string can be the name of a tag or a branch
+	Value GetLookupVersion(const Value &version) const;
+	//! Forgets the snapshots of the versions that the catalog looks up as the name
+	void ForgetSnapshotName(const string &name);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
 	//! Queues a branch that continues from the snapshot of its parent
 	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot);
-	//! Loads the branches and returns the committed one a drop or a reset names, fails for main and an unknown name
+	//! Loads the branches and returns the committed one a drop or a reset names, fails for main, an unknown name or id
 	const DuckLakeBranchInfo &LoadCommittedBranch(const string &name, const char *change,
-	                                              vector<DuckLakeBranchInfo> &branches);
+	                                              vector<DuckLakeBranchInfo> &branches,
+	                                              optional_idx expected_branch_id = optional_idx());
 	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it
 	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);

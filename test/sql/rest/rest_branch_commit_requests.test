@@ -1,0 +1,510 @@
+# name: test/sql/rest/rest_branch_commit_requests.test
+# description: Commits by hand create and drop branches as the branch functions do, clients meet the conflicts at COMMIT
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+include test/template/rest_branch_function_statements.test_template
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('native_lake', 'dev')
+
+# a creation names its branch and the snapshot of main the branch continues from, its commit is one snapshot of main
+query II
+SELECT status, response->'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_branch": {"branch_name": "dev", "snapshot_id": 3}}]}')
+----
+200	4
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server issued the statements of ducklake_create_branch
+query II rest_db:rest_server_con
+SELECT len(logged_statements('rest_lake')) > 0, logged_statements('rest_lake') = logged_statements('native_lake')
+----
+true	true
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query IIII rest_db:rest_server_con
+FROM ducklake_branches('rest_lake')
+----
+0	main	NULL	NULL
+1	dev	0	3
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('native_lake', 'dev')
+
+# a drop names its branch by name and id
+query II
+SELECT status, response->'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"drop_branch": {"branch_name": "dev", "branch_id": 1}}]}')
+----
+200	5
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server issued the statements of ducklake_drop_branch
+query II rest_db:rest_server_con
+SELECT len(logged_statements('rest_lake')) > 0, logged_statements('rest_lake') = logged_statements('native_lake')
+----
+true	true
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query II rest_db:rest_server_con
+SELECT snapshot_id, changes FROM ducklake_snapshots('rest_lake') WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	{branches_created=[dev]}
+5	{branches_dropped=[dev]}
+
+# a branch continues from the snapshot its creation names, its id is one above the id of the dropped branch
+query II
+SELECT status, response->'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_branch": {"branch_name": "Dev", "snapshot_id": 1}}]}')
+----
+200	6
+
+# a creation beside a create_table in one commit is one snapshot
+query II
+SELECT status, response->'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [
+  {"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "beside",
+    "columns": [{"column_name": "i", "column_type": {"id": "int32"}}]}},
+  {"create_branch": {"branch_name": "beside", "snapshot_id": 3}}
+]}')
+----
+200	7
+
+query I rest_db:rest_server_con
+SELECT changes FROM ducklake_snapshots('rest_lake') WHERE snapshot_id = 7
+----
+{tables_created=[main.beside], branches_created=[beside]}
+
+query IIII rest_db:rest_server_con
+FROM ducklake_branches('rest_lake')
+----
+0	main	NULL	NULL
+2	Dev	0	1
+3	beside	0	3
+
+# the replay answers the texts of the branch functions
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_branch": {"branch_name": "DEV", "snapshot_id": 3}}]}')
+----
+400	A branch with the name "DEV" already exists
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_branch": {"branch_name": "main", "snapshot_id": 3}}]}')
+----
+400	A branch cannot be named "main"
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"drop_branch": {"branch_name": "main", "branch_id": 0}}]}')
+----
+400	The main branch cannot be dropped
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_branch": {"branch_name": "", "snapshot_id": 3}}]}')
+----
+400	Branch name cannot be NULL or empty
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_branch": {"branch_name": "42", "snapshot_id": 3}}]}')
+----
+400	A branch cannot be named like a snapshot id, got "42"
+
+# the commit of a creation at a snapshot that does not exist ends with the conflict of an expired snapshot
+query II
+SELECT status, regexp_extract(response->>'$.error.message', 'Transaction conflict.*')
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_branch": {"branch_name": "nowhere", "snapshot_id": 99}}]}')
+----
+409	Transaction conflict - attempting to create branch nowhere at snapshot 99 - but another transaction has expired the snapshot
+
+# a drop has to name the id of its branch
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"drop_branch": {"branch_name": "Dev"}}]}')
+----
+400	DuckLake REST: missing required field "branch_id"
+
+# a drop whose name names a branch with another id, or no branch, ends with the conflict of a drop that lost
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"drop_branch": {"branch_name": "Dev", "branch_id": 3}}]}')
+----
+409	Transaction conflict - attempting to drop branch with name Dev - but another transaction has dropped it already
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"drop_branch": {"branch_name": "dev2", "branch_id": 2}}]}')
+----
+409	Transaction conflict - attempting to drop branch with name dev2 - but another transaction has dropped it already
+
+# a branch that its commit creates and drops leaves nothing, the commit writes no snapshot
+query II
+SELECT status, response->'$.snapshot'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [
+  {"create_branch": {"branch_name": "both", "snapshot_id": 3}},
+  {"drop_branch": {"branch_name": "both", "branch_id": 4}}
+]}')
+----
+200	NULL
+
+# no refused request and no commit without a change left a branch or a snapshot
+query IIII rest_db:rest_server_con
+FROM ducklake_branches('rest_lake')
+----
+0	main	NULL	NULL
+2	Dev	0	1
+3	beside	0	3
+
+query I rest_db:rest_server_con
+SELECT max(snapshot_id) FROM ducklake_snapshots('rest_lake')
+----
+7
+
+# a commit drops a branch and creates its name again, the drop goes first
+query II
+SELECT status, response->'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [
+  {"drop_branch": {"branch_name": "Dev", "branch_id": 2}},
+  {"create_branch": {"branch_name": "Dev", "snapshot_id": 3}}
+]}')
+----
+200	8
+
+query I rest_db:rest_server_con
+SELECT changes FROM ducklake_snapshots('rest_lake') WHERE snapshot_id = 8
+----
+{branches_created=[Dev], branches_dropped=[Dev]}
+
+query IIII rest_db:rest_server_con
+FROM ducklake_branches('rest_lake')
+----
+0	main	NULL	NULL
+3	beside	0	3
+4	Dev	0	3
+
+# two group commits that wait together, a commit with a branch shares no snapshot
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=2
+
+concurrentloop i 0 2
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/group-commit',
+'{"requests": [{"create_branch": {"branch_name": "group{i}", "snapshot_id": 3}}]}')
+----
+200
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=0
+
+query II rest_db:rest_server_con
+SELECT count(*), list_sort(flatten(list(changes['branches_created'])))
+FROM ducklake_snapshots('rest_lake') WHERE snapshot_id > 8
+----
+2	[group0, group1]
+
+# the server replays the branch changes of a client at its commit and lists the branches of the moment
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS lake
+
+# two clients create one name, the commit that comes second answers the text of the branch function
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('lake', 'same')
+
+statement ok con2
+CALL ducklake_create_branch('lake', 'SAME')
+
+statement error con1
+COMMIT
+----
+A branch with the name "same" already exists
+
+# a drop names the id that its client listed, the server drops the branch and creates its name again meanwhile
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('lake', 'same')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'same')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'same')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to drop branch with name SAME - but another transaction has dropped it already
+
+# the branch that was created again stays
+query II rest_db:rest_server_con
+SELECT branch_id, branch_name FROM ducklake_branches('rest_lake') WHERE branch_name ILIKE 'same'
+----
+8	same
+
+# a branch written by hand comes to continue from the branch that a client drops
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('lake', 'same')
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (9, 'child', 8, 12)
+
+statement error con1
+COMMIT
+----
+Cannot drop branch "same", branch "child" continues from it
+
+# the snapshot that a creation names is expired meanwhile
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('lake', 'late', version => 2)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', versions => [2])
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to create branch late at snapshot 2 - but another transaction has expired the snapshot
+
+# no commit that lost left a snapshot
+query II rest_db:rest_server_con
+SELECT snapshot_id, changes FROM ducklake_snapshots('rest_lake') WHERE snapshot_id > 10 ORDER BY snapshot_id
+----
+11	{branches_created=[SAME]}
+12	{branches_dropped=[SAME]}
+13	{branches_created=[same]}
+14	{snapshots_expired=[2]}
+
+# a reset moves the name to a new branch meanwhile, the drop names the branch that had the name
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('lake', 'beside')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_reset_branch('rest_lake', 'beside', version => 1)
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to drop branch with name beside - but another transaction has dropped it already
+
+# the branch of the reset stays
+query I rest_db:rest_server_con
+SELECT parent_branch_snapshot FROM ducklake_branches('rest_lake') WHERE branch_name = 'beside'
+----
+1
+
+statement ok
+DETACH lake
+
+# a served lake before 2.0 answers the version text, the server issues no statement
+foreach version 1.1 1.0
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS rest_lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files', DUCKLAKE_VERSION '{version}')
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT status, response->>'$.error.message' = 'DuckLake {version} does not support branches - attach with ' ||
+    'AUTOMATIC_MIGRATION set to TRUE to migrate the catalog to a newer version'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_branch": {"branch_name": "dev", "snapshot_id": 0}}]}')
+----
+400	true
+
+query II
+SELECT status, response->>'$.error.message' = 'DuckLake {version} does not support branches - attach with ' ||
+    'AUTOMATIC_MIGRATION set to TRUE to migrate the catalog to a newer version'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"drop_branch": {"branch_name": "dev", "branch_id": 1}}]}')
+----
+400	true
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0
+
+endloop
+
+# the version text stands ahead of the read only text and of the check of the name
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_1.0.db' AS rest_lake (READ_ONLY)
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_branch": {"branch_name": "", "snapshot_id": 0}}]}')
+----
+400	DuckLake 1.0 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE to migrate the catalog to a newer version
+
+# the lake of the relay is a client of the server, it attaches while the lake is 1.0
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+# the relay asks no version of its lake, its commit carries a creation to the server, which answers the version text
+query II
+SELECT status, regexp_extract(response->>'$.error.message', 'DuckLake.*')
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_branch": {"branch_name": "by_relay", "snapshot_id": 0}}]}')
+----
+409	DuckLake 1.0 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE to migrate the catalog to a newer version
+
+# a drop finds no branch in the listing of such a lake, the relay answers the conflict of a drop that lost
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"drop_branch": {"branch_name": "dev", "branch_id": 1}}]}')
+----
+409	Transaction conflict - attempting to drop branch with name dev - but another transaction has dropped it already
+
+# the server migrates the lake and creates a branch
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_1.0.db' AS rest_lake (AUTOMATIC_MIGRATION TRUE)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+# the commit of the relay carries the branch changes of a request, they land on the server
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_branch": {"branch_name": "by_relay", "snapshot_id": 0}}]}')
+----
+200
+
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"drop_branch": {"branch_name": "dev", "branch_id": 1}}]}')
+----
+200
+
+# a table and a branch of one request land in one snapshot
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [
+  {"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "by_relay",
+    "columns": [{"column_name": "i", "column_type": {"id": "int32"}}]}},
+  {"create_branch": {"branch_name": "beside_table", "snapshot_id": 0}}
+]}')
+----
+200
+
+query II rest_db:rest_server_con
+SELECT snapshot_id, changes FROM ducklake_snapshots('rest_lake') ORDER BY snapshot_id
+----
+0	{schemas_created=[main]}
+1	{branches_created=[dev]}
+2	{branches_created=[by_relay]}
+3	{branches_dropped=[dev]}
+4	{tables_created=[main.by_relay], branches_created=[beside_table]}
+
+query IIII rest_db:rest_server_con
+FROM ducklake_branches('rest_lake')
+----
+0	main	NULL	NULL
+2	by_relay	0	0
+3	beside_table	0	0
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+# a served catalog that is attached read only answers the read only text, ahead of the check of the name
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (READ_ONLY)
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_branch": {"branch_name": "", "snapshot_id": 3}}]}')
+----
+400	Cannot write to "rest_lake", which is attached in read-only mode
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"drop_branch": {"branch_name": "Dev", "branch_id": 4}}]}')
+----
+400	Cannot write to "rest_lake", which is attached in read-only mode
+
+query I rest_db:rest_server_con
+SELECT list(branch_name ORDER BY branch_name) FROM ducklake_branches('rest_lake')
+----
+[Dev, beside, child, group0, group1, main, same]
+
+include test/template/rest_teardown.test_template
