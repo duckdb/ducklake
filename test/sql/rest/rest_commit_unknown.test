@@ -35,9 +35,11 @@ SET wal_autocheckpoint_entries = 1
 statement ok rest_db:rest_server_con
 PRAGMA debug_checkpoint_abort = 'before_header_non_fatal'
 
+# the sentence stands behind the prefix of the commit loop and not in front of it
 statement error
 COMMIT
 ----
+TransactionContext Error: Failed to commit: Failed to commit: Failed to commit DuckLake transaction.
 It is unknown whether the transaction was committed
 
 statement ok rest_db:rest_server_con

@@ -1,0 +1,182 @@
+# name: test/sql/branches/branch_maintenance_counters.test
+# description: maintenance on a branch keeps the row ids, takes file ids from the one counter and leaves the stats row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# main writes between the commits of dev, so the rows of dev are not contiguous
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+query I
+SELECT list(rowid ORDER BY i) FROM dev.t
+----
+[0, 1, 2, 4, 5]
+
+statement ok
+SET VARIABLE files_before = (SELECT next_file_id FROM meta.ducklake_id_counter)
+
+statement ok
+SET VARIABLE stats_before = (SELECT (record_count, next_row_id, file_size_bytes)::VARCHAR FROM meta.ducklake_table_stats)
+
+statement ok
+SET VARIABLE column_stats_before = (SELECT list((column_id, min_value, max_value) ORDER BY column_id)::VARCHAR
+    FROM meta.ducklake_table_column_stats)
+
+# a merge on dev takes one file id for its output and keeps every row id
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_merge_adjacent_files('dev')
+
+# the merge names the stats of the table in no statement
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_table_stats%' OR query LIKE '%ducklake_table_column_stats%'
+----
+0
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL truncate_duckdb_logs()
+
+include test/template/branch_write_invariants.test_template
+
+query I
+SELECT next_file_id - getvariable('files_before') FROM meta.ducklake_id_counter
+----
+1
+
+query I
+SELECT list(rowid ORDER BY i) FROM dev.t
+----
+[0, 1, 2, 4, 5]
+
+# the merged file holds the row ids inside and names the largest snapshot of its rows
+query IIII
+SELECT data_file_id - getvariable('files_before'), record_count, row_id_start IS NULL, partial_max
+FROM meta.ducklake_data_file ORDER BY data_file_id DESC LIMIT 1
+----
+0	3	true	5
+
+# the count, the row counter and the size of the table are as they were
+query I
+SELECT (record_count, next_row_id, file_size_bytes)::VARCHAR = getvariable('stats_before') FROM meta.ducklake_table_stats
+----
+true
+
+# an expiry on dev takes no id
+query I
+SELECT COUNT(*) FROM ducklake_expire_snapshots('dev', versions => [3, 4])
+----
+2
+
+include test/template/branch_write_invariants.test_template
+
+query I
+SELECT next_file_id - getvariable('files_before') FROM meta.ducklake_id_counter
+----
+1
+
+# a delete and a rewrite on dev take one file id each and keep the row ids of the rows that stay
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_rewrite_data_files('dev', delete_threshold => 0)
+
+# nor does the rewrite
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_table_stats%' OR query LIKE '%ducklake_table_column_stats%'
+----
+0
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL truncate_duckdb_logs()
+
+include test/template/branch_write_invariants.test_template
+
+query I
+SELECT next_file_id - getvariable('files_before') FROM meta.ducklake_id_counter
+----
+3
+
+query I
+SELECT list(rowid ORDER BY i) FROM dev.t
+----
+[0, 1, 4, 5]
+
+query I
+SELECT (record_count, next_row_id, file_size_bytes)::VARCHAR = getvariable('stats_before') FROM meta.ducklake_table_stats
+----
+true
+
+# and so are the bounds of its columns, which are those of main
+query I
+SELECT list((column_id, min_value, max_value) ORDER BY column_id)::VARCHAR = getvariable('column_stats_before')
+FROM meta.ducklake_table_column_stats
+----
+true
+
+# the next rows of dev and of main continue from the one row counter
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+query I
+SELECT list(rowid ORDER BY i) FROM dev.t
+----
+[0, 1, 4, 5, 6]
+
+query I
+SELECT list(rowid ORDER BY i) FROM dl.t
+----
+[0, 1, 3, 7]
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

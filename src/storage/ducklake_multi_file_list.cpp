@@ -437,11 +437,26 @@ idx_t DuckLakeMultiFileList::GetTotalFileCount() const {
 }
 
 unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &context) const {
-	auto stats = read_info.table.GetTableStats(context);
-	if (!stats || stats->record_count_unknown) {
+	if (!read_info.CanUseGlobalStats()) {
+		auto stats = read_info.table.GetTableStats(context);
+		if (!stats || stats->record_count_unknown) {
+			return nullptr;
+		}
+		return make_uniq<NodeStatistics>(stats->record_count);
+	}
+	auto &transaction = DuckLakeTransaction::Get(context, read_info.table.ParentCatalog());
+	auto record_count = read_info.table.GetRecordCount(transaction);
+	if (!record_count.IsValid()) {
 		return nullptr;
 	}
-	return make_uniq<NodeStatistics>(stats->record_count);
+	idx_t cardinality = record_count.GetIndex();
+	for (auto &file : transaction_local_files) {
+		cardinality += file.AddedRowCount();
+	}
+	if (transaction_local_data) {
+		cardinality += transaction_local_data->Count();
+	}
+	return make_uniq<NodeStatistics>(cardinality);
 }
 
 DuckLakeTableEntry &DuckLakeMultiFileList::GetTable() {
@@ -651,8 +666,8 @@ DuckLakeMultiFileList::GetFilesExtended(bool include_partition_values, const vec
 		transaction_row_start += file.row_count;
 		result.push_back(std::move(file_entry));
 	}
-	inlined_data_tables = read_info.table.GetInlinedDataTables(transaction, read_info.snapshot);
-	for (auto &table : inlined_data_tables) {
+	// the member inlined_data_tables pairs with files, so this listing leaves it as it is
+	for (auto &table : read_info.table.GetInlinedDataTables(transaction, read_info.snapshot)) {
 		DuckLakeFileListExtendedEntry file_entry;
 		file_entry.file.path = table.table_name.GetIdentifierName();
 		file_entry.row_count = 0;
@@ -761,10 +776,15 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 void DuckLakeMultiFileList::GetFilesForTable() const {
 	auto transaction_ref = read_info.GetTransaction();
 	auto &transaction = *transaction_ref;
+	identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> inlined_rows;
+	// a remote catalog returns the inlined rows with the file list, so it reads the files first
+	bool files_first = transaction.GetMetadataManager().IsRemote() && !IsTransactionLocal(read_info.table_id);
+	if (files_first) {
+		files = ReadCommittedFiles(transaction, inlined_rows);
+	}
 	inlined_data_tables =
 	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
-	identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> inlined_rows;
-	if (!IsTransactionLocal(read_info.table_id)) {
+	if (!files_first && !IsTransactionLocal(read_info.table_id)) {
 		files = ReadCommittedFiles(transaction, inlined_rows);
 	}
 	if (read_info.include_local_changes) {

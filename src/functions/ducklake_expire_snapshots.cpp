@@ -30,7 +30,7 @@ static unique_ptr<FunctionData> DuckLakeExpireSnapshotsBind(ClientContext &conte
 
 	result->dry_run = DuckLakeTableFunctionUtil::GetBooleanOption(input, "dry_run", false);
 	if (!result->dry_run) {
-		ducklake_catalog.VerifyWritable();
+		DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, ducklake_catalog);
 	}
 	auto &filter = result->filter;
 	auto versions_entry = input.named_parameters.find("versions");

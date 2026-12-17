@@ -1,0 +1,770 @@
+# Commits of main and two branches behind one another on dl and meta, the wrapper sets what a later commit meets
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.t VALUES (11), (12), (13)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(1, 21)
+
+# four tables of one row in one file, a delete of main that empties one takes no id and writes its stats row
+loop k 0 4
+
+statement ok
+CREATE TABLE dl.e{k} (i INTEGER)
+
+statement ok
+INSERT INTO dl.e{k} VALUES ({k})
+
+endloop
+
+# dev continues from snapshot 13 of main and dev2 from the creation of dev
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+7	7
+
+# the snapshots of each lineage and whether they follow one another without a hole
+statement ok
+CREATE MACRO lineages() AS TABLE
+SELECT branch_id, count(*) AS snapshots, max(snapshot_id) - min(snapshot_id) + 1 = count(*) AS contiguous
+FROM meta.ducklake_snapshot GROUP BY ALL ORDER BY ALL
+
+# a checksum of the rows a commit writes or moves and the number of files the catalog names, one row per capture
+statement ok
+CREATE TEMP TABLE lake_log (checksum VARCHAR, files BIGINT)
+
+# what an attach logged, its reads of the id counter row, its conflict reads and those that name the given branch
+statement ok
+CREATE MACRO commit_log(attach, branch) AS TABLE
+SELECT count(*) FILTER (WHERE id_read) AS id_reads, count(*) FILTER (WHERE conflict_read) AS conflict_reads,
+       count(*) FILTER (WHERE conflict_read AND q LIKE '%c.snapshot_id > % AND c.branch_id = ' || branch || ' %')
+           AS own_reads,
+       COALESCE(max(position) FILTER (WHERE id_read) > max(position) FILTER (WHERE conflict_read), false) AS read_again,
+       count(*) FILTER (WHERE q LIKE '%ducklake_id_counter%') AS counter_statements
+FROM (SELECT row_number() OVER (ORDER BY timestamp) AS position,
+             regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q,
+             query LIKE '%ducklake_snapshot_changes c%' AS conflict_read,
+             query LIKE '%SELECT next_catalog_id, next_file_id FROM %' AS id_read
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach)
+
+statement ok con1
+SET SESSION ducklake_retry_wait_ms = 0
+
+# an insert of dev behind an insert of main, the transaction of dev began before main committed
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (100)
+
+statement ok
+INSERT INTO dl.t VALUES (200)
+
+statement ok con1
+COMMIT
+
+# an insert of main behind an insert of dev
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (201)
+
+statement ok
+INSERT INTO dev.t VALUES (101)
+
+statement ok con1
+COMMIT
+
+# an insert of dev2 behind an insert of dev
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev2.t VALUES (300)
+
+statement ok
+INSERT INTO dev.t VALUES (102)
+
+statement ok con1
+COMMIT
+
+# an insert of dev behind an insert of dev2
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (103)
+
+statement ok
+INSERT INTO dev2.t VALUES (301)
+
+statement ok con1
+COMMIT
+
+# every commit landed, each file and each row took the next id behind the commit in front of it
+query I
+SELECT list((i, rowid) ORDER BY i) FROM dl.t WHERE i >= 100
+----
+[(200, 6), (201, 9)]
+
+query I
+SELECT list((i, rowid) ORDER BY i) FROM dev.t WHERE i >= 100
+----
+[(100, 7), (101, 8), (102, 10), (103, 13)]
+
+query I
+SELECT list((i, rowid) ORDER BY i) FROM dev2.t WHERE i >= 100
+----
+[(300, 11), (301, 12)]
+
+query II
+SELECT branch_id, list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_file_visibility
+WHERE NOT is_delete AND data_file_id > 6 GROUP BY ALL ORDER BY ALL
+----
+0	[7, 10]
+1	[8, 9, 11, 14]
+2	[12, 13]
+
+# main holds the snapshots of its own commits alone, the snapshots of each branch follow one another
+query IIT
+FROM lineages()
+----
+0	18	true
+1	4	true
+2	2	true
+
+# a delete of dev behind a delete of main, each writes a delete file
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dev.u WHERE i = 1
+
+statement ok
+DELETE FROM dl.u WHERE i = 2
+
+statement ok con1
+COMMIT
+
+# a delete of main behind a delete of dev
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.u WHERE i = 3
+
+statement ok
+DELETE FROM dev.u WHERE i = 4
+
+statement ok con1
+COMMIT
+
+# a delete of dev2 behind a delete of dev
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dev2.u WHERE i = 5
+
+statement ok
+DELETE FROM dev.u WHERE i = 6
+
+statement ok con1
+COMMIT
+
+# a delete of dev behind a delete of dev2
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dev.u WHERE i = 7
+
+statement ok
+DELETE FROM dev2.u WHERE i = 8
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dl.u WHERE i < 10
+----
+[1, 4, 5, 6, 7, 8, 9]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.u WHERE i < 10
+----
+[2, 3, 5, 8, 9]
+
+query I
+SELECT list(i ORDER BY i) FROM dev2.u WHERE i < 10
+----
+[1, 2, 3, 4, 6, 7, 9]
+
+# each of the eight commits took one file id for its delete file and none moved a row counter
+query II
+SELECT next_file_id, (SELECT list(next_row_id ORDER BY table_id) FROM meta.ducklake_table_stats)
+FROM meta.ducklake_id_counter
+----
+23	[14, 20, 1, 1, 1, 1]
+
+query IIT
+FROM lineages()
+----
+0	20	true
+1	8	true
+2	4	true
+
+# with one retry the later commit of each pair lands as well, the log holds what each commit read
+statement ok con1
+SET SESSION ducklake_max_retry_count = 1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# an insert of dev behind an insert of main
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (104)
+
+statement ok
+INSERT INTO dl.t VALUES (202)
+
+statement ok con1
+COMMIT
+
+# a later commit that fails first reads the id counter row again behind one conflict read that names its own branch
+query I
+SELECT (id_reads, conflict_reads, own_reads, read_again) = if({later_fails}, (2, 1, 1, true), (1, 0, 0, false))
+FROM commit_log('dev', 1)
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# an insert of dev2 behind an insert of dev
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev2.t VALUES (302)
+
+statement ok
+INSERT INTO dev.t VALUES (105)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT (id_reads, conflict_reads, own_reads, read_again) = if({later_fails}, (2, 1, 1, true), (1, 0, 0, false))
+FROM commit_log('dev2', 2)
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a delete file of dev2 behind a delete file of dev, each replaces the delete file of its branch on the file of u
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dev2.u WHERE i = 11
+
+statement ok
+DELETE FROM dev.u WHERE i = 12
+
+statement ok con1
+COMMIT
+
+query I
+SELECT (id_reads, conflict_reads, own_reads, read_again) = if({later_fails}, (2, 1, 1, true), (1, 0, 0, false))
+FROM commit_log('dev2', 2)
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+SELECT next_file_id FROM meta.ducklake_id_counter
+----
+29
+
+query I
+SELECT rowid FROM dl.t WHERE i = 202
+----
+14
+
+query I
+SELECT list((i, rowid) ORDER BY i) FROM dev.t WHERE i > 103
+----
+[(104, 15), (105, 16)]
+
+query I
+SELECT list((i, rowid) ORDER BY i) FROM dev2.t WHERE i > 301
+----
+[(302, 17)]
+
+# each branch misses the row its own delete took
+query I
+SELECT list(i ORDER BY i) FROM dev.u WHERE i BETWEEN 10 AND 13
+----
+[10, 11, 13]
+
+query I
+SELECT list(i ORDER BY i) FROM dev2.u WHERE i BETWEEN 10 AND 13
+----
+[10, 12, 13]
+
+query IIT
+FROM lineages()
+----
+0	21	true
+1	11	true
+2	6	true
+
+# with one retry a commit of main that takes a catalog id and an insert of dev land in either order
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+INSERT INTO dev.t VALUES (111)
+
+statement ok con1
+COMMIT
+
+# the conflict read of main names the branch 0
+query I
+SELECT (id_reads, conflict_reads, own_reads, read_again) = if({later_fails}, (2, 1, 1, true), (1, 0, 0, false))
+FROM commit_log('dl', 0)
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (112)
+
+statement ok
+CREATE TABLE dl.w (i INTEGER)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT (id_reads, conflict_reads, own_reads, read_again) = if({later_fails}, (2, 1, 1, true), (1, 0, 0, false))
+FROM commit_log('dev', 1)
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a commit of a branch that ends a whole file takes no id and lands beside an insert of main in either order
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dev.t WHERE i BETWEEN 1 AND 3
+
+statement ok
+INSERT INTO dl.t VALUES (207)
+
+statement ok con1
+COMMIT
+
+# the commit of the branch names no id counter and reads no conflict, but behind the lock of a SQLite catalog
+query II
+SELECT counter_statements, conflict_reads = {no_id_fails}::INTEGER FROM commit_log('dev', 1)
+----
+0	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (208)
+
+statement ok
+DELETE FROM dev2.t WHERE i BETWEEN 1 AND 3
+
+statement ok con1
+COMMIT
+
+query II
+SELECT counter_statements, conflict_reads FROM commit_log('dev2', 2)
+----
+0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the two tables took the next catalog ids, each file and each row the next id behind the commit in front of it
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+9	33
+
+query I
+SELECT list(table_name ORDER BY table_id) FROM meta.ducklake_table
+----
+[t, u, e0, e1, e2, e3, v, w]
+
+query I
+SELECT list((i, rowid) ORDER BY i) FROM dl.t WHERE i > 202
+----
+[(207, 20), (208, 21)]
+
+query I
+SELECT list((i, rowid) ORDER BY i) FROM dev.t WHERE i < 100 OR i > 105
+----
+[(11, 3), (12, 4), (13, 5), (111, 18), (112, 19)]
+
+query I
+SELECT list(i ORDER BY i) FROM dev2.t WHERE i < 100
+----
+[11, 12, 13]
+
+query IIT
+FROM lineages()
+----
+0	25	true
+1	14	true
+2	7	true
+
+# an insert of dev into e0 behind a delete of main that empties e0, the two share the stats row of the table
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.e0 VALUES (100)
+
+statement ok
+DELETE FROM dl.e0
+
+statement ok con1
+COMMIT
+
+# the insert is sent again where the catalog fails a later write of the stats row
+query I
+SELECT (id_reads, conflict_reads, own_reads, read_again) = if({stats_pair_fails}, (2, 1, 1, true), (1, 0, 0, false))
+FROM commit_log('dev', 1)
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# such a delete of main behind an insert of dev into e1
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.e1
+
+statement ok
+INSERT INTO dev.e1 VALUES (101)
+
+statement ok con1
+COMMIT
+
+# the delete of main reads no id counter row, a Quack client logs no statement of a staged commit of main
+query I
+SELECT CASE WHEN (SELECT catalog_type FROM ducklake_settings('dl')) = 'quack' THEN true
+            ELSE (id_reads, conflict_reads, own_reads) = (0, {stats_pair_fails}::INTEGER, {stats_pair_fails}::INTEGER)
+       END
+FROM commit_log('dl', 0)
+----
+true
+
+statement ok
+CALL disable_logging()
+
+# both commits of each pair landed, the stats rows hold the count 0 of main and the row counter behind the row of dev
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id IN (3, 4) ORDER BY table_id
+----
+3	0	2
+4	0	2
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.e0), (SELECT list(i ORDER BY i) FROM dev.e1)
+----
+[0, 100]	[1, 101]
+
+query II
+SELECT (SELECT count(*) FROM dl.e0), (SELECT count(*) FROM dl.e1)
+----
+0	0
+
+# the two inserts took a file id each, the deletes of main none
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+9	35
+
+query IIT
+FROM lineages()
+----
+0	27	true
+1	16	true
+2	7	true
+
+# without a retry, ten pairs of a later commit on con1 and a commit of another lineage that lands in front of it
+statement ok con1
+SET SESSION ducklake_max_retry_count = 0
+
+loop pair 0 10
+
+statement ok con1
+BEGIN
+
+# pair 0, an insert of dev behind an insert of main
+onlyif pair=0
+statement ok con1
+INSERT INTO dev.t VALUES (106)
+
+onlyif pair=0
+statement ok
+INSERT INTO dl.t VALUES (203)
+
+# pair 1, an insert of main behind an insert of dev
+onlyif pair=1
+statement ok con1
+INSERT INTO dl.t VALUES (206)
+
+onlyif pair=1
+statement ok
+INSERT INTO dev.t VALUES (110)
+
+# pair 2, an insert of dev2 behind an insert of dev
+onlyif pair=2
+statement ok con1
+INSERT INTO dev2.t VALUES (303)
+
+onlyif pair=2
+statement ok
+INSERT INTO dev.t VALUES (107)
+
+# pair 3, a delete file of dev2 behind a delete file of dev
+onlyif pair=3
+statement ok con1
+DELETE FROM dev2.u WHERE i = 9
+
+onlyif pair=3
+statement ok
+DELETE FROM dev.u WHERE i = 10
+
+# pair 4, a catalog id of main behind a file id of dev
+onlyif pair=4
+statement ok con1
+CREATE TABLE dl.late (i INTEGER)
+
+onlyif pair=4
+statement ok
+INSERT INTO dev.t VALUES (108)
+
+# pair 5, a file id of dev behind a catalog id of main
+onlyif pair=5
+statement ok con1
+INSERT INTO dev.t VALUES (109)
+
+onlyif pair=5
+statement ok
+CREATE TABLE dl.early (i INTEGER)
+
+# pair 6, dev ends a whole file, which takes no id, behind an insert of main
+onlyif pair=6
+statement ok con1
+DELETE FROM dev.t WHERE i BETWEEN 11 AND 13
+
+onlyif pair=6
+statement ok
+INSERT INTO dl.t VALUES (204)
+
+# pair 7, an insert of main behind a commit of dev2 that ends a whole file
+onlyif pair=7
+statement ok con1
+INSERT INTO dl.t VALUES (205)
+
+onlyif pair=7
+statement ok
+DELETE FROM dev2.t WHERE i BETWEEN 11 AND 13
+
+# pair 8, an insert of dev into e2 behind a delete of main that empties e2 and takes no id
+onlyif pair=8
+statement ok con1
+INSERT INTO dev.e2 VALUES (100)
+
+onlyif pair=8
+statement ok
+DELETE FROM dl.e2
+
+# pair 9, such a delete of main behind an insert of dev into e3
+onlyif pair=9
+statement ok con1
+DELETE FROM dl.e3
+
+onlyif pair=9
+statement ok
+INSERT INTO dev.e3 VALUES (101)
+
+statement ok
+INSERT INTO lake_log
+SELECT md5(string_agg(r, chr(10) ORDER BY r)),
+       count(*) FILTER (WHERE starts_with(r, 'data file ') OR starts_with(r, 'delete file ')
+                        OR starts_with(r, 'scheduled file '))
+FROM (SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t
+      UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t
+      UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t
+      UNION ALL SELECT 'delete event ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t
+      UNION ALL SELECT 'data file ' || t::VARCHAR FROM meta.ducklake_data_file t
+      UNION ALL SELECT 'delete file ' || t::VARCHAR FROM meta.ducklake_delete_file t
+      UNION ALL SELECT 'scheduled file ' || t::VARCHAR FROM meta.ducklake_files_scheduled_for_deletion t
+      UNION ALL SELECT 'table ' || t::VARCHAR FROM meta.ducklake_table t
+      UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
+      UNION ALL SELECT 'id counter ' || t::VARCHAR FROM meta.ducklake_id_counter t)
+
+# a later commit that adds a data file meets the text of its file row where its transaction keeps one snapshot
+onlyif pair<3
+statement maybe con1
+COMMIT
+----
+{file_conflict_text}
+
+# a later commit that adds none meets the text of its move of the id counter row, also for ids of two kinds
+onlyif pair>2&&pair<8
+statement maybe con1
+COMMIT
+----
+{conflict_text}
+
+# the later commit of the pair of the stats row meets the text of a catalog that fails a later write of that row
+onlyif pair>7
+statement maybe con1
+COMMIT
+----
+{conflict_text}
+
+statement ok
+INSERT INTO lake_log
+SELECT md5(string_agg(r, chr(10) ORDER BY r)),
+       count(*) FILTER (WHERE starts_with(r, 'data file ') OR starts_with(r, 'delete file ')
+                        OR starts_with(r, 'scheduled file '))
+FROM (SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t
+      UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t
+      UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t
+      UNION ALL SELECT 'delete event ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t
+      UNION ALL SELECT 'data file ' || t::VARCHAR FROM meta.ducklake_data_file t
+      UNION ALL SELECT 'delete file ' || t::VARCHAR FROM meta.ducklake_delete_file t
+      UNION ALL SELECT 'scheduled file ' || t::VARCHAR FROM meta.ducklake_files_scheduled_for_deletion t
+      UNION ALL SELECT 'table ' || t::VARCHAR FROM meta.ducklake_table t
+      UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
+      UNION ALL SELECT 'id counter ' || t::VARCHAR FROM meta.ducklake_id_counter t)
+
+# a failed commit left every row as it was and no file on storage, a commit that landed left no file without a row
+onlyif pair<6
+query II
+SELECT count(DISTINCT checksum) = 1 + (NOT {later_fails})::INTEGER,
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - arg_max(files, rowid)
+FROM (SELECT rowid, * FROM lake_log ORDER BY rowid DESC LIMIT 2)
+----
+true	0
+
+# a commit that takes no id and a commit of another lineage do not meet, but on the lock of a SQLite catalog
+onlyif pair>5&&pair<8
+query II
+SELECT count(DISTINCT checksum) = 1 + (NOT {no_id_fails})::INTEGER,
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - arg_max(files, rowid)
+FROM (SELECT rowid, * FROM lake_log ORDER BY rowid DESC LIMIT 2)
+----
+true	0
+
+# the two commits of the pair of the stats row meet where the catalog fails a later write of that row
+onlyif pair>7
+query II
+SELECT count(DISTINCT checksum) = 1 + (NOT {stats_pair_fails})::INTEGER,
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - arg_max(files, rowid)
+FROM (SELECT rowid, * FROM lake_log ORDER BY rowid DESC LIMIT 2)
+----
+true	0
+
+endloop
+
+# where its later commit landed a stats row holds the count 0 of main and the row counter behind the row of dev
+query I
+SELECT list((record_count, next_row_id) ORDER BY table_id) = if({stats_pair_fails}, [(0, 1), (1, 2)], [(0, 2), (0, 2)])
+FROM meta.ducklake_table_stats WHERE table_id IN (5, 6)
+----
+true
+
+# dev reads its row beside the inherited one where its insert landed, main reads a row where its delete failed
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.e2) = if({stats_pair_fails}, [2], [2, 100]),
+       (SELECT list(i ORDER BY i) FROM dev.e3)
+----
+true	[3, 101]
+
+query II
+SELECT (SELECT count(*) FROM dl.e2), (SELECT count(*) FROM dl.e3) = {stats_pair_fails}::INTEGER
+----
+0	true
+
+# whatever landed, the snapshots of each lineage follow one another and every row of every lineage has its own row id
+query I
+SELECT bool_and(contiguous) FROM lineages()
+----
+true
+
+foreach lake dl dev dev2
+
+query II
+SELECT (SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t), (SELECT count(DISTINCT rowid) = count(*) FROM {lake}.u)
+----
+true	true
+
+endloop
+
+# no snapshot of any lineage is without its changes row
+query I
+SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE c.snapshot_id IS NULL
+----
+0

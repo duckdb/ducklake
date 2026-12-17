@@ -1,0 +1,22 @@
+# name: benchmark/micro/read/join_fact_dim.benchmark
+# description: Join a fact table of 50,000,000 rows with a dimension table of 100 rows
+# group: [read]
+
+name Join Fact Dim
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument work join_fact_dim_work
+
+include benchmark/micro/fixtures/fact_dim.benchmark.in
+
+run
+SELECT d.name, count(*), sum(f.v) FROM lake.fact f JOIN lake.dim d ON f.k = d.k GROUP BY 1 ORDER BY 1 LIMIT 2;
+
+result III
+name0	500000	225000000
+name1	500000	225500000

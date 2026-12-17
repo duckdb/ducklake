@@ -17,62 +17,62 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/dele
 foreach type FLOAT DOUBLE
 
 statement ok
-CREATE TABLE ducklake.zero_${type}(id INTEGER, p ${type})
+CREATE TABLE ducklake.zero_{type}(id INTEGER, p {type})
 
 statement ok
-ALTER TABLE ducklake.zero_${type} SET PARTITIONED BY (p)
+ALTER TABLE ducklake.zero_{type} SET PARTITIONED BY (p)
 
 statement ok
-INSERT INTO ducklake.zero_${type} VALUES (1, '-0.0'::${type}), (2, '0.0'::${type}), (3, 1)
+INSERT INTO ducklake.zero_{type} VALUES (1, '-0.0'::{type}), (2, '0.0'::{type}), (3, 1)
 
 query I
-SELECT id FROM ducklake.zero_${type} WHERE signbit(p)
+SELECT id FROM ducklake.zero_{type} WHERE signbit(p)
 ----
 1
 
 query II
-EXPLAIN DELETE FROM ducklake.zero_${type} WHERE signbit(p)
+EXPLAIN DELETE FROM ducklake.zero_{type} WHERE signbit(p)
 ----
 physical_plan	<!REGEX>:.*Ducklake Metadata Delete.*
 
 query I
-DELETE FROM ducklake.zero_${type} WHERE signbit(p)
+DELETE FROM ducklake.zero_{type} WHERE signbit(p)
 ----
 1
 
 query I rowsort
-SELECT id FROM ducklake.zero_${type}
+SELECT id FROM ducklake.zero_{type}
 ----
 2
 3
 
 # NaN signs also compare equal; choosing one representative can leave a matching row behind.
 statement ok
-CREATE TABLE ducklake.nan_${type}(id INTEGER, p ${type})
+CREATE TABLE ducklake.nan_{type}(id INTEGER, p {type})
 
 statement ok
-ALTER TABLE ducklake.nan_${type} SET PARTITIONED BY (p)
+ALTER TABLE ducklake.nan_{type} SET PARTITIONED BY (p)
 
 statement ok
-INSERT INTO ducklake.nan_${type} VALUES (1, 'nan'::${type}), (2, '-nan'::${type}), (3, 1)
+INSERT INTO ducklake.nan_{type} VALUES (1, 'nan'::{type}), (2, '-nan'::{type}), (3, 1)
 
 query I
-SELECT id FROM ducklake.nan_${type} WHERE signbit(p)
+SELECT id FROM ducklake.nan_{type} WHERE signbit(p)
 ----
 2
 
 query II
-EXPLAIN DELETE FROM ducklake.nan_${type} WHERE signbit(p)
+EXPLAIN DELETE FROM ducklake.nan_{type} WHERE signbit(p)
 ----
 physical_plan	<!REGEX>:.*Ducklake Metadata Delete.*
 
 query I
-DELETE FROM ducklake.nan_${type} WHERE signbit(p)
+DELETE FROM ducklake.nan_{type} WHERE signbit(p)
 ----
 1
 
 query I rowsort
-SELECT id FROM ducklake.nan_${type}
+SELECT id FROM ducklake.nan_{type}
 ----
 1
 3
