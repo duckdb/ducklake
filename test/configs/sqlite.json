@@ -284,7 +284,9 @@
         "test/sql/retry/retry_main_beside_branch_delete_files.test",
         "test/sql/branches/branch_write_two_branches.test",
         "test/sql/branches/branch_write_main_maintenance_frame.test",
-        "test/sql/branches/branch_merge_reset_concurrent.test"
+        "test/sql/branches/branch_merge_reset_concurrent.test",
+        "test/sql/retry/retry_conflict_read_shapes.test",
+        "test/sql/transaction/commit_lists_inlined_deletion_tables_once.test"
       ]
     }
   ]
