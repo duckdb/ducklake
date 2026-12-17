@@ -167,6 +167,12 @@ bool DuckLakeTransactionState::InlinedTableFlushed(const Identifier &table_name)
 	                   });
 }
 
+void DuckLakeTransactionState::ThrowNameConflict(const string &name, const char *action, const char *conflict_action) {
+	throw TransactionException("Transaction conflict - attempting to %s with name %s"
+	                           " - but another transaction has %s",
+	                           action, name, conflict_action);
+}
+
 namespace {
 
 template <class T>
@@ -200,18 +206,12 @@ void ConflictCheck(const set<T> &indexes, const char *action, std::initializer_l
 	}
 }
 
-[[noreturn]] void ThrowNameConflict(const string &name, const char *action, const char *conflict_action) {
-	throw TransactionException("Transaction conflict - attempting to %s with name %s"
-	                           " - but another transaction has %s",
-	                           action, name, conflict_action);
-}
-
 void NameConflictCheck(const string &name, const case_insensitive_set_t &conflict_set, const char *action,
                        const char *conflict_action) {
 	if (conflict_set.find(name) == conflict_set.end()) {
 		return;
 	}
-	ThrowNameConflict(name, action, conflict_action);
+	DuckLakeTransactionState::ThrowNameConflict(name, action, conflict_action);
 }
 
 optional_ptr<const string> FindDroppedAncestor(const case_insensitive_set_t &dropped_keys, const string &schema_key) {
@@ -293,6 +293,10 @@ void ConflictCheck(const case_insensitive_map_t<reference_set_t<CatalogEntry>> &
 }
 
 } // namespace
+
+void DuckLakeTransactionState::ThrowIndexConflict(idx_t index, const char *action, const char *conflict_action) {
+	ThrowConflict(TableIndex(index), action, conflict_action);
+}
 
 //! The renamed and dropped tables or views that other transactions renamed since the snapshot
 static set<TableIndex> GetRenamedAfterSnapshot(const string &kind, const set<TableIndex> &renamed,
@@ -939,6 +943,8 @@ namespace {
 //! What a snapshot of one side of a merge changed
 struct MergeSideSnapshot {
 	idx_t snapshot_id = 0;
+	//! The change list as the catalog holds it
+	string changes_made;
 	SnapshotChangeInformation changes;
 	//! The tables and views a version row was written for
 	set<TableIndex> renamed_tables;
@@ -962,6 +968,16 @@ optional_ptr<MergeSideSnapshot> FindSideSnapshot(vector<MergeSideSnapshot> &side
 	}
 	// a row that names no snapshot of the side counts for its newest one
 	return side.empty() ? nullptr : &side.back();
+}
+
+//! What CheckChangeConflicts reads of a commit of main, commits with equal keys get equal answers from it
+string MergeSideKey(const MergeSideSnapshot &snapshot) {
+	auto id = [](const TableIndex &entry) {
+		return to_string(entry.index);
+	};
+	auto tables = StringUtil::Join(snapshot.renamed_tables, ",", id);
+	auto views = StringUtil::Join(snapshot.renamed_views, ",", id);
+	return tables + ";" + views + ";" + snapshot.changes_made;
 }
 
 //! What a snapshot of a merged branch changed, as the changes of a commit
@@ -1350,6 +1366,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	for (auto &snapshot : DuckLakeMetadataManager::ReadMergedSnapshots(*other_rows, 0)) {
 		MergeSideSnapshot side;
 		side.snapshot_id = snapshot.source_snapshot;
+		side.changes_made = snapshot.changes_made;
 		side.changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
 		others.push_back(std::move(side));
 	}
@@ -1488,13 +1505,21 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		}
 		return StringUtil::Format("snapshot %d of main - %s", other_snapshot, message);
 	};
+	// a commit of main with the key of an older one meets a snapshot as the older one does
+	vector<const_reference<MergeSideSnapshot>> distinct_others;
+	set<string> other_keys;
+	for (const auto &other : others) {
+		if (other_keys.insert(MergeSideKey(other)).second) {
+			distinct_others.push_back(other);
+		}
+	}
 	bool conflicts = false;
 	for (idx_t i = 0; i < own.size(); i++) {
 		auto &snapshot = own[i];
 		auto &conflict = merge.snapshots[i].conflict;
 		idx_t conflict_snapshot = DConstants::INVALID_INDEX;
 		auto changes = MergedSnapshotChanges(snapshot);
-		for (auto &other : others) {
+		for (const MergeSideSnapshot &other : distinct_others) {
 			DuckLakeConflictChecks checks;
 			checks.schemas = [&]() {
 				CheckMergedSchemaConflicts(snapshot.changes, other.changes, schema_keys);
@@ -4425,8 +4450,8 @@ static set<DataFileIndex> GetFilesWithInlinedDeletesAfterSnapshot(TableIndex tab
 	return result;
 }
 
-//! The given data files that a merge removed from the metadata
-static set<DataFileIndex> GetMergedDataFiles(const set<DataFileIndex> &files, const DuckLakeCommitContext &context) {
+//! The given data files that are no longer in the metadata
+static set<DataFileIndex> GetRemovedDataFiles(const set<DataFileIndex> &files, const DuckLakeCommitContext &context) {
 	set<DataFileIndex> result = files;
 	if (files.empty()) {
 		// LCOV_EXCL_START
@@ -4434,7 +4459,7 @@ static set<DataFileIndex> GetMergedDataFiles(const set<DataFileIndex> &files, co
 		// LCOV_EXCL_STOP
 	}
 	auto query_result = context.conflict_query_executor(DuckLakeMetadataManager::GetExistingDataFilesSql(files));
-	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get merged files for conflict "
+	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get removed files for conflict "
 	                           "resolution:");
 	for (auto &row : *query_result) {
 		result.erase(DataFileIndex(row.GetValue<idx_t>(0)));
@@ -4499,14 +4524,14 @@ void DuckLakeTransactionState::CheckFileConflicts(const TransactionChangeInforma
 		ConflictCheck(
 		    compacted_files, "compact file",
 		    {{other_files.deleted_from_files, compaction_deleted_by_other ? "deleted from it" : "compacted it"}});
-	}
-	if (compacted_by_other || compaction_compacted_by_other) {
-		// a merge removes its source files from the metadata
+		// a merge removes its source files from the metadata, and so does the expiry of a dropped file
 		set<DataFileIndex> own_files = deleted_from_files;
 		own_files.insert(compacted_files.begin(), compacted_files.end());
-		auto merged_files = GetMergedDataFiles(own_files, context);
-		ConflictCheck(deleted_from_files, "delete from file", {{merged_files, "compacted it"}});
-		ConflictCheck(compacted_files, "compact file", {{merged_files, "compacted it"}});
+		auto removed_files = GetRemovedDataFiles(own_files, context);
+		ConflictCheck(deleted_from_files, "delete from file",
+		              {{removed_files, compacted_by_other ? "compacted it" : "deleted from it"}});
+		ConflictCheck(compacted_files, "compact file",
+		              {{removed_files, compaction_compacted_by_other ? "compacted it" : "deleted from it"}});
 	}
 	if (files_against_inlined_deletes.empty() && compacted_files.empty()) {
 		return;
@@ -4605,6 +4630,16 @@ SnapshotAndStats DuckLakeTransactionState::CheckForConflicts(const TransactionCh
 	return snapshot_and_stats;
 }
 
+optional_idx DuckLakeTransactionState::NumberedFrom(const DuckLakeTableEntry &table) const {
+	// the newest entry of a table holds the number its alters ended at, a created table read none
+	auto read = next_column_ids.find(table.GetTableId());
+	auto ended = table.LocalNextColumnId();
+	if (read == next_column_ids.end() || !ended.IsValid() || ended.GetIndex() <= read->second) {
+		return optional_idx();
+	}
+	return read->second;
+}
+
 map<TableIndex, DuckLakeColumnCounterMove> DuckLakeTransactionState::GetNumberedTables() const {
 	map<TableIndex, DuckLakeColumnCounterMove> result;
 	for (auto &schema_entry : new_tables) {
@@ -4612,16 +4647,14 @@ map<TableIndex, DuckLakeColumnCounterMove> DuckLakeTransactionState::GetNumbered
 			if (entry.second->type != CatalogType::TABLE_ENTRY) {
 				continue;
 			}
-			// the newest entry of a table holds the number its alters ended at, a created table read none
 			auto &table = entry.second->Cast<DuckLakeTableEntry>();
-			auto read = next_column_ids.find(table.GetTableId());
-			auto ended = table.LocalNextColumnId();
-			if (read == next_column_ids.end() || !ended.IsValid() || ended.GetIndex() <= read->second) {
+			auto read = NumberedFrom(table);
+			if (!read.IsValid()) {
 				continue;
 			}
 			DuckLakeColumnCounterMove move;
-			move.read = read->second;
-			move.ended = ended.GetIndex();
+			move.read = read.GetIndex();
+			move.ended = table.LocalNextColumnId().GetIndex();
 			result.emplace(table.GetTableId(), move);
 		}
 	}

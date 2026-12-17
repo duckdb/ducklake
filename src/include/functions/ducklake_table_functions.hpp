@@ -44,6 +44,9 @@ public:
 	static BoundAtClause AtClauseFromValue(const Value &input);
 	//! A string is the name of a snapshot tag or a branch, any other value a snapshot id
 	static BoundAtClause VersionAtClauseFromValue(const Value &input);
+	static void VerifyTransactionWritable(ClientContext &context, DuckLakeCatalog &catalog);
+	//! Maintenance may share a transaction with writes on another attach
+	static void VerifyMaintenanceWrite(ClientContext &context, DuckLakeCatalog &catalog);
 	//! Refuses a read only catalog and registers the modification of the statement
 	static void RegisterCatalogWrite(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                                 DatabaseModificationType modification);
@@ -59,7 +62,7 @@ public:
 	//! The snapshot of the version or timestamp option, or else the snapshot the transaction reads
 	static idx_t SnapshotFromOptions(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                                 const string &function_name);
-	//! Refuses a REST client, where branches are managed on the server
+	//! Refuses a REST client for a branch function that its requests do not carry
 	static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog);
 	//! The catalog of a branch function, no REST client and no catalog before 2.0
 	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input);
@@ -87,7 +90,8 @@ struct DuckLakeRunOnceState : public GlobalTableFunctionState {
 //! The table and the paths that ducklake_add_data_files and ducklake_remove_data_files are called with
 struct DuckLakeDataFilesBindData : public TableFunctionData {
 	//! Binds the table, whose catalog has to be writable
-	DuckLakeDataFilesBindData(ClientContext &context, TableFunctionBindInput &input);
+	DuckLakeDataFilesBindData(ClientContext &context, TableFunctionBindInput &input,
+	                          DatabaseModificationType modification);
 	//! Reads a path or a list of paths
 	void BindPaths(const Value &input);
 	//! The overloads of a function for a path and for a list of paths

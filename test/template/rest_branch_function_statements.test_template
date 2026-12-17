@@ -1,0 +1,26 @@
+# Attaches native_lake beside the served lake, both get a table and three snapshots, defines logged_statements(lake)
+
+# a second lake with the history of the served one, the branch functions change it
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_native.db' AS native_lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_native_files')
+
+foreach lake rest_lake native_lake
+
+statement ok rest_db:rest_server_con
+CREATE TABLE {lake}.t (i INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO {lake}.t VALUES (1)
+
+statement ok rest_db:rest_server_con
+INSERT INTO {lake}.t VALUES (2)
+
+endloop
+
+# the statements a lake logged, without the name of its metadata catalog and the time of its snapshot
+statement ok rest_db:rest_server_con
+CREATE MACRO logged_statements(lake) AS (
+    SELECT list_sort(list(regexp_replace(replace(query, 'native_lake', 'rest_lake'),
+        '''[^'']+''::TIMESTAMP WITH TIME ZONE', 'now')))
+    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = lake)
