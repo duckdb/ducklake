@@ -47,6 +47,13 @@ CALL ducklake_rewrite_data_files('dev', delete_threshold => 0)
 statement ok
 INSERT INTO dev.t SELECT range + 3000 FROM range(100)
 
+# dev also deletes a row of its second file at 7 and a row of the file of main at 8, both files stay
+statement ok
+DELETE FROM dev.t WHERE i = 3005
+
+statement ok
+DELETE FROM dev.t WHERE i = 9
+
 # a deletion row of main and one of the branch other, each on a file that left the catalog
 statement ok
 INSERT INTO meta.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot, branch_id)
@@ -57,8 +64,10 @@ SELECT file_id = getvariable('dev_file'), row_id, begin_snapshot, branch_id
 FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
 ----
 false	5	2	0
+false	5	7	1
 false	7	1	0
 false	8	1	2
+false	9	8	1
 true	5	4	1
 
 query I
@@ -74,16 +83,18 @@ SELECT count(*) FROM meta.ducklake_data_file WHERE data_file_id = getvariable('d
 ----
 0
 
-# the deletion row of dev on it went with it, the rows of main and of other stay, also those without a listed file
+# the deletion row of dev on it went with it, its rows on the files that stay and the rows of main and of other stay
 query IIII
 SELECT file_id = getvariable('dev_file'), row_id, begin_snapshot, branch_id
 FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
 ----
 false	5	2	0
+false	5	7	1
 false	7	1	0
 false	8	1	2
+false	9	8	1
 
 query II
 SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dev.t)
 ----
-99	298
+99	296

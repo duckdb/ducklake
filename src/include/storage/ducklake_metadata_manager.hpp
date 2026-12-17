@@ -934,6 +934,7 @@ public:
 	//! Deletes the versions of inlined rows that no snapshot reads any more, and their ends
 	void DeleteUnreachableInlinedRows();
 	//! Deletes the inlined deletions of unlisted files in the tables an expiry of this transaction took files from
+	//! A branch attach deletes those of its own branch alone
 	void DeleteExpiredFileDeletions();
 	//! Whether DeleteExpiredFileDeletions has tables to visit
 	bool HasExpiredFileTables() const {
