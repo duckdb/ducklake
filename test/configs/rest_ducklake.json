@@ -105,6 +105,7 @@
         "test/sql/cleanup/expire_cleanup_concurrent_commit.test",
         "test/sql/cleanup/expire_cleanup_in_transaction.test",
         "test/sql/cleanup/expire_retry_keeps_tagged_files.test",
+        "test/sql/cleanup/maintenance_read_only.test",
         "test/sql/compaction/expire_snapshot_global_option.test",
         "test/sql/compaction/expire_snapshot_table_scoped_option.test",
         "test/sql/compaction/expire_snapshots_catalog_rows.test",
@@ -1110,7 +1111,7 @@
       ]
     },
     {
-      "reason": "Creates, drops or merges branches, which a REST client cannot",
+      "reason": "Resets or merges branches, or creates or drops branches and reads the metadata catalog, attaches a BRANCH, expires or tags, which a REST client of this configuration cannot",
       "paths": [
         "test/sql/branches/branch_attach_replace.test",
         "test/sql/branches/branch_attach_replace_mode.test",
@@ -1119,7 +1120,6 @@
         "test/sql/branches/branch_attach_replace_stale.test",
         "test/sql/branches/branch_attach_replace_transactions.test",
         "test/sql/branches/branch_attach_replace_written.test",
-        "test/sql/branches/branch_concurrent_commits.test",
         "test/sql/branches/branch_conflict.test",
         "test/sql/branches/branch_create_beside_cleanup.test",
         "test/sql/branches/branch_create_beside_expiry.test",
@@ -1219,7 +1219,6 @@
         "test/sql/branches/branch_merge_written_partitioned.test",
         "test/sql/branches/branch_merge_written_stats.test",
         "test/sql/branches/branch_merge_written_transaction.test",
-        "test/sql/branches/branch_parallel.test",
         "test/sql/branches/branch_pending_fork_tags.test",
         "test/sql/branches/branch_read_only.test",
         "test/sql/branches/branch_ref_names.test",
