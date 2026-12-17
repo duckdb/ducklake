@@ -363,7 +363,8 @@
     {
       "reason": "Quack commits the creation of a table when its batch runs, so the catalog holds the table and the option of a commit it never carried out",
       "paths": [
-        "test/sql/transaction/lost_commit_reply_lost_table_option.test"
+        "test/sql/transaction/lost_commit_reply_lost_table_option.test",
+        "test/sql/transaction/lost_commit_reply_table_option_open_writer.test"
       ]
     },
     {
