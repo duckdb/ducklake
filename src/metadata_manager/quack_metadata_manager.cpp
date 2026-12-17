@@ -68,7 +68,7 @@ void QuackMetadataManager::BeginMigration() {
 
 void QuackMetadataManager::CommitMigration() {
 	if (!migration_transaction) {
-		return;
+		return; // LCOV_EXCL_LINE: every caller runs inside a migration transaction
 	}
 	auto result = Query("COMMIT;");
 	result->ThrowIfError("Failed to commit the migration in DuckLake: ");
