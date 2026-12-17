@@ -864,10 +864,15 @@ static int32_t SendRawRequest(ClientContext &context, TableFunctionBindInput &in
 		}
 	}
 	auto token = GetNamedParameter(input, "token");
+	auto request_content_type = GetNamedParameter(input, "content_type");
 	DuckLakeRESTClient client(*context.db, StringValue::Get(input.inputs[0]),
 	                          token.IsNull() ? string() : StringValue::Get(token));
+	// a BLOB is sent as it is, e.g. a multipart message with Arrow tables
+	const auto &body = input.inputs[3];
 	return client.SendRaw(StringUtil::Upper(StringValue::Get(input.inputs[1])), StringValue::Get(input.inputs[2]),
-	                      StringValue::Get(input.inputs[3]), response, content_type, accept);
+	                      body.type().id() == LogicalTypeId::BLOB ? StringValue::Get(body) : body.ToString(), response,
+	                      content_type, accept,
+	                      request_content_type.IsNull() ? "application/json" : StringValue::Get(request_content_type));
 }
 
 static unique_ptr<FunctionData> DuckLakeRESTRequestBind(ClientContext &context, TableFunctionBindInput &input,
@@ -923,10 +928,12 @@ DuckLakeRESTRequestFunction::DuckLakeRESTRequestFunction()
                         .AddPositionalOnly("listen_uri", LogicalType::VARCHAR)
                         .AddPositionalOnly("method", LogicalType::VARCHAR)
                         .AddPositionalOnly("path", LogicalType::VARCHAR)
-                        .AddPositionalOnly("body", LogicalType::VARCHAR),
+                        .AddPositionalOnly("body", LogicalType::ANY),
                     DuckLakeRESTExecute, DuckLakeRESTRequestBind, DuckLakeRunOnceState::Init) {
 	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
-		options.Add("token", LogicalType::VARCHAR).Add("accept", LogicalType::VARCHAR);
+		options.Add("token", LogicalType::VARCHAR)
+		    .Add("accept", LogicalType::VARCHAR)
+		    .Add("content_type", LogicalType::VARCHAR);
 	});
 }
 
