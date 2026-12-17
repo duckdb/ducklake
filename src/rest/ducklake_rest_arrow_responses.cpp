@@ -6,6 +6,9 @@
 #include "rest/ducklake_rest_server.hpp"
 
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/serializer/buffered_file_writer.hpp"
+#include "duckdb/common/types/uuid.hpp"
+#include "common/ducklake_util.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "storage/ducklake_catalog.hpp"
 
@@ -114,6 +117,22 @@ RESPONSE ReadLists(RESTHttpResponse &response, vector<FIRST> RESPONSE::*first_me
 }
 
 } // namespace
+
+void PublishRESTInlinedRows(ClientContext &context, const string &directory, const RESTInlinedRows &rows,
+                            RESTPublishedInlinedData &published) {
+	published.row_count = rows.rows.rows->Count();
+	if (published.row_count == 0) {
+		return;
+	}
+	auto &fs = FileSystem::GetFileSystem(context);
+	auto path = DuckLakeUtil::JoinPath(fs, directory, UUID::ToString(UUID::GenerateRandomUUID()) + ".arrows");
+	auto stream = WriteInlinedRows(context, rows);
+	BufferedFileWriter writer(
+	    fs, path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE | FileFlags::FILE_FLAGS_PRIVATE);
+	writer.WriteData(const_data_ptr_cast(stream.data()), stream.size());
+	writer.Close();
+	published.path = std::move(path);
+}
 
 //===--------------------------------------------------------------------===//
 // Select

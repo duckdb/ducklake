@@ -599,8 +599,9 @@ static bool AnswerAggregates(DuckLakeRESTRequest &request, DuckLakeTableEntry &t
 RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, const RESTSelectRequest &parameters) {
 	if (!parameters.page_token.empty()) {
 		RequireOnlyPageToken(RESTIsNull(parameters.snapshot) && !parameters.snapshot_id.IsValid() &&
-		                     !parameters.extended && !parameters.filters && parameters.aggregates.empty() &&
-		                     parameters.known_column_mappings.empty() && !parameters.columns.has_value);
+		                     !parameters.publish_inlined_data && !parameters.extended && !parameters.filters &&
+		                     parameters.aggregates.empty() && parameters.known_column_mappings.empty() &&
+		                     !parameters.columns.has_value);
 		idx_t page_index = 0;
 		auto plan = GetPlanOfPage(request, parameters.table_id, parameters.page_token, page_index);
 		RESTSelectResponse page;
@@ -617,6 +618,15 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 		filters = DuckLakeRESTFilters::Read(*request.connection.context, *parameters.filters, table);
 	}
 	RESTSelectResponse result;
+	if (parameters.publish_inlined_data) {
+		if (request.inlined_data_path.empty()) {
+			throw InvalidInputException("Inline data publication is disabled for this catalog");
+		}
+		if (request.catalog->IsEncrypted()) {
+			throw InvalidInputException("Cannot publish an unencrypted Arrow stream for an encrypted DuckLake");
+		}
+		result.published_inlined_data = make_uniq<RESTPublishedInlinedData>();
+	}
 	if (!parameters.aggregates.empty()) {
 		if (parameters.filters) {
 			throw InvalidInputException("Aggregates cannot be answered for a scan with filters");
@@ -644,6 +654,11 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 		    return metadata_manager.ReadInlinedData(snapshot, inlined_table_name, columns);
 	    },
 	    parameters.columns, !request.catalog->OnBranch());
+	if (result.published_inlined_data && result.inlined_data) {
+		PublishRESTInlinedRows(*request.connection.context, request.inlined_data_path, *result.inlined_data,
+		                       *result.published_inlined_data);
+		result.inlined_data.reset();
+	}
 	return result;
 }
 
