@@ -23,6 +23,7 @@ benchmark/micro/read/sorted_probes.benchmark
 benchmark/micro/write/insert_commits_inlined.benchmark
 benchmark/micro/write/update_inlined_transaction.benchmark
 benchmark/micro/write/insert_commits_table_stats.benchmark
+benchmark/micro/write/insert_inlined_long_string_bound.benchmark
 benchmark/micro/write/wide_table_insert_commits.benchmark
 benchmark/micro/write/wide_table_null_first_transaction.benchmark
 benchmark/micro/write/ctas_lineitem.benchmark
@@ -98,4 +99,3 @@ benchmark/micro/compaction/merge_adjacent_beside_branch.benchmark
 benchmark/micro/time_travel/table_changes_over_rewrite.benchmark
 benchmark/micro/maintenance/merge_branch_many_commits.benchmark
 benchmark/micro/read/rest_point_lookups.benchmark
-benchmark/micro/write/insert_inlined_long_string_bound.benchmark
