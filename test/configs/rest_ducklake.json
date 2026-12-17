@@ -261,6 +261,7 @@
         "test/sql/general/default_path.test",
         "test/sql/general/metadata_parameters.test",
         "test/sql/general/missing_parquet.test",
+        "test/sql/general/scan_without_parquet.test",
         "test/sql/remove_orphans/metadata_in_data_path.test",
         "test/sql/issues/issue_1332.test"
       ]
