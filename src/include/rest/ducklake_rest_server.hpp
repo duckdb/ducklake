@@ -113,6 +113,8 @@ public:
 	DuckLakeSnapshot GetSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
 	DuckLakeSnapshot GetSnapshot(const RESTSnapshotReference &reference);
 	DuckLakeSnapshot GetSnapshotById(idx_t snapshot_id);
+	//! Throws if the request read no head and its branch was dropped or reset
+	void VerifyAttachedBranch();
 
 	Connection connection;
 	DuckLakeCatalog *catalog;

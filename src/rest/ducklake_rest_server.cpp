@@ -174,6 +174,13 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &r
 	return GetSnapshot(reference.snapshot, reference.snapshot_id);
 }
 
+void DuckLakeRESTRequest::VerifyAttachedBranch() {
+	if (connection.HasActiveTransaction() && catalog->OnBranch() && !transaction->HasLatestSnapshot()) {
+		auto &metadata_manager = GetMetadataManager();
+		metadata_manager.VerifyAttachedBranch(metadata_manager.LoadBranches());
+	}
+}
+
 //===--------------------------------------------------------------------===//
 // Server
 //===--------------------------------------------------------------------===//
@@ -397,11 +404,7 @@ void DuckLakeRESTServer::RunRequest(const ServedCatalog &served, const DuckLakeR
 	try {
 		response = endpoint(request);
 		// a request at a branch that read no head checks its branch as the head read does
-		if (request.connection.HasActiveTransaction() && request.catalog->OnBranch() &&
-		    !request.transaction->HasLatestSnapshot()) {
-			auto &metadata_manager = request.GetMetadataManager();
-			metadata_manager.VerifyAttachedBranch(metadata_manager.LoadBranches());
-		}
+		request.VerifyAttachedBranch();
 		content_type = request.content_type;
 		// the endpoint of a commit commits the transaction of the request itself
 		if (request.connection.HasActiveTransaction()) {
