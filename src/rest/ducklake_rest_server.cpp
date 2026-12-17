@@ -397,8 +397,7 @@ void DuckLakeRESTServer::RunRequest(const ServedCatalog &served, const DuckLakeR
 		// a request at a branch that read no head checks its branch as the head read does
 		if (request.connection.HasActiveTransaction() && request.catalog->OnBranch() &&
 		    !request.transaction->HasLatestSnapshot()) {
-			auto &metadata_manager = request.GetMetadataManager();
-			metadata_manager.VerifyAttachedBranch(metadata_manager.LoadBranches());
+			request.catalog->VerifyAttachedBranch(request.GetMetadataManager().LoadBranches());
 		}
 		content_type = request.content_type;
 		// the endpoint of a commit commits the transaction of the request itself
