@@ -521,7 +521,7 @@ ROLLBACK
 # the branch attached on the server reads its fork
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS fork (
-    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'OLD')
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'OLD', DATA_INLINING_ROW_LIMIT 0)
 
 query II rest_db:rest_server_con
 SELECT (SELECT list(i ORDER BY i) FROM fork.t), (SELECT list(i ORDER BY i) FROM rest_lake.t)
