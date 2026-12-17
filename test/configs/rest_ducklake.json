@@ -1205,7 +1205,8 @@
         "test/sql/branches/branch_merge_reset.test",
         "test/sql/branches/branch_merge_reset_concurrent.test",
         "test/sql/branches/branch_merge_reset_nested.test",
-        "test/sql/branches/branch_merge_reset_sweep.test"
+        "test/sql/branches/branch_merge_reset_sweep.test",
+        "test/sql/branches/branch_merge_replay_delete_file_other_table.test"
       ]
     }
   ]
