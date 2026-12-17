@@ -1,0 +1,119 @@
+# name: test/sql/migration/retyped_json_bounds.test
+# description: the bounds of a column that an older version changed to JSON are not used
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require json
+
+# written by DuckDB 1.5.6 and 2.0.1, which changed INTEGER, DATE and struct field columns to JSON and kept their bounds
+unzip data/old_ducklake/retyped_json_bounds_v156.db.gz {TEST_DIR}/retyped_json_bounds_v156.db
+
+unzip data/old_ducklake/retyped_json_bounds_v156.db.gz {TEST_DIR}/retyped_json_bounds_v156_kept.db
+
+unzip data/old_ducklake/retyped_json_bounds_v201.db.gz {TEST_DIR}/retyped_json_bounds_v201.db
+
+unzip data/old_ducklake/retyped_json_bounds_v201.db.gz {TEST_DIR}/retyped_json_bounds_v201_kept.db
+
+foreach version v156 v201
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/retyped_json_bounds_{version}.db' AS {version} (
+	DATA_PATH 'data/old_ducklake/retyped_json_bounds_{version}/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE
+)
+
+# the catalog stays at the version of the release
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/retyped_json_bounds_{version}_kept.db' AS {version}_kept (
+	DATA_PATH 'data/old_ducklake/retyped_json_bounds_{version}/', OVERRIDE_DATA_PATH TRUE,
+	METADATA_CATALOG 'meta_{version}_kept'
+)
+
+endloop
+
+query II
+SELECT (SELECT value FROM meta_v156_kept.ducklake_metadata WHERE key = 'version'),
+	(SELECT value FROM meta_v201_kept.ducklake_metadata WHERE key = 'version')
+----
+1.0	1.1
+
+# without read ahead the boundary of a Top-N is known before the next file is opened
+statement ok
+SET threads = 1
+
+statement ok
+SET read_ahead_depth = 0
+
+foreach lake v156 v201 v156_kept v201_kept
+
+# a file with an INTEGER, a DATE and a struct field, and a file written after they became JSON
+query I
+SELECT id FROM {lake}.t WHERE c = '100'
+----
+3
+
+query I
+SELECT id FROM {lake}.t WHERE c < '5' ORDER BY id
+----
+2
+3
+
+query I
+SELECT id FROM {lake}.t WHERE c != '5' ORDER BY id
+----
+2
+3
+4
+
+query I
+SELECT id FROM {lake}.t WHERE d > '"2026-01-01"'
+----
+4
+
+query I
+SELECT id FROM {lake}.t WHERE st.a = '100'
+----
+3
+
+# the file written after the change comes first by its min, the min of the other file is a date without quotes
+query I
+SELECT id FROM {lake}.t ORDER BY d LIMIT 1
+----
+1
+
+query II
+SELECT min(c), max(c) FROM {lake}.t
+----
+10	7
+
+# rows that were inlined as INTEGER and flushed after the column became JSON
+query I
+SELECT id FROM {lake}.i WHERE c = '100'
+----
+3
+
+# a column that was added as INTEGER, filled and changed in one transaction, the catalog has no row of its old type
+query I
+SELECT id FROM {lake}.m WHERE c = '100'
+----
+3
+
+query I
+SELECT id FROM {lake}.m WHERE c < '5' ORDER BY id
+----
+2
+3
+
+# columns that were JSON from the start
+query II
+SELECT (SELECT id FROM {lake}.a WHERE c = '100'), (SELECT id FROM {lake}.j WHERE c = '100')
+----
+3	3
+
+query I
+SELECT id FROM {lake}.t WHERE s IS NULL
+----
+
+endloop

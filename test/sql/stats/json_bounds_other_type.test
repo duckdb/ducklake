@@ -1,0 +1,127 @@
+# name: test/sql/stats/json_bounds_other_type.test
+# description: bounds that are not those of the JSON text of a column prune no file and fold no filter
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/json_bounds_other_type.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/json_bounds_other_type',
+	METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.json_bounds (id INTEGER, c JSON)
+
+statement ok
+INSERT INTO lake.json_bounds VALUES (4, '2')
+
+statement ok
+INSERT INTO lake.json_bounds VALUES (1, '5'), (2, '10'), (3, '100')
+
+statement ok
+INSERT INTO lake.json_bounds VALUES (5, NULL)
+
+# the bounds that older versions kept when they changed an INTEGER column to JSON
+statement ok
+UPDATE meta.ducklake_file_column_stats SET min_value = '5', max_value = '100'
+WHERE table_id IN (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'json_bounds') AND max_value = '5'
+
+statement ok
+UPDATE meta.ducklake_table_column_stats SET min_value = '2', max_value = '100'
+WHERE table_id IN (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'json_bounds') AND min_value = '10'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/json_bounds_other_type',
+	METADATA_CATALOG 'meta')
+
+query IIII
+SELECT stats.data_file_id IS NULL, stats.min_value, stats.max_value, col.column_name
+FROM (
+	SELECT NULL AS data_file_id, table_id, column_id, min_value, max_value FROM meta.ducklake_table_column_stats
+	UNION ALL
+	SELECT data_file_id, table_id, column_id, min_value, max_value FROM meta.ducklake_file_column_stats
+) AS stats
+JOIN meta.ducklake_table AS tbl ON tbl.table_id = stats.table_id
+JOIN meta.ducklake_column AS col ON col.table_id = stats.table_id AND col.column_id = stats.column_id
+WHERE tbl.table_name = 'json_bounds' AND col.column_name = 'c' ORDER BY ALL
+----
+false	2	2	c
+false	5	100	c
+false	NULL	NULL	c
+true	2	100	c
+
+# the filter is not folded by the bounds of the table and no file is left out by its own
+query I
+SELECT id FROM lake.json_bounds WHERE c = '10'
+----
+2
+
+query I
+SELECT id FROM lake.json_bounds WHERE c > '3'
+----
+1
+
+query I
+SELECT id FROM lake.json_bounds WHERE c != '3' ORDER BY id
+----
+1
+2
+3
+4
+
+# a join filters the scan by the values of its other side
+query I
+SELECT t.id FROM lake.json_bounds AS t JOIN (SELECT unnest(['10'::JSON, '100'::JSON]) AS c) s ON t.c = s.c
+ORDER BY t.id
+----
+2
+3
+
+# without read ahead the boundary of a Top-N is known before the next file is opened
+statement ok
+SET threads = 1
+
+statement ok
+SET read_ahead_depth = 0
+
+query I
+SELECT id FROM lake.json_bounds ORDER BY c LIMIT 1
+----
+2
+
+query I
+SELECT id FROM lake.json_bounds ORDER BY c DESC LIMIT 1
+----
+1
+
+query II
+SELECT min(c), max(c) FROM lake.json_bounds
+----
+10	5
+
+# the file with NULLs only is still found by its null count
+query I
+SELECT id FROM lake.json_bounds WHERE c IS NULL
+----
+5
+
+statement ok
+DELETE FROM lake.json_bounds WHERE c > '3'
+
+query I
+SELECT id FROM lake.json_bounds ORDER BY id
+----
+2
+3
+4
+5

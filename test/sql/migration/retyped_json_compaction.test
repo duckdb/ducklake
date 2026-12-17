@@ -1,0 +1,78 @@
+# name: test/sql/migration/retyped_json_compaction.test
+# description: files of a column that an older version changed to JSON are rewritten and deleted from by a filter
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require json
+
+unzip data/old_ducklake/retyped_json_bounds_v156.db.gz {TEST_DIR}/retyped_json_compaction_v156.db
+
+unzip data/old_ducklake/retyped_json_bounds_v201.db.gz {TEST_DIR}/retyped_json_compaction_v201.db
+
+foreach lake v156 v201
+
+# the files of the fixture are read where they are, new files go to the test directory
+statement ok
+ATTACH '{TEST_DIR}/retyped_json_compaction_{lake}.db' AS raw_{lake}
+
+foreach kind data delete
+
+statement ok
+UPDATE raw_{lake}.ducklake_{kind}_file AS file
+SET path = 'data/old_ducklake/retyped_json_bounds_{lake}/main/' || tbl.table_name || '/' || file.path,
+	path_is_relative = false
+FROM raw_{lake}.ducklake_table AS tbl WHERE tbl.table_id = file.table_id
+
+endloop
+
+statement ok
+DETACH raw_{lake}
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/retyped_json_compaction_{lake}.db' AS {lake} (
+	DATA_PATH '{TEST_DIR}/retyped_json_compaction_{lake}/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE
+)
+
+# three files with an INTEGER column that became JSON are merged into one file with an INTEGER column
+statement ok
+CALL ducklake_merge_adjacent_files('{lake}', 'f')
+
+query I
+SELECT id FROM {lake}.f WHERE c = '100'
+----
+3
+
+query I
+SELECT id FROM {lake}.f WHERE c < '5' ORDER BY id
+----
+2
+3
+
+# a file with a deleted row is written again with its INTEGER column
+statement ok
+CALL ducklake_rewrite_data_files('{lake}', 'r', delete_threshold => 0)
+
+query I
+SELECT id FROM {lake}.r WHERE c = '100'
+----
+3
+
+query I
+SELECT id FROM {lake}.r WHERE c < '5' ORDER BY id
+----
+2
+3
+
+# the table bounds of the INTEGER values put '100' outside, which made this filter true for every row
+statement ok
+DELETE FROM {lake}.t WHERE c != '100'
+
+query I
+SELECT id FROM {lake}.t
+----
+3
+
+endloop
