@@ -1,0 +1,100 @@
+# name: test/sql/branches/branch_write_inlined_expire_file_deletions.test
+# description: an expiry on a branch deletes the deletion rows of that branch on a file it removed and no other row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(100)
+
+# main deletes a row of its file at snapshot 2, a deletion row of main
+statement ok
+DELETE FROM dl.t WHERE i = 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'other')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev writes a file at its snapshot 3, a deletion row on it at 4, a rewrite at 5 ends the file, a second file at 6
+statement ok
+INSERT INTO dev.t SELECT range + 1000 FROM range(100)
+
+statement ok
+SET VARIABLE dev_file = (SELECT MAX(data_file_id) FROM meta.ducklake_data_file)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1005
+
+statement ok
+CALL ducklake_rewrite_data_files('dev', delete_threshold => 0)
+
+statement ok
+INSERT INTO dev.t SELECT range + 3000 FROM range(100)
+
+# dev also deletes a row of its second file at 7 and a row of the file of main at 8, both files stay
+statement ok
+DELETE FROM dev.t WHERE i = 3005
+
+statement ok
+DELETE FROM dev.t WHERE i = 9
+
+# a deletion row of main and one of the branch other, each on a file that left the catalog
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot, branch_id)
+VALUES (1000, 7, 1, 0), (1001, 8, 1, 2)
+
+query IIII
+SELECT file_id = getvariable('dev_file'), row_id, begin_snapshot, branch_id
+FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+false	5	2	0
+false	5	7	1
+false	7	1	0
+false	8	1	2
+false	9	8	1
+true	5	4	1
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3, 4, 5]) ORDER BY snapshot_id
+----
+3
+4
+5
+
+# the file of dev left the catalog
+query I
+SELECT count(*) FROM meta.ducklake_data_file WHERE data_file_id = getvariable('dev_file')
+----
+0
+
+# the deletion row of dev on it went with it, its rows on the files that stay and the rows of main and of other stay
+query IIII
+SELECT file_id = getvariable('dev_file'), row_id, begin_snapshot, branch_id
+FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+false	5	2	0
+false	5	7	1
+false	7	1	0
+false	8	1	2
+false	9	8	1
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dev.t)
+----
+99	296

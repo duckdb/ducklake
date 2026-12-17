@@ -10705,15 +10705,21 @@ void DuckLakeMetadataManager::DeleteExpiredFileDeletions() {
 	}
 	// the inlined deletions of data files that left the catalog, from the deletion tables that exist now
 	auto deletion_tables = ListInlinedDeletionTables();
+	// an expiry on a branch deletes the rows of that branch alone
+	string branch_filter;
+	auto &catalog = transaction.GetCatalog();
+	if (catalog.OnBranch()) {
+		branch_filter = StringUtil::Format("d.branch_id = %llu AND ", catalog.AttachedBranchId());
+	}
 	// in the order of the table ids, as the commit of a flush deletes from these tables
 	string delete_file_deletions;
 	for (auto &table_id : expired_file_tables) {
 		auto deletion_table = InlinedFileDeletionTableName(table_id);
 		if (deletion_tables.count(deletion_table.GetIdentifierName())) {
 			delete_file_deletions +=
-			    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s AS d WHERE NOT EXISTS (SELECT 1 FROM "
+			    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s AS d WHERE %sNOT EXISTS (SELECT 1 FROM "
 			                       "{METADATA_CATALOG}.ducklake_data_file f WHERE f.data_file_id = d.file_id);\n",
-			                       deletion_table);
+			                       deletion_table, branch_filter);
 		}
 	}
 	expired_file_tables.clear();
@@ -10833,10 +10839,7 @@ AND NOT EXISTS (
 	                                FileVisibilityGuard("ducklake_file_visibility", "data_file_id"), snapshot_filter));
 	vector<TableIndex> data_file_tables;
 	auto cleanup_files = read_cleanup_files(*result, data_file_tables);
-	if (!transaction.GetCatalog().OnBranch()) {
-		// the files that began on a branch have no inlined deletions
-		expired_file_tables.insert(data_file_tables.begin(), data_file_tables.end());
-	}
+	expired_file_tables.insert(data_file_tables.begin(), data_file_tables.end());
 	auto deleted_file_ids = GenerateIDList(cleanup_files);
 	vector<string> tables_to_delete_from;
 	if (!cleanup_files.empty()) {
