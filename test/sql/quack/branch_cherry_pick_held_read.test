@@ -103,9 +103,11 @@ CREATE MACRO hold_reads(tbl) AS 'BEGIN; ALTER TABLE main.' || tbl || ' RENAME TO
         FROM w, main.read_arm a WHERE NOT w.released AND w.i < 2400 AND sleep_ms(25) IS NULL)
     SELECT CASE WHEN bool_or(released) THEN true ELSE error(''the read was never released'') END FROM w); COMMIT'
 
-# the sort expressions are read through such a view from here on
+# the columns are read through such a view once this statement has put it in the place of their table
 statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', hold_reads('ducklake_sort_expression'))
+SET VARIABLE hold_columns = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', hold_reads(''ducklake_column''))'
+
+set variable hold_columns <variable:hold_columns>
 
 # and so are the data files once this statement has put a view of the same kind in the place of their table
 statement ok
@@ -119,6 +121,13 @@ SET VARIABLE free_files = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', ''BEGIN; 
     ALTER TABLE main.ducklake_data_file_rows RENAME TO ducklake_data_file; COMMIT'')'
 
 set variable free_files <variable:free_files>
+
+# a commit that inserts or deletes column rows takes the table of the columns back the same way
+statement ok
+SET VARIABLE free_columns = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', ''BEGIN; DROP VIEW main.ducklake_column;
+    ALTER TABLE main.ducklake_column_rows RENAME TO ducklake_column; COMMIT'')'
+
+set variable free_columns <variable:free_columns>
 
 # the reads counted so far
 statement ok
@@ -147,7 +156,15 @@ CREATE MACRO read_beside_commit(read) AS (
         WHEN l.idle_since < c.idle_since AND l.ended > c.ended THEN 'around' ELSE 'across' END, ' ' ORDER BY l.ended)
     FROM logged('lake') l, logged('other') c WHERE l.query LIKE read AND c.query LIKE '%BEGIN TRANSACTION;%COMMIT;%')
 
-# the first call of the lake loads its catalog behind the snapshot rows of the commit, the drop lands in that load
+# the lake loads its catalog ahead of its first call, the drop lands in the read of the columns of the commit
+query I
+SELECT count(*) FROM lake.t1
+----
+4
+
+statement ok
+{hold_columns}
+
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
     FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
@@ -171,6 +188,10 @@ SELECT read_paused()
 
 onlyif threadid=1
 statement ok
+{free_columns}
+
+onlyif threadid=1
+statement ok
 CALL ducklake_drop_branch('other', 'dev1')
 
 # the armed read goes on behind the commit of the drop
@@ -183,13 +204,13 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the read of the sort expressions stands around the commit of the drop
+# the read of the columns stands around the commit of the drop
 query T
-SELECT read_beside_commit('%ducklake_sort_expression%')
+SELECT read_beside_commit('%FROM %ducklake_column col%')
 ----
 around
 
-# from here on a read of the data files pauses as well
+# from here on a read of the data files pauses
 statement ok
 {hold_files}
 
@@ -331,9 +352,18 @@ SELECT (SELECT count(*) FROM logged('lake') WHERE query LIKE '%BEGIN TRANSACTION
 statement ok
 {hold_files}
 
-# main adds a column to the table of dev4, the next call of the lake loads its catalog again
+# main adds a column to the table of dev4 and the lake loads its catalog again ahead of the call
 statement ok
 ALTER TABLE other.t4 ADD COLUMN c INTEGER
+
+query I
+SELECT count(c) FROM lake.t4
+----
+0
+
+# the reset lands in the read of the columns of the commit
+statement ok
+{hold_columns}
 
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
@@ -372,15 +402,18 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the read of the sort expressions stands around the commit of the reset
+# the read of the columns stands around the commit of the reset
 query T
-SELECT read_beside_commit('%ducklake_sort_expression%')
+SELECT read_beside_commit('%FROM %ducklake_column col%')
 ----
 around
 
 # a table of twenty rows in a file, main keeps the delete of its first row inlined, written beside the base table
 statement ok
 {free_files}
+
+statement ok
+{free_columns}
 
 statement ok
 CREATE TABLE other.t5 (id INTEGER, a INTEGER) WITH (data_inlining_row_limit = 10)
@@ -504,7 +537,15 @@ INSERT INTO dev6.t6 VALUES (1, 1)
 statement ok
 DETACH dev6
 
-# the next call of the lake loads its catalog again for the new table, the merge of dev6 lands in that load
+# the lake loads its catalog for the new table ahead of the call, the merge of dev6 lands in its read of the columns
+query I
+SELECT count(*) FROM lake.t6
+----
+0
+
+statement ok
+{hold_columns}
+
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
     FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
@@ -531,6 +572,10 @@ SELECT read_paused()
 
 onlyif threadid=1
 statement ok
+{free_columns}
+
+onlyif threadid=1
+statement ok
 CALL ducklake_merge_branch('other', 'dev6')
 
 onlyif threadid=1
@@ -542,9 +587,9 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the read of the sort expressions stands around the commit of the merge
+# the read of the columns stands around the commit of the merge
 query T
-SELECT read_beside_commit('%ducklake_sort_expression%')
+SELECT read_beside_commit('%FROM %ducklake_column col%')
 ----
 around
 
@@ -608,7 +653,15 @@ CREATE MACRO put_back(id) AS
 statement ok
 CREATE MACRO expire_row(id) AS 'DELETE FROM main.ducklake_snapshot WHERE branch_id = 8 AND snapshot_id = ' || id
 
-# the next call of the lake loads its catalog again for the new table, the row of 21 goes in that load
+# the lake loads its catalog for the new table ahead of the call, the row of 21 goes in its read of the columns
+query I
+SELECT count(*) FROM lake.t7
+----
+1
+
+statement ok
+{hold_columns}
+
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', put_back(21))
 
@@ -654,11 +707,11 @@ query T
 SELECT list(read ORDER BY ended) FROM (SELECT ended, CASE
     WHEN query LIKE '%FROM %ducklake_snapshot WHERE (branch_id = 8 AND snapshot_id = 21)%' THEN 'snapshot rows'
     WHEN query LIKE '%FROM %ducklake_branch;%' THEN 'branch rows'
-    WHEN query LIKE '%ducklake_sort_expression%' THEN 'sort expressions'
+    WHEN query LIKE '%FROM %ducklake_column col%' THEN 'columns'
     WHEN query LIKE '%FROM %ducklake_data_file f JOIN%' THEN 'listing' END AS read FROM logged('lake'))
 WHERE read IS NOT NULL
 ----
-[branch rows, snapshot rows, sort expressions, listing, snapshot rows, branch rows]
+[branch rows, snapshot rows, columns, listing, snapshot rows, branch rows]
 
 # the same call in a new transaction is told that the snapshot was expired
 statement error
@@ -666,9 +719,20 @@ CALL ducklake_cherry_pick('lake', 'dev7', 21)
 ----
 <REGEX>:.*Cannot cherry pick snapshot 21 of branch "dev7": the snapshot was expired\n
 
-# main creates a table, the next call of the lake loads its catalog again and the row of 21 goes in that load
+# main creates a table and the lake loads its catalog again, the row of 21 goes in the read of the columns
+statement ok
+{free_columns}
+
 statement ok
 CREATE TABLE other.t8 (id INTEGER)
+
+query I
+SELECT count(*) FROM lake.t8
+----
+0
+
+statement ok
+{hold_columns}
 
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', put_back(21))
@@ -708,7 +772,18 @@ CALL ducklake_cherry_pick('lake', 'dev7', 22)
 
 # the same for 24 behind the row of 23, its listing names the row that 24 wrote and not the one it removed
 statement ok
+{free_columns}
+
+statement ok
 CREATE TABLE other.t9 (id INTEGER)
+
+query I
+SELECT count(*) FROM lake.t9
+----
+0
+
+statement ok
+{hold_columns}
 
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', put_back(23))
@@ -756,9 +831,20 @@ CALL ducklake_cherry_pick('lake', 'dev7', 24)
 ----
 <REGEX>:.*Cannot cherry pick snapshot 24 of branch "dev7": snapshot 23, the snapshot before it, was expired\n
 
-# main adds a column to the table of dev7, the next call of the lake loads its catalog again
+# main adds a column to the table of dev7 and the lake loads its catalog again ahead of the call
+statement ok
+{free_columns}
+
 statement ok
 ALTER TABLE other.t7 ADD COLUMN c INTEGER
+
+query I
+SELECT count(c) FROM lake.t7
+----
+0
+
+statement ok
+{hold_columns}
 
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', put_back(21))
@@ -770,7 +856,7 @@ CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SEL
 
 concurrentloop threadid 0 2
 
-# the call is refused for the columns and reads its snapshot rows again, the row of 21 went in that load
+# the call is refused for the columns and reads its snapshot rows again, the row of 21 went in its read of the columns
 onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev7', 21)
