@@ -1,0 +1,28 @@
+# name: test/sql/rest/rest_scan_nested_fields.test
+# description: Two scans of one table in one query read different fields of a struct column that has an inlined row
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT {'x': 1::BIGINT, 'y': 10::BIGINT} AS s FROM range(1000)
+
+statement ok
+INSERT INTO dl.t VALUES ({'x': 2, 'y': 20})
+
+loop attempt 0 100
+
+query II
+SELECT (SELECT sum(s.x) FROM dl.t), (SELECT sum(s.y) FROM dl.t)
+----
+1002	10020
+
+endloop
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template
