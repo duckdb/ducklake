@@ -1881,7 +1881,7 @@ DuckLakeCommitOutcome DuckLakeTransaction::ReadCommitOutcome(const DuckLakeCommi
 			}
 		} catch (std::exception &) { // NOLINT
 		}
-#ifndef DUCKDB_NO_THREADS
+#ifndef DUCKDB_NO_THREADS // LCOV_EXCL_LINE: clang counts a directive behind a try block that returns as not run
 		std::this_thread::sleep_for(std::chrono::milliseconds(STEP_MS));
 #endif
 	}

@@ -1514,6 +1514,7 @@ void DuckLakeCatalog::SetCommittedConfigOption(const DuckLakeConfigOption &optio
 	lock_guard<mutex> guard(config_lock);
 	auto entry = config_option_states.find(DuckLakeConfigOptionKey(option));
 	if (entry != config_option_states.end()) {
+		// LCOV_EXCL_START: the commit created the table, only another thread can have set or reloaded its option
 		auto &state = entry->second;
 		state.publications++;
 		if (attempt < state.committed_attempt) {
@@ -1525,6 +1526,7 @@ void DuckLakeCatalog::SetCommittedConfigOption(const DuckLakeConfigOption &optio
 		if (state.open_changes > 0) {
 			return;
 		}
+		// LCOV_EXCL_STOP
 	}
 	GetOptionScope(options, option)[option.option.key] = option.option.value;
 }
@@ -1547,7 +1549,7 @@ bool DuckLakeCatalog::ReloadConfigOption(const DuckLakeConfigOption &option, boo
 	auto &state = GetConfigOptionState(option);
 	if (state.publications != publications) {
 		// the option was published since the read, so the value read is behind the catalog
-		return false;
+		return false; // LCOV_EXCL_LINE: only another thread publishes between the count and this call
 	}
 	if (has_row) {
 		state.committed_set = true;
@@ -1578,7 +1580,7 @@ void DuckLakeCatalog::ResolvePendingOptionReloads(const vector<idx_t> &commit_nu
 	for (auto commit_number : commit_numbers) {
 		auto entry = pending_option_reloads.find(commit_number);
 		if (entry == pending_option_reloads.end()) {
-			continue;
+			continue; // LCOV_EXCL_LINE: only another thread resolves a record between its copy and this call
 		}
 		auto &record = entry->second;
 		auto is_unresolved = [&](const DuckLakeConfigOption &option) {
