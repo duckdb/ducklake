@@ -1,0 +1,151 @@
+# name: test/sql/rest/rest_branch_merge_ends_sources.test
+# description: A REST client at a branch reads the sources of a merge below its fork and the merged file behind it
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+# t holds a file of two rows at 1 and a file of one row at 2 and at 3, main merges the three at 4 and adds a file at 5
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT i::INTEGER AS i FROM range(1, 3) r(i)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (3)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (4)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_merge_adjacent_files('rest_lake', 't')
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (5)
+
+# dev continues from the second file, below the merge, and late from the head
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev', version => 2)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'late')
+
+include test/template/rest_branch_setup.test_template
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_late (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'late')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_late',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+# at its 3 dev deletes a row of the first source
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake_dev.t WHERE i = 1
+
+# the address of the server, without the prefix of a catalog
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_address_value = regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1)
+
+set variable rest_address <variable:rest_server_con:rest_address_value>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+statement ok
+ATTACH 'ducklake:rest:{rest_address}' AS late (META_CATALOG 'rest_lake_late', BRANCH 'late')
+
+# dev reads the two sources at or below its fork with its delete, late the merged file and the file behind it
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), (SELECT list(i ORDER BY i) FROM rest_lake_late.t)
+----
+[2, 3]	[1, 2, 3, 4, 5]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM late.t)
+----
+[2, 3]	[1, 2, 3, 4, 5]
+
+# the server lists the two sources for dev, the first with the delete file of dev, and bounds no rows
+query IIII
+SELECT file.row_count, delete_file.row_count, snapshot_id, snapshot_filter_max
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/scan', '{}', part := 'files')
+ORDER BY ALL
+----
+1	NULL	2	NULL
+2	1	1	NULL
+
+# for late it lists the merged file at the merge, every row of it is older than the fork
+query IIII
+SELECT file.row_count, delete_file.row_count, snapshot_id, snapshot_filter_max
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_late/tables/1/scan', '{}', part := 'files')
+ORDER BY ALL
+----
+1	NULL	5	NULL
+4	NULL	4	NULL
+
+# below the merge late reads the sources, at the merge the merged file
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_late.t AT (VERSION => 2)),
+    (SELECT list(i ORDER BY i) FROM rest_lake_late.t AT (VERSION => 4))
+----
+[1, 2, 3]	[1, 2, 3, 4]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM late.t AT (VERSION => 2)),
+    (SELECT list(i ORDER BY i) FROM late.t AT (VERSION => 4))
+----
+[1, 2, 3]	[1, 2, 3, 4]
+
+# the feed of late reads each row at its insert and nothing at the merge
+query IIII rest_db:rest_server_con
+SELECT snapshot_id, rowid, change_type, i FROM rest_lake_late.table_changes('t', 1, 6) ORDER BY ALL
+----
+1	0	insert	1
+1	1	insert	2
+2	2	insert	3
+3	3	insert	4
+5	4	insert	5
+
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM late.table_changes('t', 1, 6) ORDER BY ALL
+----
+1	0	insert	1
+1	1	insert	2
+2	2	insert	3
+3	3	insert	4
+5	4	insert	5
+
+# the feed of dev reads the rows of the two sources and its delete
+query IIII rest_db:rest_server_con
+SELECT snapshot_id, rowid, change_type, i FROM rest_lake_dev.table_changes('t', 1, 3) ORDER BY ALL
+----
+1	0	insert	1
+1	1	insert	2
+2	2	insert	3
+3	0	delete	1
+
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('t', 1, 3) ORDER BY ALL
+----
+1	0	insert	1
+1	1	insert	2
+2	2	insert	3
+3	0	delete	1
+
+# the deletion of dev carries no bound on the rows of its source
+query IIIII
+SELECT snapshot_id, end_snapshot, previous_delete_snapshot_max, row_snapshot_max, file.row_count
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/changes',
+    '{"start_snapshot_id": 1, "changes": "deletions"}', part := 'deletions')
+----
+3	3	NULL	NULL	2
+
+statement ok
+DETACH late
+
+statement ok
+DETACH dev
+
+include test/template/rest_teardown.test_template

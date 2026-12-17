@@ -1,0 +1,68 @@
+# name: test/sql/rest/rest_branch_drop_merged_files.test
+# description: A REST client drops a branch that merged its files, the drop takes the sources and the merged file
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT 1 AS i
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+# dev writes two files through its attach on the server and merges them
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_dev (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'dev')
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake_dev.t VALUES (20)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake_dev.t VALUES (21)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_merge_adjacent_files('rest_lake_dev', 't')
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM rest_lake_dev.t
+----
+[1, 20, 21]
+
+# the branch holds its two sources, ended at the merge, and the merged file
+query III rest_db:rest_server_con
+SELECT count(*), count(*) FILTER (is_delete), count(DISTINCT data_file_id)
+FROM __ducklake_metadata_rest_lake.ducklake_file_visibility WHERE branch_id = 1
+----
+5	2	3
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake_dev
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+# the commit removed the three files of the branch and scheduled them, the file of main stays
+query IIII rest_db:rest_server_con
+SELECT (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_file_visibility WHERE branch_id = 1),
+    (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_data_file), count(*), count(f.data_file_id)
+FROM __ducklake_metadata_rest_lake.ducklake_files_scheduled_for_deletion
+LEFT JOIN __ducklake_metadata_rest_lake.ducklake_data_file f USING (data_file_id)
+----
+0	1	3	0
+
+query II
+SELECT (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')), (SELECT list(i) FROM dl.t)
+----
+[main]	[1]
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template
