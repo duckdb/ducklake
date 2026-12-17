@@ -467,6 +467,37 @@ void DuckLakeRESTServer::RunCommits(const ServedCatalog &served,
 	}
 }
 
+//! The options of a listening socket, in place of the SO_REUSEPORT of the library that lets servers share a port
+static void SetListenSocketOptions(socket_t sock) {
+#ifndef _WIN32
+	// a server can bind while connections of an earlier one close, on Windows the option would share the port
+	duckdb_httplib::set_socket_opt(sock, SOL_SOCKET, SO_REUSEADDR, 1);
+#endif
+}
+
+//! The address that a server of a host with several addresses listens on: the first one that can be bound
+static string ListenAddress(const string &host) {
+	// an empty host is not a name: the library binds it to a loopback address
+	if (host.empty()) {
+		return host;
+	}
+	vector<string> addresses;
+	duckdb_httplib::hosted_at(host, addresses);
+	if (addresses.size() < 2) {
+		return host;
+	}
+	// the library would go on to the next address also when only the port is taken on this one
+	for (const auto &address : addresses) {
+		duckdb_httplib::Server probe;
+		auto probe_port = probe.bind_to_any_port(address);
+		probe.stop();
+		if (probe_port >= 0) {
+			return address;
+		}
+	}
+	return host;
+}
+
 idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 	server = make_uniq<duckdb_httplib::Server>();
 	server->set_tcp_nodelay(true);
@@ -519,14 +550,18 @@ idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 			                "application/json");
 		}
 	});
+	server->set_socket_options(SetListenSocketOptions);
+	auto address = ListenAddress(host);
 	int32_t bound_port;
 	if (port == 0) {
-		bound_port = server->bind_to_any_port(host);
+		bound_port = server->bind_to_any_port(address);
 	} else {
-		bound_port = server->bind_to_port(host, NumericCast<int32_t>(port)) ? NumericCast<int32_t>(port) : -1;
+		bound_port = server->bind_to_port(address, NumericCast<int32_t>(port)) ? NumericCast<int32_t>(port) : -1;
 	}
 	if (bound_port < 0) {
-		throw IOException("Failed to start DuckLake REST server on %s:%llu", host, port);
+		throw IOException("Failed to start DuckLake REST server on %s:%llu, the address may be in use, not permitted "
+		                  "or not valid",
+		                  host, port);
 	}
 	listen_uri = StringUtil::Format("http://%s:%d", host, bound_port);
 	server_thread = std::thread([this]() { server->listen_after_bind(); });
