@@ -1169,8 +1169,7 @@ public:
 	bool HasListedFileDeletions(const string &deletion_table);
 	//! The renames that move the tables of the first batch back, while nothing else of the migration ran
 	string V2_0RenameUndoSql(const V2_0Layout &layout);
-	//! Verifies the steps that refuse rows, a refused catalog gets its first batch moved back and attaches at its
-	//! version
+	//! Verifies the steps that refuse rows, a refused catalog gets its first batch moved back and keeps its version
 	void VerifyV2_0RefusingSteps(const V2_0Layout &layout, const string &from_version);
 	//! The first step of 2.0 the catalog lacks, empty for a complete layout
 	string MissingV2_0Step();

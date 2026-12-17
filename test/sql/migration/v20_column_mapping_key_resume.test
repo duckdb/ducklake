@@ -79,6 +79,13 @@ ALTER TABLE meta.ducklake_data_file RENAME TO ducklake_data_file_ranges
 statement ok
 ALTER TABLE meta.ducklake_delete_file RENAME TO ducklake_delete_file_ranges
 
+# the second batch stopped behind its copy
+statement ok
+CREATE TABLE meta.ducklake_column_mapping_rebuild(mapping_id BIGINT PRIMARY KEY, table_id BIGINT, type VARCHAR)
+
+statement ok
+INSERT INTO meta.ducklake_column_mapping_rebuild SELECT * FROM meta.ducklake_column_mapping_old
+
 statement ok
 DETACH dl
 
