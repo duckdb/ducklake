@@ -1,0 +1,197 @@
+# name: test/sql/branches/branch_expire_snapshots_forks.test
+# description: an expiry on a branch keeps what a branch on it or a tag of main still reads
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev writes two files at its snapshots 3 and 4, child continues from dev at 4 by a row written by hand
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+SET VARIABLE ended_file = (SELECT MAX(data_file_id) FROM meta.ducklake_data_file)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (50, 'child', 1, 4)
+
+# dev ends its first file at 5, deletes from the file it inherits at 6, ends that file at 7 and writes a file at 8
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+# a tag of main names snapshot 6 of dev and a tag past its time snapshot 5, only rows written by hand make such tags
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag
+SELECT 'pin', 6, MAX(snapshot_id), NULL, 0, 1 FROM meta.ducklake_snapshot WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag
+SELECT 'old', 5, MAX(snapshot_id), TIMESTAMPTZ '2000-01-01 00:00:00+00', 0, 1
+FROM meta.ducklake_snapshot WHERE branch_id = 0
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the fork of child and the snapshot the live tag names stay, the tag past its time keeps nothing
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3, 4, 5, 6]) ORDER BY snapshot_id
+----
+3
+5
+
+statement ok
+CALL disable_logging()
+
+# the guard of the expiry names the fork of child
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%f.begin_snapshot <= 4 AND (f.end_snapshot IS NULL OR 4 < f.end_snapshot)%'
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the expiry of a branch ends no tag, the row of the tag past its time waits for an expiry of main
+query I
+SELECT tag_name FROM meta.ducklake_snapshot_tag ORDER BY tag_name
+----
+old
+pin
+
+query I
+SELECT COUNT(*) FROM meta.ducklake_snapshot_tag_visibility
+----
+0
+
+# the file dev ended at 5 began at 3, child reads it through its fork at 4, so it stays
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_data_file WHERE data_file_id = getvariable('ended_file')),
+    (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+1	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS child (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'child', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM child.t
+----
+[1, 2, 10, 11]
+
+statement ok
+DETACH child
+
+# with child dropped its fork can go, and with it the file
+statement ok
+CALL ducklake_drop_branch('dl', 'child')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [4]) ORDER BY snapshot_id
+----
+4
+
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_data_file WHERE data_file_id = getvariable('ended_file')),
+    (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion
+     WHERE data_file_id = getvariable('ended_file'))
+----
+0	1
+
+# the tag still holds snapshot 6, without the tag it goes
+query I
+SELECT COUNT(*) FROM ducklake_expire_snapshots('dev', versions => [6])
+----
+0
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_tag WHERE tag_name = 'pin'
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [6]) ORDER BY snapshot_id
+----
+6
+
+# the delete file of dev on the file it inherits and ended stays with dev, the inherited file is one of main
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_delete_file), (SELECT COUNT(*) FROM meta.ducklake_file_visibility
+    WHERE branch_id = 0)
+----
+1	1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+# the drop of dev takes that delete file and the two files dev still holds
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_delete_file), (SELECT COUNT(*) FROM meta.ducklake_data_file)
+----
+0	1
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+# the file of main is the one file left
+query I
+SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+include test/template/branch_write_invariants.test_template
