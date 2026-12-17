@@ -182,6 +182,10 @@ CREATE MACRO pick_read(query) AS CASE
     WHEN query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter%' THEN 'id counter'
     ELSE query END
 
+# the attach of dev loads its catalog ahead of the logged call
+statement ok
+SELECT count(*) FROM dev.t
+
 # the pick of snapshot 7 of main, called on the attach of dev, returns one row for its table
 statement ok
 CALL truncate_duckdb_logs()
