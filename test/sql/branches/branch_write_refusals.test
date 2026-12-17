@@ -395,6 +395,33 @@ ROLLBACK
 
 include test/template/branch_lake_state.test_template
 
+# in a transaction that cannot write the flush and the checkpoint are refused as on main
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_flush_inlined_data('dev')
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CHECKPOINT dev
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
 # a flush in a transaction of its own passes, dev holds no row of its own here and the call moves nothing
 query TTI
 CALL ducklake_flush_inlined_data('dev')
@@ -510,7 +537,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-52	1
+54	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok
