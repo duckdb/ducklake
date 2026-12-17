@@ -271,6 +271,7 @@ public:
 	[[noreturn]] static void ThrowIndexConflict(idx_t index, const char *action, const char *conflict_action);
 	void CheckForConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
 	                       const DuckLakeCommitContext &context) const;
+	[[noreturn]] static void ThrowNameConflict(const string &name, const char *action, const char *conflict_action);
 	//! The rules of a commit over what it changed and what others changed since its snapshot
 	static void CheckChangeConflicts(const TransactionChangeInformation &changes,
 	                                 const SnapshotChangeInformation &other_changes,
