@@ -3,6 +3,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/to_string.hpp"
+#include "duckdb/common/types/validity_mask.hpp"
 
 #include <cstring>
 
@@ -615,7 +616,7 @@ struct ArrowIPCWriter {
 		out.append(padded - metadata.size(), '\0');
 	}
 
-	//! The fixed width values of an array with NULL rows, at an index of the buffers of its batch
+	//! A fixed width buffer of a batch that holds NULL rows
 	struct NullValues {
 		idx_t buffer_index;
 		const uint8_t *validity;
@@ -636,7 +637,7 @@ struct ArrowIPCWriter {
 	}
 
 	static bool IsNull(const uint8_t *validity, idx_t row) {
-		return !(validity[row / 8] & (1 << (row % 8)));
+		return !TemplatedValidityMask<uint8_t>::RowIsValid(validity[row / 8], row % 8);
 	}
 
 	static void AddArray(const ArrowSchema &schema, const ArrowArray &array, BatchLayout &layout) {
@@ -1144,7 +1145,6 @@ string RESTArrowIPC::Write(const ArrowSchema &schema, const vector<ArrowArray> &
 				memcpy(&out[body_start + NumericCast<idx_t>(buffers[i].first)], buffer.first, buffer.second);
 			}
 		}
-		// the values of NULL rows are zero
 		for (auto &values : layout.null_values) {
 			auto start = &out[body_start + NumericCast<idx_t>(buffers[values.buffer_index].first)];
 			for (idx_t row = 0; row < values.count; row++) {
