@@ -472,7 +472,7 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, TableFunctionBindInput &input,
                                                         TableIndex bind_index, vector<Identifier> &return_names) {
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	ducklake_catalog.VerifyWritable();
+	DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, ducklake_catalog);
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
 	bool on_branch = ducklake_catalog.OnBranch();
 	if (on_branch && (transaction.ChangesMade() || transaction.HoldsBranchFlush())) {

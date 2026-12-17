@@ -674,7 +674,7 @@ vector<DuckLakeSnapshotInfo> RESTMetadataManager::GetAllSnapshots(const DuckLake
 
 // LCOV_EXCL_START
 // the bind of the expiry refuses REST catalogs
-void RESTMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots) {
+void RESTMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) {
 	ThrowMaintenanceOnServer("expiring snapshots");
 }
 // LCOV_EXCL_STOP
@@ -1008,12 +1008,15 @@ void RESTMetadataManager::OnEntryChanged(CatalogEntry &entry) {
 		return;
 	}
 	auto &table = entry.Cast<DuckLakeTableEntry>();
+	auto &last_request = *catalog_requests.back();
+	if (last_request.type == RESTAlterRequest::TYPE) {
+		last_request.Cast<RESTAlterRequest>().next_column_id = transaction.NumberedFrom(table);
+	}
 	auto partition_data = table.GetPartitionData();
 	if (!partition_data || !DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id)) {
 		return;
 	}
 	// files written for the new partitioning refer to it by this id
-	auto &last_request = *catalog_requests.back();
 	if (last_request.type == RESTCreateTableRequest::TYPE) {
 		last_request.Cast<RESTCreateTableRequest>().partition_id = partition_data->partition_id;
 	} else if (last_request.type == RESTAlterRequest::TYPE) {
@@ -1143,10 +1146,30 @@ void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tran
 	auto &requests = request.requests;
 	// deletes go first, as the catalog changes of the transaction can depend on them (e.g. SET NOT NULL)
 	AddDeletes(transaction_changes, requests);
+	auto &dropped_tables = transaction_changes.dropped_tables;
 	for (auto &catalog_request : catalog_requests) {
+		if (catalog_request->type == RESTAlterRequest::TYPE) {
+			auto &alter = catalog_request->Cast<RESTAlterRequest>();
+			if (alter.entry_id >= 0 &&
+			    dropped_tables.find(TableIndex(NumericCast<idx_t>(alter.entry_id))) != dropped_tables.end()) {
+				// the alters of a table that the transaction drops name no number
+				alter.next_column_id = optional_idx();
+			}
+		}
 		requests.push_back(std::move(catalog_request));
 	}
 	catalog_requests.clear();
+	// drops go ahead of the creations, a new branch can take the name of a dropped one
+	for (auto &branch : flush_transaction.GetDroppedBranches()) {
+		auto &drop_branch = AddRequest<RESTDropBranchRequest>(requests);
+		drop_branch.branch_name = branch.name;
+		drop_branch.branch_id = branch.branch_id;
+	}
+	for (auto &branch : flush_transaction.GetNewBranches()) {
+		auto &create_branch = AddRequest<RESTCreateBranchRequest>(requests);
+		create_branch.branch_name = branch.name;
+		create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
+	}
 	// inserts go last, they are in the format of the tables at the end of the transaction
 	AddInserts(transaction_changes, requests);
 	if (transaction_snapshot.snapshot_id != DConstants::INVALID_INDEX) {

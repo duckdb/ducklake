@@ -264,12 +264,17 @@ public:
 	//! Replaces the error with a conflict with other commits or with what the chain check of the branch finds
 	bool FindConflictWithOtherCommits(const TransactionChangeInformation &changes, const DuckLakeCommitContext &context,
 	                                  ErrorData &error);
+	//! The next column id the transaction read for the table, set once the table numbered a column from it
+	optional_idx NumberedFrom(const DuckLakeTableEntry &table) const;
 	//! The tables that existed before the transaction and whose columns it numbered, with the move of their counter
 	map<TableIndex, DuckLakeColumnCounterMove> GetNumberedTables() const;
 	//! Fails with the conflict of an alter when the counter of a numbered table no longer holds what was read
 	void CheckColumnCounters(const DuckLakeCommitContext &context) const;
+	//! Throws the conflict of an action on the entry with the index that another transaction changed
+	[[noreturn]] static void ThrowIndexConflict(idx_t index, const char *action, const char *conflict_action);
 	void CheckForConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
 	                       const DuckLakeCommitContext &context) const;
+	[[noreturn]] static void ThrowNameConflict(const string &name, const char *action, const char *conflict_action);
 	//! The rules of a commit over what it changed and what others changed since its snapshot
 	static void CheckChangeConflicts(const TransactionChangeInformation &changes,
 	                                 const SnapshotChangeInformation &other_changes,
