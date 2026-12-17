@@ -176,6 +176,7 @@
         "test/sql/migration/v10_inlined_nested_types.test",
         "test/sql/partitioning/merge_adjacent_hive_default_value.test",
         "test/sql/partitioning/update_partition_epoch.test",
+        "test/sql/remove_files/remove_local_file_flushed_rows.test",
         "test/sql/rewrite_data_files/insert_delete_loop.test",
         "test/sql/rewrite_data_files/test_rewrite_inlined_schema_change.test",
         "test/sql/rewrite_data_files/test_rewrite_max_files.test",
