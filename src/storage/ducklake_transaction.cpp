@@ -1743,6 +1743,7 @@ void DuckLakeTransaction::ReportPostCommitError(const string &message) {
 void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
                                         const TransactionChangeInformation &transaction_changes,
                                         const DuckLakeRetryConfig &retry_config) {
+	metadata_manager->ResetCommitAttempt();
 	vector<unique_ptr<SQLStatement>> inlined_inserts;
 	DuckLakeCommitContext context;
 	context.conflict_query_executor = [&](string q) -> unique_ptr<QueryResult> {
@@ -1879,6 +1880,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		option_lock_failed = false;
 		inlined_inserts.clear();
 		metadata_manager->ClearInlinedTableCaches();
+		metadata_manager->ResetCommitAttempt();
 		connection->BeginTransaction();
 		snapshot.reset();
 	};
@@ -1898,6 +1900,9 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 	context.query_metadata = [&](string q) {
 		return metadata_manager->Query(q);
 	};
+	context.get_inlined_tables_for_commit = [&](const set<TableIndex> &table_ids) {
+		return metadata_manager->GetInlinedTablesForCommit(table_ids);
+	};
 	context.execute_in_transaction = [&](string q) {
 		return metadata_manager->ExecuteDropInTransaction(q);
 	};
@@ -1909,8 +1914,8 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		return metadata_manager->TryAppendDataFiles(snapshot, files, new_tables);
 	};
 	context.write_inlined_tables = [&](DuckLakeSnapshot snapshot, const vector<DuckLakeTableInfo> &tables,
-	                                   const set<TableIndex> &replaced_tables) {
-		return metadata_manager->WriteNewInlinedTables(snapshot, tables, replaced_tables);
+	                                   const set<TableIndex> &replaced_tables, set<string> &dropped_inlined_tables) {
+		return metadata_manager->WriteNewInlinedTables(snapshot, tables, replaced_tables, dropped_inlined_tables);
 	};
 	context.write_inlined_file_deletes = [&](const vector<DuckLakeInlinedFileDeletionInfo> &new_deletes) {
 		return metadata_manager->WriteNewInlinedFileDeletesSqlBatch(new_deletes);
@@ -2038,6 +2043,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 	// a catalog that commits each statement publishes the changes when it runs the batch
 	context.publishes_with_batch = metadata_manager->CommitsEachStatement();
 	context.catalog_version = ducklake_catalog.GetDuckLakeVersion();
+	context.supports_data_modifying_cte = metadata_manager->SupportsDataModifyingCTE();
 	context.commit_chain = ducklake_catalog.AttachedChain();
 	if (ducklake_catalog.OnBranch()) {
 		context.verify_branch_writes = [&]() {
@@ -3351,6 +3357,10 @@ void DuckLakeTransaction::DropFile(TableIndex table_id, DataFileIndex data_file_
 	auto &stats = state->dropped_file_stats[table_id];
 	stats.row_count += row_count;
 	stats.file_size_bytes += file_size_bytes;
+}
+
+void DuckLakeTransaction::MarkAllFilesDropped(TableIndex table_id, idx_t snapshot_id) {
+	state->dropped_file_stats.at(table_id).all_files_dropped_at = snapshot_id;
 }
 
 void DuckLakeTransaction::MarkDeleteAttempted(TableIndex table_id) {

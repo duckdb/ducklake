@@ -1,5 +1,8 @@
 benchmark/micro/show_all_tables.benchmark
 benchmark/micro/compaction/merge_adjacent_small_files.benchmark
+benchmark/micro/compaction/merge_adjacent_unrelated_files.benchmark
+benchmark/micro/compaction/merge_adjacent_unrelated_deletes_v10.benchmark
+benchmark/micro/compaction/merge_adjacent_unrelated_deletes_v11.benchmark
 benchmark/micro/compaction/merge_adjacent_partitioned.benchmark
 benchmark/micro/compaction/merge_adjacent_empty_tables.benchmark
 benchmark/micro/compaction/merge_adjacent_old_partition_spec.benchmark

@@ -42,12 +42,16 @@ COMMIT
 query I
 SELECT record_count FROM meta.ducklake_table_stats
 ----
-40
+45
 
 query I
 SELECT count(*) FROM dl.a
 ----
 42
+
+# Simulate an older writer that missed the five records of the flushed file.
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 40
 
 statement ok
 CALL ducklake_create_branch('dl', 'dev')

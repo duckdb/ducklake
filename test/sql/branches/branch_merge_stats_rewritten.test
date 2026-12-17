@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_stats_rewritten.test
-# description: a merge keeps the record count of main above its rows behind a rewrite that left the bounds as they were
+# description: a merge adds rows to the stored count after a rewrite cleared the old bounds
 # group: [branches]
 
 require ducklake
@@ -47,12 +47,12 @@ CALL ducklake_rewrite_data_files('dl', '{name}', delete_threshold => 0)
 
 endloop
 
-# each rewrite removed the deleted row and kept its count and its bound
+# each rewrite removed the deleted row and cleared its bound
 query II
 SELECT table_id, record_count FROM meta.ducklake_table_stats ORDER BY ALL
 ----
-1	6
-2	4
+1	5
+2	3
 
 query II
 SELECT (SELECT count(*) FROM dl.added), (SELECT count(*) FROM dl.blob)
@@ -62,8 +62,8 @@ SELECT (SELECT count(*) FROM dl.added), (SELECT count(*) FROM dl.blob)
 query II
 SELECT table_id, max_value FROM meta.ducklake_table_column_stats WHERE column_id = 1 ORDER BY ALL
 ----
-1	100
-2	100
+1	NULL
+2	NULL
 
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
@@ -95,12 +95,12 @@ SELECT c FROM dl.{name} ORDER BY c DESC LIMIT 1
 
 endloop
 
-# the rows of the branch join each count, which stays above the rows of main
+# the rows of the branch join each count, and the old bounds stay cleared
 query II
 SELECT table_id, record_count FROM meta.ducklake_table_stats ORDER BY ALL
 ----
-1	8
-2	6
+1	7
+2	5
 
 query II
 SELECT (SELECT count(*) FROM dl.added), (SELECT count(*) FROM dl.blob)
@@ -110,5 +110,5 @@ SELECT (SELECT count(*) FROM dl.added), (SELECT count(*) FROM dl.blob)
 query II
 SELECT table_id, max_value FROM meta.ducklake_table_column_stats WHERE column_id = 1 ORDER BY ALL
 ----
-1	100
-2	100
+1	NULL
+2	NULL

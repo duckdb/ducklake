@@ -25,6 +25,9 @@ public:
 	bool SupportsAppender() const override {
 		return false;
 	}
+	bool SupportsDataModifyingCTE() const override {
+		return true;
+	}
 	bool DroppedTablesStayReadable() const override {
 		return false;
 	}
@@ -42,12 +45,15 @@ public:
 
 	string GetColumnTypeInternal(const LogicalType &type) override;
 	string GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness) const override;
+	identifier_set_t GetInlinedTableNames(TableIndex table_id) override;
+	unique_ptr<QueryResult> GetInlinedTablesForCommit(const set<TableIndex> &table_ids) override;
 	bool ListsInlinedDeletionTables() const override {
 		return true;
 	}
 	unordered_set<string> ListInlinedDeletionTables() override;
 	void MigrateInlinedDataTypes() override;
-	bool IsRetryableCommitError(const string &message) const override;
+	void ResetCommitAttempt() override;
+	bool IsRetryableCommitError(const string &message) override;
 	bool ProbeMetadataColumns() override;
 	string CommitErrorWithoutQuery(const string &message) const override;
 	string ConfigOptionLockSql() const override;
@@ -61,6 +67,11 @@ public:
 	bool NewTablesRequireCacheClear() const override {
 		return false;
 	}
+
+private:
+	set<string> read_inlined_tables;
+	set<string> failed_inlined_table_locks;
+	bool RemovedInlinedTableAfterRollback(const string &message);
 
 protected:
 	string GetLatestSnapshotQuery() const override;

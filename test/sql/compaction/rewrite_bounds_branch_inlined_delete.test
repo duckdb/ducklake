@@ -1,0 +1,75 @@
+# name: test/sql/compaction/rewrite_bounds_branch_inlined_delete.test
+# description: The totals of a rewrite on main ignore the inlined file deletions of a branch
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (10), (11)
+
+# the first file holds no stats of the column j, so the rewrite below cannot compute the bounds from its files
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (0, 0), (1, 1)
+
+# main deletes the row 0 of its second file with an inlined deletion
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot),
+       (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_data_file)
+----
+5	[0, 1]
+
+# dev forks at that snapshot and deletes the first row of the first file at a snapshot of its own
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 5)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 5 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, NULL, NULL, NULL, NULL, 1)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 VALUES (0, 0, 6, 1)
+
+# the rewrite of main writes the second file again without the row 0, the deletion of dev leaves main unchanged
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 10, 11]
+
+query II
+SELECT min(i), max(i) FROM dl.t
+----
+1	11
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+3
