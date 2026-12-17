@@ -1082,6 +1082,10 @@ bool DuckLakeTransaction::HasPendingWrites() {
 	       !cleaned_up_files.empty() || !state->flushed_inlined_tables.empty();
 }
 
+bool DuckLakeTransaction::SupportsBranches() const {
+	return ducklake_catalog.SupportsBranching() || metadata_manager->IsRemote();
+}
+
 bool DuckLakeTransaction::SupportsBranchWrites() const {
 	// a transaction of several statements that shows concurrent commits runs one read at several states
 	return !metadata_manager->ShowsConcurrentCommits() || metadata_manager->CommitsEachStatement();
@@ -2319,6 +2323,10 @@ void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_s
 	}
 	CheckNotExpiredInTransaction(parent_branch_snapshot, "branch from");
 	QueueNewBranch(name, ducklake_catalog.AttachedChain().OwnerOf(parent_branch_snapshot), parent_branch_snapshot);
+	if (GetMetadataManager().IsRemote()) {
+		// the name can have read a branch that another commit dropped since
+		ForgetSnapshotName(name);
+	}
 }
 
 void DuckLakeTransaction::QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot) {
@@ -2332,12 +2340,16 @@ void DuckLakeTransaction::QueueNewBranch(const string &name, idx_t parent_id, id
 }
 
 const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string &name, const char *change,
-                                                                   vector<DuckLakeBranchInfo> &branches) {
+                                                                   vector<DuckLakeBranchInfo> &branches,
+                                                                   optional_idx expected_branch_id) {
 	if (StringUtil::CIEquals(name, "main")) {
 		throw InvalidInputException("The main branch cannot be %s", change);
 	}
 	branches = GetMetadataManager().LoadBranches();
 	auto committed = DuckLakeBranchChain::FindBranch(branches, name, state->dropped_branches);
+	if (expected_branch_id.IsValid() && (!committed || committed->branch_id != expected_branch_id.GetIndex())) {
+		DuckLakeTransactionState::ThrowNameConflict(name, "drop branch", "dropped it already");
+	}
 	if (!committed) {
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 	}
@@ -2348,7 +2360,7 @@ const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string 
 	return *committed;
 }
 
-void DuckLakeTransaction::DropBranch(const string &name) {
+void DuckLakeTransaction::DropBranch(const string &name, optional_idx expected_branch_id) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	auto &new_branches = state->new_branches;
 	auto pending = DuckLakeBranchChain::FindBranch(new_branches, name);
@@ -2361,25 +2373,13 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 		new_branches.erase_at(NumericCast<idx_t>(pending.get() - new_branches.data()));
 		committed_tag_names.erase(name);
 		committed_branch_names.erase(name);
-		{
-			// the name asks the committed rows again in every spelling
-			lock_guard<mutex> cache_guard(snapshot_lock);
-			for (auto entry = snapshot_cache.begin(); entry != snapshot_cache.end();) {
-				auto &unit = StructType::GetChildName(entry->first.type(), 0);
-				auto &version = StructValue::GetChildren(entry->first)[0];
-				if (unit == "version" && version.type().id() == LogicalTypeId::VARCHAR &&
-				    StringUtil::CIEquals(StringValue::Get(version), name)) {
-					entry = snapshot_cache.erase(entry);
-				} else {
-					entry++;
-				}
-			}
-		}
+		// the name asks the committed rows again in every spelling
+		ForgetSnapshotName(name);
 		ExpireReleasedSnapshots();
 		return;
 	}
 	vector<DuckLakeBranchInfo> branches;
-	auto &committed = LoadCommittedBranch(name, "dropped", branches);
+	auto &committed = LoadCommittedBranch(name, "dropped", branches, expected_branch_id);
 	auto child = state->FindContinuingBranch(branches, committed.branch_id);
 	if (child) {
 		throw InvalidInputException("Cannot drop branch \"%s\", branch \"%s\" continues from it", committed.name,
@@ -2387,6 +2387,24 @@ void DuckLakeTransaction::DropBranch(const string &name) {
 	}
 	// what the branch kept from an expiry is released by the commit of the drop, not inside this transaction
 	state->dropped_branches.push_back(committed);
+	if (GetMetadataManager().IsRemote()) {
+		// a cached read by the name would answer a version of another type that compares equal
+		ForgetSnapshotName(name);
+	}
+}
+
+void DuckLakeTransaction::ForgetSnapshotName(const string &name) {
+	lock_guard<mutex> guard(snapshot_lock);
+	for (auto entry = snapshot_cache.begin(); entry != snapshot_cache.end();) {
+		auto &unit = StructType::GetChildName(entry->first.type(), 0);
+		auto version = GetLookupVersion(StructValue::GetChildren(entry->first)[0]);
+		if (unit == "version" && version.type().id() == LogicalTypeId::VARCHAR &&
+		    StringUtil::CIEquals(StringValue::Get(version), name)) {
+			entry = snapshot_cache.erase(entry);
+		} else {
+			entry++;
+		}
+	}
 }
 
 void DuckLakeTransaction::ResetBranch(const string &name, const BoundAtClause &at_clause,
@@ -2524,8 +2542,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	vector<DuckLakeBranchInfo> result;
-	// the server may have migrated the DuckLake since a remote catalog attached
-	if (!ducklake_catalog.SupportsBranching() && !GetMetadataManager().IsRemote()) {
+	if (!SupportsBranches()) {
 		return result;
 	}
 	for (auto &branch : GetMetadataManager().LoadBranches()) {
@@ -2538,6 +2555,10 @@ vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
 	});
 	result.insert(result.end(), state->new_branches.begin(), state->new_branches.end());
 	return result;
+}
+
+const vector<DuckLakeBranchInfo> &DuckLakeTransaction::GetNewBranches() const {
+	return state->new_branches;
 }
 
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetDroppedBranches() {
@@ -2969,6 +2990,12 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 	if (!pending && !tag_gone && !branch_gone) {
 		return optional_idx();
 	}
+	if (metadata_manager->IsRemote()) {
+		// a REST catalog changes no tags and cannot list them, the name is a branch of this transaction
+		throw NotImplementedException("A DuckLake REST catalog does not read branch \"%s\" by its name in the "
+		                              "transaction that creates or drops it: commit first",
+		                              name);
+	}
 	// a live tag answers first, what this transaction dropped under the name gives way to the other kind
 	optional_idx resolved;
 	if (!tag_gone) {
@@ -3002,6 +3029,11 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 	return resolved;
 }
 
+Value DuckLakeTransaction::GetLookupVersion(const Value &version) const {
+	// a REST catalog sends a version of any type as its text
+	return metadata_manager->IsRemote() ? Value(version.ToString()) : version;
+}
+
 DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at_clause, SnapshotBound bound) {
 	if (!at_clause) {
 		// no AT-clause - get the latest snapshot
@@ -3009,10 +3041,11 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at
 	}
 	auto &version = at_clause->GetValue();
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(version);
-	if (at_clause->Unit() == "version" && version.type().id() == LogicalTypeId::VARCHAR &&
-	    !DuckLakeUtil::TryParseSnapshotId(version)) {
+	auto lookup_version = GetLookupVersion(version);
+	if (at_clause->Unit() == "version" && lookup_version.type().id() == LogicalTypeId::VARCHAR &&
+	    !DuckLakeUtil::TryParseSnapshotId(lookup_version)) {
 		// the tags and branches this transaction changed are not in the metadata yet
-		auto &name = StringValue::Get(version);
+		auto &name = StringValue::Get(lookup_version);
 		lock_guard<mutex> tag_guard(snapshot_tag_lock);
 		auto changed_snapshot = ResolveChangedSnapshotName(name);
 		if (changed_snapshot.IsValid()) {

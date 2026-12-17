@@ -947,7 +947,7 @@ structure BranchInfo {
     @required
     branch_id: UInt64
 
-    /// The name of the branch.
+    /// The name of the branch, empty for a branch whose name `ducklake_reset_branch` moved to a new branch.
     @required
     @cppMember("name")
     branch_name: String

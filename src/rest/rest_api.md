@@ -88,6 +88,14 @@ client directly, so the data path has to be accessible from both the client and 
 
 ### Branches
 
+A server serves the `main` branch of its DuckLake. A catalog that is attached at a branch is not served, and when
+the served catalog is attached again at a branch while the server runs, every request fails with a `501` until it
+is attached at `main` again. A client cannot attach with a `BRANCH` other than `main`. A client of a catalog at
+`main` creates and drops branches with `ducklake_create_branch` and `ducklake_drop_branch`. They are changes of
+its transaction and travel in its commit (`create_branch`, `drop_branch`). A client lists the branches with
+`ducklake_branches` (`GET /v1/branches`) and reads `main`, a snapshot tag or a branch by its name wherever it
+names a version; a branch that holds a snapshot of its own is not read through the server. A client refuses a
+read by the name of a branch in the transaction that creates or drops the branch, until that transaction commits.
 A served catalog reads one branch of its DuckLake: `main`, or the branch that it is attached at. A branch is served as
 `main` is: a catalog that is attached with `BRANCH` in the database of the server is served by its name, under a prefix
 of its own, and the requests under that prefix answer for that branch. No request but `config` names the branch that it
@@ -350,9 +358,9 @@ Response: [`SnapshotData`](#snapshotdata).
 
 Returns the branches of the DuckLake.
 
-The list is the one of `ducklake_branches` on the DuckLake that the server serves, `main` and every branch that was
-created and not dropped. A DuckLake before 2.0 has no branches and answers an empty list. The request reads the
-branches in a transaction of its own, so a client transaction that lists twice can get two lists.
+The list is the one of `ducklake_branches` on the DuckLake that the server serves, `main` and every branch that
+exists. A DuckLake before 2.0 has no branches and answers an empty list. The request reads the branches in a
+transaction of its own, so a client transaction that lists twice can get two lists.
 
 `GET /v1/branches`
 
@@ -532,8 +540,9 @@ through negative placeholder ids: `-1` is the first entry (schema, table, view, 
 `-2` the second one, etc. A request that creates an entry sets its `placeholder_id`.
 
 Clients send the deletes of committed data first, then the catalog changes in the order in which they were made,
-and then the inserted data in the format of the tables at the end of the transaction. This order matters: e.g. a
-`SET NOT NULL` that follows a delete of the `NULL` rows only succeeds after the delete.
+then the branches that the transaction drops and the branches that it creates, and then the inserted data in the
+format of the tables at the end of the transaction. This order matters: e.g. a `SET NOT NULL` that follows a delete
+of the `NULL` rows only succeeds after the delete.
 
 Requests refer to existing entries by their ids, so they act on the entry that the client saw, whatever other
 transactions did to its name since.
@@ -731,6 +740,33 @@ Request:
 
 Response: as for [`commit_transaction`](#commit_transaction).
 
+### `create_branch`
+
+Creates a branch that continues from a snapshot of `main`, as `ducklake_create_branch` does. The branch gets its
+id when the transaction commits.
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch_name` | `string` | The name of the branch. |
+| `snapshot_id` | `uint64` | The snapshot that the branch continues from. |
+
+Response: as for [`commit_transaction`](#commit_transaction).
+
+### `drop_branch`
+
+Drops a branch, as `ducklake_drop_branch` does.
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch_name` | `string` | The name of the branch. |
+| `branch_id` | `uint64` | The id of the branch, as `branches` returns it. The commit fails with a `409` if the name no longer names this branch. The drop of a branch that an earlier request of the same commit creates cancels the creation, whatever the id. |
+
+Response: as for [`commit_transaction`](#commit_transaction).
+
 ## Types
 
 The structures that the endpoints share. Fields that are optional can be `null` or absent; the server and the
@@ -829,7 +865,7 @@ A branch of the DuckLake.
 | Field | Type | Description |
 |-------|------|-------------|
 | `branch_id` | `uint64` | The id of the branch, `0` for `main`. |
-| `branch_name` | `string` | The name of the branch. |
+| `branch_name` | `string` | The name of the branch, empty for a branch whose name `ducklake_reset_branch` moved to a new branch. |
 | `parent_id` | `uint64` (optional) | The id of the branch that the branch continues from, absent for `main`. |
 | `parent_branch_snapshot` | `uint64` (optional) | The snapshot of that branch that the branch continues from, absent for `main`. It is a snapshot id of the lineage of that branch. |
 
