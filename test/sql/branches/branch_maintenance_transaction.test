@@ -1,0 +1,218 @@
+# name: test/sql/branches/branch_maintenance_transaction.test
+# description: a merge or a rewrite of a branch commits with an expiry in one transaction, a rollback leaves the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+# a rolled back merge and expiry leave the branch as it was
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_adjacent_files('dev')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3])
+----
+3
+
+statement ok
+ROLLBACK
+
+query I
+SELECT snapshot_id FROM meta.ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id
+----
+3
+4
+5
+
+query I
+SELECT COUNT(*) FROM meta.ducklake_data_file
+----
+4
+
+query I
+SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+4
+
+# a merge and an expiry commit as one snapshot of the branch
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_adjacent_files('dev')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3, 4]) ORDER BY snapshot_id
+----
+3
+4
+
+statement ok
+COMMIT
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 6
+----
+merge_adjacent:1,expired_snapshot:3,expired_snapshot:4
+
+query I
+SELECT snapshot_id FROM meta.ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id
+----
+5
+6
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10, 11, 12]
+
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+# a rolled back rewrite and expiry leave the branch as it was too
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rewrite_data_files('dev', delete_threshold => 0)
+
+query I
+SELECT COUNT(*) FROM ducklake_expire_snapshots('dev', versions => [5])
+----
+1
+
+statement ok
+ROLLBACK
+
+query I
+SELECT snapshot_id FROM meta.ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id
+----
+5
+6
+7
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 11, 12]
+
+statement ok
+SET VARIABLE stats_before = (SELECT (record_count, next_row_id, file_size_bytes)::VARCHAR
+    FROM meta.ducklake_table_stats)
+
+statement ok
+SET VARIABLE column_stats_before = (SELECT list((column_id, min_value, max_value) ORDER BY column_id)::VARCHAR
+    FROM meta.ducklake_table_column_stats)
+
+# a rewrite and an expiry commit as one snapshot, the expiry leaves the head of the moment
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rewrite_data_files('dev', delete_threshold => 0)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [5, 6, 7]) ORDER BY snapshot_id
+----
+5
+6
+
+statement ok
+COMMIT
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 8
+----
+rewrite_delete:1,expired_snapshot:5,expired_snapshot:6
+
+# the count, the size and the bounds of the table are those of main, the rewrite of dev leaves them
+query II
+SELECT (SELECT (record_count, next_row_id, file_size_bytes)::VARCHAR FROM meta.ducklake_table_stats)
+    = getvariable('stats_before'),
+    (SELECT list((column_id, min_value, max_value) ORDER BY column_id)::VARCHAR FROM meta.ducklake_table_column_stats)
+    = getvariable('column_stats_before')
+----
+true	true
+
+query I
+SELECT snapshot_id FROM meta.ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id
+----
+7
+8
+
+# snapshot 7 still reads the merged file, only the three sources of the merge are scheduled
+query I
+SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+3
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 11, 12]
+
+# as on main a transaction that compacts makes no other data change
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (14)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dev')
+
+statement error
+COMMIT
+----
+Transactions can either make changes OR perform compaction - not both
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 11, 12, 13]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1]
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
