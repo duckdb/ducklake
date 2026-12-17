@@ -160,22 +160,6 @@ ALTER TABLE nested_target ALTER id TYPE "NULL"
 ----
 only widening type promotions are allowed
 
-# a map key of the type NULL has no values that a promotion could make equal
-statement ok
-CREATE OR REPLACE TABLE null_keys(m MAP("NULL", VARCHAR), z MAP("NULL", VARCHAR))
-
-statement ok
-ALTER TABLE null_keys ALTER m TYPE MAP(DOUBLE, VARCHAR)
-
-statement ok
-ALTER TABLE null_keys ALTER z TYPE MAP(TIMESTAMPTZ, VARCHAR)
-
-query II
-SELECT column_name, column_type FROM (DESCRIBE null_keys)
-----
-m	MAP(DOUBLE, VARCHAR)
-z	MAP(TIMESTAMP WITH TIME ZONE, VARCHAR)
-
 endloop
 
 statement ok

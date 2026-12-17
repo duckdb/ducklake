@@ -267,3 +267,23 @@ statement error
 ALTER TABLE ducklake.below ALTER s SET DATA TYPE INTEGER
 ----
 <REGEX>:.*Type evolution is not supported from type STRUCT\(m MAP\(BIGINT, VARCHAR\)\) to type INTEGER.*
+
+# a map key of the type NULL has no values that a promotion could make equal, the type needs a 1.1 catalog
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/map_key_merging_promotion_v11.db' AS v11
+(DATA_PATH '{DATA_PATH}/map_key_merging_promotion_v11/', DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE v11.null_keys(m MAP("NULL", VARCHAR), z MAP("NULL", VARCHAR))
+
+statement ok
+ALTER TABLE v11.null_keys ALTER m TYPE MAP(DOUBLE, VARCHAR)
+
+statement ok
+ALTER TABLE v11.null_keys ALTER z TYPE MAP(TIMESTAMPTZ, VARCHAR)
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE v11.null_keys)
+----
+m	MAP(DOUBLE, VARCHAR)
+z	MAP(TIMESTAMP WITH TIME ZONE, VARCHAR)
