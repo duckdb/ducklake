@@ -71,6 +71,12 @@ CREATE MACRO call_read(query) AS CASE
     WHEN query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %' THEN 'snapshot rows'
     ELSE query END
 
+# the lake loads its catalog ahead of the calls
+query I
+SELECT count(*) FROM lake.t
+----
+2
+
 # a call that passes, the commit of dev that inserts 3
 statement ok
 BEGIN
