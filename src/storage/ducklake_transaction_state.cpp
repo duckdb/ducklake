@@ -3825,7 +3825,7 @@ void DuckLakeTransactionState::GetNewViewInfo(DuckLakeCommitState &commit_state,
 		auto lc = view.get().GetLocalChange();
 		if (lc.type == LocalChangeType::SET_COMMENT) {
 			view_comment_remaining++;
-		} else if (lc.type == LocalChangeType::SET_COLUMN_COMMENT && !lc.view_column_comment_name.empty()) {
+		} else if (lc.type == LocalChangeType::SET_COLUMN_COMMENT && lc.view_column_comment_name.IsSet()) {
 			view_column_comment_remaining[lc.view_column_comment_name]++;
 		}
 	}
@@ -3845,7 +3845,7 @@ void DuckLakeTransactionState::GetNewViewInfo(DuckLakeCommitState &commit_state,
 		}
 		case LocalChangeType::SET_COLUMN_COMMENT: {
 			auto local_change = view.GetLocalChange();
-			if (local_change.view_column_comment_name.empty()) {
+			if (!local_change.view_column_comment_name.IsSet()) {
 				throw InternalException("SET_COLUMN_COMMENT on view without view_column_comment_name");
 			}
 			auto &rem = view_column_comment_remaining[local_change.view_column_comment_name];
