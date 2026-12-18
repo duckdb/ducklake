@@ -251,6 +251,8 @@ public:
 	static bool IsDurableCommitError(const ErrorData &error);
 	//! Whether a commit that failed with the error may have been published anyway, as after a lost answer
 	static bool CommitMayHaveBeenPublished(const ErrorData &error);
+	//! Whether the error starts with one of the texts a rejecting answer of ducklake_commit starts with
+	static bool IsCommitRejection(const ErrorData &error);
 	//! Moves the outcome of the commit to what an attempt reports, never back: PUBLISHED is final
 	void ReportCommitOutcome(DuckLakeCommitOutcome reported) {
 		commit_outcome = MaxValue(commit_outcome, reported);
