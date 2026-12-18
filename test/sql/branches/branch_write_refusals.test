@@ -374,6 +374,40 @@ A DuckLake attached at a branch does not support flushing inlined data together 
 
 include test/template/branch_lake_state.test_template
 
+# a drop of an inherited snapshot tag behind the flush of its transaction is refused where the transaction commits
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+CALL ducklake_drop_tag('dev', 'v1')
+
+statement error
+COMMIT
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+include test/template/branch_lake_state.test_template
+
+# a flush behind a tag change of its transaction is refused where it is bound
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_tag('dev', 'v1')
+
+statement error
+CALL ducklake_flush_inlined_data('dev')
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
 # a second flush in one transaction is refused where it is bound
 statement ok
 BEGIN
@@ -533,7 +567,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-52	1
+54	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok
