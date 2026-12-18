@@ -1,6 +1,7 @@
 #include "metadata_manager/postgres_metadata_manager.hpp"
 #include "common/ducklake_util.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_metadata_info.hpp"
@@ -493,6 +494,15 @@ unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string
 	// gives up instead and leaves the table to a later cleanup
 	auto batch = "CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, 'SET LOCAL lock_timeout = 1');\n" + query;
 	return ExecuteInTransaction(batch);
+}
+
+unique_ptr<QueryResult> PostgresMetadataManager::AttachMetadata(const string &attach_query) {
+	auto &context = *transaction.GetConnection().context;
+	// postgres_scanner registers the setting when it is loaded and reads it when it attaches the database
+	ExtensionHelper::TryAutoLoadExtension(context, "postgres_scanner");
+	// Postgres joins the metadata queries with nested loops when it runs them as a whole
+	DuckLakeUtil::SetExtensionSetting(context, "pg_enable_remote_pushdown", Value::BOOLEAN(false));
+	return DuckLakeMetadataManager::AttachMetadata(attach_query);
 }
 
 void PostgresMetadataManager::ClearCache() {
