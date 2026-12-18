@@ -131,7 +131,9 @@
     {
       "reason": "Compacts or flushes files, which the REST server does itself: the files have to be in a data path that the server and the client both see, but the test attaches the client with a data path of its own",
       "paths": [
+        "test/sql/add_files/add_files_cached_path_reused_compaction.test",
         "test/sql/add_files/add_files_overlapping_globs.test",
+        "test/sql/add_files/add_files_row_lineage_columns.test",
         "test/sql/add_files/add_removed_files.test",
         "test/sql/alter/struct_evolution_reorder.test",
         "test/sql/catalog/nested_schema/nested_functions.test",
@@ -261,6 +263,7 @@
         "test/sql/general/default_path.test",
         "test/sql/general/metadata_parameters.test",
         "test/sql/general/missing_parquet.test",
+        "test/sql/general/scan_without_parquet.test",
         "test/sql/remove_orphans/metadata_in_data_path.test",
         "test/sql/issues/issue_1332.test"
       ]
@@ -916,7 +919,10 @@
         "test/sql/quack/branch_rebase_open_attach.test",
         "test/sql/quack/branch_rebase_stale_transaction.test",
         "test/sql/quack/branch_rebase_transaction_at_fork.test",
-        "test/sql/quack/branch_rebase_unknown_publication_internal_error.test"
+        "test/sql/quack/branch_rebase_unknown_publication_internal_error.test",
+        "test/sql/branches/branch_write_read_committed_rule_postgres.test",
+        "test/sql/quack/staged_commit_unknown_publication.test",
+        "test/sql/quack/rest_over_quack_unknown_publication.test"
       ]
     },
     {
@@ -1094,7 +1100,8 @@
         "test/sql/branches/branch_write_expire_rewrite_snapshot.test",
         "test/sql/branches/branch_write_feed_rewrite_below_fork.test",
         "test/sql/branches/branch_write_rewrite_same_id.test",
-        "test/sql/branches/branch_write_rewrite_lookup_statements.test"
+        "test/sql/branches/branch_write_rewrite_lookup_statements.test",
+        "test/sql/branches/branch_write_remove_partial_file.test"
       ]
     },
     {

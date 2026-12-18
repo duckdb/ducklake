@@ -158,7 +158,8 @@
         "test/sql/branches/branch_rebase_reset_concurrent_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_reset_held_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_stale_transaction_read_committed_postgres.test",
-        "test/sql/branches/branch_rebase_transaction_at_fork_read_committed_postgres.test"
+        "test/sql/branches/branch_rebase_transaction_at_fork_read_committed_postgres.test",
+        "test/sql/branches/branch_write_read_committed_rule_postgres.test"
       ]
     },
     {
@@ -284,6 +285,7 @@
     {
       "reason": "Test requires the parquet extension to NOT be loaded.",
       "paths": [
+        "test/sql/general/scan_without_parquet.test",
         "test/sql/general/missing_parquet.test"
       ]
     },
