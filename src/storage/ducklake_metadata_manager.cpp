@@ -2088,8 +2088,7 @@ vector<DuckLakeBranchChain> DuckLakeMetadataManager::LoadBranchChains() {
 	// the clamp of a chain decides how far the branch reads each of its parents
 	auto branches = LoadBranches();
 	if (!transaction.HasLatestSnapshot() ||
-	    (!DuckLakeBranchChain::FindBranch(branches, transaction.GetCatalog().AttachedBranchId()) &&
-	     ShowsConcurrentCommits())) {
+	    !DuckLakeBranchChain::FindBranch(branches, transaction.GetCatalog().AttachedBranchId())) {
 		// a transaction that has read its head goes on while its row stands, one that lists first is checked here
 		VerifyAttachedBranch(branches, true);
 	}
