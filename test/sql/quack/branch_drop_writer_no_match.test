@@ -222,7 +222,7 @@ COMMIT
 statement ok con_reader
 COMMIT
 
-# so is an insert of a row, which stages no file
+# an insert of a row is refused as well and stages no file
 statement error con_insert
 INSERT INTO dev.t VALUES (60)
 ----
