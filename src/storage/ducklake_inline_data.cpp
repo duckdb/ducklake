@@ -175,6 +175,9 @@ struct StatsNumericFallbackOperator {
 	static bool GreaterThan(const LogicalType &type, string_t left, string_t right) {
 		return StatsBoundLessThan(Value(right).DefaultCastAs(type), Value(left).DefaultCastAs(type));
 	}
+	static string GetFinalStats(string_t input) {
+		return input.GetString();
+	}
 };
 
 struct StatsFallbackOperator {
@@ -183,6 +186,15 @@ struct StatsFallbackOperator {
 	}
 	static bool GreaterThan(const LogicalType &type, string_t left, string_t right) {
 		return left > right;
+	}
+	static string GetFinalStats(string_t input) {
+		return input.GetString();
+	}
+};
+
+struct StatsBlobOperator : public StatsFallbackOperator {
+	static string GetFinalStats(string_t input) {
+		return DuckLakeColumnStats::EncodeBlobBound(input);
 	}
 };
 
@@ -222,8 +234,8 @@ static DuckLakeColumnStats StringUpdateStats(Vector &input_vec, const LogicalTyp
 	if (min_idx.IsValid()) {
 		result.has_min = true;
 		result.has_max = true;
-		result.min = data[min_idx.GetIndex()].GetString();
-		result.max = data[max_idx.GetIndex()].GetString();
+		result.min = OP::GetFinalStats(data[min_idx.GetIndex()]);
+		result.max = OP::GetFinalStats(data[max_idx.GetIndex()]);
 		result.min_is_exact = true;
 		result.max_is_exact = true;
 	}
@@ -282,6 +294,9 @@ static DuckLakeColumnStats GetVectorStats(Vector &input_vec, idx_t row_count) {
 	auto &type = input_vec.GetType();
 	if (type.id() == LogicalTypeId::VARIANT) {
 		return GetVariantStats(input_vec, row_count);
+	}
+	if (type.id() == LogicalTypeId::BLOB) {
+		return StringUpdateStats<StatsBlobOperator>(input_vec, type, row_count);
 	}
 	Vector str_vector(LogicalType::VARCHAR, row_count);
 	VectorOperations::DefaultCast(input_vec, str_vector, row_count);
