@@ -62,9 +62,12 @@ statement ok
 CALL disable_logging()
 
 # the reset and the read of the name each read the head of race in one statement of the server
+# a failing bind may run twice, a statement counts each of its texts once
 query II
-SELECT count(*), count(*) FILTER (WHERE query LIKE 'select*frompostgres_query(%')
-FROM (SELECT lower(regexp_replace(query, '\s+', '', 'g')) AS query FROM duckdb_logs_parsed('DuckLakeMetadata')) logs
+SELECT count(DISTINCT (query_id, query)),
+    count(DISTINCT (query_id, query)) FILTER (WHERE query LIKE 'select*frompostgres_query(%')
+FROM (SELECT query_id, lower(regexp_replace(query, '\s+', '', 'g')) AS query
+    FROM duckdb_logs_parsed('DuckLakeMetadata')) logs
 WHERE query LIKE '%orbranch_id=1)andsnapshot_id=(selectmax(snapshot_id)%'
 ----
 2	2
