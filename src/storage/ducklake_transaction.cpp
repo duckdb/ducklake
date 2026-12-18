@@ -3266,6 +3266,10 @@ void DuckLakeTransaction::CreateEntry(unique_ptr<CatalogEntry> entry) {
 	if (ducklake_catalog.OnBranch()) {
 		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes");
 	}
+	if (entry->name.empty()) {
+		// only a column can have an empty name
+		throw CatalogException("Empty %s name not supported", CatalogTypeToString(entry->type));
+	}
 	catalog_version = ducklake_catalog.GetNewUncommittedCatalogVersion();
 	auto &set = GetOrCreateTransactionLocalEntries(*entry);
 	if (entry->type == CatalogType::SCHEMA_ENTRY) {

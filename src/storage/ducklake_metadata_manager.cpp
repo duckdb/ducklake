@@ -212,6 +212,10 @@ bool DuckLakeInlinedColNames::ConflictsWith(const Identifier &name) const {
 }
 
 string DuckLakeMetadataManager::GetInliningObstacle(const Identifier &name, const LogicalType &type) {
+	if (name.empty()) {
+		// not every metadata database has an empty identifier
+		return "a column has an empty name";
+	}
 	if (InlinedColNames().ConflictsWith(name)) {
 		return StringUtil::Format("column %s has the name of an internal column of inlined data tables", name);
 	}

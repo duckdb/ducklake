@@ -1097,11 +1097,6 @@ void DuckLakeRESTCommit::CreateView(RESTCreateViewRequest &parameters) {
 	if (parameters.view_name.empty()) {
 		throw InvalidInputException("create_view requires a view_name");
 	}
-	for (auto &alias : parameters.column_aliases) {
-		if (alias.empty()) {
-			throw InvalidInputException("create_view requires a name for every column alias");
-		}
-	}
 	auto schema_path = GetSchemaPath(parameters.schema_id);
 	auto &schema = GetSchema(schema_path);
 	if (parameters.dialect != "duckdb") {
