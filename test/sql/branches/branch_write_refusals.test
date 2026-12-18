@@ -374,23 +374,6 @@ A DuckLake attached at a branch does not support flushing inlined data together 
 
 include test/template/branch_lake_state.test_template
 
-# a snapshot tag behind the flush of its transaction is refused where the transaction commits
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_flush_inlined_data('dev')
-
-statement ok
-CALL ducklake_create_tag('dev', 'beside_flush')
-
-statement error
-COMMIT
-----
-A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
-
-include test/template/branch_lake_state.test_template
-
 # a second flush in one transaction is refused where it is bound
 statement ok
 BEGIN
@@ -550,7 +533,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-53	1
+52	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok
@@ -681,13 +664,35 @@ INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHA
 
 include test/template/branch_lake_state.test_template
 
-# the five refused statements left the table of dev, the metadata catalog and the data path as they were
+# a snapshot tag behind a flush that moved rows is refused where the transaction commits as well
+statement ok
+BEGIN
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	w	2
+
+statement ok
+CALL ducklake_create_tag('dev', 'beside_flush')
+
+statement error
+COMMIT
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHAR) FROM meta."{dev_w}" r
+
+include test/template/branch_lake_state.test_template
+
+# the six refused statements left the table of dev, the metadata catalog and the data path as they were
 query IIII
 SELECT count(*), count(DISTINCT (meta, files)), (SELECT count(DISTINCT content) FROM branch_rows),
        (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
-FROM (FROM lake_state ORDER BY rowid DESC LIMIT 6)
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 7)
 ----
-6	1	1	0
+7	1	1	0
 
 query III
 SELECT _ducklake_row_id, i, _ducklake_branch_id FROM meta."{dev_w}" ORDER BY ALL
