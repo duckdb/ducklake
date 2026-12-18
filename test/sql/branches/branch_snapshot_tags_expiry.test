@@ -1,0 +1,321 @@
+# name: test/sql/branches/branch_snapshot_tags_expiry.test
+# description: an expiry through a branch attach keeps what its live tags name and ends its own tags past their time
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# main tags its snapshot 2 at 4 and its snapshot 3 at 5 with a time that passes, dev continues from 5 and reads both
+statement ok
+CALL ducklake_create_tag('dl', 'inh_live', version => 2)
+
+statement ok
+CALL ducklake_create_tag('dl', 'inh_old', version => 3, expires_at => now()::TIMESTAMP + INTERVAL 2 SECOND)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev commits a row at each of its snapshots 6 to 10
+loop i 10 15
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+endloop
+
+# live names 6, brief names 7 with a time that passes, gone names 8 and is dropped, moved names 8 and moves to 9
+statement ok
+CALL ducklake_create_tag('dev', 'live', version => 6)
+
+statement ok
+CALL ducklake_create_tag('dev', 'brief', version => 7, expires_at => now()::TIMESTAMP + INTERVAL 2 SECOND)
+
+statement ok
+CALL ducklake_create_tag('dev', 'gone', version => 8)
+
+statement ok
+CALL ducklake_drop_tag('dev', 'gone')
+
+statement ok
+CALL ducklake_create_tag('dev', 'moved', version => 8)
+
+statement ok
+CALL ducklake_replace_tag('dev', 'moved', version => 9)
+
+# far names 10 until the year 2100, the head of dev is its snapshot 18
+statement ok
+CALL ducklake_create_tag('dev', 'far', version => 10, expires_at => TIMESTAMPTZ '2100-01-01 00:00:00+00')
+
+statement ok
+INSERT INTO dev.t VALUES (15)
+
+# rs continues from the snapshot 3 of main, reads no tag of main and commits 4 to 8
+statement ok
+CALL ducklake_create_branch('dl', 'rs', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rs (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'rs', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO rs.t VALUES (30)
+
+statement ok
+INSERT INTO rs.t VALUES (31)
+
+statement ok
+CALL ducklake_create_tag('rs', 'old', version => 4, expires_at => now()::TIMESTAMP + INTERVAL 2 SECOND)
+
+statement ok
+CALL ducklake_create_tag('rs', 'keep', version => 5)
+
+statement ok
+INSERT INTO rs.t VALUES (32)
+
+# main resets rs to its snapshot 7, the row 2 loses the name and the row 3 continues from it and commits 8 and 9
+statement ok
+DETACH rs
+
+statement ok
+CALL ducklake_reset_branch('dl', 'rs', version => 7)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	5
+2	NULL	0	3
+3	rs	2	7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rs (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'rs', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO rs.t VALUES (33)
+
+statement ok
+INSERT INTO rs.t VALUES (34)
+
+sleep 2100 milliseconds
+
+# dev lists its four tags and the two it inherits, one of each past its time
+query IIIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at < now(), snapshot_time IS NULL FROM ducklake_tags('dev')
+ORDER BY tag_name
+----
+brief	7	12	true	false
+far	10	17	false	false
+inh_live	2	4	NULL	false
+inh_old	3	5	true	false
+live	6	11	NULL	false
+moved	9	16	NULL	false
+
+# a dry run names the snapshots of dev that no live tag of dev names and writes nothing
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id)
+FROM ducklake_expire_snapshots('dev', older_than => now(), dry_run => true)
+----
+[7, 8, 11, 12, 13, 14, 15, 16, 17]
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility)
+----
+13	2
+
+# the expiry takes them at the snapshot 19 of dev
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id)
+FROM ducklake_expire_snapshots('dev', older_than => now())
+----
+[7, 8, 11, 12, 13, 14, 15, 16, 17]
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+[6, 9, 10, 18, 19]
+
+# its commit ends the tag of dev past its time and not the tag of main past its time that dev inherits
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dev') ORDER BY snapshot_id DESC LIMIT 1
+----
+19	{tags_dropped=[brief], snapshots_expired=[7, 8, 11, 12, 13, 14, 15, 16, 17]}
+
+# the end is a row of dev over a row of dev, the ends of the dropped and of the moved tag went with their rows
+query IIIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+ORDER BY branch_id, tag_name
+----
+1	brief	1	12	19
+
+query IIIII
+SELECT tag_name, snapshot_id, begin_snapshot, branch_id, snapshot_branch_id FROM meta.ducklake_snapshot_tag
+WHERE branch_id < 2 ORDER BY branch_id, begin_snapshot
+----
+inh_live	2	4	0	0
+inh_old	3	5	0	0
+live	6	11	1	1
+brief	7	12	1	1
+moved	9	16	1	1
+far	10	17	1	1
+
+# dev no longer lists brief and still lists the tag of main past its time
+query IIIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at < now(), snapshot_time IS NULL FROM ducklake_tags('dev')
+ORDER BY tag_name
+----
+far	10	17	false	false
+inh_live	2	4	NULL	false
+inh_old	3	5	true	false
+live	6	11	NULL	false
+moved	9	16	NULL	false
+
+statement error
+SELECT * FROM dev.t AT (VERSION => 'brief')
+----
+No snapshot tag with the name "brief" exists, nor does a branch
+
+# each live tag of dev reads the rows of its snapshot, and so does each tag of main that dev inherits
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'live')),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'moved')),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'far'))
+----
+[1, 2, 10]	[1, 2, 10, 11, 12, 13]	[1, 2, 10, 11, 12, 13, 14]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'inh_live')),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'inh_old'))
+----
+[1]	[1, 2]
+
+# a merge of the files of dev, a delete, a tag on it, a rewrite and the cleanup of the scheduled files
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+t	6	1
+
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
+CALL ducklake_create_tag('dev', 'cut')
+
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+1
+
+query I
+SELECT count(*) > 0 FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
+----
+true
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 19
+ORDER BY snapshot_id
+----
+20	merge_adjacent:1
+21	deleted_from_table:1
+22	created_tag:"cut"
+23	rewrite_delete:1
+
+# the tags read what they read before
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'live')),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'moved')),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'far'))
+----
+[1, 2, 10]	[1, 2, 10, 11, 12, 13]	[1, 2, 10, 11, 12, 13, 14]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'cut')), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[1, 2, 11, 12, 13, 14, 15]	[1, 2, 11, 12, 13, 14, 15]
+
+# the name of the ended tag is free, a new tag of that name names the head 23 of dev at 24
+statement ok
+CALL ducklake_create_tag('dev', 'brief')
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') WHERE tag_name = 'brief'
+----
+brief	23	24
+
+# the name rs lists the tags its row without a name wrote, the one past its time with the time of its snapshot
+query IIIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at < now(), snapshot_time IS NULL FROM ducklake_tags('rs')
+ORDER BY tag_name
+----
+keep	5	7	NULL	false
+old	4	6	true	false
+
+# an expiry through the name takes the snapshot 8 of its new row and ends no tag of the row without a name
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id)
+FROM ducklake_expire_snapshots('rs', older_than => now())
+----
+[8]
+
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id > 1
+GROUP BY branch_id ORDER BY branch_id
+----
+2	[4, 5, 6, 7, 8]
+3	[9, 10]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 3 ORDER BY snapshot_id
+----
+8	inserted_into_table:1
+9	inserted_into_table:1
+10	expired_snapshot:8
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE tag_name = 'old'
+----
+0
+
+query IIIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at < now(), snapshot_time IS NULL FROM ducklake_tags('rs')
+ORDER BY tag_name
+----
+keep	5	7	NULL	false
+old	4	6	true	false
+
+query I
+SELECT list(i ORDER BY i) FROM rs.t AT (VERSION => 'old')
+----
+[1, 2, 30]
+
+# every snapshot of every lineage has its changes row
+query I
+SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE c.snapshot_id IS NULL
+----
+0
+
+include test/template/branch_write_invariants.test_template

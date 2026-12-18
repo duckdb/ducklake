@@ -56,7 +56,7 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 			for (auto file_idx : committed_entry->second) {
 				auto &file = committed_files[file_idx];
 				// a committed file dropped earlier in the transaction can be registered again as a local file
-				if (transaction.FileIsDropped(file.file.path)) {
+				if (transaction.FileIsDropped(file.file_id)) {
 					continue;
 				}
 				// the file keeps serving older snapshots, it is only ended at the commit snapshot
@@ -72,11 +72,13 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 		if (!removed && local_entry != local_by_path.end()) {
 			auto &file = local_files[local_entry->second];
 			removed_paths.insert(path);
-			if (!transaction.TryDropTransactionLocalFile(table_id, file.file_name)) {
+			auto drop_result = transaction.TryDropTransactionLocalFile(table_id, file.file_name);
+			if (drop_result == LocalFileDropResult::KEEPS_HISTORY) {
 				throw InvalidInputException("Cannot remove file \"%s\" - it holds rows flushed from earlier snapshots",
 				                            input_path);
 			}
-			found = true;
+			// another call of the statement can have dropped the file after the local files were listed
+			found = drop_result == LocalFileDropResult::DROPPED;
 		}
 		if (!found) {
 			throw InvalidInputException("File \"%s\" is not a data file of table \"%s\" - ducklake_list_files lists "
