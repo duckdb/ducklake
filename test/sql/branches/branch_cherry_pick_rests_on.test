@@ -576,6 +576,16 @@ Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same Duc
 statement ok
 DEALLOCATE scan_beside_pick
 
+# a statement that asks no row of the pick plans no pick, it reads the table and picks nothing
+query I
+SELECT id FROM lake.t
+UNION ALL SELECT rows_updated FROM (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4) LIMIT 0) ORDER BY 1
+----
+1
+2
+3
+4
+
 # none of these statements left a row of its own
 query IT
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t)
@@ -598,6 +608,18 @@ statement error
 SELECT p.rows_updated, t.id FROM ducklake_cherry_pick('lake', 'dev', 4) p, lake.t t
 ----
 Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+# so does a prepared statement that is refused when it is executed
+statement ok
+PREPARE scan_beside_pick AS SELECT p.rows_updated, t.id FROM lake.t t, ducklake_cherry_pick('lake', 'dev', 4) p
+
+statement error
+EXECUTE scan_beside_pick
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement ok
+DEALLOCATE scan_beside_pick
 
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 4)
@@ -1009,6 +1031,114 @@ query I
 SELECT list(id ORDER BY rowid) FROM lake.t
 ----
 [1, 10, 11, 10]
+
+# a listing binds a view for its columns and plans nothing, a view over a call picks nothing when it is listed
+statement ok
+CREATE TEMP VIEW picked_inserts AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 8)
+
+statement ok
+CREATE TEMP VIEW picked_delete AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 13)
+
+# the columns of two views over calls are listed in one statement, beside a scan and beside a file function
+query III
+SELECT (SELECT count(*) FROM pragma_table_info('picked_inserts')),
+    (SELECT count(*) FROM pragma_table_info('picked_delete')), (SELECT count(*) FROM lake.t)
+----
+5	5	4
+
+query II
+SELECT (SELECT count(*) FROM ducklake_flush_inlined_data('lake')),
+    (SELECT count(*) FROM pragma_table_info('picked_inserts'))
+----
+0	5
+
+# where a binder error leaves a transaction open, a listing behind the sink of a pick answers and the pick lands whole
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.o VALUES (77)
+
+query II
+SELECT p.rows_inserted, (SELECT count(*) FROM pragma_table_info('rows_of_t') WHERE p.rows_inserted >= 0)
+FROM ducklake_cherry_pick('lake', 'dev', 8) p
+----
+2	4
+
+statement ok
+COMMIT
+
+query TT
+SELECT (SELECT list(id ORDER BY rowid) FROM lake.t), (SELECT list(id ORDER BY id) FROM lake.o)
+----
+[1, 10, 11, 10, 10, 11]	[2, 77]
+
+# the columns of the two views over calls are listed behind a pick that has ended, which lands once
+statement ok
+BEGIN
+
+query III
+WITH p AS MATERIALIZED (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 8))
+SELECT (SELECT count(*) FROM p), (SELECT count(*) FROM pragma_table_info('picked_inserts')),
+    (SELECT count(*) FROM pragma_table_info('picked_delete'))
+----
+1	5	5
+
+statement ok
+COMMIT
+
+query T
+SELECT list(id ORDER BY rowid) FROM lake.t
+----
+[1, 10, 11, 10, 10, 11, 10, 11]
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+# views of the lake over the table and over a call, a new attach has bound neither
+statement ok
+CREATE VIEW lake.rows_view AS SELECT id, a, b FROM lake.t
+
+statement ok
+CREATE VIEW lake.picked_view AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 8)
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a listing binds both for their columns, it plans no pick and each view keeps its columns
+query TI
+SELECT table_name, count(*) FROM duckdb_columns() WHERE database_name = 'lake' AND table_name LIKE '%view'
+GROUP BY ALL ORDER BY ALL
+----
+picked_view	5
+rows_view	3
+
+# the columns of the view over the table are listed beside a pick, which is no scan of the table
+statement ok
+BEGIN
+
+query II
+SELECT p.rows_inserted, (SELECT count(*) FROM pragma_table_info('lake.rows_view'))
+FROM ducklake_cherry_pick('lake', 'dev', 8) p
+----
+2	3
+
+statement ok
+ROLLBACK
+
+# the listing behind that statement reads the columns as they are
+query TI
+SELECT table_name, count(*) FROM duckdb_columns() WHERE database_name = 'lake' AND table_name LIKE '%view'
+GROUP BY ALL ORDER BY ALL
+----
+picked_view	5
+rows_view	3
 
 # dev reads what it read
 query II
