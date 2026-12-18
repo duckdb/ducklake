@@ -523,11 +523,13 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 		if (!file.encryption_key.empty()) {
 			extended_info->options["encryption_key"] = Value::BLOB_RAW(file.encryption_key);
 		}
-		// files managed by DuckLake are never modified - we can keep them cached
-		extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
-		// etag / last modified time can be set to dummy values
-		extended_info->options["etag"] = Value("");
-		extended_info->options["last_modified"] = Value::TIMESTAMP(timestamp_t(0));
+		// files written by DuckLake are never modified, the path of an added file can hold another file later
+		if (!file_entry.mapping_id.IsValid()) {
+			extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
+			// etag / last modified time can be set to dummy values
+			extended_info->options["etag"] = Value("");
+			extended_info->options["last_modified"] = Value::TIMESTAMP(timestamp_t(0));
+		}
 		if (!file_entry.delete_file.path.empty()) {
 			extended_info->options["has_deletes"] = Value::BOOLEAN(true);
 		}
@@ -598,7 +600,7 @@ template <class ENTRY>
 static void ApplyLocalFileChanges(DuckLakeTransaction &transaction, TableIndex table_id, vector<ENTRY> &entries) {
 	if (transaction.HasDroppedFiles()) {
 		entries.erase(std::remove_if(entries.begin(), entries.end(),
-		                             [&](const ENTRY &entry) { return transaction.FileIsDropped(entry.file.path); }),
+		                             [&](const ENTRY &entry) { return transaction.FileIsDropped(entry.file_id); }),
 		              entries.end());
 	}
 	// if the transaction has any local deletes - apply them to the file list
