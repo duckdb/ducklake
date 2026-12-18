@@ -1001,6 +1001,45 @@ endloop
 statement ok c_reader
 COMMIT
 
+# the client home makes the reading attach its default database and reads its head, then it runs a PRAGMA
+statement ok home
+USE calm_reader
+
+statement ok home
+BEGIN
+
+statement ok home
+SELECT count(*) FROM t
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok home
+PRAGMA table_info('t')
+
+foreach reads <variable:reader_reads>
+
+# the engine binds a PRAGMA before its query and again in it, two listings where the catalog reads what is committed
+onlyif reads=committed
+query I
+FROM listings('calm_reader')
+----
+2
+
+onlyif reads=snapshot
+query I
+FROM listings('calm_reader')
+----
+0
+
+endloop
+
+statement ok home
+COMMIT
+
+statement ok home
+USE dl.main
+
 # an insert in autocommit lists them at its head read and at its commit
 statement ok
 INSERT INTO calm.t VALUES (24)
