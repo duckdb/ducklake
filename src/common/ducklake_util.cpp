@@ -732,7 +732,7 @@ static string ParseDeleteThreshold(ClientContext &, const string &, const Value 
 	if (!(threshold >= 0 && threshold <= 1)) {
 		throw BinderException("The rewrite_delete_threshold must be between 0 and 1");
 	}
-	return to_string(threshold);
+	return Value::DOUBLE(threshold).ToString();
 }
 
 static string ParseInterval(ClientContext &, const string &option, const Value &val) {
