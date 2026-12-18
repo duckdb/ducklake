@@ -1158,6 +1158,17 @@ void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tran
 		requests.push_back(std::move(catalog_request));
 	}
 	catalog_requests.clear();
+	// drops go ahead of the creations, a new branch can take the name of a dropped one
+	for (auto &branch : flush_transaction.GetDroppedBranches()) {
+		auto &drop_branch = AddRequest<RESTDropBranchRequest>(requests);
+		drop_branch.branch_name = branch.name;
+		drop_branch.branch_id = branch.branch_id;
+	}
+	for (auto &branch : flush_transaction.GetNewBranches()) {
+		auto &create_branch = AddRequest<RESTCreateBranchRequest>(requests);
+		create_branch.branch_name = branch.name;
+		create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
+	}
 	// inserts go last, they are in the format of the tables at the end of the transaction
 	AddInserts(transaction_changes, requests);
 	if (transaction_snapshot.snapshot_id != DConstants::INVALID_INDEX) {

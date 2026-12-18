@@ -299,6 +299,31 @@ structure DeleteDataRequest {
     delete_attempted: Boolean = false
 }
 
+/// Creates a branch that continues from a snapshot of `main`, as `ducklake_create_branch` does. The branch gets its
+/// id when the transaction commits.
+structure CreateBranchRequest {
+    /// The name of the branch.
+    @required
+    branch_name: String
+
+    /// The snapshot that the branch continues from.
+    @required
+    snapshot_id: UInt64
+}
+
+/// Drops a branch, as `ducklake_drop_branch` does.
+structure DropBranchRequest {
+    /// The name of the branch.
+    @required
+    branch_name: String
+
+    /// The id of the branch, as `branches` returns it.
+    /// The commit fails with a `409` if the name no longer names this branch.
+    /// The drop of a branch that an earlier request of the same commit creates cancels the creation, whatever the id.
+    @required
+    branch_id: UInt64
+}
+
 /// How a commit is retried on conflicts.
 structure RetryConfig {
     /// The number of retries.

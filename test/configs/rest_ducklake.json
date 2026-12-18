@@ -105,6 +105,7 @@
         "test/sql/cleanup/expire_cleanup_concurrent_commit.test",
         "test/sql/cleanup/expire_cleanup_in_transaction.test",
         "test/sql/cleanup/expire_retry_keeps_tagged_files.test",
+        "test/sql/cleanup/maintenance_read_only.test",
         "test/sql/compaction/expire_snapshot_global_option.test",
         "test/sql/compaction/expire_snapshot_table_scoped_option.test",
         "test/sql/compaction/expire_snapshots_catalog_rows.test",
@@ -130,7 +131,9 @@
     {
       "reason": "Compacts or flushes files, which the REST server does itself: the files have to be in a data path that the server and the client both see, but the test attaches the client with a data path of its own",
       "paths": [
+        "test/sql/add_files/add_files_cached_path_reused_compaction.test",
         "test/sql/add_files/add_files_overlapping_globs.test",
+        "test/sql/add_files/add_files_row_lineage_columns.test",
         "test/sql/add_files/add_removed_files.test",
         "test/sql/alter/struct_evolution_reorder.test",
         "test/sql/catalog/nested_schema/nested_functions.test",
@@ -260,6 +263,7 @@
         "test/sql/general/default_path.test",
         "test/sql/general/metadata_parameters.test",
         "test/sql/general/missing_parquet.test",
+        "test/sql/general/scan_without_parquet.test",
         "test/sql/remove_orphans/metadata_in_data_path.test",
         "test/sql/issues/issue_1332.test"
       ]
@@ -894,7 +898,10 @@
         "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
         "test/sql/quack/branch_write_delete_fallback_date.test",
         "test/sql/data_inlining/postgres_inlined_end_stays_beside_version.test",
-        "test/sql/data_inlining/postgres_inlined_end_waits_for_late_payload.test"
+        "test/sql/data_inlining/postgres_inlined_end_waits_for_late_payload.test",
+        "test/sql/branches/branch_write_read_committed_rule_postgres.test",
+        "test/sql/quack/staged_commit_unknown_publication.test",
+        "test/sql/quack/rest_over_quack_unknown_publication.test"
       ]
     },
     {
@@ -1072,7 +1079,8 @@
         "test/sql/branches/branch_write_expire_rewrite_snapshot.test",
         "test/sql/branches/branch_write_feed_rewrite_below_fork.test",
         "test/sql/branches/branch_write_rewrite_same_id.test",
-        "test/sql/branches/branch_write_rewrite_lookup_statements.test"
+        "test/sql/branches/branch_write_rewrite_lookup_statements.test",
+        "test/sql/branches/branch_write_remove_partial_file.test"
       ]
     },
     {
@@ -1096,7 +1104,7 @@
       ]
     },
     {
-      "reason": "Creates, drops or merges branches, which a REST client cannot",
+      "reason": "Resets or merges branches, or creates or drops branches and reads the metadata catalog, attaches a BRANCH, expires or tags, which a REST client of this configuration cannot",
       "paths": [
         "test/sql/branches/branch_attach_replace.test",
         "test/sql/branches/branch_attach_replace_mode.test",
@@ -1105,7 +1113,6 @@
         "test/sql/branches/branch_attach_replace_stale.test",
         "test/sql/branches/branch_attach_replace_transactions.test",
         "test/sql/branches/branch_attach_replace_written.test",
-        "test/sql/branches/branch_concurrent_commits.test",
         "test/sql/branches/branch_conflict.test",
         "test/sql/branches/branch_create_beside_cleanup.test",
         "test/sql/branches/branch_create_beside_expiry.test",
@@ -1198,7 +1205,6 @@
         "test/sql/branches/branch_merge_written_partitioned.test",
         "test/sql/branches/branch_merge_written_stats.test",
         "test/sql/branches/branch_merge_written_transaction.test",
-        "test/sql/branches/branch_parallel.test",
         "test/sql/branches/branch_pending_fork_tags.test",
         "test/sql/branches/branch_read_only.test",
         "test/sql/branches/branch_ref_names.test",
