@@ -370,6 +370,35 @@ SELECT * FROM ducklake_rest_serve('rest_lake_rebased', prefix := 'rest_lake_dev'
 statement ok
 ATTACH OR REPLACE 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
 
+# a transaction of the client reads its head, then the server logs what one more scan of it asks
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[42]
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[42]
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+statement ok
+COMMIT
+
+# the server lists the branches once, the check of the request, the client asks for no listing of its own
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_branch;%'
+----
+1
+
 statement ok rest_db:rest_server_con
 CALL ducklake_rebase_branch('rest_lake', 'dev')
 
