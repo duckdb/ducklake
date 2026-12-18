@@ -175,9 +175,11 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &r
 }
 
 void DuckLakeRESTRequest::VerifyAttachedBranch() {
-	if (connection.HasActiveTransaction() && catalog->OnBranch() && !transaction->HasLatestSnapshot()) {
+	if (!verified_branch && connection.HasActiveTransaction() && catalog->OnBranch() &&
+	    !transaction->HasLatestSnapshot()) {
 		auto &metadata_manager = GetMetadataManager();
 		metadata_manager.VerifyAttachedBranch(metadata_manager.LoadBranches());
+		verified_branch = true;
 	}
 }
 

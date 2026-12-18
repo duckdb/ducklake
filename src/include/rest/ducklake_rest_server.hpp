@@ -113,7 +113,7 @@ public:
 	DuckLakeSnapshot GetSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
 	DuckLakeSnapshot GetSnapshot(const RESTSnapshotReference &reference);
 	DuckLakeSnapshot GetSnapshotById(idx_t snapshot_id);
-	//! Throws if the request read no head and its branch was dropped or reset
+	//! Throws if the request read no head and its branch was dropped or reset, a request checks its branch once
 	void VerifyAttachedBranch();
 
 	Connection connection;
@@ -123,6 +123,10 @@ public:
 	string content_type = "application/json";
 	//! Whether the request published its changes: a failed commit only runs again if it published nothing
 	DuckLakeCommitOutcome commit_outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
+
+private:
+	//! Whether the request checked its branch
+	bool verified_branch = false;
 };
 
 //! The pages of the scans that were split into pages, which the server keeps for a while

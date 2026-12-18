@@ -345,11 +345,25 @@ statement ok
 SET VARIABLE held_scan = (SELECT '{"snapshot": ' || (response->>'$.snapshot') || ', "publish_inlined_data": true}'
     FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/published/snapshots/latest', ''))
 
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 query II
 SELECT status, response->'$.published_inlined_data.row_count'
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/published/tables/2/scan', getvariable('held_scan'))
 ----
 200	2
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server lists the branches once for the scan, as its last statement
+query II rest_db:rest_server_con
+SELECT count(*) FILTER (lists_branches), arg_max(lists_branches, timestamp)
+FROM (SELECT timestamp, regexp_matches(query, '\.ducklake_branch\b') AS lists_branches
+    FROM duckdb_logs_parsed('DuckLakeMetadata'))
+----
+1	true
 
 query I
 SELECT count(*) FROM glob('{TEST_DIR}/*.arrows')
