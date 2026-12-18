@@ -603,6 +603,7 @@
         "test/sql/rest/rest_branch_serve_sqlite.test",
         "test/sql/rest/rest_commit_group_served_again.test",
         "test/sql/retry/id_counter_conflict_branch_functions.test",
+        "test/sql/stats/read_after_commit_table_stats_merged_branch.test",
         "test/sql/branches/branch_write_attach_migrated.test",
         "test/sql/branches/branch_write_concurrent_main.test",
         "test/sql/branches/branch_write_two_branches.test",

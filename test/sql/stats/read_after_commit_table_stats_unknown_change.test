@@ -1,0 +1,87 @@
+# name: test/sql/stats/read_after_commit_table_stats_unknown_change.test
+# description: a read after a commit whose change row this build cannot parse reads the stats of every table again
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lk (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+	DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lk.a AS SELECT 1::INTEGER AS i
+
+statement ok
+CREATE TABLE lk.b AS SELECT 2::INTEGER AS i
+
+# the first read loads the stats of every table
+query I
+SELECT count(*) FROM lk.a WHERE i > 1
+----
+0
+
+query I
+SELECT count(*) FROM lk.a
+----
+1
+
+query II
+SELECT (stats(i)).min::INTEGER, (stats(i)).max::INTEGER FROM lk.a LIMIT 1
+----
+1	1
+
+statement ok con2
+INSERT INTO lk.a VALUES (100)
+
+# a later release records a change of a kind this one does not know
+statement ok con2
+UPDATE __ducklake_metadata_lk.ducklake_snapshot_changes SET changes_made = 'unknown:1'
+WHERE snapshot_id = (SELECT max(snapshot_id) FROM __ducklake_metadata_lk.ducklake_snapshot_changes)
+
+query I
+SELECT count(*) FROM lk.a WHERE i > 1
+----
+1
+
+query I
+SELECT count(*) FROM lk.a
+----
+2
+
+query II
+SELECT (stats(i)).min::INTEGER, (stats(i)).max::INTEGER FROM lk.a LIMIT 1
+----
+1	100
+
+# or a value this one cannot read behind a kind it knows, for a commit that changed both tables
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO lk.a VALUES (300)
+
+statement ok con2
+INSERT INTO lk.b VALUES (200)
+
+statement ok con2
+COMMIT
+
+statement ok con2
+UPDATE __ducklake_metadata_lk.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:"main"."b"'
+WHERE snapshot_id = (SELECT max(snapshot_id) FROM __ducklake_metadata_lk.ducklake_snapshot_changes)
+
+query I
+SELECT count(*) FROM lk.b WHERE i > 2
+----
+1
+
+query I
+SELECT count(*) FROM lk.a WHERE i > 100
+----
+1
