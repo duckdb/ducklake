@@ -167,6 +167,12 @@ bool DuckLakeTransactionState::InlinedTableFlushed(const Identifier &table_name)
 	                   });
 }
 
+void DuckLakeTransactionState::ThrowNameConflict(const string &name, const char *action, const char *conflict_action) {
+	throw TransactionException("Transaction conflict - attempting to %s with name %s"
+	                           " - but another transaction has %s",
+	                           action, name, conflict_action);
+}
+
 namespace {
 
 template <class T>
@@ -200,18 +206,12 @@ void ConflictCheck(const set<T> &indexes, const char *action, std::initializer_l
 	}
 }
 
-[[noreturn]] void ThrowNameConflict(const string &name, const char *action, const char *conflict_action) {
-	throw TransactionException("Transaction conflict - attempting to %s with name %s"
-	                           " - but another transaction has %s",
-	                           action, name, conflict_action);
-}
-
 void NameConflictCheck(const string &name, const case_insensitive_set_t &conflict_set, const char *action,
                        const char *conflict_action) {
 	if (conflict_set.find(name) == conflict_set.end()) {
 		return;
 	}
-	ThrowNameConflict(name, action, conflict_action);
+	DuckLakeTransactionState::ThrowNameConflict(name, action, conflict_action);
 }
 
 optional_ptr<const string> FindDroppedAncestor(const case_insensitive_set_t &dropped_keys, const string &schema_key) {
@@ -293,6 +293,10 @@ void ConflictCheck(const case_insensitive_map_t<reference_set_t<CatalogEntry>> &
 }
 
 } // namespace
+
+void DuckLakeTransactionState::ThrowIndexConflict(idx_t index, const char *action, const char *conflict_action) {
+	ThrowConflict(TableIndex(index), action, conflict_action);
+}
 
 //! The renamed and dropped tables or views that other transactions renamed since the snapshot
 static set<TableIndex> GetRenamedAfterSnapshot(const string &kind, const set<TableIndex> &renamed,
@@ -2710,19 +2714,17 @@ static idx_t SubtractDroppedFileStat(idx_t value, idx_t decrement) {
 
 //! Whether the deletes of the transaction leave deleted rows in data files that are not dropped
 static bool DeletesRemainingFiles(const LocalTableDataChanges &table_changes,
-                                  const unordered_map<string, DataFileIndex> &dropped_files) {
+                                  const map<DataFileIndex, string> &dropped_files) {
 	for (auto &delete_entry : table_changes.new_delete_files) {
-		if (dropped_files.find(delete_entry.first) == dropped_files.end()) {
-			return true;
+		for (auto &delete_file : delete_entry.second) {
+			if (dropped_files.find(delete_file.data_file_id) == dropped_files.end()) {
+				return true;
+			}
 		}
 	}
 	if (table_changes.new_inlined_file_deletes) {
-		set<DataFileIndex> dropped_ids;
-		for (auto &entry : dropped_files) {
-			dropped_ids.insert(entry.second);
-		}
 		for (auto &file_entry : table_changes.new_inlined_file_deletes->file_deletes) {
-			if (dropped_ids.find(DataFileIndex(file_entry.first)) == dropped_ids.end()) {
+			if (dropped_files.find(DataFileIndex(file_entry.first)) == dropped_files.end()) {
 				return true;
 			}
 		}
@@ -2813,7 +2815,7 @@ void DuckLakeTransactionState::InitializeGlobalStats(TableIndex table_id, const 
 }
 
 string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
-    optional_ptr<DuckLakeStats> dl_stats, const DuckLakeCommitContext &context,
+    const DuckLakeCommitState &commit_state, optional_ptr<DuckLakeStats> dl_stats, const DuckLakeCommitContext &context,
     map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats, bool &recomputed_stats) {
 	string result;
 	vector<TableIndex> table_ids;
@@ -2847,6 +2849,7 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 		if (delete_column_stats && !current_stats->record_count_unknown && !deletes_remaining_files &&
 		    TryRecomputeGlobalStatsAfterDrop(table_id, dropped_row_count, context, recomputed)) {
 			// the remaining files are delete-free, so their stats describe the live rows exactly
+			commit_state.PrepareFloatBounds(table_id, recomputed.column_stats);
 			result += RecomputedGlobalStatsSql(table_id, std::move(recomputed), context);
 			recomputed_stats = true;
 			continue;
@@ -2861,7 +2864,7 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStatsAfterDrop(TableIndex table
                                                                 DuckLakeTableStats &result) {
 	set<DataFileIndex> dropped_ids;
 	for (auto &entry : dropped_files) {
-		dropped_ids.insert(entry.second);
+		dropped_ids.insert(entry.first);
 	}
 	auto snapshot = context.get_snapshot();
 	// the rows already deleted from the dropped files are not part of the net row count of the table
@@ -4267,14 +4270,14 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	if (!dropped_files.empty()) {
 		set<DataFileIndex> dropped_indexes;
 		for (auto &entry : dropped_files) {
-			dropped_indexes.insert(entry.second);
+			dropped_indexes.insert(entry.first);
 		}
 		batch_queries += DuckLakeMetadataManager::DropDataFiles(dropped_indexes, context.SupportsFileVisibilityEvents(),
 		                                                        context.commit_chain);
 		bool recomputed_stats = false;
 		if (context.KeepsTableStats() && !attempt_dropped_file_stats.empty()) {
-			batch_queries +=
-			    UpdateStatsForDroppedFiles(get_stats_map(), context, attempt_dropped_file_stats, recomputed_stats);
+			batch_queries += UpdateStatsForDroppedFiles(commit_state, get_stats_map(), context,
+			                                            attempt_dropped_file_stats, recomputed_stats);
 		}
 		if (recomputed_stats && !commit_state.took_file_id) {
 			// cached stats are keyed by the next file id, which a commit without new files keeps
@@ -4460,8 +4463,8 @@ static set<DataFileIndex> GetFilesWithInlinedDeletesAfterSnapshot(TableIndex tab
 	return result;
 }
 
-//! The given data files that a merge removed from the metadata
-static set<DataFileIndex> GetMergedDataFiles(const set<DataFileIndex> &files, const DuckLakeCommitContext &context) {
+//! The given data files that are no longer in the metadata
+static set<DataFileIndex> GetRemovedDataFiles(const set<DataFileIndex> &files, const DuckLakeCommitContext &context) {
 	set<DataFileIndex> result = files;
 	if (files.empty()) {
 		// LCOV_EXCL_START
@@ -4469,7 +4472,7 @@ static set<DataFileIndex> GetMergedDataFiles(const set<DataFileIndex> &files, co
 		// LCOV_EXCL_STOP
 	}
 	auto query_result = context.conflict_query_executor(DuckLakeMetadataManager::GetExistingDataFilesSql(files));
-	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get merged files for conflict "
+	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get removed files for conflict "
 	                           "resolution:");
 	for (auto &row : *query_result) {
 		result.erase(DataFileIndex(row.GetValue<idx_t>(0)));
@@ -4505,8 +4508,8 @@ void DuckLakeTransactionState::CheckFileConflicts(const TransactionChangeInforma
 		compacted_files.insert(table_changes.compacted_files.begin(), table_changes.compacted_files.end());
 	}
 	for (auto &file : dropped_files) {
-		deleted_from_files.insert(file.second);
-		files_against_inlined_deletes.insert(file.second);
+		deleted_from_files.insert(file.first);
+		files_against_inlined_deletes.insert(file.first);
 	}
 	if (deleted_from_files.empty() && compacted_files.empty()) {
 		return;
@@ -4534,14 +4537,14 @@ void DuckLakeTransactionState::CheckFileConflicts(const TransactionChangeInforma
 		ConflictCheck(
 		    compacted_files, "compact file",
 		    {{other_files.deleted_from_files, compaction_deleted_by_other ? "deleted from it" : "compacted it"}});
-	}
-	if (compacted_by_other || compaction_compacted_by_other) {
-		// a merge removes its source files from the metadata
+		// a merge removes its source files from the metadata, and so does the expiry of a dropped file
 		set<DataFileIndex> own_files = deleted_from_files;
 		own_files.insert(compacted_files.begin(), compacted_files.end());
-		auto merged_files = GetMergedDataFiles(own_files, context);
-		ConflictCheck(deleted_from_files, "delete from file", {{merged_files, "compacted it"}});
-		ConflictCheck(compacted_files, "compact file", {{merged_files, "compacted it"}});
+		auto removed_files = GetRemovedDataFiles(own_files, context);
+		ConflictCheck(deleted_from_files, "delete from file",
+		              {{removed_files, compacted_by_other ? "compacted it" : "deleted from it"}});
+		ConflictCheck(compacted_files, "compact file",
+		              {{removed_files, compaction_compacted_by_other ? "compacted it" : "deleted from it"}});
 	}
 	if (files_against_inlined_deletes.empty() && compacted_files.empty()) {
 		return;
@@ -4640,6 +4643,16 @@ SnapshotAndStats DuckLakeTransactionState::CheckForConflicts(const TransactionCh
 	return snapshot_and_stats;
 }
 
+optional_idx DuckLakeTransactionState::NumberedFrom(const DuckLakeTableEntry &table) const {
+	// the newest entry of a table holds the number its alters ended at, a created table read none
+	auto read = next_column_ids.find(table.GetTableId());
+	auto ended = table.LocalNextColumnId();
+	if (read == next_column_ids.end() || !ended.IsValid() || ended.GetIndex() <= read->second) {
+		return optional_idx();
+	}
+	return read->second;
+}
+
 map<TableIndex, DuckLakeColumnCounterMove> DuckLakeTransactionState::GetNumberedTables() const {
 	map<TableIndex, DuckLakeColumnCounterMove> result;
 	for (auto &schema_entry : new_tables) {
@@ -4647,16 +4660,14 @@ map<TableIndex, DuckLakeColumnCounterMove> DuckLakeTransactionState::GetNumbered
 			if (entry.second->type != CatalogType::TABLE_ENTRY) {
 				continue;
 			}
-			// the newest entry of a table holds the number its alters ended at, a created table read none
 			auto &table = entry.second->Cast<DuckLakeTableEntry>();
-			auto read = next_column_ids.find(table.GetTableId());
-			auto ended = table.LocalNextColumnId();
-			if (read == next_column_ids.end() || !ended.IsValid() || ended.GetIndex() <= read->second) {
+			auto read = NumberedFrom(table);
+			if (!read.IsValid()) {
 				continue;
 			}
 			DuckLakeColumnCounterMove move;
-			move.read = read->second;
-			move.ended = ended.GetIndex();
+			move.read = read.GetIndex();
+			move.ended = table.LocalNextColumnId().GetIndex();
 			result.emplace(table.GetTableId(), move);
 		}
 	}
@@ -4747,6 +4758,12 @@ bool DuckLakeTransactionState::CommitMayHaveBeenPublished(const ErrorData &error
 	bool checkpoint_failed = StringUtil::Contains(message, "Checkpoint failed for database") ||
 	                         StringUtil::Contains(message, "Failed to create checkpoint because of error");
 	return error.Type() == ExceptionType::IO || IsDurableCommitError(error) || checkpoint_failed;
+}
+
+bool DuckLakeTransactionState::IsCommitRejection(const ErrorData &error) {
+	auto &message = error.RawMessage();
+	return StringUtil::StartsWith(message, "Failed to commit DuckLake transaction.") ||
+	       StringUtil::StartsWith(message, "Server-side ducklake_commit");
 }
 
 ErrorData ErrorOfCommitOutcome(DuckLakeCommitOutcome outcome, const ErrorData &error) {

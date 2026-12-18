@@ -251,6 +251,8 @@ public:
 	static bool IsDurableCommitError(const ErrorData &error);
 	//! Whether a commit that failed with the error may have been published anyway, as after a lost answer
 	static bool CommitMayHaveBeenPublished(const ErrorData &error);
+	//! Whether the error starts with one of the texts a rejecting answer of ducklake_commit starts with
+	static bool IsCommitRejection(const ErrorData &error);
 	//! Moves the outcome of the commit to what an attempt reports, never back: PUBLISHED is final
 	void ReportCommitOutcome(DuckLakeCommitOutcome reported) {
 		commit_outcome = MaxValue(commit_outcome, reported);
@@ -261,12 +263,17 @@ public:
 	//! Replaces the error with a conflict with other commits or with what the chain check of the branch finds
 	bool FindConflictWithOtherCommits(const TransactionChangeInformation &changes, const DuckLakeCommitContext &context,
 	                                  ErrorData &error);
+	//! The next column id the transaction read for the table, set once the table numbered a column from it
+	optional_idx NumberedFrom(const DuckLakeTableEntry &table) const;
 	//! The tables that existed before the transaction and whose columns it numbered, with the move of their counter
 	map<TableIndex, DuckLakeColumnCounterMove> GetNumberedTables() const;
 	//! Fails with the conflict of an alter when the counter of a numbered table no longer holds what was read
 	void CheckColumnCounters(const DuckLakeCommitContext &context) const;
+	//! Throws the conflict of an action on the entry with the index that another transaction changed
+	[[noreturn]] static void ThrowIndexConflict(idx_t index, const char *action, const char *conflict_action);
 	void CheckForConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
 	                       const DuckLakeCommitContext &context) const;
+	[[noreturn]] static void ThrowNameConflict(const string &name, const char *action, const char *conflict_action);
 	//! The rules of a commit over what it changed and what others changed since its snapshot
 	static void CheckChangeConflicts(const TransactionChangeInformation &changes,
 	                                 const SnapshotChangeInformation &other_changes,
@@ -387,7 +394,8 @@ public:
 	bool ApplyDroppedFileStats(TableIndex table_id, DuckLakeNewGlobalStats &new_stats,
 	                           map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats);
 	//! Sets `recomputed_stats` when the column stats of a table were recomputed instead of cleared
-	string UpdateStatsForDroppedFiles(optional_ptr<DuckLakeStats> dl_stats, const DuckLakeCommitContext &context,
+	string UpdateStatsForDroppedFiles(const DuckLakeCommitState &commit_state, optional_ptr<DuckLakeStats> dl_stats,
+	                                  const DuckLakeCommitContext &context,
 	                                  map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats,
 	                                  bool &recomputed_stats);
 	//! The committed statistics of a table with those of the fields this commit adds
@@ -470,7 +478,8 @@ public:
 	set<TableIndex> renamed_tables;
 	set<TableIndex> renamed_views;
 	set<TableIndex> dropped_views;
-	unordered_map<string, DataFileIndex> dropped_files;
+	//! The data files dropped by this transaction and their paths, a path can belong to several tables
+	map<DataFileIndex, string> dropped_files;
 	map<TableIndex, DroppedDataFileStats> dropped_file_stats;
 	set<TableIndex> tables_deleted_from;
 	set<TableIndex> tables_delete_attempted;
