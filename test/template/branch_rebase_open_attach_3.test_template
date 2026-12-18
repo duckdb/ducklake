@@ -480,6 +480,19 @@ SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('side_reader'
 ----
 [main, '', dev, gone, calm, side]
 
+# a read of a metadata table answers by the same rows, the branch table holds side under its old id or its new one
+onlyif reads=snapshot
+query I r_quiet
+SELECT branch_id FROM ducklake_metadata_table('side_reader', 'ducklake_branch') WHERE branch_name = 'side'
+----
+4
+
+onlyif reads=committed
+query I r_quiet
+SELECT branch_id FROM ducklake_metadata_table('side_reader', 'ducklake_branch') WHERE branch_name = 'side'
+----
+7
+
 endloop
 
 # the settings and the dry runs of the two cleanups ask for no snapshot either
