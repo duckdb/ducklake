@@ -188,6 +188,65 @@ SELECT count(*) = getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_
 ----
 true
 
+# a scan at a snapshot beside that pick reads the committed rows, the inlined versions among them, in either order
+statement ok
+BEGIN
+
+query IT
+SELECT p.rows_updated, list((t.rowid, t.id, t.a) ORDER BY t.rowid)
+FROM inlining.t t AT (VERSION => 5), ducklake_cherry_pick('inlining', 'dev', 3) p GROUP BY ALL
+----
+1	[(0, 1, 1), (1, 2, 2), (2, 3, 3), (3, 4, 4), (4, 5, 5), (5, 6, 6)]
+
+# the pick landed whole, the next statement reads the row it updated under its row id
+query I
+SELECT list((rowid, id, a) ORDER BY rowid) FROM inlining.t
+----
+[(0, 1, 1), (1, 2, 2), (2, 3, 30), (3, 4, 4), (4, 5, 5), (5, 6, 6)]
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query IT
+SELECT p.rows_updated, list((t.rowid, t.id, t.a) ORDER BY t.rowid)
+FROM ducklake_cherry_pick('inlining', 'dev', 3) p, inlining.t t AT (VERSION => 5) GROUP BY ALL
+----
+1	[(0, 1, 1), (1, 2, 2), (2, 3, 3), (3, 4, 4), (4, 5, 5), (5, 6, 6)]
+
+query I
+SELECT list((rowid, id, a) ORDER BY rowid) FROM inlining.t
+----
+[(0, 1, 1), (1, 2, 2), (2, 3, 30), (3, 4, 4), (4, 5, 5), (5, 6, 6)]
+
+statement ok
+ROLLBACK
+
+# the change feed of the three inlined updates beside that pick reads their six rows
+statement ok
+BEGIN
+
+query IIITII
+SELECT p.rows_updated, f.snapshot_id, f.rowid, f.change_type, f.id, f.a
+FROM inlining.table_changes('t', 3, 5) f, ducklake_cherry_pick('inlining', 'dev', 3) p ORDER BY ALL
+----
+1	3	2	update_postimage	3	3
+1	3	2	update_preimage	3	3
+1	4	1	update_postimage	2	2
+1	4	1	update_preimage	2	2
+1	5	3	update_postimage	4	4
+1	5	3	update_preimage	4	4
+
+query I
+SELECT list((rowid, id, a) ORDER BY rowid) FROM inlining.t
+----
+[(0, 1, 1), (1, 2, 2), (2, 3, 30), (3, 4, 4), (4, 5, 5), (5, 6, 6)]
+
+statement ok
+ROLLBACK
+
 # where the error of a bind leaves a transaction open, the refused statement leaves it to the next one, which picks
 statement ok
 SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
