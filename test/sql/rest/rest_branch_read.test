@@ -335,7 +335,7 @@ SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(v ORDER BY v) FROM d
 ----
 [2, 3, 100]	[a, b, c]	[a, b, c, d]
 
-# under a second prefix the scan that carries the head of dev publishes the two inlined rows of n in one object
+# a scan with the head of dev publishes the two inlined rows of n under a second prefix
 statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake_dev', prefix := 'published',
     port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT,
@@ -433,7 +433,7 @@ SELECT count(*) FROM glob('{TEST_DIR}/*.arrows')
 ----
 1
 
-# the name created again is another branch than the served one, the scan fails as for a reset and publishes nothing
+# the name created again is another branch, the scan fails as for a reset and publishes nothing
 statement ok rest_db:rest_server_con
 CALL ducklake_create_branch('rest_lake', 'dev')
 

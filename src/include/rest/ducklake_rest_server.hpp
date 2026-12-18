@@ -113,7 +113,7 @@ public:
 	DuckLakeSnapshot GetSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
 	DuckLakeSnapshot GetSnapshot(const RESTSnapshotReference &reference);
 	DuckLakeSnapshot GetSnapshotById(idx_t snapshot_id);
-	//! Throws if the request read no head and its branch was dropped or reset, a request checks its branch once
+	//! Checks the branch of the catalog once, unless the transaction read its head
 	void VerifyAttachedBranch();
 
 	Connection connection;
@@ -125,7 +125,6 @@ public:
 	DuckLakeCommitOutcome commit_outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
 
 private:
-	//! Whether the request checked its branch
 	bool verified_branch = false;
 };
 
