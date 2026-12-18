@@ -28,10 +28,11 @@
 
 namespace duckdb {
 
-//! The protocol carries no branch bounds, so a served DuckLake has to be on main
+//! A DuckLake that is a REST client at a branch is not served
 static void RefuseServedBranch(Catalog &catalog) {
-	if (catalog.GetCatalogType() == "ducklake" && catalog.Cast<DuckLakeCatalog>().OnBranch()) {
-		throw NotImplementedException("Serving a branch of a DuckLake through REST is not supported yet");
+	if (catalog.GetCatalogType() == "ducklake" && catalog.Cast<DuckLakeCatalog>().IsREST() &&
+	    catalog.Cast<DuckLakeCatalog>().OnBranch()) {
+		throw NotImplementedException("Serving a branch of a DuckLake REST catalog is not supported yet");
 	}
 }
 
@@ -43,7 +44,7 @@ static constexpr int64_t MAX_COMMIT_HOLD_SECONDS = 60;
 
 bool DuckLakeRESTPendingCommit::CanShareSnapshotWith(const DuckLakeRESTPendingCommit &other) const {
 	return shares_snapshot && other.shares_snapshot && server == other.server && prefix == other.prefix &&
-	       accepts_arrow == other.accepts_arrow;
+	       branch_id == other.branch_id && accepts_arrow == other.accepts_arrow;
 }
 
 vector<reference<DuckLakeRESTPendingCommit>> DuckLakeRESTCommitQueue::TakeNext() {
@@ -137,6 +138,12 @@ DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, const string &cat
 	}
 	RefuseServedBranch(entry);
 	catalog = &entry.Cast<DuckLakeCatalog>();
+	if (catalog->AttachedBranchId() != branch_id) {
+		throw NotImplementedException("DuckLake \"%s\" was attached again at another branch than the one it is served "
+		                              "at: attach it as it was served, or serve the other branch under a prefix of "
+		                              "its own",
+		                              catalog->GetName().GetIdentifierName());
+	}
 	transaction = &DuckLakeTransaction::Get(context, *catalog);
 	GetMetadataManager();
 }
@@ -173,13 +180,16 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &r
 DuckLakeRESTServer::DuckLakeRESTServer() {
 }
 
-void DuckLakeRESTServer::AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name) {
+void DuckLakeRESTServer::AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name,
+                                    idx_t branch_id, string inlined_data_path) {
 	if (prefix.empty() || prefix.find('/') != string::npos) {
 		throw InvalidInputException("The prefix of a catalog has to be a name without slashes, not \"%s\"", prefix);
 	}
 	auto commit_queue = DuckLakeRESTServerRegistry::Get().GetCommitQueue(*db, catalog_name);
 	lock_guard<mutex> guard(catalog_lock);
-	catalogs[prefix] = ServedCatalog {prefix, std::move(db), std::move(catalog_name), std::move(commit_queue)};
+	catalogs[prefix] = ServedCatalog {
+	    prefix,   std::move(db), std::move(catalog_name), std::move(inlined_data_path), std::move(commit_queue),
+	    branch_id};
 }
 
 //! Plans expire after this many seconds
@@ -330,6 +340,8 @@ int32_t DuckLakeRESTServer::HandleRequest(const RESTRoute &route, optional_ptr<c
 		DuckLakeRESTRequestContext context;
 		context.server = this;
 		context.prefix = served.prefix;
+		context.branch_id = served.branch_id;
+		context.inlined_data_path = served.inlined_data_path;
 		if (RESTMultipart::IsMultipart(request_content_type)) {
 			// the JSON document is a part of the request, the other parts are tables
 			context.request_data = make_shared_ptr<const string>(body);
@@ -384,6 +396,12 @@ void DuckLakeRESTServer::RunRequest(const ServedCatalog &served, const DuckLakeR
 	DuckLakeRESTRequest request(*served.db, served.catalog_name, context);
 	try {
 		response = endpoint(request);
+		// a request at a branch that read no head checks its branch as the head read does
+		if (request.connection.HasActiveTransaction() && request.catalog->OnBranch() &&
+		    !request.transaction->HasLatestSnapshot()) {
+			auto &metadata_manager = request.GetMetadataManager();
+			metadata_manager.VerifyAttachedBranch(metadata_manager.LoadBranches());
+		}
 		content_type = request.content_type;
 		// the endpoint of a commit commits the transaction of the request itself
 		if (request.connection.HasActiveTransaction()) {
@@ -572,7 +590,8 @@ static string IsolatedAttachQuery(ClientContext &context, const string &path, co
 	auto &statement = parser.statements[0]->Cast<AttachStatement>();
 	auto branch = ResolveAttachBranchOption(context, *statement.info);
 	if (!branch.IsNull() && !StringUtil::CIEquals(branch.ToString(), "main")) {
-		throw NotImplementedException("Serving a branch of a DuckLake through REST is not supported yet");
+		throw NotImplementedException("Serving a branch from a path is not supported: attach the DuckLake at the "
+		                              "branch and serve it by its name");
 	}
 	// rendered with the resolved branch, the isolated connection would resolve the expression on its own state
 	return statement.ToString();
@@ -718,6 +737,11 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 	auto prefix_val = GetNamedParameter(input, "prefix");
 	auto defaults_val = GetNamedParameter(input, "defaults");
 	auto overrides_val = GetNamedParameter(input, "overrides");
+	auto inlined_data_path_val = GetNamedParameter(input, "inlined_data_path");
+	auto inlined_data_path = inlined_data_path_val.IsNull() ? string() : StringValue::Get(inlined_data_path_val);
+	if (!inlined_data_path.empty() && !DuckLakeUtil::IsRemotePath(inlined_data_path)) {
+		inlined_data_path = FileSystem::GetFileSystem(context).CanonicalizePath(inlined_data_path);
+	}
 	auto files_per_page_val = GetNamedParameter(input, "files_per_page");
 	auto page_size_val = GetNamedParameter(input, "page_size");
 	// the arguments are checked before a server starts
@@ -739,6 +763,8 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 	string prefix = prefix_val.IsNull() ? catalog_name : StringValue::Get(prefix_val);
 	// a refused catalog leaves the one served under the prefix in place
 	string isolated_query;
+	// the branch that the catalog is served at, an isolated DuckLake is at main
+	idx_t branch_id = 0;
 	if (isolated) {
 		isolated_query = IsolatedAttachQuery(context, target_str, attach_options, catalog_name);
 	} else {
@@ -747,6 +773,7 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 			throw BinderException("ducklake_rest_serve: catalog \"%s\" is not a DuckLake catalog", target_str);
 		}
 		RefuseServedBranch(catalog);
+		branch_id = catalog.Cast<DuckLakeCatalog>().AttachedBranchId();
 	}
 	if (server) {
 		// a catalog that is served under the prefix has to release its DuckLake first
@@ -773,7 +800,7 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 	if (!defaults_val.IsNull() || !overrides_val.IsNull()) {
 		server->SetClientProperties(ToStringMap(defaults_val), ToStringMap(overrides_val));
 	}
-	server->AddCatalog(prefix, std::move(db), catalog_name);
+	server->AddCatalog(prefix, std::move(db), catalog_name, branch_id, std::move(inlined_data_path));
 	auto listen_uri = server->ListenURI() + "/" + prefix;
 	if (wait) {
 		server->Wait(); // LCOV_EXCL_LINE
@@ -890,6 +917,7 @@ DuckLakeRESTServeFunction::DuckLakeRESTServeFunction()
 		    .Add("wait", LogicalType::BOOLEAN)
 		    .Add("token", LogicalType::VARCHAR)
 		    .Add("prefix", LogicalType::VARCHAR)
+		    .Add("inlined_data_path", LogicalType::VARCHAR)
 		    .Add("files_per_page", LogicalType::UBIGINT)
 		    .Add("page_size", LogicalType::UBIGINT)
 		    .Add("defaults", LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR))
