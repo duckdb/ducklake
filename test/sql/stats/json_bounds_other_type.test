@@ -8,6 +8,10 @@ require parquet
 
 require json
 
+# with autoloading, require does not load the extension
+statement ok
+LOAD json
+
 test-env DUCKLAKE_CONNECTION {TEST_DIR}/json_bounds_other_type.db
 
 test-env DATA_PATH {TEST_DIR}

@@ -8,6 +8,10 @@ require parquet
 
 require json
 
+# with autoloading, require does not load the extension
+statement ok
+LOAD json
+
 # written by DuckDB 1.5.6 and 2.0.1, which changed INTEGER, DATE and struct field columns to JSON and kept their bounds
 unzip data/old_ducklake/retyped_json_bounds_v156.db.gz {TEST_DIR}/retyped_json_bounds_v156.db
 
@@ -67,6 +71,7 @@ SELECT id FROM {lake}.t WHERE c != '5' ORDER BY id
 3
 4
 
+# FIXME: without json a value the file holds as DATE is read as unquoted text (pdet/ducklake_internal#1274)
 query I
 SELECT id FROM {lake}.t WHERE d > '"2026-01-01"'
 ----

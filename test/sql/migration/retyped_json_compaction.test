@@ -8,6 +8,10 @@ require parquet
 
 require json
 
+# with autoloading, require does not load the extension
+statement ok
+LOAD json
+
 unzip data/old_ducklake/retyped_json_bounds_v156.db.gz {TEST_DIR}/retyped_json_compaction_v156.db
 
 unzip data/old_ducklake/retyped_json_bounds_v201.db.gz {TEST_DIR}/retyped_json_compaction_v201.db
