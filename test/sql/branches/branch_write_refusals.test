@@ -228,35 +228,6 @@ ALTER TABLE dev.t RESET (parquet_compression)
 
 include test/template/branch_lake_state.test_template
 
-# snapshot tags
-statement error
-CALL ducklake_create_tag('dev', 'v2')
-----
-A DuckLake attached at a branch does not support snapshot tags yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-CALL ducklake_replace_tag('dev', 'v1')
-----
-A DuckLake attached at a branch does not support snapshot tags yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-CALL ducklake_drop_tag('dev', 'v1')
-----
-A DuckLake attached at a branch does not support snapshot tags yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-CALL ducklake_set_tag_expiry('dev', 'v1', NULL)
-----
-A DuckLake attached at a branch does not support snapshot tags yet
-
-include test/template/branch_lake_state.test_template
-
 # creating and dropping branches, the refusal answers ahead of the checks of the name and of the options
 statement error
 CALL ducklake_create_branch('dev', 'child')
@@ -415,7 +386,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-48	1
+44	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok

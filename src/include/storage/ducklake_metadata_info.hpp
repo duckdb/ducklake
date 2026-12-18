@@ -496,7 +496,7 @@ struct DuckLakeSnapshotTagInfo {
 //! What the expiries of a transaction delete in a commit attempt
 struct DuckLakeExpiry {
 	vector<DuckLakeSnapshotInfo> snapshots;
-	//! The live tags whose expiry time has passed
+	//! The tags of the attached branch whose expiry time has passed
 	vector<DuckLakeSnapshotTagInfo> tags;
 };
 

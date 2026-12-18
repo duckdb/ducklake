@@ -54,6 +54,8 @@ public:
 	//! The attached branch
 	idx_t BranchId() const;
 	bool OnBranch() const;
+	//! The chain of the attached branch alone, one segment without a cap
+	DuckLakeBranchChain OwnSegment() const;
 	//! The snapshot of its parent the attached branch forks at, unset for a chain of one segment
 	optional_idx ForkSnapshot() const;
 	//! The segments from the root to the attached branch

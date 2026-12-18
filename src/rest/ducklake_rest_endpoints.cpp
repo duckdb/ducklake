@@ -576,7 +576,8 @@ static bool AnswerAggregates(DuckLakeRESTRequest &request, DuckLakeTableEntry &t
 				auto &column_stats = *stats;
 				if (aggregate.function == "count") {
 					// the table statistics only know whether a column has NULLs, not how many
-					if (column_stats.has_null_count && column_stats.null_count == 0) {
+					if (StoredStatsShowNulls(field->Type()) && column_stats.has_null_count &&
+					    column_stats.null_count == 0) {
 						result.answered = true;
 						result.value = Value::BIGINT(NumericCast<int64_t>(net_count.GetIndex()));
 					}
@@ -598,8 +599,9 @@ static bool AnswerAggregates(DuckLakeRESTRequest &request, DuckLakeTableEntry &t
 RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, const RESTSelectRequest &parameters) {
 	if (!parameters.page_token.empty()) {
 		RequireOnlyPageToken(RESTIsNull(parameters.snapshot) && !parameters.snapshot_id.IsValid() &&
-		                     !parameters.extended && !parameters.filters && parameters.aggregates.empty() &&
-		                     parameters.known_column_mappings.empty() && !parameters.columns.has_value);
+		                     !parameters.publish_inlined_data && !parameters.extended && !parameters.filters &&
+		                     parameters.aggregates.empty() && parameters.known_column_mappings.empty() &&
+		                     !parameters.columns.has_value);
 		idx_t page_index = 0;
 		auto plan = GetPlanOfPage(request, parameters.table_id, parameters.page_token, page_index);
 		RESTSelectResponse page;
@@ -616,6 +618,15 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 		filters = DuckLakeRESTFilters::Read(*request.connection.context, *parameters.filters, table);
 	}
 	RESTSelectResponse result;
+	if (parameters.publish_inlined_data) {
+		if (request.inlined_data_path.empty()) {
+			throw InvalidInputException("Inline data publication is disabled for this catalog");
+		}
+		if (request.catalog->IsEncrypted()) {
+			throw InvalidInputException("Cannot publish an unencrypted Arrow stream for an encrypted DuckLake");
+		}
+		result.published_inlined_data = make_uniq<RESTPublishedInlinedData>();
+	}
 	if (!parameters.aggregates.empty()) {
 		if (parameters.filters) {
 			throw InvalidInputException("Aggregates cannot be answered for a scan with filters");
@@ -643,6 +654,11 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 		    return metadata_manager.ReadInlinedData(snapshot, inlined_table_name, columns);
 	    },
 	    parameters.columns, !request.catalog->OnBranch());
+	if (result.published_inlined_data && result.inlined_data) {
+		PublishRESTInlinedRows(*request.connection.context, request.inlined_data_path, *result.inlined_data,
+		                       *result.published_inlined_data);
+		result.inlined_data.reset();
+	}
 	return result;
 }
 
@@ -1200,6 +1216,7 @@ bool DuckLakeRESTCommit::NextRequestReplaces(const RESTEntryName &name) {
 void DuckLakeRESTCommit::AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids) {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto col_names = metadata_manager.InlinedColNames();
+	set<idx_t> found_row_ids;
 	for (auto &inlined_table : table.GetInlinedDataTables(transaction, transaction.GetSnapshot(), false)) {
 		set<idx_t> deleted_row_ids;
 		vector<string> batch;
@@ -1231,7 +1248,14 @@ void DuckLakeRESTCommit::AddInlinedDeletes(DuckLakeTableEntry &table, const set<
 			}
 		}
 		flush_batch();
+		found_row_ids.insert(deleted_row_ids.begin(), deleted_row_ids.end());
 		transaction.AddNewInlinedDeletes(table.GetTableId(), inlined_table.table_name, std::move(deleted_row_ids));
+	}
+	if (found_row_ids.size() != row_ids.size()) {
+		// every requested row has to be an inlined row at the snapshot of the transaction
+		throw TransactionException("Transaction conflict - attempting to delete from table with index \"%d\""
+		                           " - but another transaction has flushed or deleted its inlined rows",
+		                           table.GetTableId().index);
 	}
 }
 

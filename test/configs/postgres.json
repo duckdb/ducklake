@@ -49,6 +49,7 @@
         "test/sql/general/missing_parquet.test",
         "test/sql/general/paths.test",
         "test/sql/general/default_path.test",
+        "test/sql/general/scan_without_parquet.test",
         "test/sql/autoloading/autoload_data_path.test",
         "test/sql/general/metadata_parameters.test",
         "test/sql/issues/corrupted_catalog_fault_isolation.test",
