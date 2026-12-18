@@ -1,0 +1,56 @@
+# name: test/sql/quack/attach_metadata_catalog_name_taken.test
+# description: the metadata catalog of a DuckLake on Quack has the name of another attached database
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+# another database is refused
+statement ok
+ATTACH ':memory:' AS work
+
+statement ok
+CREATE TABLE work.orders AS SELECT 1 AS id
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake_a (
+	DATA_PATH '{DATA_PATH}/quack_name_taken_a', METADATA_SCHEMA 'quack_name_taken_a', METADATA_CATALOG 'work')
+----
+is the name of another attached database
+
+query I
+SELECT id FROM work.orders
+----
+1
+
+# DuckDB replaces a Quack database by its own ATTACH too, so one that stayed attached is attached again as before
+statement ok con2
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake_b (
+	DATA_PATH '{DATA_PATH}/quack_name_taken_b', METADATA_SCHEMA 'quack_name_taken_b', METADATA_CATALOG 'quack_meta')
+
+statement ok con2
+CREATE TABLE lake_b.t AS SELECT 7 AS id
+
+statement ok con2
+USE quack_meta
+
+statement error con2
+DETACH lake_b
+----
+Cannot detach database
+
+statement ok con2
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake_b (
+	METADATA_SCHEMA 'quack_name_taken_b', METADATA_CATALOG 'quack_meta')
+
+query I con2
+SELECT id FROM lake_b.t
+----
+7
