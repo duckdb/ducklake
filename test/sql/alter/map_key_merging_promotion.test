@@ -115,10 +115,8 @@ ALTER TABLE ducklake.d ALTER c SET DATA TYPE MAP(DECIMAL(18,3), VARCHAR)
 statement ok
 ALTER TABLE ducklake.d ALTER e SET DATA TYPE MAP(DOUBLE, VARCHAR)
 
-statement error
+statement ok
 ALTER TABLE ducklake.d ALTER f SET DATA TYPE MAP(FLOAT, VARCHAR)
-----
-<REGEX>:.*a map key cannot change from DECIMAL\(7,2\) to FLOAT, different keys could become equal.*
 
 statement ok
 ALTER TABLE ducklake.d ALTER g SET DATA TYPE MAP(FLOAT, VARCHAR)
@@ -132,6 +130,29 @@ query IIIII
 SELECT c, e, f, g, h FROM ducklake.d
 ----
 {0.100=a, 0.200=b}	{123.4=a, 123.5=b}	{12345.67=a}	{1234.56=a, 1234.57=b}	{1.50=a}
+
+# every DECIMAL of 7 digits is a FLOAT of its own, every DECIMAL of 15 digits is a DOUBLE of its own
+statement ok
+CREATE TABLE ducklake.digits (a MAP(DECIMAL(7,2), VARCHAR), b MAP(DECIMAL(8,2), VARCHAR), c MAP(DECIMAL(15,2), VARCHAR))
+
+statement ok
+INSERT INTO ducklake.digits (a) VALUES (MAP {99999.98: 'a', 99999.99: 'b', 83886.08: 'c', 83886.09: 'd'})
+
+statement ok
+ALTER TABLE ducklake.digits ALTER a SET DATA TYPE MAP(FLOAT, VARCHAR)
+
+statement error
+ALTER TABLE ducklake.digits ALTER b SET DATA TYPE MAP(FLOAT, VARCHAR)
+----
+<REGEX>:.*a map key cannot change from DECIMAL\(8,2\) to FLOAT, different keys could become equal.*
+
+statement ok
+ALTER TABLE ducklake.digits ALTER c SET DATA TYPE MAP(DOUBLE, VARCHAR)
+
+query I
+SELECT a FROM ducklake.digits
+----
+{99999.98=a, 99999.99=b, 83886.08=c, 83886.09=d}
 
 # a field of a struct key and the element of a list key are part of the key
 statement ok
