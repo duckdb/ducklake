@@ -315,7 +315,7 @@ CALL ducklake_cherry_pick('lake', 'dev', -1)
 ----
 Type INT64 with value -1 can't be cast because the value is out of range for the destination type UINT64
 
-# a statement holds one call, a second call it binds is refused at its bind and the first writes nothing
+# a statement holds one call, a second call is refused where it is planned and the first writes nothing
 statement error
 SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 10)
 ----
@@ -345,11 +345,11 @@ EXPLAIN SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
 ----
 ducklake_cherry_pick: one call per statement, call it again for the next commit
 
-# the second call is refused ahead of the checks of its branch and its snapshot
+# the checks of the branch and the snapshot of a second call stand at its bind and answer first
 statement error
 SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'nope', 99)
 ----
-ducklake_cherry_pick: one call per statement, call it again for the next commit
+Invalid Input Error: A branch with the name "nope" does not exist
 
 query II
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
@@ -504,11 +504,17 @@ WHERE lake.t.id = 1
 ----
 ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
-# a statement of that kind is refused when it is prepared
-statement error
+# a PREPARE plans nothing, a statement of that kind is refused when it is executed
+statement ok
 PREPARE delete_beside_pick AS DELETE FROM lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE lake.t.id = 1
+
+statement error
+EXECUTE delete_beside_pick
 ----
 ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement ok
+DEALLOCATE delete_beside_pick
 
 query II
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(id ORDER BY id) FROM lake.t)
@@ -612,29 +618,37 @@ SELECT list(id ORDER BY id) FROM lake.t
 statement ok
 ROLLBACK
 
-# a pick that its statement asks no row of is refused beside a DELETE in the WITH clause as a pick that runs is
-statement error
-WITH d AS (DELETE FROM lake.t WHERE id = 1) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) LIMIT 0
-----
-ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+# a pick that its statement asks no row of is not planned, the DELETE in the WITH clause runs alone
+statement ok
+BEGIN
 
-# a flush of inlined data shares no statement with a pick, also one that finds no inlined table, in either order
+statement ok
+WITH d AS (DELETE FROM lake.t WHERE id = 1) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) LIMIT 0
+
+query I
+SELECT count(*) FROM lake.t
+----
+0
+
+statement ok
+ROLLBACK
+
+# a flush of inlined data shares no statement with a pick it plans, also one that finds no inlined table
 statement error
 SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('lake')
 UNION ALL SELECT table_name, rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 6)
 ----
 Binder Error: ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
 
-statement error
+# a join with a flush that finds nothing to write has no row, its plan holds neither call and nothing is picked
+query T
 SELECT p.table_name FROM ducklake_cherry_pick('lake', 'dev', 6) p, ducklake_flush_inlined_data('lake') f
 ----
-Binder Error: ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
 
-# nor do the two compactions, which find no file to write here, as a join and as a union in either order
-statement error
+# so with the two compactions, which find no file to write here, a union with either plans the pick and is refused
+query T
 SELECT p.table_name FROM ducklake_cherry_pick('lake', 'dev', 6) p, ducklake_rewrite_data_files('lake', 't') r
 ----
-Binder Error: ducklake_cherry_pick: not beside ducklake_rewrite_data_files, call it in a statement of its own
 
 statement error
 SELECT table_name FROM ducklake_rewrite_data_files('lake', delete_threshold => 0)
@@ -642,10 +656,9 @@ UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 6)
 ----
 Binder Error: ducklake_cherry_pick: not beside ducklake_rewrite_data_files, call it in a statement of its own
 
-statement error
+query T
 SELECT p.table_name FROM ducklake_merge_adjacent_files('lake') m, ducklake_cherry_pick('lake', 'dev', 6) p
 ----
-Binder Error: ducklake_cherry_pick: not beside ducklake_merge_adjacent_files, call it in a statement of its own
 
 statement error
 SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 6)
@@ -653,22 +666,21 @@ UNION ALL SELECT table_name FROM ducklake_merge_adjacent_files('lake', 't')
 ----
 Binder Error: ducklake_cherry_pick: not beside ducklake_merge_adjacent_files, call it in a statement of its own
 
-# so is a call the plan drops, a pick as the input of a table function and a call through the macro of the catalog
+# a flush the plan drops is refused beside the pick it plans
 statement error
 SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 6)
 UNION ALL SELECT * FROM (SELECT table_name FROM ducklake_flush_inlined_data('lake') LIMIT 0)
 ----
 ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
 
-statement error
+# a pick as the input of a table function and a pick in a view have no row beside a call that finds nothing either
+query TTTIIITTII
 SELECT * FROM summary((SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6))) p, ducklake_rewrite_data_files('lake') r
 ----
-ducklake_cherry_pick: not beside ducklake_rewrite_data_files, call it in a statement of its own
 
-statement error
+query T
 SELECT m.table_name FROM lake.merge_adjacent_files() m, picked p
 ----
-ducklake_cherry_pick: not beside ducklake_merge_adjacent_files, call it in a statement of its own
 
 query II
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(id ORDER BY id) FROM lake.t)

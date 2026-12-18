@@ -347,20 +347,36 @@ UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4)
 ----
 ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
 
-# a statement of that kind is refused when it is prepared
-statement error
+# a PREPARE plans nothing, a statement of that kind is refused when it is executed
+statement ok
 PREPARE remove_beside_pick AS SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file'))
 UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4)
+
+statement error
+EXECUTE remove_beside_pick
 ----
 ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
 
-# so is a statement that asks no row of one of the two calls, whose plan drops that call
-statement error
+statement ok
+DEALLOCATE remove_beside_pick
+
+# a statement that asks no row of the pick plans no pick, the call runs alone and removes the file with its rows
+statement ok
+BEGIN
+
+statement ok
 SELECT * FROM (SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4) LIMIT 0)
 UNION ALL SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file'))
-----
-ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
 
+query I
+SELECT count(*) FROM lake.t
+----
+0
+
+statement ok
+ROLLBACK
+
+# a statement that asks no row of the call still plans the pick and is refused
 statement error
 SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4)
 UNION ALL SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file')) WHERE false
@@ -442,7 +458,7 @@ PIVOT (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 7)) ON table_name USING
 ----
 Cannot cherry pick snapshot 7 of branch "dev": it deletes row 2 of table "t", which the attached branch does not hold
 
-# a statement holds no pick beside a scan of a table of the same attach, the later of the two is refused at its bind
+# a statement holds no pick beside a scan of a table of the same attach, it is refused where it plans the pick
 statement error
 WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4))
 SELECT p.rows_updated, list((t.rowid, t.a) ORDER BY t.rowid) FROM lake.t t, p GROUP BY ALL
@@ -523,23 +539,31 @@ CREATE TABLE lake.kept AS SELECT t.id, p.rows_updated FROM lake.t t, ducklake_ch
 ----
 Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
-# the statement is refused under EXPLAIN and DESCRIBE and when it is prepared
+# the statement is refused under EXPLAIN, which plans it
 statement error
 EXPLAIN SELECT p.rows_updated, t.id FROM lake.t t, ducklake_cherry_pick('lake', 'dev', 4) p
 ----
 Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
-statement error
+# a DESCRIBE and a PREPARE plan nothing, the prepared statement is refused when it is executed
+query TTTTTT
 DESCRIBE SELECT p.rows_updated, t.id FROM ducklake_cherry_pick('lake', 'dev', 4) p, lake.t t
 ----
-Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+rows_updated	BIGINT	YES	NULL	NULL	NULL
+id	INTEGER	YES	NULL	NULL	NULL
+
+statement ok
+PREPARE scan_beside_pick AS SELECT p.rows_updated, t.id FROM lake.t t, ducklake_cherry_pick('lake', 'dev', 4) p
 
 statement error
-PREPARE scan_beside_pick AS SELECT p.rows_updated, t.id FROM lake.t t, ducklake_cherry_pick('lake', 'dev', 4) p
+EXECUTE scan_beside_pick
 ----
 Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
-# a prepared statement whose pick takes a parameter binds the pick when it is executed and is refused then
+statement ok
+DEALLOCATE scan_beside_pick
+
+# so is a prepared statement whose pick takes a parameter
 statement ok
 PREPARE scan_beside_pick AS WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', ?))
 SELECT p.rows_updated, list((t.rowid, t.a) ORDER BY t.rowid) FROM lake.t t, p GROUP BY ALL
@@ -558,7 +582,7 @@ SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, a, b) 
 ----
 3	[(0, 1, 1, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
 
-# where the error of a bind leaves a transaction open, the refused statement leaves it to the next one, which picks
+# where a binder error leaves a transaction open, the refused statement leaves it to the next one, which picks
 statement ok
 SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
 

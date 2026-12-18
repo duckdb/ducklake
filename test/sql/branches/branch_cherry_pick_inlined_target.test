@@ -108,7 +108,7 @@ SELECT rowid, id, a FROM lake.t ORDER BY rowid
 4	5	5
 5	6	6
 
-# a statement holds no pick beside a flush that has an inlined table to write, the later call is refused at its bind
+# a statement holds no pick beside a flush that has an inlined table to write, it is refused where it plans the pick
 statement ok
 SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 
@@ -157,12 +157,25 @@ EXPLAIN SELECT * FROM ducklake_flush_inlined_data('lake') f, ducklake_cherry_pic
 ----
 ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
 
-# a statement of that kind is refused when it is prepared
-statement error
+# a PREPARE plans nothing and binds the flush, which writes its delete files there as on main, so it is rolled back
+statement ok
+BEGIN
+
+statement ok
 PREPARE flush_beside_pick AS
 SELECT * FROM ducklake_flush_inlined_data('lake') f, ducklake_cherry_pick('lake', 'dev', 3) p
+
+# the prepared statement is refused when it is executed
+statement error
+EXECUTE flush_beside_pick
 ----
 ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+statement ok
+ROLLBACK
+
+statement ok
+DEALLOCATE flush_beside_pick
 
 # a scan of the table through the attach that inlines is refused beside a pick through that attach, in either order
 statement error
@@ -247,7 +260,7 @@ SELECT list((rowid, id, a) ORDER BY rowid) FROM inlining.t
 statement ok
 ROLLBACK
 
-# where the error of a bind leaves a transaction open, the refused statement leaves it to the next one, which picks
+# where a binder error leaves a transaction open, the refused statement leaves it to the next one, which picks
 statement ok
 SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
 

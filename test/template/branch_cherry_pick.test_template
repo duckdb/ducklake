@@ -770,7 +770,7 @@ SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(id ORDER BY id) FR
 ----
 21	[1, 2, 3, 4, 5]
 
-# a DELETE, an UPDATE and a MERGE of the lake that name the pick as their source are refused when the pick is bound
+# a DELETE, an UPDATE and a MERGE of the lake that name the pick as their source are refused where it is planned
 statement error
 DELETE FROM lake.m USING ducklake_cherry_pick('lake', 'fix', 21) p WHERE lake.m.id = 1
 ----
