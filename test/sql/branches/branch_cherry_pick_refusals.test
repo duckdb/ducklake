@@ -515,7 +515,7 @@ SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(id ORDER BY id) FR
 ----
 5	[1]
 
-# a DELETE, an UPDATE or a MERGE of a temporary table plans no write of the lake and keeps the call
+# a DELETE, an UPDATE or a MERGE of a temporary table scans no table of the lake and keeps the call
 statement ok
 CREATE TEMP TABLE tmp AS SELECT k AS i FROM range(5) r(k)
 
@@ -556,7 +556,7 @@ SELECT (SELECT list(i ORDER BY i) FROM tmp), (SELECT list(id ORDER BY id) FROM l
 ----
 [0, 1, 2, 3, 4]	[1]
 
-# an INSERT, a CREATE TABLE AS and a COPY of the rows a pick returns keep the call, none of them deletes rows
+# an INSERT, a CREATE TABLE AS and a COPY of the rows a pick returns keep the call, none of them scans the lake
 statement ok
 BEGIN
 
