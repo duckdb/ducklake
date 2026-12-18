@@ -108,6 +108,7 @@
         "test/sql/deletion_inlining/postgres_expire_file_deletions_overlaps_flush.test",
         "test/sql/deletion_inlining/postgres_expire_file_deletions_after_failed_cleanup.test",
         "test/sql/data_inlining/postgres_expire_after_flush_without_tags.test",
+        "test/sql/transaction/postgres_failed_commit_outcome.test",
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/metadata/postgres_attach_cache_clear.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
@@ -331,6 +332,43 @@
         "test/sql/cleanup/expire_cleanup_in_transaction.test",
         "test/sql/cleanup/expire_cleanup_concurrent_commit.test",
         "test/sql/branches/branch_create_beside_refused_cleanup.test"
+      ]
+    },
+    {
+      "reason": "The debug setting that loses the COMMIT reply acts in the client commit loop, Quack commits data on the server",
+      "paths": [
+        "test/sql/transaction/lost_commit_reply_added_file_delete.test",
+        "test/sql/transaction/lost_commit_reply_keeps_files.test",
+        "test/sql/transaction/lost_commit_reply_foreign_registration.test",
+        "test/sql/transaction/lost_commit_reply_compaction_registration.test",
+        "test/sql/transaction/lost_commit_reply_compaction_outcome.test",
+        "test/sql/transaction/lost_commit_reply_id_counters.test",
+        "test/sql/transaction/lost_commit_reply_id_counters_retry.test"
+      ]
+    },
+    {
+      "reason": "Quack commits an option when it is set, so a retried commit does not write its options last",
+      "paths": [
+        "test/sql/transaction/lost_commit_reply_option_retry.test",
+        "test/sql/transaction/lost_commit_reply_option_set_reset_concurrent.test"
+      ]
+    },
+    {
+      "reason": "Quack commits an option when it is set, so the catalog holds the option of a commit it never carried out",
+      "paths": [
+        "test/sql/transaction/lost_commit_reply_attach_option_reload.test",
+        "test/sql/transaction/lost_commit_reply_unreadable_catalog.test",
+        "test/sql/transaction/lost_commit_reply_unreadable_catalog_order.test",
+        "test/sql/transaction/lost_commit_reply_unreadable_catalog_open_writer.test",
+        "test/sql/transaction/lost_commit_reply_unreadable_catalog_two_options.test",
+        "test/sql/transaction/lost_commit_reply_fallback_other_writer.test"
+      ]
+    },
+    {
+      "reason": "Quack commits the creation of a table when its batch runs, so the catalog holds the table and the option of a commit it never carried out",
+      "paths": [
+        "test/sql/transaction/lost_commit_reply_lost_table_option.test",
+        "test/sql/transaction/lost_commit_reply_table_option_open_writer.test"
       ]
     },
     {
