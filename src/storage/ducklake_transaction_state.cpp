@@ -4735,6 +4735,12 @@ bool DuckLakeTransactionState::CommitMayHaveBeenPublished(const ErrorData &error
 	return error.Type() == ExceptionType::IO || IsDurableCommitError(error) || checkpoint_failed;
 }
 
+bool DuckLakeTransactionState::IsCommitRejection(const ErrorData &error) {
+	auto &message = error.RawMessage();
+	return StringUtil::StartsWith(message, "Failed to commit DuckLake transaction.") ||
+	       StringUtil::StartsWith(message, "Server-side ducklake_commit");
+}
+
 ErrorData ErrorOfCommitOutcome(DuckLakeCommitOutcome outcome, const ErrorData &error) {
 	switch (outcome) {
 	case DuckLakeCommitOutcome::PUBLISHED:

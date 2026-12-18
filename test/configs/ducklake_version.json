@@ -692,7 +692,9 @@
         "test/sql/branches/branch_maintenance_moved_alias.test",
         "test/sql/branches/branch_maintenance_transaction.test",
         "test/sql/branches/branch_merge_maintained_branch.test",
-        "test/sql/cleanup/scheduled_file_size_branch_merge.test"
+        "test/sql/cleanup/scheduled_file_size_branch_merge.test",
+        "test/sql/branches/branch_write_read_committed_rule_postgres.test",
+        "test/sql/branches/branch_write_remove_partial_file.test"
       ]
     }
   ]
