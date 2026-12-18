@@ -478,6 +478,17 @@ SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_f
 statement ok
 INSERT INTO dl_first.t VALUES (-4, 'a')
 
+# a delete that matches no row is refused through dev_first as well and commits through main
+statement error
+DELETE FROM dev_first.t WHERE i = 999
+----
+<REGEX>:.*Failed to commit: A DuckLake attached at a branch does not support writes while .* READ COMMITTED yet.*
+
+query I
+DELETE FROM dl_first.t WHERE i = 999
+----
+0
+
 # with its metadata catalog back at the default level dev_repeatable commits again
 statement ok
 ATTACH OR REPLACE '{DUCKLAKE_CONNECTION}' AS meta_repeatable

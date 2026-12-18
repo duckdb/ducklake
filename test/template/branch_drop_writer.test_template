@@ -447,6 +447,15 @@ SELECT list(i ORDER BY i) FROM r.t
 statement ok con_reader
 SET VARIABLE reader_snapshot = (SELECT id FROM r.current_snapshot())
 
+# a writer of the branch reads its head in front of the drop as well
+statement ok con_writer
+BEGIN
+
+query I con_writer
+SELECT list(i ORDER BY i) FROM r.t
+----
+[2, 3, 60]
+
 statement ok con_drop
 CALL ducklake_drop_branch('dl', 'r')
 
@@ -482,6 +491,36 @@ statement error con_reader
 SELECT list(i ORDER BY i) FROM r.t
 ----
 The branch "r" that DuckLake "r" is attached at was dropped
+
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one snapshot the writer deletes the row the branch wrote and the commit loop refuses it
+skipif catalog=quack
+query I con_writer
+DELETE FROM r.t WHERE i = 60
+----
+1
+
+skipif catalog=quack
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "r" that DuckLake "r" is attached at was dropped.*
+
+# on Quack its delete reads main at the fork and matches nothing, its commit lists the branches and is refused
+onlyif catalog=quack
+query I con_writer
+DELETE FROM r.t WHERE i = 60
+----
+0
+
+onlyif catalog=quack
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*Failed to commit: The branch "r" that DuckLake "r" is attached at was dropped\s*
+
+endloop
 
 statement ok
 DETACH r
