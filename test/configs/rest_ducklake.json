@@ -60,7 +60,8 @@
         "test/sql/stats/stats_reads_filter_table.test",
         "test/sql/stats/null_first_bounds_unrelated_commits.test",
         "test/sql/deletion_inlining/inlined_file_deletes_concurrent_branch_column.test",
-        "test/sql/alter/column_id_statements.test"
+        "test/sql/alter/column_id_statements.test",
+        "test/sql/branches/branchless_ddl_texts.test"
       ]
     },
     {
@@ -1078,7 +1079,25 @@
         "test/sql/branches/branch_write_feed_rewrite_below_fork.test",
         "test/sql/branches/branch_write_rewrite_same_id.test",
         "test/sql/branches/branch_write_rewrite_lookup_statements.test",
-        "test/sql/branches/branch_write_remove_partial_file.test"
+        "test/sql/branches/branch_write_remove_partial_file.test",
+        "test/sql/branches/branch_snapshot_tags_conflict.test",
+        "test/sql/branches/branch_snapshot_tags_write.test",
+        "test/sql/branches/branch_snapshot_tags_reset.test",
+        "test/sql/branches/branch_snapshot_tags_reset_child.test",
+        "test/sql/branches/branch_snapshot_tags_reset_expiry.test",
+        "test/sql/branches/branch_snapshot_tags_reset_open.test",
+        "test/sql/branches/branch_snapshot_tags_since.test",
+        "test/sql/branches/branch_snapshot_tags_maintenance.test",
+        "test/sql/branches/branch_snapshot_tags_attach_replace.test",
+        "test/sql/branches/branch_snapshot_tags_attach_replace_pending.test",
+        "test/sql/branches/branch_snapshot_tags_migrated_expiry.test",
+        "test/sql/branches/branch_snapshot_tags_merge.test",
+        "test/sql/branches/branch_snapshot_tags_merge_expiry.test",
+        "test/sql/branches/branch_snapshot_tags_merge_concurrent.test",
+        "test/sql/branches/branch_snapshot_tags_expiry.test",
+        "test/sql/branches/branch_snapshot_tags_checkpoint.test",
+        "test/sql/branches/branch_snapshot_tags_maintenance_transaction.test",
+        "test/sql/branches/branch_snapshot_tags_expiry_concurrent.test"
       ]
     },
     {
