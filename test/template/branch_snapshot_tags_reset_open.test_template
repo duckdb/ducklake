@@ -142,11 +142,11 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 0	main	NULL	NULL
 3	dev	0	3
 
-# the commit ends with the text of a branch whose row is gone
+# the commit ends with the text of the reset, the name stands under another id
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was dropped.*
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
 
 # the statements of the attach end at its head read as they do where the reset kept the row
 statement error
