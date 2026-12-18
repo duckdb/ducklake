@@ -1166,7 +1166,8 @@
         "test/sql/branches/branch_name_maps_inlined.test",
         "test/sql/branches/branch_write_inlined_attach_replace_stale.test",
         "test/sql/branches/branch_write_inlined_attach_replace_reads.test",
-        "test/sql/branches/branch_write_inlined_snapshot_tags.test"
+        "test/sql/branches/branch_write_inlined_snapshot_tags.test",
+        "test/sql/branches/branch_write_inlined_snapshot_tags_merge.test"
       ]
     },
     {

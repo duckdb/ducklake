@@ -1,0 +1,167 @@
+# name: test/sql/branches/branch_write_inlined_snapshot_tags_merge.test
+# description: a first commit of a branch inlines beside a tag drop, a merge replays its tags beside its deletion rows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# one data file of main and a tag that dev inherits
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+CALL ducklake_create_tag('dl', 'base')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the first commit of dev inlines a row and drops the tag it inherits
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (1000)
+
+statement ok
+CALL ducklake_drop_tag('dev', 'base')
+
+statement ok
+COMMIT
+
+# dev registered its table in that commit, the tag is gone for dev and stands for main
+query II
+SELECT branch_id, table_id FROM meta.ducklake_branch_inlined_data_tables
+----
+1	1
+
+query I
+SELECT count(*) FROM ducklake_tags('dev')
+----
+0
+
+query T
+SELECT tag_name FROM ducklake_tags('dl')
+----
+base
+
+query III
+SELECT count(*), sum(i), count(DISTINCT rowid) FROM dev.t
+----
+101	5950	101
+
+# dev ends its inlined row, then tags beside a deletion row on the file of main
+statement ok
+DELETE FROM dev.t WHERE i = 1000
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+CALL ducklake_create_tag('dev', 'cut')
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_create_tag('dev', 'head')
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY snapshot_id
+----
+cut	5	6
+head	6	7
+
+# the merge is refused while the table of dev holds a row version
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+it holds inlined rows
+
+# an expiry of dev removes the versions of its inlined row, the tagged snapshots stay
+statement ok
+CALL ducklake_expire_snapshots('dev', older_than => now())
+
+query II
+SELECT count(*), sum(i) FROM dev.t AT (VERSION => 'cut')
+----
+100	4950
+
+query II
+SELECT count(*), sum(i) FROM dev.t AT (VERSION => 'head')
+----
+99	4949
+
+statement ok
+DETACH dev
+
+# the merge replays the drop of base and the two tags of dev on main
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') ORDER BY tag_name
+----
+cut	6	7
+head	7	8
+
+# main reads at the replayed tags what dev read at them
+query II
+SELECT count(*), sum(i) FROM dl.t AT (VERSION => 'cut')
+----
+100	4950
+
+query II
+SELECT count(*), sum(i) FROM dl.t AT (VERSION => 'head')
+----
+99	4949
+
+query III
+SELECT count(*), sum(i), count(DISTINCT rowid) FROM dl.t
+----
+99	4949	99
+
+# no table, deletion row or tag row of dev is left
+query I
+SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id <> 0
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 OR snapshot_branch_id <> 0
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE branch_id <> 0 OR row_branch_id <> 0
+----
+0
+
+# dev is gone with the merge
+query I
+SELECT count(*) FROM ducklake_branches('dl')
+----
+1

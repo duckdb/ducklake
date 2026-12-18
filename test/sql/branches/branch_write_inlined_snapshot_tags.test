@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlined_snapshot_tags.test
-# description: a branch tags snapshots beside its inlined writes, a read at a tag is the same before and behind its flush
+# description: a branch tags beside its inlined writes, a read at a tag is the same before and behind its flush
 # group: [branches]
 
 require ducklake
@@ -111,6 +111,22 @@ beside	101	5950
 beside_end	102	6951
 beside_file_delete	101	5951
 head	100	5946
+
+# a tag call and the flush in one statement pass the bind of the flush, the commit refuses them in either order
+statement error
+SELECT * FROM ducklake_create_tag('dev', 'in_statement') t, ducklake_flush_inlined_data('dev') f
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement error
+SELECT * FROM ducklake_flush_inlined_data('dev') f, ducklake_create_tag('dev', 'in_statement') t
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+query I
+SELECT count(*) FROM ducklake_tags('dev') WHERE tag_name = 'in_statement'
+----
+0
 
 # the flush of dev moves its two row versions and its deletion row into files
 query TTI
