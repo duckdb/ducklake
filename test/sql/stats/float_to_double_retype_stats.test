@@ -399,3 +399,33 @@ query I
 SELECT count(*) FROM dl.e WHERE b = 3.14
 ----
 2
+
+# a whole data file dropped in the transaction of the retype
+statement ok
+CREATE TABLE dl.dropped_file (k INTEGER, v FLOAT)
+
+statement ok
+ALTER TABLE dl.dropped_file SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.dropped_file VALUES (0, 0.1), (1, 0.01), (2, 0.05)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.dropped_file ALTER COLUMN v TYPE DOUBLE
+
+statement ok
+DELETE FROM dl.dropped_file WHERE k = 1
+
+statement ok
+COMMIT
+
+query II
+SELECT s.min_value::DOUBLE = 0.05::FLOAT, s.max_value::DOUBLE = 0.1::FLOAT
+FROM __ducklake_metadata_dl.ducklake_table_column_stats s
+JOIN __ducklake_metadata_dl.ducklake_table t USING (table_id)
+WHERE t.table_name = 'dropped_file' AND s.column_id = 2
+----
+true	true
