@@ -184,14 +184,12 @@ shared_ptr<DuckLakeInlinedData> LocalTableChanges::GetTransactionLocalInlinedDat
 	return result;
 }
 
-bool LocalTableChanges::TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path) {
+LocalFileDropResult LocalTableChanges::TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id,
+                                                                   const string &path) {
 	lock_guard<mutex> guard(lock);
 	auto entry = Find(table_id);
 	if (!entry) {
-		// LCOV_EXCL_START
-		throw InternalException(
-		    "TryDropTransactionLocalFile called for a table for which no transaction-local files exist");
-		// LCOV_EXCL_STOP
+		return LocalFileDropResult::NOT_FOUND;
 	}
 	auto &table_changes = *entry;
 	auto &table_files = table_changes.new_data_files;
@@ -200,8 +198,7 @@ bool LocalTableChanges::TryDropTransactionLocalFile(ClientContext &context, Tabl
 		auto &file = table_files[i];
 		if (file.file_name == path) {
 			if (file.max_partial_file_snapshot.IsValid()) {
-				// rows flushed from earlier snapshots keep their history
-				return false;
+				return LocalFileDropResult::KEEPS_HISTORY;
 			}
 			auto created_by_ducklake = file.created_by_ducklake;
 			for (auto &del_file : file.delete_files) {
@@ -217,10 +214,10 @@ bool LocalTableChanges::TryDropTransactionLocalFile(ClientContext &context, Tabl
 				// no more files remaining
 				changes.erase(table_id);
 			}
-			return true;
+			return LocalFileDropResult::DROPPED;
 		}
 	}
-	throw InternalException("Failed to find matching transaction-local file for TryDropTransactionLocalFile");
+	return LocalFileDropResult::NOT_FOUND;
 }
 
 void LocalTableChanges::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {
@@ -3139,7 +3136,7 @@ shared_ptr<DuckLakeInlinedData> DuckLakeTransaction::GetTransactionLocalInlinedD
 	return state->local_changes.GetTransactionLocalInlinedData(*context_ref, table_id);
 }
 
-bool DuckLakeTransaction::TryDropTransactionLocalFile(TableIndex table_id, const string &path) {
+LocalFileDropResult DuckLakeTransaction::TryDropTransactionLocalFile(TableIndex table_id, const string &path) {
 	auto context_ref = context.lock();
 	return state->local_changes.TryDropTransactionLocalFile(*context_ref, table_id, path);
 }
