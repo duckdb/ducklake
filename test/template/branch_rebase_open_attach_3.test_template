@@ -370,7 +370,7 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('si
 ----
 The branch "side" that DuckLake "side_reader" is attached at was reset: detach and attach it again
 
-# behind a refused statement the engine ends a statement that names no table of the attach
+# behind a refused statement the engine ends a statement beside the attach
 onlyif reads=committed
 statement error r_scan
 SELECT 42
