@@ -88,7 +88,7 @@ SELECT snapshot_id FROM ducklake_tags('at_grand') WHERE tag_name = 'tg'
 statement ok
 CALL ducklake_drop_tag('at_grand', 'tg')
 
-# kid drops the tag it reads from dev, dev lists it on
+# kid drops the tag it reads from dev, dev still lists it
 statement ok
 CALL ducklake_drop_tag('at_kid', 'td')
 
