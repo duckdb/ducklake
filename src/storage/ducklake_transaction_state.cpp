@@ -4955,10 +4955,9 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			RollbackKeepingError(context);
 			retryable_metadata_error =
 			    retryable_metadata_error || context.is_retryable_metadata_error(error.RawMessage());
-			auto error_without_query = context.commit_error_without_query(error.RawMessage());
 			// a refusal of a merge is final, a name or a path in its text can hold a word of a conflict
 			bool retryable = !merge_refused && (retryable_metadata_error ||
-			                                    (can_retry && DuckLakeTransaction::RetryOnError(error_without_query)));
+			                                    (can_retry && DuckLakeTransaction::RetryOnError(error.RawMessage())));
 			// a rejection is an answer of the catalog: it rolled back, so nothing was published
 			bool rejected = retryable || context.is_catalog_rejection(error.RawMessage());
 			bool publication_unknown = commit_sent && (!rejected || CommitMayHaveBeenPublished(error));
@@ -4967,7 +4966,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
 			} else if (batch_failed && error.Type() != ExceptionType::INTERNAL) {
 				// the failed cast of a guarded counter carries its conflict text, which replaces the error of the cast
-				auto counter_conflict = DuckLakeMetadataManager::EmbeddedCounterConflict(error_without_query);
+				auto counter_conflict = DuckLakeMetadataManager::EmbeddedCounterConflict(error.RawMessage());
 				if (!counter_conflict.empty()) {
 					error = ErrorData(ExceptionType::TRANSACTION, counter_conflict);
 				}

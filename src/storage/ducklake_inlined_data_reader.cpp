@@ -349,7 +349,7 @@ AsyncResult DuckLakeInlinedDataReader::Scan(ClientContext &context, GlobalTableF
 			approved_tuple_count = deletion_filter->Filter(file_row_number, approved_tuple_count, sel);
 		}
 		if (filters) {
-			for (auto &entry : *filters) {
+			for (auto &entry : filters->ColumnFilters()) {
 				auto &filter = entry.Filter();
 				if (ExpressionFilter::IsRootOptionalFilter(filter)) {
 					continue;

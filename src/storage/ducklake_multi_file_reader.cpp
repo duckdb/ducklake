@@ -64,7 +64,7 @@ static void AddSnapshotFilter(BaseFileReader &reader, const ColumnIndex &col_idx
 	if (!reader.filters->HasFilter(filter_idx)) {
 		// the adaptive filter cache expects one global index per filter, in column order
 		idx_t filter_pos = 0;
-		for (auto &entry : *reader.filters) {
+		for (auto &entry : reader.filters->ColumnFilters()) {
 			if (entry.GetIndex() < filter_idx) {
 				filter_pos++;
 			}
@@ -230,7 +230,7 @@ shared_ptr<MultiFileList> DuckLakeMultiFileReader::CreateFileList(ClientContext 
 	if (read_info.include_local_changes) {
 		auto &transaction = DuckLakeTransaction::Get(context, read_info.table.ParentCatalog());
 		transaction_local_files = transaction.GetTransactionLocalFiles(read_info.table_id);
-		transaction_local_data = transaction.GetTransactionLocalInlinedData(read_info.table_id);
+		transaction_local_data = transaction.GetTransactionLocalInlinedData(context, read_info.table_id);
 	}
 	auto result =
 	    make_shared_ptr<DuckLakeMultiFileList>(read_info, std::move(transaction_local_files), transaction_local_data);
