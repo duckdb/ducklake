@@ -143,6 +143,7 @@
         "test/sql/data_inlining/postgres_identifier_limit.test",
         "test/sql/data_inlining/postgres_system_column_names.test",
         "test/sql/metadata/postgres_text_protocol.test",
+        "test/sql/metadata/postgres_information_schema_introspection.test",
         "test/sql/data_inlining/postgres_column_limit.test",
         "test/sql/benchmark/postgres_catalog.test",
         "test/sql/issues/issue_843_postgres_legacy_inlined_types.test",
