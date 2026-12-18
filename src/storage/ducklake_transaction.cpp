@@ -184,14 +184,12 @@ shared_ptr<DuckLakeInlinedData> LocalTableChanges::GetTransactionLocalInlinedDat
 	return result;
 }
 
-bool LocalTableChanges::TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path) {
+LocalFileDropResult LocalTableChanges::TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id,
+                                                                   const string &path) {
 	lock_guard<mutex> guard(lock);
 	auto entry = Find(table_id);
 	if (!entry) {
-		// LCOV_EXCL_START
-		throw InternalException(
-		    "TryDropTransactionLocalFile called for a table for which no transaction-local files exist");
-		// LCOV_EXCL_STOP
+		return LocalFileDropResult::NOT_FOUND;
 	}
 	auto &table_changes = *entry;
 	auto &table_files = table_changes.new_data_files;
@@ -200,8 +198,7 @@ bool LocalTableChanges::TryDropTransactionLocalFile(ClientContext &context, Tabl
 		auto &file = table_files[i];
 		if (file.file_name == path) {
 			if (file.max_partial_file_snapshot.IsValid()) {
-				// rows flushed from earlier snapshots keep their history
-				return false;
+				return LocalFileDropResult::KEEPS_HISTORY;
 			}
 			auto created_by_ducklake = file.created_by_ducklake;
 			for (auto &del_file : file.delete_files) {
@@ -217,10 +214,10 @@ bool LocalTableChanges::TryDropTransactionLocalFile(ClientContext &context, Tabl
 				// no more files remaining
 				changes.erase(table_id);
 			}
-			return true;
+			return LocalFileDropResult::DROPPED;
 		}
 	}
-	throw InternalException("Failed to find matching transaction-local file for TryDropTransactionLocalFile");
+	return LocalFileDropResult::NOT_FOUND;
 }
 
 void LocalTableChanges::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {
@@ -1619,7 +1616,7 @@ void DuckLakeTransaction::FlushChanges() {
 	auto retry_config = DuckLakeRetryConfig::FromContext(*context.lock());
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
-		// a commit on a branch writes files and their events, compacts or expires, and changes no schema, tag or option
+		// a commit on a branch writes files, their events and snapshot tags, compacts or expires, and nothing else
 		bool writes_files_alone = transaction_changes.OnlyWritesFiles() && GetFlushedInlinedTables().empty() &&
 		                          GetFlushedInlinedFileDeletions().empty() && !HasNewNameMaps() &&
 		                          ConfigOptionLockSql().empty();
@@ -2209,6 +2206,12 @@ void DuckLakeTransaction::CheckSnapshotTagExpiry(const string &name, const Value
 	}
 }
 
+void DuckLakeTransaction::CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag) const {
+	if (ducklake_catalog.OnBranch() && tag.snapshot_branch_id != ducklake_catalog.AttachedBranchId()) {
+		throw InvalidInputException("A snapshot tag written on a branch can only name a snapshot of that branch");
+	}
+}
+
 void DuckLakeTransaction::CreateSnapshotTag(const string &name, idx_t snapshot_id, const Value &expires_at) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	// the name of a tag that an expiry of this transaction drops stays taken until the commit, as on Quack
@@ -2222,6 +2225,7 @@ void DuckLakeTransaction::CreateSnapshotTag(const string &name, idx_t snapshot_i
 	tag.snapshot_id = snapshot_id;
 	tag.snapshot_branch_id = ducklake_catalog.AttachedChain().OwnerOf(snapshot_id);
 	tag.expires_at = expires_at;
+	CheckSnapshotTagBranch(tag);
 	state->new_snapshot_tags[name] = std::move(tag);
 }
 
@@ -2263,6 +2267,7 @@ DuckLakeSnapshotTagInfo DuckLakeTransaction::LiveSnapshotTag(const string &name)
 }
 
 void DuckLakeTransaction::ChangeSnapshotTag(const DuckLakeSnapshotTagInfo &tag, DuckLakeSnapshotTagInfo changed) {
+	CheckSnapshotTagBranch(changed);
 	if (tag.created_snapshot_id.IsValid()) {
 		// a new row also when nothing changes, so that the commit conflicts with every concurrent change of the tag
 		state->dropped_snapshot_tags[tag.name] = tag;
@@ -2653,13 +2658,11 @@ set<idx_t> DuckLakeTransaction::TaggedSnapshotsInternal() {
 }
 
 vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::ExpiredSnapshotTagsInternal() {
+	// an expiry ends the tags past their time that are rows of the attached branch
 	vector<DuckLakeSnapshotTagInfo> result;
-	if (ducklake_catalog.OnBranch()) {
-		// a branch attach changes no tag, an expiry of main ends the tags past their time
-		return result;
-	}
+	auto branch_id = ducklake_catalog.AttachedBranchId();
 	for (auto &tag : GetSnapshotTagsInternal(false)) {
-		if (SnapshotTagExpired(tag)) {
+		if (SnapshotTagExpired(tag) && tag.created_branch_id == branch_id) {
 			result.push_back(std::move(tag));
 		}
 	}
@@ -3133,7 +3136,7 @@ shared_ptr<DuckLakeInlinedData> DuckLakeTransaction::GetTransactionLocalInlinedD
 	return state->local_changes.GetTransactionLocalInlinedData(*context_ref, table_id);
 }
 
-bool DuckLakeTransaction::TryDropTransactionLocalFile(TableIndex table_id, const string &path) {
+LocalFileDropResult DuckLakeTransaction::TryDropTransactionLocalFile(TableIndex table_id, const string &path) {
 	auto context_ref = context.lock();
 	return state->local_changes.TryDropTransactionLocalFile(*context_ref, table_id, path);
 }

@@ -9,6 +9,7 @@
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/database_path_and_type.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 
@@ -232,11 +233,55 @@ void DuckLakeInitializer::RestartMetadataTransaction(DuckLakeTransaction &transa
 	AttachMetadata(transaction);
 }
 
-void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
-	// ATTACH OR REPLACE may reuse an attached catalog and its cached table definitions.
-	if (DatabaseManager::Get(context).GetDatabase(catalog.MetadataDatabaseName())) {
-		metadata_cache_stale = true;
+bool DuckLakeInitializer::IsMetadataDatabase(DuckLakeTransaction &transaction, AttachedDatabase &database) {
+	// a database in memory has no path that tells it from the metadata database
+	if (database.IsSystem() || database.GetCatalog().InMemory()) {
+		return false;
 	}
+	// the type and the path as DuckDB compares them, it takes an empty type from the prefix of the path
+	string type;
+	auto entry = options.metadata_parameters.find("type");
+	if (entry != options.metadata_parameters.end()) {
+		type = StringUtil::Lower(entry->second.ToString());
+	}
+	string path = catalog.MetadataPath();
+	if (type.empty()) {
+		DBPathAndType::ExtractExtensionPrefix(path, type);
+	}
+	unordered_map<string, Value> type_option;
+	if (!type.empty()) {
+		type_option["type"] = Value(type);
+	}
+	AttachOptions attach_options(type_option, AccessMode::AUTOMATIC);
+	auto &database_catalog = database.GetCatalog();
+	if (!database_catalog.IsDuckCatalog()) {
+		// the path of another catalog has more than one spelling, so only its type is compared
+		return !database_catalog.HasConflictingAttachOptions(database_catalog.GetDBPath(), attach_options);
+	}
+	// DuckDB makes the path of its own file canonical on the connection that attaches it
+	bool is_duckdb = type.empty() || StringUtil::CIEquals(type, "duckdb");
+	if (is_duckdb && !path.empty() && path != IN_MEMORY_PATH) {
+		path = FileSystem::GetFileSystem(*transaction.GetConnection().context).CanonicalizePath(path);
+	}
+	return !database_catalog.HasConflictingAttachOptions(path, attach_options);
+}
+
+void DuckLakeInitializer::CheckMetadataCatalogName(DuckLakeTransaction &transaction) {
+	auto occupant = DatabaseManager::Get(context).GetDatabase(catalog.MetadataDatabaseName());
+	if (!occupant) {
+		return;
+	}
+	// the registration has checked an attached DuckLake that this one replaces or shares its metadata catalog with
+	if (!catalog.SharesMetadataCatalog() && !IsMetadataDatabase(transaction, *occupant)) {
+		throw BinderException("Failed to attach database: metadata catalog %s is the name of another attached database",
+		                      catalog.MetadataDatabaseName());
+	}
+	// ATTACH OR REPLACE may reuse an attached catalog and its cached table definitions.
+	metadata_cache_stale = true;
+}
+
+void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
+	CheckMetadataCatalogName(transaction);
 	const string attach_query =
 	    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
 	auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
