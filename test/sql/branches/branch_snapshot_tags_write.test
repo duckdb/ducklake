@@ -1044,7 +1044,7 @@ CALL ducklake_create_tag('dev', 'both')
 ----
 A snapshot tag with the name "both" already exists
 
-# kid forks from dev at its head 26, a child of a branch is a branch row by hand
+# kid is a row by hand that forks from dev at its head 26
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 26)
 
