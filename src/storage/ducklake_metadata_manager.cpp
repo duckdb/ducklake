@@ -4595,10 +4595,6 @@ string DuckLakeMetadataManager::GenerateColumnFilterCondition(const ColumnFilter
 	if (column_filter.column_type.IsNested() && referenced_stats.count("null_count") > 0) {
 		return string();
 	}
-	if (!DuckLakeColumnStats::BoundsAreTrusted(column_filter.column_type) &&
-	    (referenced_stats.count("min_value") > 0 || referenced_stats.count("max_value") > 0)) {
-		return string();
-	}
 
 	string null_checks;
 	for (const auto &stat : referenced_stats) {
