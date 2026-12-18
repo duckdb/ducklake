@@ -690,7 +690,31 @@
         "test/sql/branches/branch_merge_reset_nested.test",
         "test/sql/branches/branch_merge_reset_sweep.test",
         "test/sql/branches/branch_write_read_committed_rule_postgres.test",
-        "test/sql/branches/branch_write_remove_partial_file.test"
+        "test/sql/branches/branch_write_remove_partial_file.test",
+        "test/sql/branches/branch_snapshot_tags_conflict.test",
+        "test/sql/branches/branch_snapshot_tags_write.test",
+        "test/sql/branches/branchless_ddl_texts.test",
+        "test/sql/branches/sqlite_wal_branch_snapshot_tags_conflict.test",
+        "test/sql/branches/branch_snapshot_tags_reset.test",
+        "test/sql/branches/branch_snapshot_tags_reset_child.test",
+        "test/sql/branches/branch_snapshot_tags_reset_expiry.test",
+        "test/sql/branches/branch_snapshot_tags_reset_open.test",
+        "test/sql/branches/sqlite_wal_branch_snapshot_tags_reset_open.test",
+        "test/sql/branches/branch_snapshot_tags_since.test",
+        "test/sql/branches/branch_snapshot_tags_maintenance.test",
+        "test/sql/branches/sqlite_wal_branch_snapshot_tags_maintenance.test",
+        "test/sql/branches/branch_snapshot_tags_attach_replace.test",
+        "test/sql/branches/branch_snapshot_tags_attach_replace_pending.test",
+        "test/sql/branches/branch_snapshot_tags_migrated_expiry.test",
+        "test/sql/branches/branch_snapshot_tags_merge.test",
+        "test/sql/branches/branch_snapshot_tags_merge_expiry.test",
+        "test/sql/branches/branch_snapshot_tags_merge_concurrent.test",
+        "test/sql/branches/sqlite_wal_branch_snapshot_tags_merge_concurrent.test",
+        "test/sql/branches/branch_snapshot_tags_expiry.test",
+        "test/sql/branches/branch_snapshot_tags_checkpoint.test",
+        "test/sql/branches/branch_snapshot_tags_maintenance_transaction.test",
+        "test/sql/branches/branch_snapshot_tags_expiry_concurrent.test",
+        "test/sql/branches/sqlite_wal_branch_snapshot_tags_expiry_concurrent.test"
       ]
     }
   ]

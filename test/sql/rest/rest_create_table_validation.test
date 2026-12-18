@@ -1,0 +1,221 @@
+# name: test/sql/rest/rest_create_table_validation.test
+# description: The REST server checks a create_table request like CREATE TABLE does: at least one column and no empty names
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CREATE TABLE dl.t2(s STRUCT(x INTEGER))
+
+statement ok
+CREATE VIEW dl.v AS SELECT 42 AS i
+
+# a table without columns
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "nocols", "columns": []}}]}')
+----
+400	create_table requires at least one column
+
+# empty names
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "", "columns": [{"column_name": "i", "column_type": {"id": "int32"}}]}}]}')
+----
+400	create_table requires a table_name
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "e", "columns": [{"column_name": "", "column_type": {"id": "int32"}}]}}]}')
+----
+400	A column requires a column_name
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "e", "columns": [{"column_name": "l", "column_type": {"id": "list", "child": {"id": "struct", "children": [{"name": "x", "type": {"id": "int32"}}, {"name": "", "type": {"id": "int32"}}]}}}]}}]}')
+----
+400	A struct field requires a name
+
+# the same names in the alterations and in create_view
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 1, "alter": {"add_column": {"column": {"column_name": "", "column_type": {"id": "int32"}}}}}}]}')
+----
+400	A column requires a column_name
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 2, "alter": {"add_field": {"column_path": ["s"], "field": {"column_name": "", "column_type": {"id": "int32"}}}}}}]}')
+----
+400	A column requires a column_name
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 1, "alter": {"rename_table": {"new_name": ""}}}}]}')
+----
+400	rename_table requires a new_name
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 1, "alter": {"rename_column": {"old_name": "i", "new_name": ""}}}}]}')
+----
+400	rename_column requires a new_name
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 2, "alter": {"rename_field": {"column_path": ["s", "x"], "new_name": ""}}}}]}')
+----
+400	rename_field requires a new_name
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 3, "alter": {"rename_view": {"new_name": ""}}}}]}')
+----
+400	rename_view requires a new_name
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_view": {"placeholder_id": -1, "schema_id": 0, "view_name": "", "sql": "SELECT 1"}}]}')
+----
+400	create_view requires a view_name
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_view": {"placeholder_id": -1, "schema_id": 0, "view_name": "v2", "sql": "SELECT 1", "column_aliases": [""]}}]}')
+----
+400	create_view requires a name for every column alias
+
+# an empty struct field name in the target type of a type change
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 2, "alter": {"change_column_type": {"column_path": ["s"], "column_type": {"id": "struct", "children": [{"name": "x", "type": {"id": "int32"}}, {"name": "", "type": {"id": "int32"}}]}, "expression": "CAST(s AS STRUCT(x INTEGER))"}}}}]}')
+----
+400	A struct field requires a name
+
+# the type unknown, which SQL has no column type for, also makes the catalog unloadable
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "unk", "columns": [{"column_name": "u", "column_type": {"id": "unknown"}}]}}]}')
+----
+400	A column cannot have the type unknown
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "unk", "columns": [{"column_name": "u", "column_type": {"id": "list", "child": {"id": "unknown"}}}]}}]}')
+----
+400	A column cannot have the type unknown
+
+# the type is checked before the initial default is cast to it
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "unk", "columns": [{"column_name": "u", "column_type": {"id": "unknown"}, "initial_default": "1"}]}}]}')
+----
+400	A column cannot have the type unknown
+
+# a struct whose fields all lack a name is checked like one where some do
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "unk", "columns": [{"column_name": "u", "column_type": {"id": "struct", "children": [{"name": "", "type": {"id": "unknown"}}]}, "initial_default": "(1)"}]}}]}')
+----
+400	A struct field requires a name
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 1, "alter": {"add_column": {"column": {"column_name": "u", "column_type": {"id": "map", "key": {"id": "varchar"}, "value": {"id": "unknown"}}}}}}}]}')
+----
+400	A column cannot have the type unknown
+
+# a DECIMAL the parser refuses
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "d", "columns": [{"column_name": "d", "column_type": {"id": "decimal", "width": 39, "scale": 0}}]}}]}')
+----
+400	Invalid DECIMAL type - width must be between 1 and 38 and scale must not exceed the width
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "d", "columns": [{"column_name": "d", "column_type": {"id": "decimal", "width": 300, "scale": 0}}]}}]}')
+----
+400	Invalid DECIMAL type - width must be between 1 and 38 and scale must not exceed the width
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "d", "columns": [{"column_name": "d", "column_type": {"id": "decimal", "width": 10, "scale": 11}}]}}]}')
+----
+400	Invalid DECIMAL type - width must be between 1 and 38 and scale must not exceed the width
+
+# a column defined twice
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "dup", "columns": [{"column_name": "a", "column_type": {"id": "int32"}}, {"column_name": "A", "column_type": {"id": "int32"}}]}}]}')
+----
+400	create_table defines column "A" twice
+
+# the refused requests changed nothing
+query II rest_db:rest_server_con
+SELECT table_id, table_name FROM __ducklake_metadata_rest_lake.ducklake_table ORDER BY table_id
+----
+1	t
+2	t2
+
+query II rest_db:rest_server_con
+SELECT view_id, view_name FROM __ducklake_metadata_rest_lake.ducklake_view
+----
+3	v
+
+query II rest_db:rest_server_con
+SELECT table_id, column_name FROM __ducklake_metadata_rest_lake.ducklake_column ORDER BY table_id, column_id
+----
+1	i
+2	s
+2	x
+
+query I
+SELECT count(*) FROM dl.t
+----
+3
+
+query I
+SELECT * FROM dl.v
+----
+42
+
+# the catalog still attaches
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query I
+SELECT count(*) FROM dl.t
+----
+3
+
+# a valid request still creates its table
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "t3", "columns": [{"column_name": "j", "column_type": {"id": "int32"}}]}}]}')
+----
+200
+
+statement ok
+INSERT INTO dl.t3 VALUES (7)
+
+query I
+SELECT j FROM dl.t3
+----
+7
+
+include test/template/rest_teardown.test_template
