@@ -1,0 +1,70 @@
+# A pick through {target} while dev commits inside scan {read}, needs rc, pg, {schema}, {reader}, hold and lake
+
+# its snapshot 4 updates five rows, their old versions in the delete file and their new versions in a file of its own
+statement ok
+UPDATE dev.t SET a = a + 100 WHERE id BETWEEN 5 AND 9
+
+# the attach at READ COMMITTED is refused the call
+statement error
+CALL ducklake_cherry_pick('rc', 'dev', 4)
+----
+<REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
+
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.hold_plan VALUES ({read}, 1)')
+
+# the scans are counted from here on
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_count'', 1, false)')
+
+concurrentloop threadid 0 2
+
+# the call reads every listing at the snapshot of its transaction and returns the rows of the commit
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('{target}', 'dev', 4)
+----
+main	t	0	5	0
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT {schema}.hold_wait(1)')
+
+# the branch deletes another row of the file of main, which replaces its delete file in place
+onlyif threadid=1
+statement ok
+DELETE FROM dev.t WHERE id = 19
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_released'', 1)')
+
+endloop
+
+# the commit of the branch landed while the planned scan waited, the call read its seven listings in 15 scans
+query II
+SELECT * FROM postgres_query('pg', 'SELECT (SELECT max(snapshot_id) FROM {schema}.ducklake_snapshot
+    WHERE branch_id = 1), (SELECT last_value FROM {schema}.read_count)')
+----
+5	15
+
+# {reader} reads the picked commit as its snapshot 4, the five new versions under the row ids of the old
+query IIIII
+SELECT count(*), sum(a), count(DISTINCT rowid), count(*) FILTER (WHERE rowid = id AND a = id + 100),
+    (SELECT id FROM {reader}.current_snapshot()) FROM {reader}.t
+----
+20	690	20	5	4
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('{reader}') WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	{tables_inserted_into=[1], tables_deleted_from=[1]}
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH {target}
+
+statement ok
+DETACH rc

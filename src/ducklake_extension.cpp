@@ -110,6 +110,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	DuckLakeBranchesFunction branches;
 	loader.RegisterFunction(branches);
 
+	DuckLakeCherryPickFunction cherry_pick;
+	loader.RegisterFunction(cherry_pick);
+
 	DuckLakeSharedSnapshotFunction shared_snapshot;
 	loader.RegisterFunction(shared_snapshot);
 

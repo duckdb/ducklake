@@ -1,0 +1,199 @@
+# name: test/sql/branches/branch_cherry_pick_delete_attempted.test
+# description: a cherry pick writes the rows of a commit that also tried a delete without deleting a committed row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b')
+
+# dev is branch 1 and continues from snapshot 3 of main, it commits through an attach of its own
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# 4, an upsert that matches no row inserts
+statement ok
+MERGE INTO dev.t USING (SELECT 10 AS i, 'm' AS v) s ON t.i = s.i
+WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT VALUES (s.i, s.v)
+
+# 5, an insert beside a delete that matches no row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (11, 'd')
+
+statement ok
+DELETE FROM dev.t WHERE i = 99
+
+statement ok
+COMMIT
+
+# 6, an insert beside an update that matches no row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (12, 'u')
+
+statement ok
+UPDATE dev.t SET v = 'none' WHERE i = 99
+
+statement ok
+COMMIT
+
+# 7, two inserted rows and a delete of one of them
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (13, 'x'), (14, 'y')
+
+statement ok
+DELETE FROM dev.t WHERE i = 14
+
+statement ok
+COMMIT
+
+# 8, an insert into u beside a delete on t that matches no row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.u VALUES (5)
+
+statement ok
+DELETE FROM dev.t WHERE i = 99
+
+statement ok
+COMMIT
+
+# a delete that matches no row and an insert whose row its transaction deletes commit no snapshot
+statement ok
+DELETE FROM dev.t WHERE i = 99
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (15, 'z')
+
+statement ok
+DELETE FROM dev.t WHERE i = 15
+
+statement ok
+COMMIT
+
+# each commit lists the table it tried to delete from behind the table it inserted into
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+4	inserted_into_table:1,delete_attempted_on_table:1
+5	inserted_into_table:1,delete_attempted_on_table:1
+6	inserted_into_table:1,delete_attempted_on_table:1
+7	inserted_into_table:1,delete_attempted_on_table:1
+8	inserted_into_table:2,delete_attempted_on_table:1
+
+query IIT
+SELECT rowid, i, v FROM dev.t ORDER BY rowid
+----
+0	1	a
+1	2	b
+2	10	m
+3	11	d
+4	12	u
+5	13	x
+
+# the entry names no row, a pick passes it and writes the rows of the commit
+loop k 4 8
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', {k})
+----
+main	t	1	0	0
+
+endloop
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+main	u	1	0	0
+
+# main holds the rows dev inserted under new row ids, the row 7 deleted again is no row of the commit
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY rowid
+----
+0	1	a
+1	2	b
+7	10	m
+8	11	d
+9	12	u
+10	13	x
+
+query II
+SELECT rowid, i FROM lake.u
+----
+1	5
+
+# a commit of main lists no delete it tried
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	inserted_into_table:1
+6	inserted_into_table:1
+7	inserted_into_table:1
+8	inserted_into_table:1
+9	inserted_into_table:2
+
+# a pick is a commit of main, every commit of dev tried a delete on t and meets the first picked insert into t
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
+----
+4	10	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+5	11	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+6	12	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+7	13	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+8	14	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# the merge of dev is refused with the first of these conflicts
+statement error
+CALL ducklake_merge_branch('lake', 'dev')
+----
+<REGEX>:TransactionContext Error: Transaction conflict - attempting to merge branch "dev" - but its snapshot 4 meets snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it\n
+
+# a commit that lists the entry alone changed no rows
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'delete_attempted_on_table:1'
+WHERE branch_id = 1 AND snapshot_id = 8
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+Cannot cherry pick snapshot 8 of branch "dev": it changed no rows
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

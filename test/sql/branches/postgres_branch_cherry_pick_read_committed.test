@@ -1,0 +1,45 @@
+# name: test/sql/branches/postgres_branch_cherry_pick_read_committed.test
+# description: beside attaches that commit at READ COMMITTED a cherry pick writes the row changes of a commit to main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# main is attached at READ COMMITTED and opens meta, which the seed, the branch attaches and the reads by hand name
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, META_ISOLATION_LEVEL 'READ COMMITTED')
+
+# the attaches that pick share a metadata catalog of their own, which lake opens at the default level
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta_pick', DATA_INLINING_ROW_LIMIT 0)
+
+# a statement through a metadata catalog runs under the level it was opened at
+query TT
+SELECT (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_pick', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read
+
+# the attach at READ COMMITTED is refused a pick, the template picks through lake
+statement error
+CALL ducklake_cherry_pick('rc', 'dev', 3)
+----
+<REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
+
+# the attach of the template that inlines picks with the metadata catalog of lake
+set variable pick_meta meta_pick
+
+include test/template/branch_cherry_pick.test_template
+
+statement ok
+DETACH lake

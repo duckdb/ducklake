@@ -1,0 +1,210 @@
+# name: test/sql/quack/branch_cherry_pick_onto_branch_failed_call.test
+# description: on Quack a branch attach cannot commit behind a pick that an error ended between two tables
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 in the schema main and s is table 3 in the schema far, each holds one data file of thirty rows
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+CREATE SCHEMA lake.far
+
+statement ok
+CREATE TABLE lake.far.s (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT k, 'a' || k FROM range(30) r(k)
+
+statement ok
+INSERT INTO lake.far.s SELECT k, 's' || k FROM range(30) r(k)
+
+# dev is branch 1 and continues from snapshot 5 of main, it commits through a metadata catalog of its own
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# its snapshot 6 is a row of its own
+statement ok
+INSERT INTO dev.t VALUES (200, 'own')
+
+# snapshot 7 of main updates a row of t and inserts a row into s, snapshot 8 inserts a row into t alone
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET v = 'upd' WHERE i = 7
+
+statement ok
+INSERT INTO lake.far.s VALUES (100, 'new')
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.t VALUES (101, 'alone')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 6
+ORDER BY ALL
+----
+7	inserted_into_table:1,inserted_into_table:3,deleted_from_table:1
+8	inserted_into_table:1
+
+# the rows of t on dev and the files of the schema main in front of the calls
+statement ok
+CREATE TABLE rows_before AS SELECT rowid AS row_id, i, v FROM dev.t
+
+statement ok
+CREATE MACRO rows_changed() AS (
+    (SELECT count(*) FROM (SELECT rowid, i, v FROM dev.t EXCEPT SELECT * FROM rows_before))
+    + (SELECT count(*) FROM (SELECT * FROM rows_before EXCEPT SELECT rowid, i, v FROM dev.t)))
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/**'))
+
+statement ok
+CREATE MACRO new_files() AS (
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/**')) - getvariable('files_before'))
+
+# the snapshot of dev, its changed rows and its new files, then the snapshot of main, by one read of the catalog
+statement ok
+CREATE MACRO dev_state() AS TABLE SELECT max(snapshot_id) FILTER (WHERE branch_id = 1) AS snapshot,
+    rows_changed() AS changed_rows, new_files() AS new_files,
+    max(snapshot_id) FILTER (WHERE branch_id = 0) AS main_snapshot FROM meta.ducklake_snapshot
+
+query IIII
+FROM dev_state()
+----
+6	0	0	8
+
+# from here the session opens the files of the schema main and lists the data path, its client still reaches the server
+statement ok
+SET allowed_directories = ['{DATA_PATH}/{BASE_TEST_NAME}_files/main/']
+
+statement ok
+SET VARIABLE server = 'http://' || substr('{DUCKLAKE_CONNECTION}', 7) || '/quack'
+
+statement ok
+SET allowed_paths = ['{DATA_PATH}/{BASE_TEST_NAME}_files/**', getvariable('server')]
+
+statement ok
+SET enable_external_access = false
+
+# the steps of t run ahead of the step of s, whose read of a file of s ends the call
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 7)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+# under the policy of the engine the error ends the transaction and the commit behind it is a rollback
+statement error
+SELECT count(*) FROM dev.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+COMMIT
+
+query IIII
+FROM dev_state()
+----
+6	0	0	8
+
+# the engine counts a permission error as syntactic, under this policy it leaves the transaction open
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 7)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+# the transaction holds what the steps of t wrote, the new version of the row in a data file and a delete file
+query IITI
+SELECT rowid, i, v, new_files() FROM dev.t WHERE i = 7
+----
+7	7	upd	2
+
+# the commit of the branch attach, which runs in the client, is refused with this message before it sends a batch
+statement error
+COMMIT
+----
+<REGEX>:.*commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back\n
+
+query IIII
+FROM dev_state()
+----
+6	0	0	8
+
+# the call for t alone lands in a new transaction, whose commit is snapshot 7 of dev
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 8)
+----
+main	t	1	0	0
+
+statement ok
+COMMIT
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+# dev holds that one pick behind the calls that failed
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+6	inserted_into_table:1
+7	inserted_into_table:1
+
+query IIII
+FROM dev_state()
+----
+7	1	1	8
+
+# every file under the data path is one that a row of the catalog names
+statement ok
+SET VARIABLE file_rows = (SELECT count(*) FROM meta.ducklake_data_file)
+
+statement ok
+SET VARIABLE file_rows = getvariable('file_rows') + (SELECT count(*) FROM meta.ducklake_delete_file)
+
+statement ok
+SET VARIABLE file_rows = getvariable('file_rows') + (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query I
+SELECT count(*) - getvariable('file_rows') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

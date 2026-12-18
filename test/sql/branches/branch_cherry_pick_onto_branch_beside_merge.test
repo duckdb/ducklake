@@ -1,0 +1,135 @@
+# name: test/sql/branches/branch_cherry_pick_onto_branch_beside_merge.test
+# description: a merge of a branch that picked from main replays a picked insert and meets a picked delete or update
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3)
+
+# ins continues from snapshot 2 of main, whose snapshot 4 inserts
+statement ok
+CALL ducklake_create_branch('lake', 'ins')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ins (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ins', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO lake.t VALUES (4)
+
+# the pick is snapshot 3 of ins, a commit of the branch like any other
+query TTIII
+CALL ducklake_cherry_pick('ins', 'main', 4)
+----
+main	t	1	0	0
+
+statement ok
+DETACH ins
+
+# no record names the snapshot as picked, the merge replays it and main holds the row of its snapshot 4 twice
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'ins', dry_run => true)
+----
+3	5	NULL
+
+statement ok
+CALL ducklake_merge_branch('lake', 'ins')
+
+query II
+SELECT rowid, i FROM lake.t ORDER BY rowid
+----
+0	1
+1	2
+2	3
+3	4
+4	4
+
+# del continues from snapshot 6 of main, whose snapshot 8 deletes, the pick is snapshot 7 of del
+statement ok
+CALL ducklake_create_branch('lake', 'del')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS del (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'del', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM lake.t WHERE i = 2
+
+query TTIII
+CALL ducklake_cherry_pick('del', 'main', 8)
+----
+main	t	0	0	1
+
+# main and the branch deleted from one data file, the dry run lists that conflict and the merge is refused
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'del', dry_run => true)
+----
+7	9	snapshot 8 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('lake', 'del')
+----
+Transaction conflict - attempting to merge branch "del" - but its snapshot 7 meets snapshot 8 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+# main and the branch stay as they were
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(i ORDER BY rowid) FROM lake.t)
+----
+8	[1, 3, 4, 4]
+
+query IT
+SELECT (SELECT id FROM del.current_snapshot()), (SELECT list(i ORDER BY rowid) FROM del.t)
+----
+7	[1, 3, 4, 4]
+
+# upd continues from snapshot 8 of main, whose snapshot 10 updates, the pick is snapshot 9 of upd
+statement ok
+CALL ducklake_create_branch('lake', 'upd')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS upd (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'upd', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE lake.t SET i = 30 WHERE i = 3
+
+query TTIII
+CALL ducklake_cherry_pick('upd', 'main', 10)
+----
+main	t	0	1	0
+
+# the picked update inserts into the table main deleted from, the rule of an insert beside a delete refuses the merge
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'upd', dry_run => true)
+----
+9	11	snapshot 10 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('lake', 'upd')
+----
+Transaction conflict - attempting to merge branch "upd" - but its snapshot 9 meets snapshot 10 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH upd
+
+statement ok
+DETACH del
+
+statement ok
+DETACH lake

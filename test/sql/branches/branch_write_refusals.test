@@ -257,28 +257,18 @@ A DuckLake attached at a branch does not support creating or dropping branches y
 
 include test/template/branch_lake_state.test_template
 
-# a reset passes the checks of its options and of the name, the commit of the branch refuses it
+# resetting a branch, the refusal answers ahead of the checks of the name and of the options
 statement error
-CALL ducklake_reset_branch('dev', 'dev', version => 7)
+CALL ducklake_reset_branch('dev', 'dev', version => 1)
 ----
-A DuckLake attached at a branch does not support this change yet
+A DuckLake attached at a branch does not support resetting branches yet: reset a branch on an attach of main
 
 include test/template/branch_lake_state.test_template
 
-# beside an insert of its transaction the refused commit leaves no row and no file
-statement ok
-BEGIN
-
-statement ok
-INSERT INTO dev.t VALUES (9, 'x')
-
-statement ok
-CALL ducklake_reset_branch('dev', 'dev', version => 7)
-
 statement error
-COMMIT
+CALL ducklake_reset_branch('dev', NULL)
 ----
-A DuckLake attached at a branch does not support this change yet
+A DuckLake attached at a branch does not support resetting branches yet: reset a branch on an attach of main
 
 include test/template/branch_lake_state.test_template
 
