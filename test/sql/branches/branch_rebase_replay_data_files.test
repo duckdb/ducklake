@@ -287,8 +287,8 @@ statement ok
 CREATE TEMP TABLE data_file_ids AS SELECT data_file_id FROM meta.ducklake_data_file
 
 statement ok
-CREATE TEMP TABLE scheduled AS SELECT data_file_id, path FROM meta.ducklake_files_scheduled_for_deletion
-WHERE data_file_id NOT IN (SELECT data_file_id FROM scheduled_before)
+CREATE TEMP TABLE scheduled AS SELECT data_file_id, path FROM meta.ducklake_files_scheduled_for_deletion s
+WHERE NOT EXISTS (SELECT 1 FROM scheduled_before b WHERE b.data_file_id = s.data_file_id)
 
 query III
 SELECT (SELECT count(*) FROM scheduled), count(*),

@@ -45,8 +45,8 @@ statement ok
 INSERT INTO dl.u VALUES (2)
 
 statement ok
-INSERT INTO ended_files SELECT path FROM meta.ducklake_data_file WHERE table_id = 2
-    AND path NOT IN (SELECT path FROM ended_files)
+INSERT INTO ended_files SELECT path FROM meta.ducklake_data_file f WHERE table_id = 2
+    AND NOT EXISTS (SELECT 1 FROM ended_files e WHERE e.path = f.path)
 
 # a rebase is called in a transaction and plans the branch above the head 7 of main
 statement ok rebase

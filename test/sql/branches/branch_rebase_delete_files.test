@@ -246,8 +246,8 @@ endloop
 
 # the rebase scheduled the three files it wrote again and no file of main
 query I
-SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_files_scheduled_for_deletion
-WHERE data_file_id NOT IN (SELECT data_file_id FROM scheduled_before)
+SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_files_scheduled_for_deletion s
+WHERE NOT EXISTS (SELECT 1 FROM scheduled_before b WHERE b.data_file_id = s.data_file_id)
 ----
 [16, 20, 21]
 
