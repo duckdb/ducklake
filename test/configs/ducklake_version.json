@@ -26,6 +26,7 @@
     {
       "reason": "Parquet is statically loaded in this config, test requires missing parquet",
       "paths": [
+        "test/sql/general/scan_without_parquet.test",
         "test/sql/general/missing_parquet.test"
       ]
     },
@@ -682,6 +683,8 @@
         "test/sql/branches/branch_merge_reset_concurrent.test",
         "test/sql/branches/branch_merge_reset_nested.test",
         "test/sql/branches/branch_merge_reset_sweep.test",
+        "test/sql/branches/branch_write_read_committed_rule_postgres.test",
+        "test/sql/branches/branch_write_remove_partial_file.test",
         "test/sql/branches/branch_drop_inlined_tables.test",
         "test/sql/branches/branch_drop_inlined_tables_postgres.test",
         "test/sql/branches/branch_drop_inlined_tables_reader.test",

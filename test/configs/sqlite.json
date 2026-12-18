@@ -84,6 +84,7 @@
       "paths": [
         "test/sql/general/missing_parquet.test",
         "test/sql/general/paths.test",
+        "test/sql/general/scan_without_parquet.test",
         "test/sql/issues/corrupted_catalog_fault_isolation.test",
         "test/sql/secrets/ducklake_secrets.test",
         "test/sql/secrets/ducklake_secret_storages.test",
@@ -198,6 +199,7 @@
         "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
         "test/sql/data_inlining/postgres_inlined_end_stays_beside_version.test",
         "test/sql/data_inlining/postgres_inlined_end_waits_for_late_payload.test",
+        "test/sql/branches/branch_write_read_committed_rule_postgres.test",
         "test/sql/branches/branch_drop_inlined_tables_postgres.test",
         "test/sql/branches/branch_write_inlined_file_delete_postgres.test",
         "test/sql/branches/branch_write_inlined_statements_postgres.test",
