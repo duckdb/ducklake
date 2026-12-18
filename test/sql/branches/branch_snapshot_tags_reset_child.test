@@ -1,0 +1,227 @@
+# name: test/sql/branches/branch_snapshot_tags_reset_child.test
+# description: a branch that continues from a reset branch above the reset snapshot keeps the tags it read and writes on
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# base names snapshot 2 of main, dev continues from snapshot 3
+statement ok
+CALL ducklake_create_tag('dl', 'base')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev holds the snapshots 4 to 9 with low at 5, high at 7, the move of base at 8 and top at 9
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('dev', 'low')
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+CALL ducklake_create_tag('dev', 'high')
+
+statement ok
+CALL ducklake_replace_tag('dev', 'base', version => 6)
+
+statement ok
+CALL ducklake_create_tag('dev', 'top')
+
+# no function creates a branch on a branch, kid continues from snapshot 7 of dev by hand
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'kid', 1, 7)
+
+statement ok
+DETACH dev
+
+# main resets dev to its own snapshot 5, below the snapshot kid continues from, the new row takes the id 10
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	3
+9	kid	1	7
+10	dev	1	5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# kid reads the row without a name up to snapshot 7, also the tag of the range the reset removed from dev
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('kid') ORDER BY tag_name
+----
+base	2	3
+high	6	7
+low	4	5
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 'high')
+----
+[1, 10, 11]
+
+statement error
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 'top')
+----
+No snapshot tag with the name "top" exists, nor does a branch
+
+# kid commits its snapshots 8 to 10, a tag of its own and the end of a tag the row without a name wrote
+statement ok
+INSERT INTO kid.t VALUES (30)
+
+statement ok
+CALL ducklake_create_tag('kid', 'mine')
+
+statement ok
+CALL ducklake_drop_tag('kid', 'high')
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('kid') ORDER BY tag_name
+----
+base	2	3
+low	4	5
+mine	8	9
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the name lists what its branch listed at snapshot 5, the tag it moved above it is the row of main again
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+base	2	3
+low	4	5
+
+# the new row of dev commits its snapshots 6 to 9, a tag of its own and the end of base
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+CALL ducklake_create_tag('dev', 'mid')
+
+statement ok
+CALL ducklake_drop_tag('dev', 'base')
+
+statement ok
+INSERT INTO dev.t VALUES (21)
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+low	4	5
+mid	6	7
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'high')
+----
+No snapshot tag with the name "high" exists, nor does a branch
+
+query IIIII
+SELECT tag_name, snapshot_id, snapshot_branch_id, begin_snapshot, branch_id FROM meta.ducklake_snapshot_tag
+ORDER BY branch_id, begin_snapshot, tag_name
+----
+base	2	0	3	0
+low	4	1	5	1
+high	6	1	7	1
+base	6	1	8	1
+top	8	1	9	1
+mine	8	9	9	9
+mid	6	10	7	10
+
+query IIIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+ORDER BY branch_id, end_snapshot, tag_name
+----
+1	base	0	3	8
+9	high	1	7	10
+10	base	0	3	8
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+# the drop of the name deletes the tag row and the end of the row 10, the row without a name stays for kid
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	3
+9	kid	1	7
+
+query IIIII
+SELECT tag_name, snapshot_id, snapshot_branch_id, begin_snapshot, branch_id FROM meta.ducklake_snapshot_tag
+ORDER BY branch_id, begin_snapshot, tag_name
+----
+base	2	0	3	0
+low	4	1	5	1
+high	6	1	7	1
+base	6	1	8	1
+top	8	1	9	1
+mine	8	9	9	9
+
+query IIIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+ORDER BY branch_id, end_snapshot, tag_name
+----
+1	base	0	3	8
+9	high	1	7	10
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('kid') ORDER BY tag_name
+----
+base	2	3
+low	4	5
+mine	8	9
+
+statement ok
+DETACH kid
+
+# the drop of kid deletes its rows and those of the row without a name
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+query III
+SELECT (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 OR snapshot_branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE branch_id <> 0 OR row_branch_id <> 0)
+----
+[0]	0	0
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl')
+----
+base	2	3
+
+statement ok
+DETACH dl

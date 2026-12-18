@@ -139,6 +139,10 @@ DELETE FROM lake.d WHERE i < 15
 statement ok
 SET VARIABLE replaced_delete_file = (SELECT max(delete_file_id) FROM __ducklake_metadata_lake.ducklake_delete_file)
 
+statement ok
+SET VARIABLE replaced_size = (SELECT file_size_bytes FROM __ducklake_metadata_lake.ducklake_delete_file
+WHERE delete_file_id = getvariable('replaced_delete_file'))
+
 query I
 CALL quack_query_by_name('__ducklake_metadata_lake', '
 TRUNCATE ducklake_staged_commit;
@@ -185,6 +189,13 @@ WHERE v.branch_id = 0 AND v.is_delete = FALSE AND NOT EXISTS (SELECT 1 FROM __du
     WHERE d.branch_id = 0 AND d.is_delete = TRUE AND d.delete_file_id = f.delete_file_id)
 ----
 0	1
+
+# the staged row has no size, the server reads it from the replaced file's row before deleting it
+query I
+SELECT file_size_bytes = getvariable('replaced_size') FROM __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion
+WHERE data_file_id = getvariable('replaced_delete_file')
+----
+true
 
 query I
 SELECT count(*) FROM lake.d

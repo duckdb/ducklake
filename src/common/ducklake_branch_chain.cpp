@@ -42,21 +42,6 @@ optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindBranch(const vec
 	return result;
 }
 
-optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindChild(const vector<DuckLakeBranchInfo> &branches,
-                                                                      idx_t branch_id,
-                                                                      const vector<DuckLakeBranchInfo> &ignored) {
-	for (auto &branch : branches) {
-		// a row that names itself as its parent is no other branch
-		if (branch.branch_id == branch_id || !branch.parent_id.IsValid() || branch.parent_id.GetIndex() != branch_id) {
-			continue;
-		}
-		if (!FindBranch(ignored, branch.branch_id)) {
-			return &branch;
-		}
-	}
-	return nullptr;
-}
-
 DuckLakeBranchChain DuckLakeBranchChain::Resolve(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) {
 	vector<DuckLakeBranchSegment> segments;
 	// the cap of a parent is the fork snapshot of its child, clamped by the caps below it
@@ -88,12 +73,62 @@ DuckLakeBranchChain DuckLakeBranchChain::Resolve(const vector<DuckLakeBranchInfo
 	return DuckLakeBranchChain(std::move(segments));
 }
 
+bool DuckLakeBranchChain::SharedSnapshot(const DuckLakeBranchChain &left, const DuckLakeBranchChain &right,
+                                         optional_idx &snapshot_id) {
+	idx_t common = 0;
+	while (common < left.segments.size() && common < right.segments.size() &&
+	       left.segments[common].branch_id == right.segments[common].branch_id) {
+		common++;
+	}
+	if (common == 0) {
+		return false;
+	}
+	// the chain with the lower cap at the last common branch stops reading it first
+	auto &left_cap = left.segments[common - 1].last_snapshot;
+	auto &right_cap = right.segments[common - 1].last_snapshot;
+	snapshot_id = left_cap;
+	if (right_cap.IsValid() && (!left_cap.IsValid() || right_cap.GetIndex() < left_cap.GetIndex())) {
+		snapshot_id = right_cap;
+	}
+	return true;
+}
+
+optional_idx DuckLakeBranchChain::YoungestFork(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) {
+	optional_idx youngest_fork;
+	for (auto &branch : branches) {
+		// a row without a fork snapshot forks nothing
+		if (!branch.parent_id.IsValid() || branch.parent_id.GetIndex() != branch_id ||
+		    !branch.parent_branch_snapshot.IsValid()) {
+			continue;
+		}
+		auto fork = branch.parent_branch_snapshot.GetIndex();
+		if (!youngest_fork.IsValid() || fork > youngest_fork.GetIndex()) {
+			youngest_fork = fork;
+		}
+	}
+	return youngest_fork;
+}
+
 idx_t DuckLakeBranchChain::BranchId() const {
 	return segments.back().branch_id;
 }
 
 bool DuckLakeBranchChain::OnBranch() const {
 	return BranchId() != 0;
+}
+
+DuckLakeBranchChain DuckLakeBranchChain::OwnSegment() const {
+	vector<DuckLakeBranchSegment> own;
+	own.push_back({BranchId(), optional_idx()});
+	return DuckLakeBranchChain(std::move(own));
+}
+
+optional_idx DuckLakeBranchChain::ForkSnapshot() const {
+	if (segments.size() < 2) {
+		return optional_idx();
+	}
+	// the fork of the attached branch alone caps the segment of its parent
+	return segments[segments.size() - 2].last_snapshot;
 }
 
 const vector<DuckLakeBranchSegment> &DuckLakeBranchChain::Segments() const {
@@ -171,6 +206,15 @@ bool DuckLakeBranchChain::Contains(idx_t branch_id, idx_t snapshot_id) const {
 
 idx_t DuckLakeBranchChain::OwnerOf(idx_t snapshot_id) const {
 	return SegmentOf(snapshot_id).branch_id;
+}
+
+DuckLakeBranchSide::DuckLakeBranchSide(DuckLakeBranchChain chain_p, idx_t after_snapshot_p, idx_t last_snapshot_p)
+    : chain(std::move(chain_p)), after_snapshot(after_snapshot_p), last_snapshot(last_snapshot_p) {
+}
+
+string DuckLakeBranchSide::Predicate() const {
+	return StringUtil::Format("(%s) AND snapshot_id > %llu AND snapshot_id <= %llu", chain.Predicate(""),
+	                          after_snapshot, last_snapshot);
 }
 
 } // namespace duckdb

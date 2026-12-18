@@ -1,13 +1,16 @@
 #include "functions/ducklake_table_functions.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry_retriever.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/operator/subtract.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 #include "common/ducklake_util.hpp"
+#include "common/ducklake_version.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
@@ -105,12 +108,28 @@ BoundAtClause DuckLakeTableFunctionUtil::VersionAtClauseFromValue(const Value &i
 		return BoundAtClause("version", input);
 	default: {
 		auto snapshot_id = input.DefaultTryCastAs(LogicalType::BIGINT);
+		if (!snapshot_id && input.type().IsIntegral()) {
+			// an integer beyond the range of snapshot ids
+			throw InvalidInputException("No snapshot found at version %s", input.ToString());
+		}
 		if (!snapshot_id) {
 			throw BinderException("A snapshot is identified by a snapshot id, a tag name or a timestamp, not by a %s",
 			                      input.type().ToString());
 		}
 		return BoundAtClause("version", *snapshot_id);
 	}
+	}
+}
+
+void DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(ClientContext &context, DuckLakeCatalog &catalog) {
+	catalog.VerifyWritable();
+	VerifyTransactionWritable(context, catalog);
+}
+
+void DuckLakeTableFunctionUtil::VerifyTransactionWritable(ClientContext &context, DuckLakeCatalog &catalog) {
+	if (MetaTransaction::Get(context).IsReadOnly()) {
+		throw TransactionException("Cannot write to database \"%s\" - transaction is launched in read-only mode",
+		                           catalog.GetName());
 	}
 }
 
@@ -141,8 +160,16 @@ void DuckLakeTableFunctionUtil::SuccessReturnType(vector<LogicalType> &return_ty
 	names.push_back("Success");
 }
 
-idx_t DuckLakeTableFunctionUtil::SnapshotFromOptions(ClientContext &context, TableFunctionBindInput &input,
-                                                     DuckLakeCatalog &catalog, const string &function_name) {
+optional_idx DuckLakeTableFunctionUtil::GetSnapshotIdOption(const TableFunctionBindInput &input, const string &name) {
+	Value result;
+	if (!TryGetNonNullOption(input, name, "integer", result)) {
+		return optional_idx();
+	}
+	return result.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
+}
+
+unique_ptr<BoundAtClause> DuckLakeTableFunctionUtil::AtClauseFromOptions(const TableFunctionBindInput &input,
+                                                                         const string &function_name) {
 	Value version;
 	Value timestamp;
 	bool has_version = TryGetNonNullOption(input, "version", "integer", version);
@@ -150,14 +177,66 @@ idx_t DuckLakeTableFunctionUtil::SnapshotFromOptions(ClientContext &context, Tab
 	if (has_version && has_timestamp) {
 		throw BinderException("%s: specify either version or timestamp, not both", function_name);
 	}
-	unique_ptr<BoundAtClause> at_clause;
 	if (has_version) {
-		at_clause = make_uniq<BoundAtClause>(AtClauseFromValue(version));
-	} else if (has_timestamp) {
-		at_clause = make_uniq<BoundAtClause>(AtClauseFromValue(timestamp));
+		return make_uniq<BoundAtClause>(AtClauseFromValue(version));
 	}
+	if (has_timestamp) {
+		return make_uniq<BoundAtClause>(AtClauseFromValue(timestamp));
+	}
+	return nullptr;
+}
+
+idx_t DuckLakeTableFunctionUtil::SnapshotFromOptions(ClientContext &context, TableFunctionBindInput &input,
+                                                     DuckLakeCatalog &catalog, const string &function_name) {
+	auto at_clause = AtClauseFromOptions(input, function_name);
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	return transaction.GetSnapshot(at_clause.get()).snapshot_id;
+}
+
+void DuckLakeTableFunctionUtil::RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog) {
+	if (DuckLakeTransaction::Get(context, catalog).GetMetadataManager().IsRemote()) {
+		throw NotImplementedException("DuckLake REST catalogs do not support branches");
+	}
+}
+
+DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input) {
+	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
+	RefuseRemoteCatalog(context, catalog);
+	if (!catalog.SupportsBranching()) {
+		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
+	}
+	return catalog;
+}
+
+DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
+                                                                  const Value &base_branch) {
+	auto name = NameFromInput(base_branch, "Branch");
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	// the side ends at the head the transaction reads
+	auto head = transaction.GetNewestVisibleSnapshotId();
+	auto branches = transaction.GetBranches();
+	idx_t base_id = 0;
+	if (!StringUtil::CIEquals(name, "main")) {
+		auto base = DuckLakeBranchChain::FindBranch(branches, name);
+		if (!base) {
+			throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
+		}
+		if (base->branch_id == DConstants::INVALID_INDEX) {
+			throw InvalidInputException(
+			    "Branch \"%s\" is created by this transaction and can be compared after its commit", name);
+		}
+		base_id = base->branch_id;
+	}
+	// the base can continue from a branch this transaction resets, which the listing leaves out
+	auto dropped = transaction.GetDroppedBranches();
+	branches.insert(branches.end(), dropped.begin(), dropped.end());
+	auto &chain = catalog.AttachedChain();
+	optional_idx shared;
+	if (!DuckLakeBranchChain::SharedSnapshot(chain, DuckLakeBranchChain::Resolve(branches, base_id), shared)) {
+		throw InvalidInputException("Branch \"%s\" shares no snapshot with the attached branch", name);
+	}
+	// one branch shares its head
+	return DuckLakeBranchSide(chain, shared.IsValid() ? shared.GetIndex() : head, head);
 }
 
 DuckLakeCatalog &DuckLakeBaseMetadataFunction::GetCatalog(ClientContext &context, TableFunctionBindInput &input) {
@@ -180,7 +259,9 @@ DuckLakeCatalog &DuckLakeBaseMetadataFunction::GetCatalog(ClientContext &context
 	if (catalog.GetCatalogType() != "ducklake") {
 		throw BinderException("Attached database \"%s\" does not refer to a DuckLake database", db_name);
 	}
-	return catalog.Cast<DuckLakeCatalog>();
+	auto &ducklake_catalog = catalog.Cast<DuckLakeCatalog>();
+	ducklake_catalog.VerifyCheckpointStep(context);
+	return ducklake_catalog;
 }
 
 DuckLakeTableEntry &DuckLakeBaseMetadataFunction::GetTableEntry(ClientContext &context, DuckLakeCatalog &catalog,
@@ -262,8 +343,8 @@ unique_ptr<GlobalTableFunctionState> DuckLakeRunOnceState::Init(ClientContext &c
 }
 
 static DuckLakeTableEntry &GetWritableTable(ClientContext &context, TableFunctionBindInput &input,
-                                            DuckLakeCatalog &catalog) {
-	catalog.VerifyWritable();
+                                            DuckLakeCatalog &catalog, DatabaseModificationType modification) {
+	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog, modification);
 	if (input.inputs[1].IsNull()) {
 		throw InvalidInputException("Table name cannot be NULL");
 	}
@@ -272,9 +353,10 @@ static DuckLakeTableEntry &GetWritableTable(ClientContext &context, TableFunctio
 	                                                   StringValue::Get(input.inputs[1]));
 }
 
-DuckLakeDataFilesBindData::DuckLakeDataFilesBindData(ClientContext &context, TableFunctionBindInput &input)
+DuckLakeDataFilesBindData::DuckLakeDataFilesBindData(ClientContext &context, TableFunctionBindInput &input,
+                                                     DatabaseModificationType modification)
     : catalog(DuckLakeBaseMetadataFunction::GetCatalog(context, input)),
-      table(GetWritableTable(context, input, catalog)) {
+      table(GetWritableTable(context, input, catalog, modification)) {
 }
 
 void DuckLakeDataFilesBindData::BindPaths(const Value &input) {

@@ -241,8 +241,13 @@ void DuckLakeUtil::EnsureDirectoryExists(FileSystem &fs, const string &data_path
 	}
 }
 
+bool DuckLakeUtil::IsRemotePath(const string &path) {
+	// the file systems take their scheme in any case, e.g. S3A://, which FileSystem::IsRemoteFile does not
+	return FileSystem::IsRemoteFile(StringUtil::Lower(path));
+}
+
 string DuckLakeUtil::PathSeparator(FileSystem &fs, const string &path) {
-	if (FileSystem::IsRemoteFile(path)) {
+	if (IsRemotePath(path)) {
 		return "/";
 	}
 	return fs.PathSeparator(path);
@@ -622,9 +627,13 @@ void DuckLakeUtil::CopyExtensionSettings(ClientContext &from, ClientContext &to)
 		}
 		auto setting_index = option.setting_index.GetIndex();
 		// these change the types or values read from the metadata and data files
-		static const case_insensitive_set_t READ_SETTINGS {"binary_as_string",    "pg_use_text_protocol",
-		                                                   "pg_query_mode",       "pg_use_binary_copy",
-		                                                   "pg_array_as_varchar", "pg_numeric_as_varchar"};
+		static const case_insensitive_set_t READ_SETTINGS {"binary_as_string",
+		                                                   "pg_use_text_protocol",
+		                                                   "pg_query_mode",
+		                                                   "pg_use_binary_copy",
+		                                                   "pg_array_as_varchar",
+		                                                   "pg_numeric_as_varchar",
+		                                                   "pg_use_information_schema_introspection"};
 		if (READ_SETTINGS.count(entry.first.GetIdentifierName())) {
 			ClientConfig::GetConfig(to).user_settings.SetUserSetting(setting_index, option.default_value);
 			continue;
@@ -727,7 +736,7 @@ static string ParseDeleteThreshold(ClientContext &, const string &, const Value 
 	if (!(threshold >= 0 && threshold <= 1)) {
 		throw BinderException("The rewrite_delete_threshold must be between 0 and 1");
 	}
-	return to_string(threshold);
+	return Value::DOUBLE(threshold).ToString();
 }
 
 static string ParseInterval(ClientContext &, const string &option, const Value &val) {
@@ -838,6 +847,16 @@ void DuckLakeUtil::ValidateConfigOptionScope(const string &option, bool has_sche
 	if (option == "skip_stats_columns" && !has_table) {
 		throw InvalidInputException("The '%s' option can only be set for a specific table - pass table_name", option);
 	}
+}
+
+optional_ptr<const Value> DuckLakeUtil::FindAttachOption(const unordered_map<string, Value> &options,
+                                                         const string &name) {
+	for (auto &option : options) {
+		if (StringUtil::CIEquals(option.first, name)) {
+			return option.second;
+		}
+	}
+	return nullptr;
 }
 
 bool DuckLakeUtil::DependsOnTimeZone(const LogicalType &type) {

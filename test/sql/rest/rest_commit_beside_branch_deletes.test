@@ -1,0 +1,118 @@
+# name: test/sql/rest/rest_commit_beside_branch_deletes.test
+# description: A REST client commits a delete of main beside a delete file and a file end of a branch on the same files
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE dl.t(i INTEGER)
+
+# three data files, file k holds the rows from 10k + 1 on
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t SELECT range FROM range(1, 7)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t SELECT range FROM range(11, 17)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t SELECT range FROM range(21, 27)
+
+# dev forks at 4 and is written through an attach of the server database
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev deletes two rows of file 0 in two commits, the second replaces its delete file, and ends file 2 at 7
+statement ok rest_db:rest_server_con
+DELETE FROM dev.t WHERE i = 2
+
+statement ok rest_db:rest_server_con
+DELETE FROM dev.t WHERE i = 3
+
+statement ok rest_db:rest_server_con
+DELETE FROM dev.t WHERE i > 20
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+# the client deletes from file 0, a commit of main on file 1 lands before its own
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM client.t WHERE i = 1
+
+statement ok rest_db:rest_server_con
+DELETE FROM dl.t WHERE i = 11
+
+statement ok
+COMMIT
+
+# the client deletes from the file dev ended beside another commit of main
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM client.t WHERE i = 21
+
+statement ok rest_db:rest_server_con
+DELETE FROM dl.t WHERE i = 12
+
+statement ok
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM client.t
+----
+[2, 3, 4, 5, 6, 13, 14, 15, 16, 22, 23, 24, 25, 26]
+
+# a commit of main on the file the client deletes from is still a conflict
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM client.t WHERE i = 3
+
+statement ok rest_db:rest_server_con
+DELETE FROM dl.t WHERE i = 4
+
+statement error
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "0" - but another transaction has deleted from it.*
+
+query I
+SELECT list(i ORDER BY i) FROM client.t
+----
+[2, 3, 5, 6, 13, 14, 15, 16, 22, 23, 24, 25, 26]
+
+# the commits of the client are snapshots of main, dev reads the rows of its fork without the ones it deleted
+query II rest_db:rest_server_con
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+----
+[5, 6, 7]	9
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 4, 5, 6, 11, 12, 13, 14, 15, 16]
+
+statement ok
+DETACH client
+
+include test/template/rest_teardown.test_template
