@@ -215,6 +215,18 @@ endloop
 statement ok
 SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 
+# one more of the writing attach stages an insert ahead of the rebase, its file stands above that count
+statement ok w_staged
+BEGIN
+
+statement ok w_staged
+INSERT INTO side.t VALUES (12)
+
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
+
 # the rebase is snapshot 12 of main, the name moves to the id 7, which continues from 11
 query IITI
 SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'side')
@@ -555,6 +567,36 @@ statement ok home
 DETACH side_home
 
 foreach reads <variable:writer_reads>
+
+# where the writing attach holds one snapshot the writer that staged ahead scans its row and its commit is refused
+onlyif reads=snapshot
+query I w_staged
+SELECT count(*) FROM side.t
+----
+6
+
+onlyif reads=snapshot
+statement error w_staged
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was dropped\n
+
+# where it reads what is committed its scan is refused and its commit rolls the insert back
+onlyif reads=committed
+statement error w_staged
+SELECT count(*) FROM side.t
+----
+The branch "side" that DuckLake "side" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement ok w_staged
+COMMIT
+
+# either end removes the file it staged
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
 
 # where the writing attach holds one snapshot each write is staged
 onlyif reads=snapshot
