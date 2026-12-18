@@ -164,6 +164,19 @@ SELECT * FROM ducklake_flush_inlined_data('lake') f, ducklake_cherry_pick('lake'
 ----
 ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
 
+# a scan of the table through the attach that inlines is refused beside a pick through that attach, in either order
+statement error
+SELECT p.rows_updated, list((t.rowid, t.id, t.a) ORDER BY t.rowid)
+FROM inlining.t t, ducklake_cherry_pick('inlining', 'dev', 3) p GROUP BY ALL
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement error
+SELECT p.rows_updated, list((t.rowid, t.id, t.a) ORDER BY t.rowid)
+FROM ducklake_cherry_pick('inlining', 'dev', 3) p, inlining.t t GROUP BY ALL
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
 # nothing ran, main holds its rows and its inlined versions and no file is written
 query IT
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, a) ORDER BY rowid) FROM lake.t)

@@ -362,113 +362,102 @@ SELECT missing FROM ducklake_cherry_pick('lake', 'dev', 6)
 ----
 Referenced column "missing" not found in FROM clause
 
-# a call that only inserts is taken beside a scan of the table it writes, the scan reads the table as it stood
-statement ok
-BEGIN
-
-query TIT
+# a call that only inserts is refused beside a scan of the table it writes as every call is
+statement error
 SELECT table_name, rows_inserted, (SELECT list(id ORDER BY id) FROM lake.t) FROM ducklake_cherry_pick('lake', 'dev', 6)
 ----
-t	1	[1]
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
-query I
-SELECT list(id ORDER BY id) FROM lake.t
-----
-[1, 10]
-
-statement ok
-ROLLBACK
-
-# a statement that deletes, updates or merges rows of the lake holds no pick, it is refused when it is planned
+# a statement that deletes, updates or merges rows of the lake scans its target, so it holds no pick either
 statement error
 DELETE FROM lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE lake.t.id = 1
 ----
-Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 UPDATE lake.t SET s = 'x' FROM ducklake_cherry_pick('lake', 'dev', 6) p WHERE lake.t.id = 1
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 # so is a MERGE, also one that only inserts, and a DELETE of another table of the lake
 statement error
 MERGE INTO lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p ON lake.t.id = 1 WHEN MATCHED THEN UPDATE SET s = 'x'
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 MERGE INTO lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p ON lake.t.id = 9
     WHEN NOT MATCHED THEN INSERT VALUES (9, 'm')
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 DELETE FROM lake.gone USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE gone.i = 1
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 # the pick in a subquery or in the WITH clause of such a statement is refused the same way, as is its EXPLAIN
 statement error
 DELETE FROM lake.t WHERE id IN (SELECT rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 6))
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 UPDATE lake.t SET s = (SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 6)) WHERE id = 1
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)) DELETE FROM lake.t USING p WHERE lake.t.id = 1
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 # so is a SELECT whose WITH clause holds a DELETE or an UPDATE of the lake, behind the pick and ahead of it
 statement error
 WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)), d AS (DELETE FROM lake.t WHERE id = 1)
 SELECT * FROM p
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 WITH d AS (DELETE FROM lake.t WHERE id = 1) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
 ----
-Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 WITH u AS (UPDATE lake.gone SET i = 2) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 EXPLAIN DELETE FROM lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE lake.t.id = 1
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 # so is such a statement whose pick is the input of a table function
 statement error
 DELETE FROM lake.t USING summary((SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6))) p WHERE lake.t.id = 1
 ----
-Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 UPDATE lake.t SET s = 'x' FROM range((SELECT rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 6))) p
 WHERE lake.t.id = 1
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 MERGE INTO lake.t USING unnest((SELECT [rows_inserted] FROM ducklake_cherry_pick('lake', 'dev', 6))) p ON lake.t.id = 1
 WHEN MATCHED THEN DELETE
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 WITH p AS (SELECT * FROM generate_series((SELECT rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 6)))),
     d AS (DELETE FROM lake.t WHERE id = 1)
 SELECT * FROM p
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 # a view and a table macro over the call pick as the call does
 statement ok
@@ -497,35 +486,29 @@ ROLLBACK
 statement error
 DELETE FROM lake.t USING picked p WHERE lake.t.id = 1
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 UPDATE lake.t SET s = 'x' FROM pick_of(6) p WHERE lake.t.id = 1
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 DELETE FROM lake.t USING query('SELECT * FROM ducklake_cherry_pick(''lake'', ''dev'', 6)') p WHERE lake.t.id = 1
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 DELETE FROM lake.t USING (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) p, range(p.rows_inserted)) q
 WHERE lake.t.id = 1
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
-# a prepared statement of that kind is planned and refused when it is executed
-statement ok
-PREPARE delete_beside_pick AS DELETE FROM lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE lake.t.id = 1
-
+# a statement of that kind is refused when it is prepared
 statement error
-EXECUTE delete_beside_pick
+PREPARE delete_beside_pick AS DELETE FROM lake.t USING ducklake_cherry_pick('lake', 'dev', 6) p WHERE lake.t.id = 1
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
-
-statement ok
-DEALLOCATE delete_beside_pick
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 query II
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(id ORDER BY id) FROM lake.t)
@@ -561,6 +544,12 @@ SELECT (SELECT list(i ORDER BY i) FROM tmp), (SELECT list(id ORDER BY id) FROM l
 
 statement ok
 ROLLBACK
+
+# such a DELETE whose USING clause holds a table of the lake beside the call is refused for the scan of that table
+statement error
+DELETE FROM tmp USING lake.t t, ducklake_cherry_pick('lake', 'dev', 6) p WHERE tmp.i = t.id
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 query TT
 SELECT (SELECT list(i ORDER BY i) FROM tmp), (SELECT list(id ORDER BY id) FROM lake.t)
@@ -627,7 +616,7 @@ ROLLBACK
 statement error
 WITH d AS (DELETE FROM lake.t WHERE id = 1) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) LIMIT 0
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 # a flush of inlined data shares no statement with a pick, also one that finds no inlined table, in either order
 statement error

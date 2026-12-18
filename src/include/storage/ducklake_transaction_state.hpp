@@ -546,7 +546,7 @@ public:
 	weak_ptr<DuckLakePickedCommit> bound_pick;
 	//! The query that bound a cherry pick, none while that pick plans its own steps
 	idx_t pick_query = MAXIMUM_QUERY_ID;
-	//! The query that bound each function a cherry pick shares no statement with, by the name of the function
+	//! The query that bound each function or scan a cherry pick shares no statement with, by the name of each
 	map<string, idx_t> queries_without_pick;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;

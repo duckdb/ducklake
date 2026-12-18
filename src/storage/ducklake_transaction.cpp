@@ -2584,9 +2584,9 @@ static bool IsRunningQuery(ClientContext &context, idx_t query) {
 	return query != MAXIMUM_QUERY_ID && query == context.transaction.GetActiveQuery();
 }
 
-//! Fails for a statement that holds a cherry pick and a call of the function
+//! Fails for a statement that holds a cherry pick and a call of the function or a scan, whichever the name tells
 [[noreturn]] static void ThrowPickBeside(const string &function_name) {
-	// the function moves rows or files of a table while the pick checks and removes its rows, in no order
+	// either reads or moves rows or files of a table while the pick checks, removes and writes its rows, in no order
 	throw BinderException("ducklake_cherry_pick: not beside %s, call it in a statement of its own", function_name);
 }
 

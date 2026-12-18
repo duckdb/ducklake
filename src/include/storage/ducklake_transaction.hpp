@@ -424,7 +424,7 @@ public:
 	void SetPickQuery(idx_t query);
 	//! Fails for a delete, an update or a merge of a statement that holds a cherry pick
 	void VerifyNoBoundPick(ClientContext &context);
-	//! Notes that the running query bound a function, fails in the statement of a cherry pick
+	//! Notes that the running query bound a function or a scan of a table, fails in the statement of a cherry pick
 	void BindWithoutPick(ClientContext &context, const string &function_name);
 	//! Notes that the steps of a cherry pick begin to run, the transaction commits only once the pick is recorded
 	void BeginPick();
