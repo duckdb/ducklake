@@ -46,7 +46,7 @@ The branch "dev" that DuckLake "dev_new" is attached at was reset: detach and at
 
 # each statement that reads every attached catalog fails while the client holds an attach that stayed open
 statement error
-SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
+SELECT count(*) FROM duckdb_tables()
 ----
 <REGEX>:.*The branch "dev" that DuckLake "dev(_reader|_new)?" is attached at was reset: detach and attach it again.*
 
@@ -56,7 +56,7 @@ SELECT name FROM (SHOW ALL TABLES) WHERE database = 'dl'
 <REGEX>:.*The branch "dev" that DuckLake "dev(_reader|_new)?" is attached at was reset: detach and attach it again.*
 
 statement error
-SELECT table_name FROM information_schema.tables WHERE table_catalog = 'dl'
+SELECT count(*) FROM information_schema.tables
 ----
 <REGEX>:.*The branch "dev" that DuckLake "dev(_reader|_new)?" is attached at was reset: detach and attach it again.*
 
@@ -74,7 +74,7 @@ statement ok
 DETACH dev_new
 
 statement error
-SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
+SELECT count(*) FROM duckdb_tables()
 ----
 The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
 
@@ -84,7 +84,7 @@ SELECT name FROM (SHOW ALL TABLES) WHERE database = 'dl'
 The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
 
 statement error
-SELECT table_name FROM information_schema.tables WHERE table_catalog = 'dl'
+SELECT count(*) FROM information_schema.tables
 ----
 The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
 
