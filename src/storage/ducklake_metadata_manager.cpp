@@ -113,15 +113,23 @@ bool DuckLakeMetadataManager::ShowsConcurrentCommits() const {
 	if (CommitsEachStatement()) {
 		return true;
 	}
-	if (!transaction.GetCatalog().OnBranch()) {
-		return false;
+	auto &catalog = transaction.GetCatalog();
+	if (catalog.OnBranch()) {
+		// an attach at a branch reads at the level of the attach that opened its metadata catalog
+		auto &context = *transaction.GetConnection().context;
+		auto &metadata_catalog = Catalog::GetCatalog(context, catalog.MetadataDatabaseName());
+		auto isolation_level =
+		    DuckLakeUtil::FindAttachOption(metadata_catalog.GetAttached().GetAttachOptions(), "isolation_level");
+		return isolation_level && IsReadCommitted(*isolation_level);
 	}
-	// an attach at a branch reads at the level of the attach that opened its metadata catalog
-	auto &context = *transaction.GetConnection().context;
-	auto &metadata_catalog = Catalog::GetCatalog(context, transaction.GetCatalog().MetadataDatabaseName());
-	auto isolation_level =
-	    DuckLakeUtil::FindAttachOption(metadata_catalog.GetAttached().GetAttachOptions(), "isolation_level");
-	return isolation_level && IsReadCommitted(*isolation_level);
+	auto &parameters = catalog.MetadataParameters();
+	for (auto &entry : GetMetadataProfile().shows_concurrent_commits_with_parameters) {
+		auto parameter = parameters.find(entry.first);
+		if (parameter != parameters.end() && StringUtil::CIEquals(parameter->second.ToString(), entry.second)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 bool DuckLakeMetadataManager::DroppedTablesStayReadable() const {
@@ -136,8 +144,36 @@ vector<string> DuckLakeMetadataManager::SystemColumnNames() const {
 	return GetMetadataProfile().system_column_names;
 }
 
+idx_t DuckLakeMetadataManager::MaxIdentifierLength() const {
+	return GetMetadataProfile().max_identifier_length;
+}
+
+bool DuckLakeMetadataManager::SupportsAppender() const {
+	return GetMetadataProfile().supports_appender;
+}
+
+bool DuckLakeMetadataManager::NewTablesRequireCacheClear() const {
+	return GetMetadataProfile().new_tables_require_cache_clear;
+}
+
+bool DuckLakeMetadataManager::InsertsInlinedRowsAfterBatch(idx_t row_count) const {
+	if (CommitsEachStatement()) {
+		return false;
+	}
+	// the copy of a separate insert costs more round trips than parsing the VALUES text of a few rows
+	auto max_rows_in_batch = GetMetadataProfile().max_inlined_rows_in_batch;
+	return max_rows_in_batch == 0 || row_count > max_rows_in_batch;
+}
+
+string DuckLakeMetadataManager::ConfigOptionLockSql() const {
+	return GetMetadataProfile().config_option_lock_sql;
+}
+
 string DuckLakeMetadataManager::TimestampTzColumnType() const {
 	auto &profile = GetMetadataProfile();
+	if (!profile.metadata_timestamp_tz_type.empty()) {
+		return profile.metadata_timestamp_tz_type;
+	}
 	auto entry = profile.column_type_overrides.find(LogicalTypeId::TIMESTAMP_TZ);
 	if (entry != profile.column_type_overrides.end()) {
 		return entry->second;
@@ -4752,8 +4788,8 @@ string DuckLakeMetadataManager::GenerateCTESectionFromRequirements(const map<idx
 }
 
 bool DuckLakeMetadataManager::MaterializeStatsCTEs() const {
-	// each CTE is referenced by exactly one join, which DuckDB plans well when it inlines the CTE
-	return false;
+	// by default inlined, each CTE is referenced by exactly one join, which DuckDB plans well
+	return GetMetadataProfile().materialize_stats_ctes;
 }
 
 //! Whether equal values can hash to other buckets, as for NaNs and for zeros inside nested values
@@ -6142,7 +6178,8 @@ void DuckLakeMetadataManager::SubstituteSnapshotPlaceholders(const DuckLakeSnaps
 }
 
 string DuckLakeMetadataManager::SnapshotTimeSql() const {
-	return CurrentTimeLiteral();
+	auto &snapshot_time_sql = GetMetadataProfile().snapshot_time_sql;
+	return snapshot_time_sql.empty() ? CurrentTimeLiteral() : snapshot_time_sql;
 }
 
 void DuckLakeMetadataManager::SubstituteTransactionPlaceholders(DuckLakeSnapshot snapshot, string &query) const {
