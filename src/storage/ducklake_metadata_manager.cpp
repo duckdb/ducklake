@@ -2130,7 +2130,8 @@ set<idx_t> DuckLakeMetadataManager::LoadBranchCaps(idx_t branch_id) {
 }
 
 set<idx_t> DuckLakeMetadataManager::GetBranchProtectedSnapshots(idx_t branch_id, timestamp_tz_t start_time,
-                                                                const set<idx_t> &pending_forks) {
+                                                                const set<idx_t> &pending_forks,
+                                                                const set<pair<idx_t, idx_t>> &parent_forks) {
 	set<idx_t> result;
 	if (!HasBranches() && pending_forks.empty()) {
 		return result;
@@ -2155,7 +2156,8 @@ WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIM
 		                                    branch_id, cutoff,
 		                                    RowVisibility(chain, "t", RowKind("snapshot_tag"), read_snapshot)));
 	};
-	for (auto &chain : LoadBranchChains()) {
+	auto chains = LoadBranchChains();
+	for (auto &chain : chains) {
 		if (chain.BranchId() == branch_id) {
 			continue;
 		}
@@ -2169,6 +2171,14 @@ WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIM
 	auto &attached_chain = transaction.GetCatalog().AttachedChain();
 	for (auto &fork : pending_forks) {
 		tagged_in_view(attached_chain, to_string(fork));
+	}
+	// one it creates from another branch reads the tags of the chain of that branch up to that snapshot
+	for (auto &fork : parent_forks) {
+		for (auto &chain : chains) {
+			if (chain.BranchId() == fork.first) {
+				tagged_in_view(chain, to_string(fork.second));
+			}
+		}
 	}
 	if (tagged.empty()) {
 		return result;

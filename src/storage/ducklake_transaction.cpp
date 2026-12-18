@@ -2675,15 +2675,20 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshotsInternal(con
 	// a branch this transaction creates keeps the snapshot it continues from and the tags it reads there
 	auto &attached_chain = ducklake_catalog.AttachedChain();
 	set<idx_t> pending_forks;
+	set<pair<idx_t, idx_t>> parent_forks;
 	for (auto &branch : state->new_branches) {
+		auto parent_id = branch.parent_id.GetIndex();
 		auto fork = branch.parent_branch_snapshot.GetIndex();
 		// a new branch row can continue from a snapshot the attached chain does not read
-		if (attached_chain.Contains(branch.parent_id.GetIndex(), fork)) {
+		if (attached_chain.Contains(parent_id, fork)) {
 			pending_forks.insert(fork);
+		} else if (!state->ResetsBranch(branch.name)) {
+			// a creation keeps the tags it reads through the chain of its parent, the new row of a reset does not
+			parent_forks.emplace(parent_id, fork);
 		}
 	}
 	auto branch_protected = GetMetadataManager().GetBranchProtectedSnapshots(ducklake_catalog.AttachedBranchId(),
-	                                                                         start_time, pending_forks);
+	                                                                         start_time, pending_forks, parent_forks);
 	protected_snapshots.insert(branch_protected.begin(), branch_protected.end());
 	auto lineage_filter = filter;
 	if (ducklake_catalog.SupportsBranching()) {

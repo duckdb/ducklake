@@ -383,3 +383,53 @@ SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapsho
         WHERE branch_id = 1 AND snapshot_id > 6)
 ----
 [4, 5, 6]	[NULL]
+
+# kept names snapshot 7 of main, g continues from snapshot 11 and reads the tag, main drops it at 13
+statement ok
+CALL ducklake_create_tag('dl', 'kept', version => 7)
+
+statement ok
+CALL ducklake_create_branch('dl', 'g')
+
+statement ok
+CALL ducklake_drop_tag('dl', 'kept')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_g (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'g')
+
+# g commits its snapshot 12 and drops the tag at 13, no branch reads it and snapshot 7 of main is free
+statement ok
+INSERT INTO at_g.t VALUES (12)
+
+statement ok
+CALL ducklake_drop_tag('at_g', 'kept')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [7], dry_run => true)
+----
+7
+
+# h continues from snapshot 12 of g and reads the tag, the expiry of its transaction keeps the snapshot the tag names
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'h', from_branch => 'g', version => 12)
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [7])
+----
+0
+
+statement ok
+COMMIT
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_h (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'h')
+
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('at_h')
+----
+kept	7	false
