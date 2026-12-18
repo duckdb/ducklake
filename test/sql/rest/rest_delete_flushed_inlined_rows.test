@@ -1,0 +1,99 @@
+# name: test/sql/rest/rest_delete_flushed_inlined_rows.test
+# description: A REST commit that deletes inlined rows conflicts when another transaction flushed them
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t(id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 0), (2, 0), (3, 0)
+
+statement ok
+CREATE TABLE dl.other(id INTEGER)
+
+statement ok
+INSERT INTO dl.other VALUES (1)
+
+# a flush of another table does not get in the way
+statement ok con1
+BEGIN
+
+statement ok con1
+UPDATE dl.t SET v = v + 1 WHERE id = 1
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl', table_name => 'other')
+
+statement ok con1
+COMMIT
+
+query II
+SELECT id, v FROM dl.t ORDER BY id
+----
+1	1
+2	0
+3	0
+
+# an update, another client flushes the rows before the commit
+statement ok con1
+BEGIN
+
+statement ok con1
+UPDATE dl.t SET v = v + 1
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+SET VARIABLE snapshots_after_flush = (SELECT count(*) FROM dl.snapshots())
+
+statement error con1
+COMMIT
+----
+flushed or deleted its inlined rows
+
+query II
+SELECT id, v FROM dl.t ORDER BY id, v
+----
+1	1
+2	0
+3	0
+
+# the refused commit wrote no snapshot
+query I
+SELECT count(*) = getvariable('snapshots_after_flush') FROM dl.snapshots()
+----
+true
+
+# a delete, the served lake is checkpointed before the commit
+statement ok
+INSERT INTO dl.t VALUES (4, 0)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.t WHERE id = 4
+
+statement ok rest_db:rest_server_con
+CHECKPOINT rest_lake
+
+statement error con1
+COMMIT
+----
+flushed or deleted its inlined rows
+
+query II
+SELECT id, v FROM dl.t ORDER BY id
+----
+1	1
+2	0
+3	0
+4	0
+
+include test/template/rest_teardown.test_template

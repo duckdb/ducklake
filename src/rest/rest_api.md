@@ -33,6 +33,7 @@ SELECT listen_uri FROM ducklake_rest_serve('ducklake:metadata.ducklake', port :=
 | `wait`           | Block until the server is stopped, e.g. to run a server from the CLI.                    |
 | `token`          | Require requests to carry this token (`Authorization: Bearer <token>`).                  |
 | `prefix`         | The prefix of the catalog in the URLs of the server (default: the name of the catalog).  |
+| `inlined_data_path` | Optional private directory or object storage prefix for published inline rows of this catalog. |
 | `files_per_page` | The number of files in a response of a scan and in each of its pages (default 10000).   |
 | `page_size`      | The number of entries of a page of a list if the request has no `page_size` (default 1000). |
 | `defaults`       | A `MAP` of the properties that clients use unless they have a value of their own.        |
@@ -47,7 +48,9 @@ A catalog that is attached at a branch is served like any other, under a prefix 
 
 `ducklake_rest_request(listen_uri, method, path, body)` sends an HTTP request to a server and returns the status code,
 the response and its content type, which is useful to explore the API. The request asks for JSON; the `accept` option sets
-another `Accept` header, e.g. `multipart/mixed` for the [Arrow](#arrow) responses, which are a `BLOB`:
+another `Accept` header, e.g. `multipart/mixed` for the [Arrow](#arrow) responses, which are a `BLOB`. The content type of
+the request is `application/json`; the `content_type` option sets another one, e.g. for a `multipart/mixed` request. A
+`BLOB` body is sent unchanged, other bodies are sent as their text:
 
 ```sql
 SELECT response FROM ducklake_rest_request('http://localhost:8181', 'GET', '/v1/snapshots?exclude_latest=true', '');
@@ -147,6 +150,26 @@ A server whose catalog is on another server passes its commits on to that server
 Clients choose the endpoint with the `ducklake_rest_group_commit` setting. A plain `SET ducklake_rest_group_commit = true` changes it for all connections of the database. `SET SESSION` changes it for the connection only.
 
 Direct writers, Quack writers, maintenance calls, and separate attachments of the same metadata database do not participate in this queue. They can still cause metadata retries.
+
+### Publishing inline rows for a scan
+
+An executor that reads table data from shared storage can request `"publish_inlined_data": true` when it
+plans a table scan. Serve that catalog with `inlined_data_path` set to a private prefix writable by the
+server and readable by its workers. On a local filesystem the directory must already exist. The files
+are private to the server's filesystem user, which must be able to read them on the workers as well.
+The server writes a fresh Arrow IPC stream for the projected inline rows of that scan. Publication is
+disabled by default. An encrypted DuckLake cannot publish these unencrypted streams.
+
+Request JSON if the planning client must never receive inline values. Require `published_inlined_data`
+on the first response, including scans with zero inline rows. Older servers can ignore an unknown request
+field. When `row_count` is positive, pass its `path` to the workers with the file list and page tokens from
+this same response. A flush can move rows from the catalog to files between two requests for the same
+snapshot. A worker retry must reuse the completed scan and its objects. A repeated planning request, including
+an automatic retry after a lost response, can create a second object. Neither request changes the catalog.
+
+The objects do not belong to the table's file inventory. The operator owns their retention and cleanup,
+including files from interrupted or abandoned scans. A retry can read the original publication while
+the published object and the ordinary data and delete files of the scan are retained.
 
 ## Conventions
 
@@ -438,6 +461,7 @@ Request:
 | `snapshot_id` | `uint64` (optional) | The id of the snapshot. |
 | `page_token` | `string` (optional) | A page token of an earlier response: returns that page of files. The request has no other members then. |
 | `aggregates` | list of [`Aggregate`](#aggregate) (default `[]`) | Aggregates over the whole table that the server answers from statistics if it can. Not with `filters`. |
+| `publish_inlined_data` | `bool` (default `false`) | Ask the catalog to write the projected inline rows to its publication directory. The first response acknowledges the request in `published_inlined_data`, even if there are no rows to publish. Repeating the scan can create another object. Neither request changes the catalog. |
 | `extended` | `bool` (default `false`) | Return the extended file list used to plan deletes and updates in `extended_files`, instead of `files`. |
 | `filters` | [`ScanFilters`](#scanfilters) (optional) | Filters to prune files with. |
 | `known_column_mappings` | list of `uint64` (default `[]`) | The ids of the column mappings that the client has: the response only has the other column mappings that its files refer to. |
@@ -450,6 +474,7 @@ Response:
 | `files` | list of [`FileListEntry`](#filelistentry) (default `[]`) | The files of the scan. |
 | `extended_files` | list of [`FileListExtendedEntry`](#filelistextendedentry) (optional) | The files of the scan, for `extended` scans. |
 | `inlined_data` | Arrow table (optional) | Sent as the Arrow IPC stream of the part `inlined_data`, see [Arrow](#arrow). The inlined rows of the table, absent if it has no inlined data. |
+| `published_inlined_data` | [`PublishedInlinedData`](#publishedinlineddata) (optional) | Where to read the inline rows of this scan when publication was requested. Absent on subsequent pages. |
 | `page_tokens` | list of `string` (default `[]`) | The tokens of the other pages of the files of the scan, if there are many. The files of the scan are the files of the response and the files of all its pages. |
 | `aggregate_results` | list of [`AggregateResult`](#aggregateresult) (default `[]`) | The results of the `aggregates` of the request, in their order. |
 | `column_mappings` | list of [`NameMap`](#namemap) (default `[]`) | The column mappings that the files of the response refer to (by their `mapping_id`), and that the client does not have. They map the columns of files that were added with `ducklake_add_data_files` by name. |
@@ -1400,6 +1425,15 @@ The partitioning of a table.
 | `partition_id` | `uint64` (optional) | The id of the partitioning. |
 | `table_id` | `uint64` (optional) | The table. |
 | `fields` | list of [`PartitionField`](#partitionfield) (default `[]`) | The partition keys. |
+
+### `PublishedInlinedData`
+
+The inline rows returned by one scan. The stream has the same schema as the multipart `inlined_data` part.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `row_count` | `uint64` | The number of rows in the stream. Zero if the scan returns no inline rows. |
+| `path` | `path` (optional) | The location of the completed Arrow IPC stream. Absent when the row count is zero. |
 
 ### `RemoveColumn`
 
