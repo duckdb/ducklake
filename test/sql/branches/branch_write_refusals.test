@@ -228,35 +228,6 @@ ALTER TABLE dev.t RESET (parquet_compression)
 
 include test/template/branch_lake_state.test_template
 
-# snapshot tags
-statement error
-CALL ducklake_create_tag('dev', 'v2')
-----
-A DuckLake attached at a branch does not support snapshot tags yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-CALL ducklake_replace_tag('dev', 'v1')
-----
-A DuckLake attached at a branch does not support snapshot tags yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-CALL ducklake_drop_tag('dev', 'v1')
-----
-A DuckLake attached at a branch does not support snapshot tags yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-CALL ducklake_set_tag_expiry('dev', 'v1', NULL)
-----
-A DuckLake attached at a branch does not support snapshot tags yet
-
-include test/template/branch_lake_state.test_template
-
 # creating and dropping branches, the refusal answers ahead of the checks of the name and of the options
 statement error
 CALL ducklake_create_branch('dev', 'child')
@@ -283,6 +254,31 @@ statement error
 CALL ducklake_drop_branch('dev', NULL)
 ----
 A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+
+include test/template/branch_lake_state.test_template
+
+# a reset passes the checks of its options and of the name, the commit of the branch refuses it
+statement error
+CALL ducklake_reset_branch('dev', 'dev', version => 7)
+----
+A DuckLake attached at a branch does not support this change yet
+
+include test/template/branch_lake_state.test_template
+
+# beside an insert of its transaction the refused commit leaves no row and no file
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (9, 'x')
+
+statement ok
+CALL ducklake_reset_branch('dev', 'dev', version => 7)
+
+statement error
+COMMIT
+----
+A DuckLake attached at a branch does not support this change yet
 
 include test/template/branch_lake_state.test_template
 
@@ -400,7 +396,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-46	1
+44	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok
