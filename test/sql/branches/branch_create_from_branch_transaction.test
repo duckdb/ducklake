@@ -469,3 +469,42 @@ query III
 SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('at_h')
 ----
 kept	7	false
+
+# h drops the tag again, its reset beside a reset of g in one transaction keeps the snapshot the tag names as well
+statement ok
+CALL ducklake_drop_tag('at_h', 'kept')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'g', version => 13)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'h', version => 12)
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [7])
+----
+0
+
+statement ok
+ROLLBACK
+
+# once g is reset its old row holds no name, the expiry beside the same reset of h takes the snapshot
+statement ok
+CALL ducklake_reset_branch('dl', 'g', version => 13)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'h', version => 12)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [7])
+----
+7
+
+statement ok
+ROLLBACK
