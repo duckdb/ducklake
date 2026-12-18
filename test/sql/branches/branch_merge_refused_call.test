@@ -1,0 +1,199 @@
+# name: test/sql/branches/branch_merge_refused_call.test
+# description: a refused call of a merge lists the branches once more and keeps its text, a call that plans does not
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the listings of the branches and the reads of the head of a branch in the statement log
+statement ok
+CREATE TEMP MACRO merge_reads() AS TABLE
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1, continues from snapshot 2 of main and inserts as its snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	4
+
+statement ok
+CALL disable_logging()
+
+# a dry run that plans lists the branches once
+query II
+SELECT * FROM merge_reads()
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+3	4
+
+statement ok
+CALL disable_logging()
+
+# a call that plans lists them once, and its commit once
+query II
+SELECT * FROM merge_reads()
+----
+2	2
+
+# far has the id 2, continues from snapshot 5 of main and inserts as its snapshots 6 and 7, main alters t at 7
+statement ok
+CALL ducklake_create_branch('dl', 'far')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS far (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'far')
+
+statement ok
+INSERT INTO far.t VALUES (20)
+
+statement ok
+INSERT INTO far.t VALUES (21)
+
+statement ok
+DETACH far
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_merge_branch('dl', 'far')
+----
+attempting to merge branch "far" - but its snapshot 6 meets snapshot 7 of main - attempting to insert into table
+
+statement ok
+CALL disable_logging()
+
+# a conflict of the plan is told behind a second listing, which shows the row of far as the first did
+query II
+SELECT * FROM merge_reads()
+----
+2	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query IIT
+SELECT source_snapshot, snapshot, conflict[:52] FROM ducklake_merge_branch('dl', 'far', dry_run => true)
+----
+6	8	snapshot 7 of main - attempting to insert into table
+7	9	snapshot 7 of main - attempting to insert into table
+
+statement ok
+CALL disable_logging()
+
+# a dry run returns the conflict as a row and lists the branches once
+query II
+SELECT * FROM merge_reads()
+----
+1	1
+
+# a reset to its snapshot 6 leaves far as the branch of the id 3, which continues from the row of the id 2
+statement ok
+CALL ducklake_reset_branch('dl', 'far', version => 6)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_merge_branch('dl', 'far')
+----
+Cannot merge branch "far" yet, it continues from the commits a reset kept and not from main
+
+statement ok
+CALL disable_logging()
+
+# a refusal ahead of the plan keeps its text behind a second listing as well, the head of far is not read
+query II
+SELECT * FROM merge_reads()
+----
+2	0
+
+# gap continues from snapshot 8 of main and its changes begin at snapshot 10
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'gap', 0, 8)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT snapshot_id + 2, NOW(), schema_version, next_catalog_id, next_file_id, 9
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 8
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (10, 'inserted_into_table:1', NULL, NULL, NULL, 9)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'gap', dry_run => true)
+----
+Cannot merge branch "gap", its changes do not begin at snapshot 9, the one behind the snapshot it continues from
+
+statement ok
+CALL disable_logging()
+
+# a dry run that the plan refuses lists the branches a second time and keeps its text
+query II
+SELECT * FROM merge_reads()
+----
+2	1

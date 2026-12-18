@@ -1,0 +1,106 @@
+# name: test/sql/branches/branch_merge_failed_listing.test
+# description: an out of memory error of the second listing behind a refused merge is told in place of the refusal
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# far has the id 1 and inserts as its snapshot 3, near has the id 2 and inserts as its snapshot 4
+foreach name far near
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}')
+
+statement ok
+INSERT INTO {name}.t VALUES (20)
+
+statement ok
+DETACH {name}
+
+endloop
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'near')
+
+# main alters t as its snapshot 5 behind the call, the inserts of both branches meet it
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+# a view in the place of the branch table counts its reads and fills a list from its second read on
+statement ok
+ALTER TABLE meta.ducklake_branch RENAME TO ducklake_branch_rows
+
+statement ok
+CREATE SEQUENCE meta.listings
+
+statement ok
+CREATE VIEW meta.ducklake_branch AS SELECT rows.* FROM meta.ducklake_branch_rows rows,
+    (SELECT nextval('meta.listings') AS n) counter,
+    LATERAL (SELECT len(list(i)) AS filled FROM range(CASE WHEN counter.n >= 2 THEN 200000000 ELSE 1 END) t(i)) blown
+WHERE blown.filled >= 0
+
+statement ok
+SET memory_limit = '100MB'
+
+# the second attempt lists near, meets the conflict and lists again: the list does not fit and that error is told
+statement error con1
+COMMIT
+----
+failed to get snapshot and snapshot changes for conflict resolution
+
+# the view was read by the two listings of that attempt
+query I
+SELECT nextval('meta.listings')
+----
+3
+
+statement ok
+CREATE OR REPLACE SEQUENCE meta.listings
+
+# a call lists far, meets the conflict and lists again
+statement error
+CALL ducklake_merge_branch('dl', 'far')
+----
+Out of Memory Error: Failed to get branches from DuckLake
+
+query I
+SELECT nextval('meta.listings')
+----
+3
+
+statement ok
+RESET memory_limit
+
+statement ok
+DROP VIEW meta.ducklake_branch
+
+statement ok
+ALTER TABLE meta.ducklake_branch_rows RENAME TO ducklake_branch
+
+# with the table back the call is told its conflict
+statement error
+CALL ducklake_merge_branch('dl', 'far')
+----
+attempting to merge branch "far" - but its snapshot 3 meets snapshot 5 of main

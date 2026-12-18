@@ -1,0 +1,341 @@
+# The calls of a merge whose branch leaves behind their listing, inside a loop level, needs the listing gate
+
+# the other thread works through an attach of its own, the statement log names the attach of every statement
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA '{schema}')
+
+# the listings of the branches, the reads of the head of a branch and the batches of a merge that dl sent
+statement ok
+CREATE OR REPLACE TEMP MACRO merge_reads(branch) AS TABLE
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = ' || branch || ';')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+
+# t has the id 1 and u the id 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# dev has the id 1, continues from snapshot 3 of main and inserts as its snapshot 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the call of a merge of dev lists dev, then a drop of dev and an expiry of snapshot 3 of main land
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+# a transaction that keeps its snapshot plans the branch it listed, its commit is told the drop
+onlyif threadid=0&&level=rr
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+4	5
+
+onlyif threadid=0&&level=rr
+statement error
+COMMIT
+----
+attempting to merge branch with name dev - but another transaction has dropped or merged it already
+
+# a call that reads the rows of the moment misses the snapshot dev continued from and is told the drop
+onlyif threadid=0&&level=rc
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+attempting to merge branch with name dev - but another transaction has dropped or merged it already
+
+onlyif threadid=0&&level=rc
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'dev')
+
+onlyif threadid=1
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('other', versions => [3])
+----
+3
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the call and the first attempt of its commit list and read the head, the second attempt lists and refuses
+onlyif level=rr
+query III
+SELECT * FROM merge_reads(1)
+----
+3	2	1
+
+# the refused call lists a second time and queues nothing
+onlyif level=rc
+query III
+SELECT * FROM merge_reads(1)
+----
+2	1	0
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+
+# far has the id 2, continues from snapshot 6 of main and inserts as its snapshot 7
+statement ok
+CALL ducklake_create_branch('dl', 'far')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_far (METADATA_SCHEMA '{schema}', BRANCH 'far')
+
+statement ok
+INSERT INTO at_far.t VALUES (20)
+
+statement ok
+DETACH at_far
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the dry run of a merge of far lists far, then a drop of far and an expiry of snapshot 6 of main land
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0&&level=rr
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'far', dry_run => true)
+----
+7	8
+
+# a dry run that the plan refuses is told the drop as the call is
+onlyif threadid=0&&level=rc
+statement error
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'far', dry_run => true)
+----
+attempting to merge branch with name far - but another transaction has dropped or merged it already
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'far')
+
+onlyif threadid=1
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('other', versions => [6])
+----
+6
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# a dry run that plans lists the branches once
+onlyif level=rr
+query III
+SELECT * FROM merge_reads(2)
+----
+1	1	0
+
+onlyif level=rc
+query III
+SELECT * FROM merge_reads(2)
+----
+2	1	0
+
+# near has the id 3, continues from snapshot 9 of main and inserts into u as its snapshots 10 and 11
+statement ok
+CALL ducklake_create_branch('dl', 'near')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_near (METADATA_SCHEMA '{schema}', BRANCH 'near')
+
+statement ok
+INSERT INTO at_near.u VALUES (1)
+
+statement ok
+INSERT INTO at_near.u VALUES (2)
+
+statement ok
+DETACH at_near
+
+# main alters u as its snapshot 11, which the inserts of near meet
+statement ok
+ALTER TABLE dl.u ADD COLUMN k INTEGER
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the call of a merge of near lists near, then a reset of near to its snapshot 10 lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+# a transaction that keeps its snapshot is told the conflict, the second listing shows the row as the first did
+onlyif threadid=0&&level=rr
+statement error
+CALL ducklake_merge_branch('dl', 'near')
+----
+attempting to merge branch "near" - but its snapshot 10 meets snapshot 11 of main - attempting to insert into table
+
+# the row of the id 3 keeps its snapshots and lost its name, the call is told the reset ahead of the conflict
+onlyif threadid=0&&level=rc
+statement error
+CALL ducklake_merge_branch('dl', 'near')
+----
+attempting to merge branch with name near - but another transaction has reset it already
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'near', version => 10)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT * FROM merge_reads(3)
+----
+2	1	0
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+3	NULL	0	9
+4	near	3	10
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the dry run of a merge of near lists the row of the id 4, then a drop of near lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# a refusal that rests on the listing alone keeps its text where the second listing shows the same rows
+onlyif threadid=0&&level=rr
+statement error
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'near', dry_run => true)
+----
+Cannot merge branch "near" yet, it continues from the commits a reset kept and not from main
+
+onlyif threadid=0&&level=rc
+statement error
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'near', dry_run => true)
+----
+attempting to merge branch with name near - but another transaction has dropped or merged it already
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'near')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the head of the branch is not read ahead of this refusal
+query III
+SELECT * FROM merge_reads(4)
+----
+2	0	0
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+
+# no call left anything on main
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+statement ok
+DETACH other
+
+statement ok
+DETACH dl

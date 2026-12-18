@@ -2486,6 +2486,28 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &na
 	}
 	vector<DuckLakeBranchInfo> branches;
 	auto &committed = LoadCommittedBranch(name, "merged", branches);
+	try {
+		return MergeCommittedBranch(branches, committed, target_head, newest_snapshot_id, dry_run, changes_made);
+	} catch (const std::exception &ex) {
+		if (DuckLakeTransactionState::IsMergeRefusal(ErrorData(ex))) {
+			// a drop, a merge or a reset of the branch since its listing is told first, a failed listing tells none
+			vector<DuckLakeBranchInfo> rows;
+			auto executor = [&](string query) {
+				return GetMetadataManager().Query(std::move(query));
+			};
+			if (DuckLakeTransactionState::TryListBranches(executor, rows)) {
+				DuckLakeTransactionState::CheckMergedBranchRow(rows, committed);
+			}
+		}
+		throw;
+	}
+}
+
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+                                                                         const DuckLakeBranchInfo &committed,
+                                                                         const DuckLakeSnapshot &target_head,
+                                                                         idx_t newest_snapshot_id, bool dry_run,
+                                                                         bool changes_made) {
 	if (DuckLakeBranchChain::FindBranch(state->merged_branches, committed.branch_id)) {
 		throw InvalidInputException("Cannot merge branch \"%s\", this transaction merges it already", committed.name);
 	}

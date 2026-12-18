@@ -118,6 +118,26 @@ SELECT list(i ORDER BY i) FROM dev.t
 statement ok
 DETACH dev
 
+# without the changes row of its second commit the branch is refused, main would take a snapshot without its row
+statement ok
+CREATE TEMP TABLE second_row AS SELECT * FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 4
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 4
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Cannot merge branch "dev", it holds no changes row for 1 of its 3 snapshots since snapshot 2, which it continues from
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+it holds no changes row for 1 of its 3 snapshots since snapshot 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes SELECT * FROM second_row
+
 # the dry run lists the snapshots the merge would give main and changes nothing
 query IITTI
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true) ORDER BY source_snapshot

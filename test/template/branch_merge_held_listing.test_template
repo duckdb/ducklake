@@ -1,4 +1,4 @@
-# A merge whose branch leaves with its fork behind the listing of its commit, needs the listing gate and {batches}
+# Merges whose branch leaves or is reset behind the listing of their commit, needs the listing gate and {batches}
 
 # t has the id 1
 statement ok
@@ -118,6 +118,136 @@ query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2]
+
+# the other thread resets through an attach of its own, the statement log names the attach of every statement
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA '{schema}')
+
+# u has the id 2
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+# own has the id 2, continues from snapshot 6 of main and inserts as its snapshot 7, main alters u as its snapshot 8
+statement ok
+CALL ducklake_create_branch('dl', 'own')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_own (METADATA_SCHEMA '{schema}', BRANCH 'own')
+
+statement ok
+INSERT INTO at_own.t VALUES (50)
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN k INTEGER
+
+# the commit of a merge of own lists own, then own inserts into u twice and a reset to the first insert lands
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'own')
+----
+7	9
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_2.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_2.csv', 1, {wait})
+
+endloop
+
+# the row of the id 2 lost its name, the commit is told the reset ahead of the conflict its plan meets on u
+onlyif threadid=0
+statement error
+COMMIT
+----
+attempting to merge branch with name own - but another transaction has reset it already
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_2.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+CALL truncate_duckdb_logs()
+
+onlyif threadid=1
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_2.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+INSERT INTO at_own.u VALUES (1)
+
+onlyif threadid=1
+statement ok
+INSERT INTO at_own.u VALUES (2)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'own', version => 8)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the commit listed the branches twice and read the head of own once, no attempt followed the refusal
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = 2;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+2	1	{batches}
+
+statement ok
+DETACH at_own
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+2	NULL	0	6
+3	own	2	8
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+statement ok
+DETACH other
 
 statement ok
 DETACH dl

@@ -323,12 +323,13 @@ attempting to merge branch "near" - but its snapshot 17 meets snapshot 18 of mai
 statement ok
 CALL disable_logging()
 
+# the second attempt lists the branches again behind the conflict of its plan, which shows the row of near
 query II
 SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
     count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2	1
+3	1
 
 # of the commits that ended nothing landed
 query II
