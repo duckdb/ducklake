@@ -285,7 +285,7 @@ public:
 	static void CheckRenameConflicts(const string &kind, const set<TableIndex> &renamed, const set<TableIndex> &dropped,
 	                                 const set<TableIndex> &dropped_by_others, const set<TableIndex> &altered_by_others,
 	                                 const set<TableIndex> &renamed_by_others);
-	//! Fails when a snapshot tagged by this transaction was expired meanwhile
+	//! Fails when a snapshot tagged by this transaction is gone, by an expiry, a drop, a reset or a merge of its branch
 	void CheckTaggedSnapshotsExist(const DuckLakeCommitContext &context) const;
 	//! The pairs of branch and snapshot that still exist among the given ones
 	static set<pair<idx_t, idx_t>> ExistingSnapshots(const DuckLakeCommitContext &context,
