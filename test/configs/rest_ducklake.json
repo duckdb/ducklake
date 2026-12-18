@@ -60,7 +60,8 @@
         "test/sql/stats/stats_reads_filter_table.test",
         "test/sql/stats/null_first_bounds_unrelated_commits.test",
         "test/sql/deletion_inlining/inlined_file_deletes_concurrent_branch_column.test",
-        "test/sql/alter/column_id_statements.test"
+        "test/sql/alter/column_id_statements.test",
+        "test/sql/branches/branchless_ddl_texts.test"
       ]
     },
     {
@@ -178,6 +179,7 @@
         "test/sql/migration/v10_inlined_nested_types.test",
         "test/sql/partitioning/merge_adjacent_hive_default_value.test",
         "test/sql/partitioning/update_partition_epoch.test",
+        "test/sql/remove_files/remove_local_file_flushed_rows.test",
         "test/sql/rewrite_data_files/insert_delete_loop.test",
         "test/sql/rewrite_data_files/test_rewrite_inlined_schema_change.test",
         "test/sql/rewrite_data_files/test_rewrite_max_files.test",
@@ -788,6 +790,7 @@
         "test/sql/metadata/metadata_schema_scoped_attach.test",
         "test/sql/metadata/postgres_attach_cache_clear.test",
         "test/sql/metadata/postgres_cache_clear_scope.test",
+        "test/sql/metadata/postgres_information_schema_introspection.test",
         "test/sql/metadata/postgres_long_metadata_schema.test",
         "test/sql/metadata/postgres_materialized_stats_ctes.test",
         "test/sql/metadata/postgres_text_protocol.test",
@@ -1079,7 +1082,25 @@
         "test/sql/branches/branch_write_feed_rewrite_below_fork.test",
         "test/sql/branches/branch_write_rewrite_same_id.test",
         "test/sql/branches/branch_write_rewrite_lookup_statements.test",
-        "test/sql/branches/branch_write_remove_partial_file.test"
+        "test/sql/branches/branch_write_remove_partial_file.test",
+        "test/sql/branches/branch_snapshot_tags_conflict.test",
+        "test/sql/branches/branch_snapshot_tags_write.test",
+        "test/sql/branches/branch_snapshot_tags_reset.test",
+        "test/sql/branches/branch_snapshot_tags_reset_child.test",
+        "test/sql/branches/branch_snapshot_tags_reset_expiry.test",
+        "test/sql/branches/branch_snapshot_tags_reset_open.test",
+        "test/sql/branches/branch_snapshot_tags_since.test",
+        "test/sql/branches/branch_snapshot_tags_maintenance.test",
+        "test/sql/branches/branch_snapshot_tags_attach_replace.test",
+        "test/sql/branches/branch_snapshot_tags_attach_replace_pending.test",
+        "test/sql/branches/branch_snapshot_tags_migrated_expiry.test",
+        "test/sql/branches/branch_snapshot_tags_merge.test",
+        "test/sql/branches/branch_snapshot_tags_merge_expiry.test",
+        "test/sql/branches/branch_snapshot_tags_merge_concurrent.test",
+        "test/sql/branches/branch_snapshot_tags_expiry.test",
+        "test/sql/branches/branch_snapshot_tags_checkpoint.test",
+        "test/sql/branches/branch_snapshot_tags_maintenance_transaction.test",
+        "test/sql/branches/branch_snapshot_tags_expiry_concurrent.test"
       ]
     },
     {
