@@ -357,7 +357,7 @@ static void StageNameMaps(StagedRows &staged, const DuckLakeNameMapSet &name_map
 static void StageDroppedData(StagedRows &staged, DuckLakeTransaction &transaction) {
 	for (auto &entry : transaction.GetDroppedFiles()) {
 		staged[DuckLakeStagedTableType::DROPPED_FILE].push_back(
-		    StringUtil::Format("(%s, %llu)", SQLString(entry.first), entry.second.index));
+		    StringUtil::Format("(%s, %llu)", SQLString(entry.second), entry.first.index));
 	}
 	for (auto &table_id : transaction.GetTablesDeletedFrom()) {
 		staged[DuckLakeStagedTableType::TABLES_DELETED_FROM].push_back(StringUtil::Format("(%llu)", table_id.index));

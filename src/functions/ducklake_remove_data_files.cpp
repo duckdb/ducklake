@@ -56,7 +56,7 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 			for (auto file_idx : committed_entry->second) {
 				auto &file = committed_files[file_idx];
 				// a committed file dropped earlier in the transaction can be registered again as a local file
-				if (transaction.FileIsDropped(file.file.path)) {
+				if (transaction.FileIsDropped(file.file_id)) {
 					continue;
 				}
 				// the file keeps serving older snapshots, it is only ended at the commit snapshot

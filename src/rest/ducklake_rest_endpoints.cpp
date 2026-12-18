@@ -576,7 +576,8 @@ static bool AnswerAggregates(DuckLakeRESTRequest &request, DuckLakeTableEntry &t
 				auto &column_stats = *stats;
 				if (aggregate.function == "count") {
 					// the table statistics only know whether a column has NULLs, not how many
-					if (column_stats.has_null_count && column_stats.null_count == 0) {
+					if (StoredStatsShowNulls(field->Type()) && column_stats.has_null_count &&
+					    column_stats.null_count == 0) {
 						result.answered = true;
 						result.value = Value::BIGINT(NumericCast<int64_t>(net_count.GetIndex()));
 					}
@@ -1215,6 +1216,7 @@ bool DuckLakeRESTCommit::NextRequestReplaces(const RESTEntryName &name) {
 void DuckLakeRESTCommit::AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids) {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto col_names = metadata_manager.InlinedColNames();
+	set<idx_t> found_row_ids;
 	for (auto &inlined_table : table.GetInlinedDataTables(transaction, transaction.GetSnapshot(), false)) {
 		set<idx_t> deleted_row_ids;
 		vector<string> batch;
@@ -1246,7 +1248,14 @@ void DuckLakeRESTCommit::AddInlinedDeletes(DuckLakeTableEntry &table, const set<
 			}
 		}
 		flush_batch();
+		found_row_ids.insert(deleted_row_ids.begin(), deleted_row_ids.end());
 		transaction.AddNewInlinedDeletes(table.GetTableId(), inlined_table.table_name, std::move(deleted_row_ids));
+	}
+	if (found_row_ids.size() != row_ids.size()) {
+		// every requested row has to be an inlined row at the snapshot of the transaction
+		throw TransactionException("Transaction conflict - attempting to delete from table with index \"%d\""
+		                           " - but another transaction has flushed or deleted its inlined rows",
+		                           table.GetTableId().index);
 	}
 }
 
