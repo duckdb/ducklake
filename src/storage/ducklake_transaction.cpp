@@ -1627,7 +1627,7 @@ void DuckLakeTransaction::FlushChanges() {
 	auto retry_config = DuckLakeRetryConfig::FromContext(*context.lock());
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
-		// a commit on a branch writes files and their events, compacts or expires, and changes no schema, tag or option
+		// a commit on a branch writes files, their events and snapshot tags, compacts or expires, and nothing else
 		bool writes_files_alone = transaction_changes.OnlyWritesFiles() && GetFlushedInlinedTables().empty() &&
 		                          GetFlushedInlinedFileDeletions().empty() && !HasNewNameMaps() &&
 		                          ConfigOptionLockSql().empty();
@@ -1845,10 +1845,10 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		}
 		return result;
 	};
-	// what the chain check finds is final, the rules for errors of the metadata catalog do not apply to its text
-	bool chain_check_failed = false;
+	// what a check of the attached branch finds is final, no rule for metadata catalog errors applies to its text
+	bool branch_check_failed = false;
 	context.is_retryable_metadata_error = [&](const string &message) {
-		return !chain_check_failed && (option_lock_failed || metadata_manager->IsRetryableCommitError(message));
+		return !branch_check_failed && (option_lock_failed || metadata_manager->IsRetryableCommitError(message));
 	};
 	context.is_catalog_rejection = [&](const string &message) {
 		return metadata_manager->IsCatalogRejection(message);
@@ -1866,7 +1866,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 			              "statements of this transaction wrote to the metadata, such as expired snapshots. Run the "
 			              "transaction again.\n");
 		}
-		return chain_check_failed ? string() : metadata_manager->CommitErrorHint(message);
+		return branch_check_failed ? string() : metadata_manager->CommitErrorHint(message);
 	};
 	context.flush_cache_if_pending = [&]() {
 		if (metadata_manager->TakePendingCacheClear()) {
@@ -2051,6 +2051,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		context.verify_branch_writes = [&]() {
 			// the metadata catalog can be detached or attached again under the attach of the branch
 			if (!SupportsBranchWrites()) {
+				branch_check_failed = true;
 				ThrowUnsupportedBranchWrites();
 			}
 		};
@@ -2059,7 +2060,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 			try {
 				ducklake_catalog.VerifyAttachedChain(branches);
 			} catch (...) {
-				chain_check_failed = true;
+				branch_check_failed = true;
 				throw;
 			}
 		};
@@ -2219,6 +2220,12 @@ void DuckLakeTransaction::CheckSnapshotTagExpiry(const string &name, const Value
 	}
 }
 
+void DuckLakeTransaction::CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag) const {
+	if (ducklake_catalog.OnBranch() && tag.snapshot_branch_id != ducklake_catalog.AttachedBranchId()) {
+		throw InvalidInputException("A snapshot tag written on a branch can only name a snapshot of that branch");
+	}
+}
+
 void DuckLakeTransaction::CreateSnapshotTag(const string &name, idx_t snapshot_id, const Value &expires_at) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	// the name of a tag that an expiry of this transaction drops stays taken until the commit, as on Quack
@@ -2232,6 +2239,7 @@ void DuckLakeTransaction::CreateSnapshotTag(const string &name, idx_t snapshot_i
 	tag.snapshot_id = snapshot_id;
 	tag.snapshot_branch_id = ducklake_catalog.AttachedChain().OwnerOf(snapshot_id);
 	tag.expires_at = expires_at;
+	CheckSnapshotTagBranch(tag);
 	state->new_snapshot_tags[name] = std::move(tag);
 }
 
@@ -2273,6 +2281,7 @@ DuckLakeSnapshotTagInfo DuckLakeTransaction::LiveSnapshotTag(const string &name)
 }
 
 void DuckLakeTransaction::ChangeSnapshotTag(const DuckLakeSnapshotTagInfo &tag, DuckLakeSnapshotTagInfo changed) {
+	CheckSnapshotTagBranch(changed);
 	if (tag.created_snapshot_id.IsValid()) {
 		// a new row also when nothing changes, so that the commit conflicts with every concurrent change of the tag
 		state->dropped_snapshot_tags[tag.name] = tag;
@@ -2828,13 +2837,11 @@ set<idx_t> DuckLakeTransaction::TaggedSnapshotsInternal() {
 }
 
 vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::ExpiredSnapshotTagsInternal() {
+	// an expiry ends the tags past their time that are rows of the attached branch
 	vector<DuckLakeSnapshotTagInfo> result;
-	if (ducklake_catalog.OnBranch()) {
-		// a branch attach changes no tag, an expiry of main ends the tags past their time
-		return result;
-	}
+	auto branch_id = ducklake_catalog.AttachedBranchId();
 	for (auto &tag : GetSnapshotTagsInternal(false)) {
-		if (SnapshotTagExpired(tag)) {
+		if (SnapshotTagExpired(tag) && tag.created_branch_id == branch_id) {
 			result.push_back(std::move(tag));
 		}
 	}
@@ -3517,7 +3524,7 @@ void DuckLakeTransaction::DropTableMacro(DuckLakeTableMacroEntry &macro) {
 void DuckLakeTransaction::DropFile(TableIndex table_id, DataFileIndex data_file_id, string path, idx_t row_count,
                                    idx_t file_size_bytes) {
 	state->tables_deleted_from.insert(table_id);
-	auto inserted = state->dropped_files.emplace(path, data_file_id);
+	auto inserted = state->dropped_files.emplace(data_file_id, path);
 	if (!inserted.second) {
 		// LCOV_EXCL_START
 		return;
@@ -3538,7 +3545,7 @@ bool DuckLakeTransaction::HasDroppedFiles() const {
 	return !state->dropped_files.empty();
 }
 
-const unordered_map<string, DataFileIndex> &DuckLakeTransaction::GetDroppedFiles() const {
+const map<DataFileIndex, string> &DuckLakeTransaction::GetDroppedFiles() const {
 	return state->dropped_files;
 }
 
@@ -3558,8 +3565,8 @@ const map<TableIndex, idx_t> &DuckLakeTransaction::GetFlushedInlinedFileDeletion
 	return state->flushed_inlined_file_deletions;
 }
 
-bool DuckLakeTransaction::FileIsDropped(const string &path) const {
-	return state->dropped_files.find(path) != state->dropped_files.end();
+bool DuckLakeTransaction::FileIsDropped(DataFileIndex file_id) const {
+	return state->dropped_files.find(file_id) != state->dropped_files.end();
 }
 
 void DuckLakeTransaction::DropEntry(CatalogEntry &entry) {

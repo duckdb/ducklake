@@ -41,6 +41,8 @@ struct DuckLakeRESTRequestContext {
 	string prefix;
 	//! The branch the catalog was served at under the prefix when the request arrived, 0 for main
 	idx_t branch_id = 0;
+	//! The directory this catalog publishes inline rows to, empty if disabled
+	string inlined_data_path;
 	//! Whether the lists of the response are Arrow IPC streams in a multipart response, rather than JSON
 	bool accepts_arrow = false;
 	//! The parts of the request that are tables, if it is a multipart request, and the data they are regions of
@@ -159,7 +161,8 @@ public:
 	~DuckLakeRESTServer();
 
 	//! Serves a catalog at its branch under the prefix, replacing the catalog that was served under it
-	void AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name, idx_t branch_id);
+	void AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name, idx_t branch_id,
+	                string inlined_data_path);
 	//! Stops serving the catalog under the prefix, returns whether there was one
 	bool RemoveCatalog(const string &prefix);
 	//! The number of files of the first response of a scan, and of every other page of the scan
@@ -215,6 +218,7 @@ private:
 		string prefix;
 		shared_ptr<DatabaseInstance> db;
 		string catalog_name;
+		string inlined_data_path;
 		shared_ptr<DuckLakeRESTCommitQueue> commit_queue;
 		//! The branch the catalog was attached at when it was served, 0 for main
 		idx_t branch_id = 0;
