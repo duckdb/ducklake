@@ -432,11 +432,12 @@ DELETE FROM late.t WHERE i = 99
 0
 
 # a delete in autocommit reads its head, stalls in front of its scan and late is dropped meanwhile
+# the filter on i has the scan of the target list its files when it starts
 concurrentloop threadid 0 2
 
 onlyif threadid=0
 statement error
-DELETE FROM late.t WHERE i IN (SELECT 20 WHERE sleep_ms(5000) IS NULL)
+DELETE FROM late.t WHERE i >= 0 AND i IN (SELECT 20 WHERE sleep_ms(5000) IS NULL)
 ----
 <REGEX>:.*Failed to commit: The branch "late" that DuckLake "late" is attached at was dropped\s*
 
