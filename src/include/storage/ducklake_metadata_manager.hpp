@@ -269,7 +269,7 @@ public:
 	}
 	virtual void OnCreateMacro(MacroCatalogEntry &macro) {
 	}
-	virtual void OnAlterEntry(CatalogEntry &entry, const AlterInfo &info) {
+	virtual void OnAlterEntry(ClientContext &context, CatalogEntry &entry, const AlterInfo &info) {
 	}
 	virtual void OnDropEntry(CatalogEntry &entry) {
 	}

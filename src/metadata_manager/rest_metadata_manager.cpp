@@ -948,7 +948,7 @@ static bool IsSkippedAdd(CatalogEntry &entry, const AlterInfo &info) {
 	return false;
 }
 
-void RESTMetadataManager::OnAlterEntry(CatalogEntry &entry, const AlterInfo &info) {
+void RESTMetadataManager::OnAlterEntry(ClientContext &context, CatalogEntry &entry, const AlterInfo &info) {
 	if (IsSkippedAdd(entry, info)) {
 		return;
 	}
@@ -963,7 +963,7 @@ void RESTMetadataManager::OnAlterEntry(CatalogEntry &entry, const AlterInfo &inf
 	} else {
 		request.entry_id = ToRequestId(entry.Cast<DuckLakeViewEntry>().GetViewId().index);
 	}
-	request.alter = DuckLakeRESTCatalogChanges::WriteAlter(*transaction.GetConnection().context, info);
+	request.alter = DuckLakeRESTCatalogChanges::WriteAlter(context, info);
 }
 
 void RESTMetadataManager::OnDropEntry(CatalogEntry &entry) {

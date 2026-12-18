@@ -386,7 +386,7 @@ bool TryAlterAs(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transact
 	auto &context = catalog_transaction.GetContext();
 	auto &transaction = DuckLakeTransaction::Get(context, schema.catalog);
 	// recorded before the alter is applied, applying it can move expressions out of the info
-	transaction.GetMetadataManager().OnAlterEntry(*entry, info);
+	transaction.GetMetadataManager().OnAlterEntry(context, *entry, info);
 	auto new_entry = entry->Cast<T>().Alter(context, transaction, info);
 	if (new_entry && old_name != new_entry->name && schema.GetEntry(catalog_transaction, T::Type, new_entry->name)) {
 		throw CatalogException("Could not rename %s%s to %s: another entry with this name already exists!",
