@@ -2701,8 +2701,10 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshotsInternal(con
 		// a new branch row can continue from a snapshot the attached chain does not read
 		if (attached_chain.Contains(parent_id, fork)) {
 			pending_forks.insert(fork);
-		} else if (!state->ResetsBranch(branch.name)) {
-			// a creation keeps the tags it reads through the chain of its parent, the new row of a reset does not
+		} else if (!state->ResetsBranch(branch.name) ||
+		           (branch.parent_named &&
+		            DuckLakeBranchChain::FindBranch(state->dropped_branches, branch.name)->branch_id != parent_id)) {
+			// a creation keeps the tags it reads through the chain of its parent, a reset to another named branch too
 			parent_forks.emplace(parent_id, fork);
 		}
 	}

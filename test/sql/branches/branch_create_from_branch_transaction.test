@@ -433,3 +433,39 @@ query III
 SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('at_h')
 ----
 kept	7	false
+
+# h drops the tag at its snapshot 13, no branch reads it and snapshot 7 of main is free again
+statement ok
+CALL ducklake_drop_tag('at_h', 'kept')
+
+statement ok
+DETACH at_h
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [7], dry_run => true)
+----
+7
+
+# a reset of h to snapshot 12 of g reads the tag again, the expiry of its transaction keeps the snapshot the tag names
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'h', version => 12)
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [7])
+----
+0
+
+statement ok
+COMMIT
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_h (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'h')
+
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('at_h')
+----
+kept	7	false
