@@ -932,12 +932,10 @@ void DuckLakeTransaction::Commit() {
 	try {
 		if (ChangesMade() || !ConfigOptionLockSql().empty()) {
 			FlushChanges();
-		} else if (!state->flushed_inlined_tables.empty()) {
+		} else if (!state->flushed_inlined_tables.empty() && !ducklake_catalog.OnBranch()) {
 			// flushes of only empty inlined tables drop the superseded tables, which a branch leaves to main
 			GetConnection().Commit();
-			if (!ducklake_catalog.OnBranch()) {
-				DropEmptySupersededInlinedTablesClientSide();
-			}
+			DropEmptySupersededInlinedTablesClientSide();
 		} else if (connection) {
 			if (ducklake_catalog.OnBranch() && !IsReadOnly()) {
 				// a write statement that staged nothing sends no batch, so no commit attempt checks its branch
