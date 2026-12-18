@@ -2087,8 +2087,10 @@ bool DuckLakeMetadataManager::HasBranches() {
 vector<DuckLakeBranchChain> DuckLakeMetadataManager::LoadBranchChains() {
 	// the clamp of a chain decides how far the branch reads each of its parents
 	auto branches = LoadBranches();
-	if (!transaction.HasLatestSnapshot()) {
-		// a transaction that has read its head goes on to its end, one that lists the chains first is checked here
+	if (!transaction.HasLatestSnapshot() ||
+	    (!DuckLakeBranchChain::FindBranch(branches, transaction.GetCatalog().AttachedBranchId()) &&
+	     ShowsConcurrentCommits())) {
+		// a transaction that has read its head goes on while its row stands, one that lists first is checked here
 		VerifyAttachedBranch(branches, true);
 	}
 	vector<DuckLakeBranchChain> chains;

@@ -127,12 +127,12 @@ SELECT (SELECT id FROM dev_reader.current_snapshot()), (SELECT list(i ORDER BY i
 ----
 5	[1, 2, 3, 10, 11]
 
-# one that reads what is committed reads main at the old fork without the commits of the branch and without an error
+# one that reads what is committed is refused as its next transaction is
 onlyif reads=committed
-query IT reader
+statement error reader
 SELECT (SELECT id FROM dev_reader.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev_reader.t)
 ----
-5	[1, 2, 3]
+The branch "dev" that DuckLake "dev_reader" is attached at was reset: detach and attach it again
 
 endloop
 
@@ -145,16 +145,18 @@ SELECT list(i ORDER BY i) FROM dev_reader.t
 ----
 The branch "dev" that DuckLake "dev_reader" is attached at was reset: detach and attach it again
 
-# the transaction that had read deletes and updates rows the branch wrote
+foreach reads <variable:writer_reads>
+
+# where the transaction that had read holds one snapshot it deletes and updates rows the branch wrote
+onlyif reads=snapshot
 statement ok late_rows
 DELETE FROM dev.t WHERE i = 11
 
+onlyif reads=snapshot
 statement ok late_rows
 UPDATE dev.t SET i = i + 100 WHERE i = 10
 
-foreach reads <variable:writer_reads>
-
-# where it holds one snapshot it finds both rows and its commit is refused
+# it finds both rows and its commit is refused
 onlyif reads=snapshot
 query T late_rows
 SELECT list(i ORDER BY i) FROM dev.t
@@ -167,37 +169,72 @@ COMMIT
 ----
 <REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was dropped\n
 
-# where it reads what is committed it finds neither row at the old fork and stages nothing, its commit may be refused
+# where it reads what is committed its delete is refused, so is each statement behind it, and its commit rolls back
 onlyif reads=committed
-query T late_rows
+statement error late_rows
+DELETE FROM dev.t WHERE i = 11
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error late_rows
+UPDATE dev.t SET i = i + 100 WHERE i = 10
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error late_rows
 SELECT list(i ORDER BY i) FROM dev.t
 ----
-[1, 2, 3]
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
 
 onlyif reads=committed
-statement maybe late_rows
+statement ok late_rows
 COMMIT
-----
-<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was (dropped|reset: detach and attach it again)\s*
 
-endloop
-
-# an insert and a delete of a row main holds at the old fork are staged and refused at the commit
+# where it holds one snapshot an insert and a delete of a row of main are staged and refused at the commit
+onlyif reads=snapshot
 statement ok late_insert
 INSERT INTO dev.t VALUES (13)
 
+onlyif reads=snapshot
 statement error late_insert
 COMMIT
 ----
 <REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was dropped\n
 
+onlyif reads=snapshot
 statement ok late_delete
 DELETE FROM dev.t WHERE i = 1
 
+onlyif reads=snapshot
 statement error late_delete
 COMMIT
 ----
 <REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was dropped\n
+
+# where it reads what is committed each of the two is refused and its commit rolls back
+onlyif reads=committed
+statement error late_insert
+INSERT INTO dev.t VALUES (13)
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement ok late_insert
+COMMIT
+
+onlyif reads=committed
+statement error late_delete
+DELETE FROM dev.t WHERE i = 1
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement ok late_delete
+COMMIT
+
+endloop
 
 # the transaction that had read nothing reads its head behind the rebase
 statement error idle

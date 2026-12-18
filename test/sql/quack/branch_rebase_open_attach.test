@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_rebase_open_attach.test
-# description: on Quack a transaction of a branch attach that is open across a rebase reads main at the old fork
+# description: on Quack a statement of a transaction of a branch attach that is open across a rebase is refused
 # group: [quack]
 
 require ducklake

@@ -1629,6 +1629,8 @@ void DuckLakeTransaction::FlushChanges() {
 		return;
 		// LCOV_EXCL_STOP
 	}
+	// every attempt of a commit checks the chain of the attached branch itself
+	branch_checked_query = active_query;
 	bool rebases = !state->rebased_branches.empty();
 	const auto &replayed_branches = rebases ? state->rebased_branches : state->merged_branches;
 	if (!replayed_branches.empty() && ChangesMadeBesidesMerges()) {
@@ -2995,7 +2997,15 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	if (!snapshot) {
 		// no snapshot loaded yet for this transaction - load it
 		snapshot = metadata_manager->GetSnapshot();
+	} else if (branch_checked_query != active_query && ducklake_catalog.OnBranch() && !metadata_manager->IsRemote() &&
+	           metadata_manager->ShowsConcurrentCommits()) {
+		// a later statement reads the commits of others, its chain reads main at the fork once its row is gone
+		auto branches = metadata_manager->LoadBranches();
+		if (!DuckLakeBranchChain::FindBranch(branches, ducklake_catalog.AttachedBranchId())) {
+			metadata_manager->VerifyAttachedBranch(branches);
+		}
 	}
+	branch_checked_query = active_query;
 	return *snapshot;
 }
 

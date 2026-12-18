@@ -435,7 +435,7 @@
       ]
     },
     {
-      "reason": "Quack shows concurrent commits, a transaction open across a reset lists the dry run of an expiry by the rows behind the reset and reads on without the commits a reset to the fork dropped, test/sql/quack/branch_reset_open_attach.test covers the catalog",
+      "reason": "Quack shows concurrent commits, a transaction open across a reset lists the dry run of an expiry by the rows behind the reset and its next statement is refused behind a reset to the fork, test/sql/quack/branch_reset_open_attach.test covers the catalog",
       "paths": [
         "test/sql/branches/branch_reset_open_attach.test"
       ]
@@ -466,7 +466,7 @@
       ]
     },
     {
-      "reason": "A call of a Quack client reads what is committed when it runs, so the one attempt of a rebase plans above a commit that landed behind its call and an open transaction of a branch attach reads main at the old fork, test/sql/quack/branch_rebase_concurrent.test and test/sql/quack/branch_rebase_concurrent_functions.test cover the catalog",
+      "reason": "A call of a Quack client reads what is committed when it runs, so the one attempt of a rebase plans above a commit that landed behind its call and a statement of an open transaction of a branch attach is refused behind it, test/sql/quack/branch_rebase_concurrent.test and test/sql/quack/branch_rebase_concurrent_functions.test cover the catalog",
       "paths": [
         "test/sql/branches/branch_rebase_concurrent.test",
         "test/sql/branches/branch_rebase_concurrent_functions.test"
@@ -479,7 +479,7 @@
       ]
     },
     {
-      "reason": "A statement of a Quack client reads what is committed when it runs, so a transaction of a branch attach that is open across a rebase reads main at the old fork and its delete or update of a row the branch wrote finds no row, test/sql/quack/branch_rebase_open_attach.test covers the catalog",
+      "reason": "A statement of a Quack client reads what is committed when it runs, so a statement of a transaction of a branch attach that is open across a rebase is refused, a read and a write alike, test/sql/quack/branch_rebase_open_attach.test covers the catalog",
       "paths": [
         "test/sql/branches/branch_rebase_open_attach.test"
       ]

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_open_attach_read_committed_postgres.test
-# description: under READ COMMITTED a reader of a branch that is open across a rebase reads main at the old fork
+# description: under READ COMMITTED a statement of a reader of a branch that is open across a rebase is refused
 # group: [branches]
 
 require ducklake
