@@ -3046,7 +3046,8 @@ Value DuckLakeTransaction::GetLookupVersion(const Value &version) const {
 	return metadata_manager->IsRemote() ? Value(version.ToString()) : version;
 }
 
-DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at_clause, SnapshotBound bound) {
+DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at_clause, SnapshotBound bound,
+                                                  optional_ptr<ClientContext> context) {
 	if (!at_clause) {
 		// no AT-clause - get the latest snapshot
 		return GetSnapshot();
@@ -3062,7 +3063,7 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at
 		auto changed_snapshot = ResolveChangedSnapshotName(name);
 		if (changed_snapshot.IsValid()) {
 			BoundAtClause local_clause("version", Value::BIGINT(NumericCast<int64_t>(changed_snapshot.GetIndex())));
-			return GetSnapshot(&local_clause, bound);
+			return GetSnapshot(&local_clause, bound, context);
 		}
 	}
 	// snapshots committed after the transaction started are not visible to it
@@ -3093,7 +3094,7 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at
 		return entry->second;
 	}
 	// find the snapshot and cache it
-	auto result_snapshot = *metadata_manager->GetSnapshot(*at_clause, bound, newest_snapshot_id);
+	auto result_snapshot = *metadata_manager->GetSnapshot(*at_clause, bound, newest_snapshot_id, context);
 	if (check_expired) {
 		metadata_manager->CheckSnapshotAfterExpiredGap(result_snapshot, version, newest_snapshot_id,
 		                                               expired_snapshot_ids);

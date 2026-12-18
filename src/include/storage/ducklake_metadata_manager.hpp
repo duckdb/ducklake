@@ -841,8 +841,10 @@ public:
 	//! The tables whose values the snapshots after `after_snapshot` up to `last_snapshot` may have removed
 	//! Returns false if their changes cannot all be read
 	bool GetTablesWithRemovedValues(idx_t after_snapshot, idx_t last_snapshot, set<TableIndex> &result);
+	//! A REST catalog reads a timestamp without a time zone with the context of the statement of the AT clause
 	virtual unique_ptr<DuckLakeSnapshot> GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
-	                                                 idx_t newest_snapshot_id);
+	                                                 idx_t newest_snapshot_id,
+	                                                 optional_ptr<ClientContext> context = nullptr);
 	//! The snapshot of the AT clause among the snapshots a chain reads up to the newest one, unset when it reads none
 	unique_ptr<DuckLakeSnapshot> FindSnapshot(const BoundAtClause &at_clause, SnapshotBound bound,
 	                                          idx_t newest_snapshot_id, const DuckLakeBranchChain &chain);

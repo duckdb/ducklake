@@ -204,10 +204,11 @@ unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot() {
 }
 
 unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
-                                                              idx_t newest_snapshot_id) {
+                                                              idx_t newest_snapshot_id,
+                                                              optional_ptr<ClientContext> context) {
 	auto value = at_clause.GetValue();
 	if (at_clause.Unit() == "timestamp") {
-		value = value.CastAs(*transaction.GetConnection().context, LogicalType::TIMESTAMP_TZ);
+		value = value.CastAs(context ? *context : *transaction.GetConnection().context, LogicalType::TIMESTAMP_TZ);
 	}
 	RESTGetSnapshotAtRequest request;
 	request.unit = StringUtil::Lower(at_clause.Unit().GetIdentifierName());

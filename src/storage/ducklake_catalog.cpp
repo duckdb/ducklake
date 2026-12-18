@@ -1299,7 +1299,8 @@ optional_ptr<SchemaCatalogEntry> DuckLakeCatalog::LookupSchema(CatalogTransactio
 			entry = duck_transaction.GetTransactionLocalSchema(nullptr, lookup.GetEntryIdentifier());
 		}
 		if (!entry) {
-			auto &schemas = GetSchemaForSnapshot(duck_transaction, duck_transaction.GetSnapshot(at_clause));
+			auto snapshot = duck_transaction.GetSnapshot(at_clause, SnapshotBound::TIME_TRAVEL, transaction.context);
+			auto &schemas = GetSchemaForSnapshot(duck_transaction, snapshot);
 			entry = schemas.GetEntry(lookup.GetEntryName());
 			if (entry && !at_clause && duck_transaction.IsDeleted(*entry)) {
 				entry = nullptr;

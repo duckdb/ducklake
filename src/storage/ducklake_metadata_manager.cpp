@@ -9008,7 +9008,8 @@ WHERE snapshot_id = (
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
-                                                                  idx_t newest_snapshot_id) {
+                                                                  idx_t newest_snapshot_id,
+                                                                  optional_ptr<ClientContext>) {
 	auto snapshot = FindSnapshot(at_clause, bound, newest_snapshot_id, transaction.GetCatalog().AttachedChain());
 	if (!snapshot && bound == SnapshotBound::LOWER_BOUND && at_clause.Unit() == "timestamp") {
 		// nothing was committed since the timestamp, so changes from it start after the newest snapshot

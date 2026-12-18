@@ -58,8 +58,8 @@ public:
 	unique_ptr<QueryResult> Query(string &query) override;
 
 	unique_ptr<DuckLakeSnapshot> GetSnapshot() override;
-	unique_ptr<DuckLakeSnapshot> GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
-	                                         idx_t newest_snapshot_id) override;
+	unique_ptr<DuckLakeSnapshot> GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound, idx_t newest_snapshot_id,
+	                                         optional_ptr<ClientContext> context = nullptr) override;
 	DuckLakeCatalogInfo GetCatalogForSnapshot(DuckLakeSnapshot snapshot) override;
 	vector<DuckLakeGlobalStatsInfo> GetGlobalTableStats(DuckLakeSnapshot snapshot,
 	                                                    const vector<TableIndex> &table_ids = {}) override;
