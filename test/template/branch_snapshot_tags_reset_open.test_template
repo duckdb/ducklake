@@ -62,11 +62,11 @@ SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'own')
 ----
 [1, 10]
 
-# its commit ends with the text of the chain check, the row of its id stands without the name
+# its commit ends with the text of the reset, the row of its id stands without the name
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nBranch "dev" was dropped or changed since it was attached: detach and attach it again.*
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
 
 # every statement of the attach that begins behind the reset ends at its head read
 statement error
