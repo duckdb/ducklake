@@ -7,20 +7,20 @@
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
+#include "storage/ducklake_transaction.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/common/sql_identifier.hpp"
-#include "common/ducklake_util.hpp"
 
 namespace duckdb {
 
 void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) {
 	// The maintenance connection does not inherit the caller's transaction.
 	DuckLakeTableFunctionUtil::VerifyTransactionWritable(context, ducklake_catalog);
-	auto conn = make_uniq<Connection>(ducklake_catalog.GetDatabase());
+	auto conn =
+	    DuckLakeInternalConnectionState::CreateConnection(ducklake_catalog.GetDatabase(), context.shared_from_this());
 	// the steps name the catalog, and its name can come to stand for another attach while they run
 	conn->context->registered_state->GetOrCreate<DuckLakeCheckpointState>(DuckLakeCheckpointState::KEY,
 	                                                                      ducklake_catalog);
-	DuckLakeUtil::CopyExtensionSettings(context, *conn->context);
 	// the errors of the steps become part of the CHECKPOINT error, which a global SET errors_as_json would nest
 	Settings::Set<ErrorsAsJSONSetting>(*conn->context, SetScope::SESSION, Value::BOOLEAN(false));
 	// 1. We first flush inlined data, since these can generate many files, which would be important for compaction
