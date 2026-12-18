@@ -73,6 +73,8 @@ private:
 	vector<DuckLakeFileListEntry>
 	ReadCommittedFiles(DuckLakeTransaction &transaction,
 	                   identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const;
+	//! Whether the committed files can come from the file list cached for the snapshot of the scan
+	bool UseFileListCache(DuckLakeTransaction &transaction) const;
 	//! Read the files of the insertions or deletions between the snapshots of the scan
 	void GetTableChanges() const;
 	//! The columns that the scan reads, null if they are not known
