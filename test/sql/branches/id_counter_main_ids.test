@@ -1,0 +1,397 @@
+# name: test/sql/branches/id_counter_main_ids.test
+# description: main takes every kind of id from the id counter row a branch moved and records the pair of each commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 0)
+
+# two files of f written as FLOAT, the bounds of the first are not exact in binary
+statement ok
+CREATE TABLE dl.f(x FLOAT, k INTEGER)
+
+statement ok
+INSERT INTO dl.f VALUES (0.1, 1), (0.7, 2)
+
+statement ok
+INSERT INTO dl.f VALUES (2.5, 3)
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	2
+
+# the row as commits of branches leave it, above the pair the head of main records
+statement ok
+UPDATE meta.ducklake_id_counter SET next_catalog_id = 100, next_file_id = 200
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+100	200
+
+# a commit that takes no id reads no row, its snapshot keeps the record of the head it continues
+statement ok
+ALTER TABLE dl.f ADD COLUMN j INTEGER
+
+query IIII
+SELECT snapshot_id, next_catalog_id, next_file_id, branch_id FROM meta.ducklake_snapshot ORDER BY snapshot_id DESC
+LIMIT 1
+----
+4	2	2	0
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+100	200
+
+# a schema, a table, a view, a macro, a partition and a sort take their ids from the row
+statement ok
+CREATE SCHEMA dl.s
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+101	200
+
+statement ok
+CREATE TABLE dl.s.t (i INTEGER, p INTEGER)
+
+statement ok
+CREATE VIEW dl.s.v AS SELECT 42 AS a
+
+statement ok
+CREATE MACRO dl.s.m(a) AS a + 1
+
+statement ok
+ALTER TABLE dl.s.t SET PARTITIONED BY (p)
+
+statement ok
+ALTER TABLE dl.s.t SET SORTED BY (i)
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+106	200
+
+# two data files, a delete file, a name map with its added file and the forced file id of inlined rows
+statement ok
+INSERT INTO dl.s.t VALUES (1, 1), (2, 1), (3, 2), (4, 2)
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+106	202
+
+query I
+DELETE FROM dl.s.t WHERE i = 1
+----
+1
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+106	203
+
+statement ok
+CREATE TABLE dl.s.a (i INTEGER)
+
+statement ok
+COPY (SELECT 7 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 'a', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet', schema => 's')
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+107	205
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok
+INSERT INTO dl.s.a VALUES (8)
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+107	206
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+# every id main gave out lies at or above the row as the branches left it
+query II
+SELECT kind, id FROM (
+    SELECT 'schema' AS kind, schema_id AS id FROM meta.ducklake_schema WHERE schema_name = 's'
+    UNION ALL SELECT 'table ' || table_name, table_id FROM meta.ducklake_table WHERE table_name IN ('t', 'a')
+    UNION ALL SELECT 'view', view_id FROM meta.ducklake_view
+    UNION ALL SELECT 'macro', macro_id FROM meta.ducklake_macro
+    UNION ALL SELECT 'partition', partition_id FROM meta.ducklake_partition_info
+    UNION ALL SELECT 'sort', sort_id FROM meta.ducklake_sort_info
+    UNION ALL SELECT 'data file', data_file_id FROM meta.ducklake_data_file WHERE data_file_id >= 2
+    UNION ALL SELECT 'delete file', delete_file_id FROM meta.ducklake_delete_file
+    UNION ALL SELECT 'name map', mapping_id FROM meta.ducklake_column_mapping) ids
+ORDER BY id, kind
+----
+schema	100
+table t	101
+view	102
+macro	103
+partition	104
+sort	105
+table a	106
+data file	200
+data file	201
+delete file	202
+name map	203
+data file	204
+
+# the row moves on behind main, above the pair its head records
+statement ok
+UPDATE meta.ducklake_id_counter SET next_catalog_id = 300, next_file_id = 400
+
+# a transaction creates a table and drops the second file of f whole, the stats of f are recomputed from the first
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.g (i INTEGER)
+
+query I
+DELETE FROM dl.f WHERE k = 3
+----
+1
+
+statement ok
+COMMIT
+
+# the table took its id from the row. The commit took no file id, so the recompute forced the one the row held
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+301	401
+
+query II
+SELECT table_id, table_name FROM meta.ducklake_table WHERE table_name = 'g'
+----
+300	g
+
+query II
+SELECT table_id, record_count FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+1	2
+
+# the row moves on once more
+statement ok
+UPDATE meta.ducklake_id_counter SET next_catalog_id = 500, next_file_id = 600
+
+# a transaction creates a table and retypes the column of f, it bounds the files it rewrites by the file counter
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.h (i INTEGER)
+
+statement ok
+ALTER TABLE dl.f ALTER x TYPE DOUBLE
+
+statement ok
+COMMIT
+
+# the table took its id from the row, the file counter of the row is recorded though no file id was taken
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+501	600
+
+query II
+SELECT table_id, table_name FROM meta.ducklake_table WHERE table_name = 'h'
+----
+500	h
+
+# the bounds of the file of f are the FLOAT values widened to DOUBLE, a catalog chooses the digits of the text
+query IIII
+SELECT min_value::DOUBLE = 0.1::FLOAT::DOUBLE, max_value::DOUBLE = 0.7::FLOAT::DOUBLE, min_value = '0.1',
+    max_value = '0.7'
+FROM meta.ducklake_file_column_stats WHERE table_id = 1 AND column_id = 1 AND data_file_id = 0
+----
+true	true	false	false
+
+query III
+SELECT typeof(x), x = 0.1::FLOAT::DOUBLE, k FROM dl.f ORDER BY k
+----
+DOUBLE	true	1
+DOUBLE	false	2
+
+query I
+SELECT count(*) FROM dl.f WHERE x >= 0.7::FLOAT::DOUBLE
+----
+1
+
+# main inserts behind the retype, its file takes the file counter of the row
+statement ok
+INSERT INTO dl.f VALUES (0.25, 4, NULL)
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+501	601
+
+query I
+SELECT max(data_file_id) FROM meta.ducklake_data_file
+----
+600
+
+# no id stands twice
+query I
+SELECT count(*) FROM (SELECT id FROM (SELECT table_id AS id FROM meta.ducklake_table
+    UNION ALL SELECT view_id FROM meta.ducklake_view UNION ALL SELECT schema_id FROM meta.ducklake_schema
+    UNION ALL SELECT macro_id FROM meta.ducklake_macro UNION ALL SELECT partition_id FROM meta.ducklake_partition_info
+    UNION ALL SELECT sort_id FROM meta.ducklake_sort_info) ids GROUP BY id HAVING count(*) > 1) doubles
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT id FROM (SELECT data_file_id AS id FROM meta.ducklake_data_file
+    UNION ALL SELECT delete_file_id FROM meta.ducklake_delete_file
+    UNION ALL SELECT mapping_id FROM meta.ducklake_column_mapping) ids GROUP BY id HAVING count(*) > 1) doubles
+----
+0
+
+# a snapshot records the pair the row held behind its commit, the one that took no id the record of its head
+query III
+SELECT snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 0 ORDER BY snapshot_id
+----
+0	1	0
+1	2	0
+2	2	1
+3	2	2
+4	2	2
+5	101	200
+6	102	200
+7	103	200
+8	104	200
+9	105	200
+10	106	200
+11	106	202
+12	106	203
+13	107	203
+14	107	205
+15	107	206
+16	301	401
+17	501	600
+18	501	601
+
+# a table with a second row is corrupt, a commit that takes an id is refused and one that takes none lands
+statement ok
+INSERT INTO meta.ducklake_id_counter VALUES (500, 500)
+
+statement error
+CREATE TABLE dl.x (i INTEGER)
+----
+Corrupt DuckLake - the id counter does not hold one row
+
+statement ok
+ALTER TABLE dl.f ADD COLUMN m INTEGER
+
+# so is a table without a row
+statement ok
+DELETE FROM meta.ducklake_id_counter
+
+statement error
+CREATE TABLE dl.x (i INTEGER)
+----
+Corrupt DuckLake - the id counter does not hold one row
+
+# and a table whose row lacks the catalog id counter or the file id counter
+statement ok
+INSERT INTO meta.ducklake_id_counter VALUES (NULL, 601)
+
+statement error
+CREATE TABLE dl.x (i INTEGER)
+----
+Corrupt DuckLake - the id counter does not hold one row
+
+statement ok
+UPDATE meta.ducklake_id_counter SET next_catalog_id = 501, next_file_id = NULL
+
+statement error
+INSERT INTO dl.f VALUES (0.5, 5, NULL, NULL)
+----
+Corrupt DuckLake - the id counter does not hold one row
+
+# none of the refused commits left a snapshot
+query III
+SELECT snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1
+----
+19	501	601
+
+# with its row back the table gives out the next ids
+statement ok
+UPDATE meta.ducklake_id_counter SET next_file_id = 601
+
+statement ok
+CREATE TABLE dl.x (i INTEGER)
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+502	601
+
+query II
+SELECT table_id, table_name FROM meta.ducklake_table WHERE table_name = 'x'
+----
+501	x
+
+# a stats row without a row id counter refuses a commit that numbers rows, the attach holds the stats of f
+query I
+SELECT count(*) FROM dl.f
+----
+3
+
+statement ok
+UPDATE meta.ducklake_table_stats SET next_row_id = NULL WHERE table_id = 1
+
+statement error
+INSERT INTO dl.f VALUES (0.5, 5, NULL, NULL)
+----
+Corrupt DuckLake - the stats row of table 1 holds no row id counter
+
+# the refused commit moved no counter
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+502	601
+
+# the session stays usable and with the counter back the insert takes the row id 4
+statement ok
+UPDATE meta.ducklake_table_stats SET next_row_id = 4 WHERE table_id = 1
+
+statement ok
+INSERT INTO dl.f VALUES (0.5, 5, NULL, NULL)
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+1	4	5
+
+query II
+SELECT rowid, k FROM dl.f ORDER BY rowid
+----
+0	1
+1	2
+3	4
+4	5
+
+statement ok
+DETACH dl

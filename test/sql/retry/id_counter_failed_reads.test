@@ -1,0 +1,120 @@
+# name: test/sql/retry/id_counter_failed_reads.test
+# description: a commit whose read of the id counter row or of the row counters fails ends with the text of that read
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	1
+
+# the stats table is away, so the read of the row counters of an insert fails
+statement ok
+ALTER TABLE meta.ducklake_table_stats RENAME TO ducklake_table_stats_away
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+INSERT INTO dl.t VALUES (2)
+----
+Failed to read the row id counters from DuckLake
+
+statement ok
+CALL disable_logging()
+
+# one attempt, it read the id counter row first, then the row counters, and sent no batch
+query III
+SELECT count(*) FILTER (WHERE query LIKE 'SELECT next^_catalog^_id, next^_file^_id FROM %ducklake^_id^_counter;'
+        ESCAPE '^'),
+    count(*) FILTER (WHERE regexp_matches(query, 'SELECT table_id, next_row_id\s+FROM \S+\.ducklake_table_stats')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+\.ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+ALTER TABLE meta.ducklake_table_stats_away RENAME TO ducklake_table_stats
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	1
+
+# the id counter table is away, a commit that takes an id fails at its read and one that takes none lands
+statement ok
+ALTER TABLE meta.ducklake_id_counter RENAME TO ducklake_id_counter_away
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CREATE TABLE dl.x (i INTEGER)
+----
+Failed to read the id counter from DuckLake
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+CALL disable_logging()
+
+# the commit that failed made one attempt and sent no batch, the one that landed did not read the table
+query II
+SELECT count(*) FILTER (WHERE contains(query, 'ducklake_id_counter')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+\.ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
+
+statement ok
+ALTER TABLE meta.ducklake_id_counter_away RENAME TO ducklake_id_counter
+
+# the row is where the last commit that took an id left it, the next insert takes its ids from there
+statement ok
+INSERT INTO dl.t VALUES (3, 3)
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	2
+
+query II
+SELECT data_file_id, row_id_start FROM meta.ducklake_data_file ORDER BY data_file_id
+----
+0	0
+1	1
+
+query I
+SELECT count(*) FROM meta.ducklake_table WHERE table_name = 'x'
+----
+0
+
+query III
+SELECT rowid, i, j FROM dl.t ORDER BY rowid
+----
+0	1	NULL
+1	3	3
+
+statement ok
+DETACH dl

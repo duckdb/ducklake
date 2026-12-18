@@ -1,0 +1,191 @@
+# name: test/sql/branches/branch_fork_expiry.test
+# description: an expiry keeps the snapshot a branch continues from until the drop of the branch is committed
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'past', version => 2)
+
+# the snapshot a live branch continues from cannot be expired
+query I
+SELECT COUNT(*) FROM ducklake_expire_snapshots('dl', versions => [2], dry_run => true)
+----
+0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+
+# a branch created in this transaction keeps its snapshot from the expiry of the transaction
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'guarded', version => 3)
+
+query I
+SELECT COUNT(*) FROM ducklake_expire_snapshots('dl', versions => [3], dry_run => true)
+----
+0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [3])
+----
+
+statement ok
+COMMIT
+
+query I
+SELECT snapshot_id FROM ducklake_snapshots('dl') WHERE snapshot_id IN (2, 3) ORDER BY snapshot_id
+----
+2
+3
+
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+past	0	2
+guarded	0	3
+
+# a branch cannot continue from a snapshot that the transaction has expired, Quack keeps it until the commit
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4])
+----
+4
+
+statement error
+CALL ducklake_create_branch('dl', 'expired_here', version => 4)
+----
+<REGEX>:.*(No snapshot found at version 4|Cannot branch from snapshot 4, it is expired by this transaction).*
+
+statement ok
+ROLLBACK
+
+# a creation that binds before an expiry of its snapshot runs in the same statement fails
+statement ok
+SET threads = 1
+
+statement ok
+BEGIN
+
+statement error
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4])
+UNION ALL
+SELECT NULL::BIGINT FROM ducklake_create_branch('dl', 'expired_here', version => 4)
+----
+Cannot branch from snapshot 4, it is expired by this transaction
+
+statement ok
+ROLLBACK
+
+# the rolled back expiries removed nothing
+query I
+SELECT COUNT(*) FROM ducklake_snapshots('dl') WHERE snapshot_id = 4
+----
+1
+
+query I
+SELECT COUNT(*) FROM ducklake_branches('dl') WHERE branch_name = 'expired_here'
+----
+0
+
+# a second branch continues from the snapshot of past
+statement ok
+CALL ducklake_create_branch('dl', 'twin', version => 2)
+
+# a drop releases nothing inside its transaction, the snapshot both branches continue from stays
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'past')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'twin')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2], dry_run => true)
+----
+
+statement ok
+ROLLBACK
+
+# once the drop of one of them is committed the other one still keeps the snapshot
+statement ok
+CALL ducklake_drop_branch('dl', 'past')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2], dry_run => true)
+----
+
+# with both drops committed the snapshot can be expired
+statement ok
+CALL ducklake_drop_branch('dl', 'twin')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2], dry_run => true)
+----
+2
+
+# an expiry that kept the snapshot of a branch its transaction created takes it once the transaction drops the branch
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'transient', version => 4)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4])
+----
+
+statement ok
+CALL ducklake_drop_branch('dl', 'transient')
+
+statement ok
+COMMIT
+
+query I
+SELECT COUNT(*) FROM ducklake_snapshots('dl') WHERE snapshot_id = 4
+----
+0
+
+# the commit holds the expiry alone, the branch left no trace
+query I
+SELECT changes FROM ducklake_snapshots('dl') ORDER BY snapshot_id DESC LIMIT 1
+----
+{snapshots_expired=[4]}
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+2	guarded

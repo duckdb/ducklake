@@ -1,0 +1,235 @@
+# name: test/sql/branches/branch_write_delete_copy_and_fold.test
+# description: a delete of a branch on a data file that holds a delete file and inlined deletions of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the delete files are read as parquet files
+statement ok
+SET ducklake_write_deletion_vectors = false
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# a second attach of main inlines its small deletes
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dli (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# one data file, row i at position i
+statement ok
+INSERT INTO dl.t SELECT range FROM range(0, 10)
+
+# main deletes position 0 into a delete file at 3 and position 1 inlined at 4
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+DELETE FROM dli.t WHERE i = 1
+
+query IIII
+SELECT data_file_id, delete_count, partial_max,
+       (SELECT snapshot_id FROM meta.ducklake_delete_file_visibility v WHERE v.delete_file_id = d.delete_file_id)
+FROM meta.ducklake_delete_file d
+----
+0	1	NULL	3
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1
+----
+0	1	4	0
+
+# dev forks from main at 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# past the fork main inlines position 2 at 6 and replaces its delete file with position 3 at 7
+statement ok
+DELETE FROM dli.t WHERE i = 2
+
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
+----
+0	2	7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 3, 4, 5, 6, 7, 8, 9]
+
+# the delete files dev added
+statement ok
+CREATE MACRO dev_delete_files() AS (
+    SELECT list(delete_file_id) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1 AND NOT is_delete)
+
+# the path of the delete file in a list
+statement ok
+CREATE MACRO delete_file_path(delete_files) AS (
+    SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || max(path) FROM meta.ducklake_delete_file
+    WHERE list_contains(delete_files, delete_file_id))
+
+# the first delete of dev meets a copy and a fold, the copy ends at the fork and the fold keeps its snapshot
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+statement ok
+SET VARIABLE delete_files = dev_delete_files()
+
+statement ok
+SET VARIABLE delete_file = delete_file_path(getvariable('delete_files'))
+
+query II
+SELECT pos, _ducklake_internal_snapshot_id FROM read_parquet(getvariable('delete_file')) ORDER BY ALL
+----
+0	3
+1	4
+5	5
+
+query IIII
+SELECT data_file_id, delete_count, partial_max, snapshot_id FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete
+----
+0	3	5	5
+
+# the second delete of dev copies its own file and folds the inlined deletion again, position 1 is written once
+statement ok
+DELETE FROM dev.t WHERE i = 6
+
+statement ok
+SET VARIABLE delete_files = dev_delete_files()
+
+statement ok
+SET VARIABLE delete_file = delete_file_path(getvariable('delete_files'))
+
+query II
+SELECT pos, _ducklake_internal_snapshot_id FROM read_parquet(getvariable('delete_file')) ORDER BY ALL
+----
+0	3
+1	4
+5	5
+6	6
+
+# two deletes of one transaction, the second copies the file of the transaction beside the fold
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 7
+
+statement ok
+DELETE FROM dev.t WHERE i = 8
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 3, 4, 9]
+
+statement ok
+COMMIT
+
+statement ok
+SET VARIABLE delete_files = dev_delete_files()
+
+statement ok
+SET VARIABLE delete_file = delete_file_path(getvariable('delete_files'))
+
+query II
+SELECT pos, _ducklake_internal_snapshot_id FROM read_parquet(getvariable('delete_file')) ORDER BY ALL
+----
+0	3
+1	4
+5	5
+6	6
+7	7
+8	7
+
+query IIII
+SELECT data_file_id, delete_count, partial_max, snapshot_id FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete
+----
+0	6	7	5
+
+# the rows dev reads at its head, at its snapshots 6 and 5, at its fork and below it
+statement ok
+CREATE MACRO dev_rows() AS TABLE
+SELECT (SELECT list(i ORDER BY i) FROM dev.t) AS head, (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)) AS at_6,
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5)) AS at_5,
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)) AS at_4,
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 3)) AS at_3
+
+# the deletes of each snapshot of the lineage of dev
+statement ok
+CREATE MACRO dev_deletes() AS TABLE
+SELECT snapshot_id, list(i ORDER BY i) AS deleted FROM dev.table_changes('t', 3, 7) WHERE change_type = 'delete'
+GROUP BY ALL ORDER BY ALL
+
+query IIIII
+FROM dev_rows()
+----
+[2, 3, 4, 9]	[2, 3, 4, 7, 8, 9]	[2, 3, 4, 6, 7, 8, 9]	[2, 3, 4, 5, 6, 7, 8, 9]	[1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+query IT
+FROM dev_deletes()
+----
+3	[0]
+4	[1]
+5	[5]
+6	[6]
+7	[7, 8]
+
+query I
+SELECT list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 5, 7)
+----
+[5, 6, 7, 8]
+
+# main flushes its inlined deletions, dev reads the same rows and dates every delete as before
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+0
+
+query IIIII
+FROM dev_rows()
+----
+[2, 3, 4, 9]	[2, 3, 4, 7, 8, 9]	[2, 3, 4, 6, 7, 8, 9]	[2, 3, 4, 5, 6, 7, 8, 9]	[1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+query IT
+FROM dev_deletes()
+----
+3	[0]
+4	[1]
+5	[5]
+6	[6]
+7	[7, 8]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[4, 5, 6, 7, 8, 9]
+
+query II
+SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), (SELECT file_count FROM ducklake_table_info('dev'))
+----
+true	1
+
+include test/template/branch_write_invariants.test_template

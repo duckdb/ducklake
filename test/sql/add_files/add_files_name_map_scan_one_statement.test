@@ -1,0 +1,91 @@
+# name: test/sql/add_files/add_files_name_map_scan_one_statement.test
+# description: a scan looks its name maps up while the ducklake_add_data_files calls of its statement add theirs
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, j INTEGER)
+
+# the two rows of s are stored under the schema version before its second column
+statement ok
+CREATE TABLE lake.s (i INTEGER)
+
+statement ok
+INSERT INTO lake.s VALUES (1), (2)
+
+statement ok
+ALTER TABLE lake.s ADD COLUMN j INTEGER
+
+# eight tables for the calls with a file each and eight files for t, all without field ids
+loop k 0 8
+
+statement ok
+CREATE TABLE lake.u{k} (i INTEGER, j INTEGER)
+
+statement ok
+COPY (SELECT {k}::INTEGER AS i, 10::INTEGER AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_u{k}.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT {k}::INTEGER AS i, 1::INTEGER AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_t{k}.parquet' (FORMAT PARQUET)
+
+endloop
+
+statement ok
+SET threads = 8
+
+statement ok
+BEGIN
+
+# the files of t land under a name map of the transaction
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_t*.parquet')
+
+# the scan finds that name map for each file of t while each call adds the name map of its table
+query II
+SELECT count(*), sum(x::INTEGER) FROM (
+    SELECT filename AS x FROM ducklake_add_data_files('lake', 'u0', '{TEST_DIR}/{BASE_TEST_NAME}_u0.parquet') UNION ALL
+    SELECT filename AS x FROM ducklake_add_data_files('lake', 'u1', '{TEST_DIR}/{BASE_TEST_NAME}_u1.parquet') UNION ALL
+    SELECT filename AS x FROM ducklake_add_data_files('lake', 'u2', '{TEST_DIR}/{BASE_TEST_NAME}_u2.parquet') UNION ALL
+    SELECT filename AS x FROM ducklake_add_data_files('lake', 'u3', '{TEST_DIR}/{BASE_TEST_NAME}_u3.parquet') UNION ALL
+    SELECT j::VARCHAR AS x FROM lake.t)
+----
+8	8
+
+statement ok
+COMMIT
+
+# the scan of t asks the catalog for its committed name map and the scan of s whether the transaction made changes
+query II
+SELECT count(*), sum(x::INTEGER) FROM (
+    SELECT filename AS x FROM ducklake_add_data_files('lake', 'u4', '{TEST_DIR}/{BASE_TEST_NAME}_u4.parquet') UNION ALL
+    SELECT filename AS x FROM ducklake_add_data_files('lake', 'u5', '{TEST_DIR}/{BASE_TEST_NAME}_u5.parquet') UNION ALL
+    SELECT filename AS x FROM ducklake_add_data_files('lake', 'u6', '{TEST_DIR}/{BASE_TEST_NAME}_u6.parquet') UNION ALL
+    SELECT filename AS x FROM ducklake_add_data_files('lake', 'u7', '{TEST_DIR}/{BASE_TEST_NAME}_u7.parquet') UNION ALL
+    SELECT j::VARCHAR AS x FROM lake.t UNION ALL
+    SELECT i::VARCHAR AS x FROM lake.s)
+----
+10	11
+
+# every call added its file to its table
+query III
+SELECT count(*), sum(i), sum(j) FROM (
+    SELECT * FROM lake.u0 UNION ALL SELECT * FROM lake.u1 UNION ALL SELECT * FROM lake.u2 UNION ALL
+    SELECT * FROM lake.u3 UNION ALL SELECT * FROM lake.u4 UNION ALL SELECT * FROM lake.u5 UNION ALL
+    SELECT * FROM lake.u6 UNION ALL SELECT * FROM lake.u7)
+----
+8	28	80
+
+query III
+SELECT count(*), sum(i), sum(j) FROM lake.t
+----
+8	28	8

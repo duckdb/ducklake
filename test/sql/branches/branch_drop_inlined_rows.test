@@ -1,0 +1,235 @@
+# name: test/sql/branches/branch_drop_inlined_rows.test
+# description: a drop deletes the inlined rows born on the branch from every inlined table and the ends it wrote
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# a second schema version supersedes the first inlined table, which keeps its rows
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (4, 40)
+
+# main ends its third row, an end the drop of a branch leaves alone
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+query II
+SELECT table_name, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY schema_version
+----
+ducklake_inlined_data_1_1	1
+ducklake_inlined_data_1_2	2
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+# dev commits twice after its fork
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT getvariable('fork') + step, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('dev')
+FROM meta.ducklake_snapshot, (VALUES (1), (2)) steps(step)
+WHERE snapshot_id = getvariable('fork') AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES
+    (getvariable('fork') + 1, NULL, NULL, NULL, NULL, getvariable('dev')),
+    (getvariable('fork') + 2, NULL, NULL, NULL, NULL, getvariable('dev'))
+
+# dev inserts a row into each inlined table at its first snapshot
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+VALUES (100, getvariable('fork') + 1, 100, getvariable('dev'))
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_2
+    (_ducklake_row_id, _ducklake_begin_snapshot, i, j, _ducklake_branch_id)
+VALUES (200, getvariable('fork') + 1, 200, 2000, getvariable('dev'))
+
+# dev ends the second row of main at its first snapshot and its own row of the second table at its second snapshot
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility
+SELECT 1, _ducklake_row_id, _ducklake_branch_id, _ducklake_begin_snapshot, getvariable('dev'),
+    getvariable('fork') + 1
+FROM meta.ducklake_inlined_data_1_1 WHERE i = 2
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility VALUES
+    (1, 200, getvariable('dev'), getvariable('fork') + 1, getvariable('dev'), getvariable('fork') + 2)
+
+# a stray end of main naming the row of dev, which no view of main reads
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility VALUES
+    (1, 100, getvariable('dev'), getvariable('fork') + 1, 0, getvariable('fork') + 2)
+
+# the ends by table id and row id, with whether the row and the end are of dev
+query IIII
+SELECT table_id, row_id, row_branch_id = getvariable('dev'), branch_id = getvariable('dev')
+FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+1	1	false	true
+1	2	false	false
+1	100	true	false
+1	200	true	true
+
+query II
+SELECT i, j FROM dl.t ORDER BY i
+----
+1	NULL
+2	NULL
+4	40
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
+
+# dev reads the row it inserted into the first table, not the row of main it ended nor its own ended row
+query II
+SELECT i, j FROM dev.t ORDER BY i
+----
+1	NULL
+4	40
+100	NULL
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+# the rows born on dev are gone from both inlined tables, the superseded one too, and the rows of main stay
+query IIII
+SELECT (SELECT COUNT(*) FROM meta.ducklake_inlined_data_1_1 WHERE _ducklake_branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_1_2 WHERE _ducklake_branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_1_1),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_1_2)
+----
+0	0	3	1
+
+# the ends dev wrote and the ends naming its rows are gone from the shared companion, the end of main stays
+query I
+SELECT COUNT(*) FROM meta.ducklake_inlined_data_visibility
+WHERE branch_id = getvariable('dev') OR row_branch_id = getvariable('dev')
+----
+0
+
+query IIII
+SELECT table_id, row_id, row_branch_id = getvariable('dev'), branch_id = getvariable('dev')
+FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+1	2	false	false
+
+# the two snapshots of dev are gone, their changes rows stay beside the row of the drop under the key above them
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('dev')),
+    (SELECT list(snapshot_id - getvariable('fork') ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = getvariable('dev'))
+----
+0	[1, 2, 3]
+
+query II
+SELECT i, j FROM dl.t ORDER BY i
+----
+1	NULL
+2	NULL
+4	40
+
+# the next branch gets the id above the one of dev, so it could not read a row or an end that stayed behind
+statement ok
+CALL ducklake_create_branch('dl', 'again')
+
+query I
+SELECT branch_id = getvariable('dev') + 1 FROM ducklake_branches('dl') WHERE branch_name = 'again'
+----
+true
+
+# nine more tables with an inlined table each, the name of the last one sorts ahead of the others
+loop i 2 11
+
+statement ok
+CREATE TABLE dl.u{i} (i INTEGER)
+
+statement ok
+INSERT INTO dl.u{i} VALUES ({i})
+
+endloop
+
+# three deletion tables, written by hand
+foreach table_id 3 20 100
+
+statement ok
+CREATE TABLE meta.ducklake_inlined_delete_{table_id}(file_id BIGINT, row_id BIGINT, begin_snapshot BIGINT,
+    branch_id BIGINT DEFAULT 0)
+
+endloop
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'again')
+
+statement ok
+CALL disable_logging()
+
+# the batch deletes from the inlined data tables by name, then from the deletion tables by name, then from the rest
+query II
+SELECT ordinality, replace(target, '"', '')
+FROM (SELECT regexp_extract_all(query, 'DELETE FROM \S+\.(\S+) ', 1) AS targets
+        FROM duckdb_logs_parsed('DuckLakeMetadata')
+        WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
+    unnest(targets) WITH ORDINALITY AS target_list(target, ordinality)
+WHERE ordinality <= 15
+ORDER BY ordinality
+----
+1	ducklake_inlined_data_10_11
+2	ducklake_inlined_data_1_1
+3	ducklake_inlined_data_1_2
+4	ducklake_inlined_data_2_3
+5	ducklake_inlined_data_3_4
+6	ducklake_inlined_data_4_5
+7	ducklake_inlined_data_5_6
+8	ducklake_inlined_data_6_7
+9	ducklake_inlined_data_7_8
+10	ducklake_inlined_data_8_9
+11	ducklake_inlined_data_9_10
+12	ducklake_inlined_delete_100
+13	ducklake_inlined_delete_20
+14	ducklake_inlined_delete_3
+15	ducklake_file_visibility
+
+statement ok
+DETACH dl

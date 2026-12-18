@@ -107,21 +107,14 @@ void QuackMetadataManager::ProbeServerCapabilities() {
 	}
 }
 
-static bool IsDataOnlyCommit(const TransactionChangeInformation &c) {
-	return c.created_schemas.empty() && c.dropped_schemas.empty() && c.created_tables.empty() &&
-	       c.created_scalar_macros.empty() && c.created_table_macros.empty() && c.altered_tables.empty() &&
-	       c.altered_tables_with_schema_version_changes.empty() && c.altered_views.empty() &&
-	       c.dropped_tables.empty() && c.dropped_views.empty() && c.dropped_scalar_macros.empty() &&
-	       c.dropped_table_macros.empty() && !c.HasRefChanges();
-}
-
 //! Whether the commit has to take the client-side path
 static bool RequiresClientSideCommit(DuckLakeTransaction &transaction) {
 	// the server-side commit cannot create inlined-data tables, delete flushed inlined data, rewrite delete files or
-	// expire snapshots
+	// expire snapshots, and it commits on main
 	return transaction.GetRequiresNewInlinedTable() || !transaction.GetFlushedInlinedTables().empty() ||
 	       !transaction.GetFlushedInlinedFileDeletions().empty() ||
-	       transaction.GetLocalChanges().HasDatedNewDeletes() || transaction.ExpiresSnapshotsOnCommit();
+	       transaction.GetLocalChanges().HasDatedNewDeletes() || transaction.ExpiresSnapshotsOnCommit() ||
+	       transaction.GetCatalog().OnBranch();
 }
 
 //! Whether the commit writes inlined file deletions, which create the deletion table of a table on first use
@@ -138,14 +131,14 @@ bool QuackMetadataManager::CanSkipSnapshotFetch(const TransactionChangeInformati
 	if (RequiresClientSideCommit(transaction)) {
 		return false;
 	}
-	return ExecuteRetrialsServerSide() && IsDataOnlyCommit(changes);
+	return ExecuteRetrialsServerSide() && changes.IsDataOnly();
 }
 
 void QuackMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_transaction,
                                                   DuckLakeSnapshot transaction_snapshot,
                                                   const TransactionChangeInformation &transaction_changes,
                                                   const DuckLakeRetryConfig &retry_config) {
-	if (!IsDataOnlyCommit(transaction_changes) || RequiresClientSideCommit(flush_transaction)) {
+	if (!transaction_changes.IsDataOnly() || RequiresClientSideCommit(flush_transaction)) {
 		flush_transaction.RunCommitLoop(transaction_snapshot, transaction_changes, retry_config);
 		return;
 	}
@@ -166,10 +159,19 @@ void QuackMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tra
 	if (!result) {
 		throw IOException("Failed to invoke server-side ducklake_commit: empty result");
 	}
-	if (result->HasError() && DuckLakeTransactionState::CommitMayHaveBeenPublished(result->GetErrorObject())) {
-		// LCOV_EXCL_START: the server did not answer, or its checkpoint failed after it committed
-		flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
-		// LCOV_EXCL_STOP
+	if (result->HasError()) {
+		auto &error = result->GetErrorObject();
+		if (DuckLakeTransactionState::CommitMayHaveBeenPublished(error)) {
+			// the server did not answer, or its checkpoint failed after it committed
+			flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
+		} else if (!DuckLakeTransactionState::IsCommitRejection(error)) {
+			// a commit that was sent and that the commit function did not reject may have been published
+			flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
+			// an internal error keeps its type and its text
+			if (error.Type() != ExceptionType::INTERNAL) {
+				result->SetError(ErrorOfCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN, error));
+			}
+		}
 	}
 	result->ThrowIfError("Failed to invoke server-side ducklake_commit: ");
 	// the server answered: the commit is published, also if applying its answer fails

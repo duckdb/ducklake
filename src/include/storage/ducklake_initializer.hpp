@@ -15,6 +15,7 @@
 
 namespace duckdb {
 class DuckLakeTransaction;
+class DuckLakeMetadataManager;
 
 class DuckLakeInitializer {
 public:
@@ -32,9 +33,12 @@ private:
 	void RestartMetadataTransaction(DuckLakeTransaction &transaction);
 	bool DuckLakeIsInitialized(DuckLakeTransaction &transaction);
 	void InitializeDataPath();
+	//! Throws unless the attach may create or migrate the DuckLake, which an attach at a branch never does
+	void VerifyCanChangeLayout() const;
 	string GetAttachOptions();
-	void SetVersionedMetadataManager(DuckLakeTransaction &transaction, DuckLakeVersion version);
 	DuckLakeVersion ResolveTargetVersion(DuckLakeVersion catalog_version, const string &catalog_version_str);
+	//! Sets the chain of the catalog when the attach names a branch other than main
+	void ResolveAttachedChain(DuckLakeMetadataManager &metadata_manager);
 
 private:
 	ClientContext &context;

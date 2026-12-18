@@ -1,0 +1,88 @@
+# A retried delete of dev beside an inlined deletion of main, needs the parts in front of it and their lake_state
+
+# no commit of a branch and no failed one changed a row of main
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+# the four files scheduled for deletion are the delete files dev replaced
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+4
+
+# main deletes a row of file 1 inlined past the fork, a retried delete of dev on that file commits all the same
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM inl.t WHERE i = 15
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0
+----
+1
+
+statement ok
+SET VARIABLE dev_counter = (SELECT max(next_file_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM dev.t WHERE i = 5
+
+statement ok con2
+DELETE FROM dev.t WHERE i = 13
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+# a commit of dev beside no other commit of dev reads no conflicts
+statement ok
+DELETE FROM dev.t WHERE i = 14
+
+statement ok
+CALL disable_logging()
+
+# the retry read the changes and the file events of dev once at the file counter of dev, the lone commit read none
+query IIII
+SELECT count(*) FILTER (WHERE q LIKE '%snapshot_changes c WHERE c.snapshot_id > 12 AND c.branch_id = 1%'),
+       count(*) FILTER (WHERE q LIKE '%(snapshot_id > 12 OR delete_file_id >= ' || getvariable('dev_counter') ||
+                            ') AND branch_id = 1 )%'
+                        AND q LIKE '%WHERE is_delete AND snapshot_id > 12 AND branch_id = 1%'),
+       count(*) FILTER (WHERE q LIKE '%delete_file_id >= %' AND q NOT LIKE '%AND branch_id = 1 )%'),
+       count(*) FILTER (WHERE q LIKE '%snapshot_changes c WHERE c.snapshot_id > % AND c.branch_id = 1%')
+FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS q FROM duckdb_logs_parsed('DuckLakeMetadata')
+      WHERE catalog = 'dev')
+----
+1	1	0	1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[6, 15, 16]
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id > 12
+----
+[13, 14, 15]
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i BETWEEN 11 AND 20) FROM dl.t
+----
+[11, 12, 13, 14]

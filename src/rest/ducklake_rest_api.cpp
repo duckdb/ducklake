@@ -300,6 +300,27 @@ RESTAggregateResult DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLakeBranchInfo &value) {
+	auto result = writer.CreateObject();
+	result.Add("branch_id", RESTWriteValue<RESTUInt64Codec>(writer, value.branch_id));
+	result.Add("branch_name", RESTWriteValue<RESTStringCodec>(writer, value.name));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "parent_id", value.parent_id, !RESTIsNull(value.parent_id));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "parent_branch_snapshot", value.parent_branch_snapshot,
+	                                   !RESTIsNull(value.parent_branch_snapshot));
+	return result;
+}
+
+template <>
+DuckLakeBranchInfo DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "BranchInfo");
+	DuckLakeBranchInfo result;
+	RESTReadValue<RESTUInt64Codec>(in.Get("branch_id"), result.branch_id);
+	RESTReadValue<RESTStringCodec>(in.Get("branch_name"), result.name);
+	RESTReadOptional<RESTUInt64Codec>(in, "parent_id", result.parent_id);
+	RESTReadOptional<RESTUInt64Codec>(in, "parent_branch_snapshot", result.parent_branch_snapshot);
+	return result;
+}
+
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLakeCatalogInfo &value) {
 	auto result = writer.CreateObject();
 	result.Add("schemas", RESTWriteValue<RESTListCodec<RESTObjectCodec<DuckLakeSchemaInfo>>>(writer, value.schemas));
@@ -639,6 +660,13 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLak
 	                                   !RESTIsNull(value.start_snapshot));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "end_snapshot", value.end_snapshot,
 	                                   !RESTIsNull(value.end_snapshot));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "previous_delete_snapshot_max",
+	                                   value.previous_delete_snapshot_max,
+	                                   !RESTIsNull(value.previous_delete_snapshot_max));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "row_snapshot_max", value.row_snapshot_max,
+	                                   !RESTIsNull(value.row_snapshot_max));
+	RESTWriteOptional<RESTListCodec<RESTObjectCodec<DuckLakeEarlierDeleteFile>>>(
+	    writer, result, "earlier_delete_files", value.earlier_delete_files, !RESTIsNull(value.earlier_delete_files));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "file_id", value.file_id, !RESTIsNull(value.file_id));
 	{
 		auto entries = writer.CreateArray();
@@ -668,6 +696,10 @@ DuckLakeDeleteScanEntry DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTBoolCodec>(in, "file_deleted", result.file_deleted, false);
 	RESTReadOptional<RESTUInt64Codec>(in, "start_snapshot", result.start_snapshot);
 	RESTReadOptional<RESTUInt64Codec>(in, "end_snapshot", result.end_snapshot);
+	RESTReadOptional<RESTUInt64Codec>(in, "previous_delete_snapshot_max", result.previous_delete_snapshot_max);
+	RESTReadOptional<RESTUInt64Codec>(in, "row_snapshot_max", result.row_snapshot_max);
+	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeEarlierDeleteFile>>>(in, "earlier_delete_files",
+	                                                                            result.earlier_delete_files);
 	RESTReadOptional<RESTUInt64Codec>(in, "file_id", result.file_id);
 	for (auto &item : in.TryGet("inlined_file_deletions").Items()) {
 		using map_t = decltype(result.inlined_file_deletions);
@@ -709,6 +741,24 @@ RESTDroppedFile DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadValue<RESTPathCodec>(in.Get("path"), result.path);
 	RESTReadValue<RESTUInt64Codec>(in.Get("record_count"), result.record_count);
 	RESTReadValue<RESTUInt64Codec>(in.Get("file_size_bytes"), result.file_size_bytes);
+	return result;
+}
+
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLakeEarlierDeleteFile &value) {
+	auto result = writer.CreateObject();
+	result.Add("file", RESTWriteValue<RESTObjectCodec<DuckLakeFileData>>(writer, value.file));
+	result.Add("begin_snapshot", RESTWriteValue<RESTUInt64Codec>(writer, value.begin_snapshot));
+	result.Add("snapshot_max", RESTWriteValue<RESTUInt64Codec>(writer, value.snapshot_max));
+	return result;
+}
+
+template <>
+DuckLakeEarlierDeleteFile DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "EarlierDeleteFile");
+	DuckLakeEarlierDeleteFile result;
+	RESTReadValue<RESTObjectCodec<DuckLakeFileData>>(in.Get("file"), result.file);
+	RESTReadValue<RESTUInt64Codec>(in.Get("begin_snapshot"), result.begin_snapshot);
+	RESTReadValue<RESTUInt64Codec>(in.Get("snapshot_max"), result.snapshot_max);
 	return result;
 }
 
@@ -808,6 +858,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLak
 	                                   !RESTIsNull(value.snapshot_filter_min));
 	result.Add("snapshot_filter_excluded",
 	           RESTWriteValue<RESTListCodec<RESTUInt64Codec>>(writer, value.snapshot_filter_excluded));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "delete_snapshot_filter_max", value.delete_snapshot_filter_max,
+	                                   !RESTIsNull(value.delete_snapshot_filter_max));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "mapping_id", value.mapping_id, !RESTIsNull(value.mapping_id));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "partition_id", value.partition_id,
 	                                   !RESTIsNull(value.partition_id));
@@ -840,6 +892,7 @@ DuckLakeFileListEntry DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTUInt64Codec>(in, "snapshot_filter_max", result.snapshot_filter_max);
 	RESTReadOptional<RESTUInt64Codec>(in, "snapshot_filter_min", result.snapshot_filter_min);
 	RESTReadOptional<RESTListCodec<RESTUInt64Codec>>(in, "snapshot_filter_excluded", result.snapshot_filter_excluded);
+	RESTReadOptional<RESTUInt64Codec>(in, "delete_snapshot_filter_max", result.delete_snapshot_filter_max);
 	RESTReadOptional<RESTUInt64Codec>(in, "mapping_id", result.mapping_id);
 	RESTReadOptional<RESTUInt64Codec>(in, "partition_id", result.partition_id);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeFilePartition>>>(in, "partition_values",
@@ -1179,6 +1232,22 @@ DuckLakePartitionInfo DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTUInt64Codec>(in, "partition_id", result.id);
 	RESTReadOptional<RESTUInt64Codec>(in, "table_id", result.table_id);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakePartitionFieldInfo>>>(in, "fields", result.fields);
+	return result;
+}
+
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTPublishedInlinedData &value) {
+	auto result = writer.CreateObject();
+	result.Add("row_count", RESTWriteValue<RESTUInt64Codec>(writer, value.row_count));
+	RESTWriteOptional<RESTPathCodec>(writer, result, "path", value.path, !RESTIsNull(value.path));
+	return result;
+}
+
+template <>
+RESTPublishedInlinedData DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "PublishedInlinedData");
+	RESTPublishedInlinedData result;
+	RESTReadValue<RESTUInt64Codec>(in.Get("row_count"), result.row_count);
+	RESTReadOptional<RESTPathCodec>(in, "path", result.path);
 	return result;
 }
 
@@ -1704,6 +1773,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCon
 	auto result = writer.CreateObject();
 	RESTWriteOptional<RESTStringCodec>(writer, result, "catalog_name", value.catalog_name,
 	                                   !RESTIsNull(value.catalog_name));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "branch_name", value.branch_name,
+	                                   !RESTIsNull(value.branch_name));
 	return result;
 }
 
@@ -1712,6 +1783,7 @@ RESTConfigRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTExpectObject(in, "ConfigRequest");
 	RESTConfigRequest result;
 	RESTReadOptional<RESTStringCodec>(in, "catalog_name", result.catalog_name);
+	RESTReadOptional<RESTStringCodec>(in, "branch_name", result.branch_name);
 	return result;
 }
 
@@ -1720,6 +1792,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCon
 	result.Add("defaults", RESTWriteValue<RESTDictCodec<RESTStringCodec>>(writer, value.defaults));
 	result.Add("overrides", RESTWriteValue<RESTDictCodec<RESTStringCodec>>(writer, value.overrides));
 	result.Add("endpoints", RESTWriteValue<RESTListCodec<RESTStringCodec>>(writer, value.endpoints));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "branch_name", value.branch_name,
+	                                   !RESTIsNull(value.branch_name));
 	return result;
 }
 
@@ -1730,6 +1804,7 @@ RESTConfigResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTDictCodec<RESTStringCodec>>(in, "defaults", result.defaults);
 	RESTReadOptional<RESTDictCodec<RESTStringCodec>>(in, "overrides", result.overrides);
 	RESTReadOptional<RESTListCodec<RESTStringCodec>>(in, "endpoints", result.endpoints);
+	RESTReadOptional<RESTStringCodec>(in, "branch_name", result.branch_name);
 	return result;
 }
 
@@ -1798,6 +1873,32 @@ RESTGetSnapshotAtRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTListBranchesRequest &value) {
+	auto result = writer.CreateObject();
+	return result;
+}
+
+template <>
+RESTListBranchesRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "ListBranchesRequest");
+	RESTListBranchesRequest result;
+	return result;
+}
+
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTListBranchesResponse &value) {
+	auto result = writer.CreateObject();
+	result.Add("branches", RESTWriteValue<RESTListCodec<RESTObjectCodec<DuckLakeBranchInfo>>>(writer, value.branches));
+	return result;
+}
+
+template <>
+RESTListBranchesResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "ListBranchesResponse");
+	RESTListBranchesResponse result;
+	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeBranchInfo>>>(in, "branches", result.branches);
+	return result;
+}
+
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTListSnapshotsRequest &value) {
 	auto result = writer.CreateObject();
 	result.Add("exclude_latest", RESTWriteValue<RESTBoolCodec>(writer, value.exclude_latest));
@@ -1849,6 +1950,7 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTSel
 	result.Add("table_id", RESTWriteValue<RESTUInt64Codec>(writer, value.table_id));
 	RESTWriteOptional<RESTStringCodec>(writer, result, "page_token", value.page_token, !RESTIsNull(value.page_token));
 	result.Add("aggregates", RESTWriteValue<RESTListCodec<RESTObjectCodec<RESTAggregate>>>(writer, value.aggregates));
+	result.Add("publish_inlined_data", RESTWriteValue<RESTBoolCodec>(writer, value.publish_inlined_data));
 	result.Add("extended", RESTWriteValue<RESTBoolCodec>(writer, value.extended));
 	RESTWriteOptional<RESTObjectCodec<RESTScanFilters>>(writer, result, "filters", value.filters,
 	                                                    !RESTIsNull(value.filters));
@@ -1868,6 +1970,7 @@ RESTSelectRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadValue<RESTUInt64Codec>(in.Get("table_id"), result.table_id);
 	RESTReadOptional<RESTStringCodec>(in, "page_token", result.page_token);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTAggregate>>>(in, "aggregates", result.aggregates);
+	RESTReadOptional<RESTBoolCodec>(in, "publish_inlined_data", result.publish_inlined_data, false);
 	RESTReadOptional<RESTBoolCodec>(in, "extended", result.extended, false);
 	RESTReadOptional<RESTObjectCodec<RESTScanFilters>>(in, "filters", result.filters);
 	RESTReadOptional<RESTListCodec<RESTUInt64Codec>>(in, "known_column_mappings", result.known_column_mappings);
@@ -1880,6 +1983,9 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTSel
 	result.Add("files", RESTWriteValue<RESTListCodec<RESTObjectCodec<DuckLakeFileListEntry>>>(writer, value.files));
 	RESTWriteOptional<RESTListCodec<RESTObjectCodec<DuckLakeFileListExtendedEntry>>>(
 	    writer, result, "extended_files", value.extended_files, !RESTIsNull(value.extended_files));
+	RESTWriteOptional<RESTObjectCodec<RESTPublishedInlinedData>>(writer, result, "published_inlined_data",
+	                                                             value.published_inlined_data,
+	                                                             !RESTIsNull(value.published_inlined_data));
 	result.Add("page_tokens", RESTWriteValue<RESTListCodec<RESTStringCodec>>(writer, value.page_tokens));
 	result.Add("aggregate_results",
 	           RESTWriteValue<RESTListCodec<RESTObjectCodec<RESTAggregateResult>>>(writer, value.aggregate_results));
@@ -1895,6 +2001,8 @@ RESTSelectResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeFileListEntry>>>(in, "files", result.files);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeFileListExtendedEntry>>>(in, "extended_files",
 	                                                                                result.extended_files);
+	RESTReadOptional<RESTObjectCodec<RESTPublishedInlinedData>>(in, "published_inlined_data",
+	                                                            result.published_inlined_data);
 	RESTReadOptional<RESTListCodec<RESTStringCodec>>(in, "page_tokens", result.page_tokens);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTAggregateResult>>>(in, "aggregate_results",
 	                                                                      result.aggregate_results);
@@ -2129,6 +2237,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTAlt
 	result.Add("alter", RESTWriteValue<RESTAlterationCodec>(writer, value.alter));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "partition_id", value.partition_id,
 	                                   !RESTIsNull(value.partition_id));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "next_column_id", value.next_column_id,
+	                                   !RESTIsNull(value.next_column_id));
 	return result;
 }
 
@@ -2139,6 +2249,7 @@ RESTAlterRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadValue<RESTInt64Codec>(in.Get("entry_id"), result.entry_id);
 	RESTReadValue<RESTAlterationCodec>(in.Get("alter"), result.alter);
 	RESTReadOptional<RESTUInt64Codec>(in, "partition_id", result.partition_id);
+	RESTReadOptional<RESTUInt64Codec>(in, "next_column_id", result.next_column_id);
 	return result;
 }
 
@@ -2252,6 +2363,38 @@ RESTDeleteDataRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCreateBranchRequest &value) {
+	auto result = writer.CreateObject();
+	result.Add("branch_name", RESTWriteValue<RESTStringCodec>(writer, value.branch_name));
+	result.Add("snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.snapshot_id));
+	return result;
+}
+
+template <>
+RESTCreateBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "CreateBranchRequest");
+	RESTCreateBranchRequest result;
+	RESTReadValue<RESTStringCodec>(in.Get("branch_name"), result.branch_name);
+	RESTReadValue<RESTUInt64Codec>(in.Get("snapshot_id"), result.snapshot_id);
+	return result;
+}
+
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTDropBranchRequest &value) {
+	auto result = writer.CreateObject();
+	result.Add("branch_name", RESTWriteValue<RESTStringCodec>(writer, value.branch_name));
+	result.Add("branch_id", RESTWriteValue<RESTUInt64Codec>(writer, value.branch_id));
+	return result;
+}
+
+template <>
+RESTDropBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "DropBranchRequest");
+	RESTDropBranchRequest result;
+	RESTReadValue<RESTStringCodec>(in.Get("branch_name"), result.branch_name);
+	RESTReadValue<RESTUInt64Codec>(in.Get("branch_id"), result.branch_id);
+	return result;
+}
+
 //===--------------------------------------------------------------------===//
 // Commit requests
 //===--------------------------------------------------------------------===//
@@ -2286,6 +2429,12 @@ optional_idx RESTCommitRequest::TypeFromPath(const string &path) {
 	if (path == "delete_data") {
 		return static_cast<idx_t>(RESTCommitRequestType::DELETE_DATA);
 	}
+	if (path == "create_branch") {
+		return static_cast<idx_t>(RESTCommitRequestType::CREATE_BRANCH);
+	}
+	if (path == "drop_branch") {
+		return static_cast<idx_t>(RESTCommitRequestType::DROP_BRANCH);
+	}
 	return optional_idx();
 }
 
@@ -2312,6 +2461,10 @@ static unique_ptr<RESTCommitRequest> ReadCommitRequest(RESTCommitRequestType typ
 		return make_uniq<RESTInsertFilesRequest>(DuckLakeRESTSerializer::Read<RESTInsertFilesRequest>(parameters));
 	case RESTCommitRequestType::DELETE_DATA:
 		return make_uniq<RESTDeleteDataRequest>(DuckLakeRESTSerializer::Read<RESTDeleteDataRequest>(parameters));
+	case RESTCommitRequestType::CREATE_BRANCH:
+		return make_uniq<RESTCreateBranchRequest>(DuckLakeRESTSerializer::Read<RESTCreateBranchRequest>(parameters));
+	case RESTCommitRequestType::DROP_BRANCH:
+		return make_uniq<RESTDropBranchRequest>(DuckLakeRESTSerializer::Read<RESTDropBranchRequest>(parameters));
 	default:
 		throw InternalException("Unsupported RESTCommitRequestType");
 	}
@@ -2350,6 +2503,12 @@ JSONMutableValue RESTCommitRequestCodec::Write(JSONWriter &writer, const RESTCom
 		break;
 	case RESTCommitRequestType::DELETE_DATA:
 		result.Add("delete_data", DuckLakeRESTSerializer::Write(writer, value.Cast<RESTDeleteDataRequest>()));
+		break;
+	case RESTCommitRequestType::CREATE_BRANCH:
+		result.Add("create_branch", DuckLakeRESTSerializer::Write(writer, value.Cast<RESTCreateBranchRequest>()));
+		break;
+	case RESTCommitRequestType::DROP_BRANCH:
+		result.Add("drop_branch", DuckLakeRESTSerializer::Write(writer, value.Cast<RESTDropBranchRequest>()));
 		break;
 	default:
 		throw InternalException("Unsupported RESTCommitRequestType");
@@ -2402,6 +2561,12 @@ void DuckLakeRESTCommitHandler::Apply(RESTCommitRequest &request) {
 		break;
 	case RESTCommitRequestType::DELETE_DATA:
 		DeleteData(request.Cast<RESTDeleteDataRequest>());
+		break;
+	case RESTCommitRequestType::CREATE_BRANCH:
+		CreateBranch(request.Cast<RESTCreateBranchRequest>());
+		break;
+	case RESTCommitRequestType::DROP_BRANCH:
+		DropBranch(request.Cast<RESTDropBranchRequest>());
 		break;
 	default:
 		throw InternalException("Unsupported RESTCommitRequestType");
@@ -2583,6 +2748,12 @@ static string GetSnapshotAtEndpoint(DuckLakeRESTRequest &request, const string &
 	return DuckLakeRESTSerializer::ToResponse(request, result);
 }
 
+static string ListBranchesEndpoint(DuckLakeRESTRequest &request, const string &body) {
+	auto parameters = DuckLakeRESTSerializer::ReadRequest<RESTListBranchesRequest>(request, body);
+	auto result = DuckLakeRESTEndpoints::ListBranches(request, parameters);
+	return DuckLakeRESTSerializer::ToResponse(request, result);
+}
+
 static string ListSnapshotsEndpoint(DuckLakeRESTRequest &request, const string &body) {
 	auto parameters = DuckLakeRESTSerializer::ReadRequest<RESTListSnapshotsRequest>(request, body);
 	auto result = DuckLakeRESTEndpoints::ListSnapshots(request, parameters);
@@ -2625,6 +2796,7 @@ const unordered_map<string, rest_endpoint_t> &DuckLakeRESTAPI::GetEndpoints() {
 	    {"get_latest_snapshot", GetLatestSnapshotEndpoint},
 	    {"get_metadata", GetMetadataEndpoint},
 	    {"get_snapshot_at", GetSnapshotAtEndpoint},
+	    {"list_branches", ListBranchesEndpoint},
 	    {"list_snapshots", ListSnapshotsEndpoint},
 	    {"select", SelectEndpoint},
 	    {"table_changes", TableChangesEndpoint},
@@ -2637,7 +2809,11 @@ const unordered_map<string, rest_endpoint_t> &DuckLakeRESTAPI::GetEndpoints() {
 
 const vector<RESTRoute> &DuckLakeRESTAPI::GetRoutes() {
 	static const vector<RESTRoute> routes = {
-	    {"config", "GET", "/v1/config", {{"catalog_name", RESTParameterType::STRING, "catalog"}}, true},
+	    {"config",
+	     "GET",
+	     "/v1/config",
+	     {{"catalog_name", RESTParameterType::STRING, "catalog"}, {"branch_name", RESTParameterType::STRING, "branch"}},
+	     true},
 	    {"get_latest_snapshot",
 	     "GET",
 	     "/v1/snapshots/latest",
@@ -2657,6 +2833,7 @@ const vector<RESTRoute> &DuckLakeRESTAPI::GetRoutes() {
 	      {"value", RESTParameterType::STRING, "value"},
 	      {"bound", RESTParameterType::STRING, "bound"},
 	      {"newest_snapshot_id", RESTParameterType::UINT, "newest_snapshot_id"}}},
+	    {"list_branches", "GET", "/v1/branches", {}},
 	    {"list_snapshots",
 	     "GET",
 	     "/v1/snapshots",
@@ -2699,6 +2876,10 @@ void DuckLakeRESTAPI::ValidateResponse(const string &endpoint, const string &res
 	}
 	if (endpoint == "get_snapshot_at") {
 		DuckLakeRESTSerializer::Read<RESTSnapshotData>(document.Root());
+		return;
+	}
+	if (endpoint == "list_branches") {
+		DuckLakeRESTSerializer::Read<RESTListBranchesResponse>(document.Root());
 		return;
 	}
 	if (endpoint == "list_snapshots") {
@@ -2768,6 +2949,16 @@ RESTSnapshotData DuckLakeRESTClientAPI::GetSnapshotAt(const RESTGetSnapshotAtReq
 	auto response = Call("get_snapshot_at", DuckLakeRESTSerializer::ToJSON(request), true, parts);
 	response.context = context.get();
 	return DuckLakeRESTSerializer::ReadResponse<RESTSnapshotData>(response);
+}
+
+RESTListBranchesResponse DuckLakeRESTClientAPI::ListBranches(const RESTListBranchesRequest &request) {
+	RESTPathScope paths(GetPathMapper());
+	auto context = GetContext();
+	vector<RESTBodyPart> parts;
+	DuckLakeRESTSerializer::AddParts(*context, request, parts);
+	auto response = Call("list_branches", DuckLakeRESTSerializer::ToJSON(request), true, parts);
+	response.context = context.get();
+	return DuckLakeRESTSerializer::ReadResponse<RESTListBranchesResponse>(response);
 }
 
 RESTListSnapshotsResponse DuckLakeRESTClientAPI::ListSnapshots(const RESTListSnapshotsRequest &request) {

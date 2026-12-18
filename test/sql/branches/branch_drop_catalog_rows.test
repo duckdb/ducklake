@@ -1,0 +1,226 @@
+# name: test/sql/branches/branch_drop_catalog_rows.test
+# description: the catalog rows born on a dropped branch, the ends and the tags that name it go with the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'reborn')
+
+statement ok
+SET VARIABLE reborn = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'reborn')
+
+statement ok
+SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'reborn')
+
+# reborn creates a table and a view at its first snapshot and drops the view at its second
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT getvariable('fork') + step, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('reborn')
+FROM meta.ducklake_snapshot, (VALUES (1), (2)) steps(step)
+WHERE snapshot_id = getvariable('fork') AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES
+    (getvariable('fork') + 1, NULL, NULL, NULL, NULL, getvariable('reborn')),
+    (getvariable('fork') + 2, NULL, NULL, NULL, NULL, getvariable('reborn'))
+
+statement ok
+INSERT INTO meta.ducklake_table
+SELECT 1000, uuid(), getvariable('fork') + 1, schema_id, 'ghost', path, path_is_relative, getvariable('reborn')
+FROM meta.ducklake_table WHERE table_name = 't'
+
+statement ok
+INSERT INTO meta.ducklake_column
+SELECT * REPLACE (1000 AS table_id, getvariable('fork') + 1 AS begin_snapshot, getvariable('reborn') AS branch_id)
+FROM meta.ducklake_column WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 't')
+
+# reborn partitions ghost and adds a column to t at its first snapshot and resets the partitioning at its second
+statement ok
+INSERT INTO meta.ducklake_partition_info VALUES (1002, 1000, getvariable('fork') + 1, getvariable('reborn'))
+
+statement ok
+INSERT INTO meta.ducklake_partition_column
+SELECT 1002, 1000, 0, column_id, 'identity' FROM meta.ducklake_column WHERE table_id = 1000
+
+statement ok
+INSERT INTO meta.ducklake_partition_visibility VALUES
+    (getvariable('reborn'), 1002, getvariable('reborn'), getvariable('fork') + 1, getvariable('fork') + 2)
+
+statement ok
+INSERT INTO meta.ducklake_column
+SELECT 1003, getvariable('fork') + 1, table_id, 1, 'ghost_col', 'int32', NULL, NULL, true, NULL, NULL, NULL,
+    getvariable('reborn')
+FROM meta.ducklake_table WHERE table_name = 't'
+
+statement ok
+INSERT INTO meta.ducklake_view VALUES (1001, uuid(), getvariable('fork') + 1, 0, 'ghost_view', 'duckdb',
+    'SELECT 1 AS x', NULL, getvariable('reborn'))
+
+statement ok
+INSERT INTO meta.ducklake_view_visibility VALUES
+    (getvariable('reborn'), 1001, getvariable('reborn'), getvariable('fork') + 1, getvariable('fork') + 2)
+
+# reborn deletes the second row of the oldest file of t at its first snapshot, a deletion main never applies
+statement ok
+CREATE TABLE meta.ducklake_inlined_delete_1(file_id BIGINT, row_id BIGINT, begin_snapshot BIGINT,
+    branch_id BIGINT DEFAULT 0)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1
+SELECT MIN(data_file_id), 1, getvariable('fork') + 1, getvariable('reborn')
+FROM meta.ducklake_data_file WHERE table_id = 1
+
+query I
+SELECT COUNT(*) FROM dl.t WHERE i = 2
+----
+1
+
+# the deletion table of a table that is gone from the catalog holds a deletion of reborn next to one of main
+statement ok
+CREATE TABLE meta.ducklake_inlined_delete_999(file_id BIGINT, row_id BIGINT, begin_snapshot BIGINT,
+    branch_id BIGINT DEFAULT 0)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_999 VALUES
+    (0, 0, getvariable('fork') + 1, getvariable('reborn')), (0, 1, getvariable('fork') - 1, 0)
+
+# a table that only shares the prefix of the deletion tables is none of them
+statement ok
+CREATE TABLE meta.ducklake_inlined_delete_notes(branch_id BIGINT)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_notes VALUES (getvariable('reborn'))
+
+# nor is a table of the prefix whose digits are more than the id of a table can hold
+statement ok
+CREATE TABLE meta.ducklake_inlined_delete_99999999999999999999(branch_id BIGINT)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_99999999999999999999 VALUES (getvariable('reborn'))
+
+# main tags the first snapshot of reborn, after moving the tag from its second snapshot
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag
+    (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot, expires_at)
+VALUES ('ghost_tag', getvariable('fork') + 2, getvariable('reborn'), 0, getvariable('fork') - 1, NULL)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag_visibility VALUES
+    (0, 'ghost_tag', 0, getvariable('fork') - 1, getvariable('fork'))
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag
+    (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot, expires_at)
+VALUES ('ghost_tag', getvariable('fork') + 1, getvariable('reborn'), 0, getvariable('fork'), NULL)
+
+query III
+SELECT tag_name, snapshot_id = getvariable('fork') + 1, snapshot_time IS NULL
+FROM ducklake_tags('dl') WHERE tag_name = 'ghost_tag'
+----
+ghost_tag	true	true
+
+statement ok
+CALL ducklake_drop_branch('dl', 'reborn')
+
+query III
+SELECT (SELECT COUNT(*) FROM meta.ducklake_table WHERE branch_id = getvariable('reborn')),
+    (SELECT COUNT(*) FROM meta.ducklake_view WHERE branch_id = getvariable('reborn')),
+    (SELECT COUNT(*) FROM meta.ducklake_view_visibility WHERE row_branch_id = getvariable('reborn'))
+----
+0	0	0
+
+# the tag naming a snapshot of reborn is gone with both of its version rows and the end of the older one
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot_tag WHERE snapshot_branch_id = getvariable('reborn')),
+    (SELECT COUNT(*) FROM meta.ducklake_snapshot_tag_visibility WHERE tag_name = 'ghost_tag')
+----
+0	0
+
+query I
+SELECT COUNT(*) FROM ducklake_tags('dl') WHERE tag_name = 'ghost_tag'
+----
+0
+
+query III
+SELECT (SELECT COUNT(*) FROM meta.ducklake_column WHERE branch_id = getvariable('reborn')),
+    (SELECT COUNT(*) FROM meta.ducklake_partition_info WHERE branch_id = getvariable('reborn')),
+    (SELECT COUNT(*) FROM meta.ducklake_partition_visibility
+        WHERE branch_id = getvariable('reborn') OR row_branch_id = getvariable('reborn'))
+----
+0	0	0
+
+# the two snapshots of reborn are gone, their changes rows stay beside the row of the drop under the key above them
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id = getvariable('reborn')),
+    (SELECT list(snapshot_id - getvariable('fork') ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = getvariable('reborn'))
+----
+0	[1, 2, 3]
+
+# the inlined file deletions of reborn are gone with it, also from the deletion table without a catalog table
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = getvariable('reborn')),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_999 WHERE branch_id = getvariable('reborn'))
+----
+0	0
+
+# the deletion of main stays, and so do the rows of the two tables that are no deletion tables
+query III
+SELECT (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_999),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_notes WHERE branch_id = getvariable('reborn')),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_99999999999999999999
+        WHERE branch_id = getvariable('reborn'))
+----
+1	1	1
+
+# a row without a branch column stays behind the table of the branch it belonged to
+query I
+SELECT COUNT(*) FROM meta.ducklake_partition_column WHERE partition_id = 1002
+----
+1
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+1
+2
+3
+
+# the changes rows of the dropped branch keep its id, the next branch gets the id above it
+statement ok
+CALL ducklake_create_branch('dl', 'again')
+
+query I
+SELECT branch_id = getvariable('reborn') + 1 FROM ducklake_branches('dl') WHERE branch_name = 'again'
+----
+true
+
+# so no row of the dropped branch can show on it
+query IIII
+SELECT (SELECT COUNT(*) FROM meta.ducklake_table WHERE branch_id <> 0),
+    (SELECT COUNT(*) FROM meta.ducklake_column WHERE branch_id <> 0),
+    (SELECT COUNT(*) FROM meta.ducklake_view WHERE branch_id <> 0),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_1)
+----
+0	0	0	0

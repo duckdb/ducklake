@@ -1,0 +1,89 @@
+# name: test/sql/data_inlining/expire_deletes_inlined_rows_after_commit.test
+# description: On a 1.1 catalog an expiry deletes the inlined rows that no snapshot reads after it committed
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10,
+	DUCKLAKE_VERSION '1.1'
+)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_1
+----
+3
+
+statement ok
+CREATE MACRO inlined_row_deletes() AS (
+	SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+	WHERE contains(query, 'DELETE FROM') AND regexp_matches(query, 'ducklake_inlined_data_\d+_\d+')
+)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+# an expiry that is rolled back deletes no row
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => TIMESTAMPTZ '2100-01-01 00:00:00+00')
+
+statement ok
+ROLLBACK
+
+query I
+SELECT inlined_row_deletes()
+----
+0
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => TIMESTAMPTZ '2100-01-01 00:00:00+00')
+
+# the statement leaves the deleted row to the commit
+query I
+SELECT inlined_row_deletes()
+----
+0
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT inlined_row_deletes()
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_1
+----
+2
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+1
+2

@@ -1,0 +1,84 @@
+# name: test/sql/rest/rest_delete_file_data_path.test
+# description: A delete file of a REST delete_data request needs the path of its data file
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.f (i INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'f')
+
+statement ok
+INSERT INTO dl.f SELECT i FROM range(5) t(i)
+
+statement ok
+DELETE FROM dl.f WHERE i = 4
+
+# the delete file of the table, as the request of another client would name it
+statement ok
+SET VARIABLE file = (SELECT unnest(from_json(response->'files', '["JSON"]'))
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{}'))
+
+statement ok
+SET VARIABLE delete_file = json_object('data_file_id', (getvariable('file')->>'file_id')::BIGINT,
+'path', getvariable('file')->'delete_file'->>'path', 'format', getvariable('file')->'delete_file'->>'format',
+'delete_count', 1, 'file_size_bytes', (getvariable('file')->'delete_file'->>'file_size_bytes')::BIGINT)
+
+statement ok
+CREATE MACRO delete_data(delete_file) AS
+'{"requests": [{"delete_data": {"table_id": 1, "delete_files": [' || delete_file || ']}}]}'
+
+statement ok
+CREATE MACRO refusal(response) AS
+regexp_replace(response->>'$.error.message', '"[^"]*"', '"<delete file>"')
+
+# without the field
+query II
+SELECT status, refusal(response) FROM ducklake_rest_request('{rest_server}', 'POST',
+'/v1/transactions/commit', delete_data(getvariable('delete_file')))
+----
+400	Delete file "<delete file>" needs the path of its data file in data_file_path
+
+# with an empty path
+query II
+SELECT status, refusal(response) FROM ducklake_rest_request('{rest_server}', 'POST',
+'/v1/transactions/commit', delete_data(json_merge_patch(getvariable('delete_file'), '{"data_file_path": ""}')))
+----
+400	Delete file "<delete file>" needs the path of its data file in data_file_path
+
+query I
+SELECT count(*) FROM dl.f
+----
+4
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+delete_data(json_merge_patch(getvariable('delete_file'),
+json_object('data_file_path', getvariable('file')->'file'->>'path'))))
+----
+200
+
+query I
+SELECT count(*) FROM dl.f
+----
+4
+
+statement ok
+INSERT INTO dl.f VALUES (7)
+
+query I
+SELECT count(*) FROM dl.f
+----
+5
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

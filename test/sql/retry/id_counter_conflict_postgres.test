@@ -1,0 +1,333 @@
+# name: test/sql/retry/id_counter_conflict_postgres.test
+# description: under READ COMMITTED a commit of main that waits at the id counter row fails on its cast and retries
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, META_ISOLATION_LEVEL 'READ COMMITTED')
+
+include test/template/open_batch_hold.test_template
+
+include test/template/gate_wait.test_template
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# dev forks main at its head
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+# the pair each move of the log names and the counter it ends at, a Postgres batch is a literal that doubles the quotes
+statement ok
+CREATE MACRO logged_moves() AS TABLE
+SELECT regexp_extract(replace(query, '''''', ''''),
+    'SET next_catalog_id = CAST\(CASE WHEN (next_catalog_id = \d+ AND next_file_id = \d+ THEN ''\d+'')', 1) AS move
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_id_counter SET') ORDER BY timestamp
+
+statement ok
+CREATE MACRO logged_reads() AS TABLE
+SELECT count(*) AS reads FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE 'SELECT next^_catalog^_id, next^_file^_id FROM %ducklake^_id^_counter;' ESCAPE '^'
+
+# main creates a table in a transaction that is not retried
+statement ok con1
+SET ducklake_max_retry_count = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE dl.a (i INTEGER)
+
+# dev commits a view beside it, it reads the id counter row and takes the catalog id 2
+statement ok
+BEGIN
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (3, NOW(), 2, 3, 1, 1)
+
+statement ok
+UPDATE meta.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 2 AND next_file_id = 1 THEN '3' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_view VALUES (2, '00000000-0000-0000-0000-000000000001', 3, 0, 'w1', 'duckdb',
+    'SELECT 42 AS a', '', 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (3, 'created_view:"main"."w1"', NULL, NULL, NULL, 1)
+
+statement ok
+COMMIT
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the read of main runs when it commits and sees the row dev left, so its first attempt lands
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT table_id, table_name FROM meta.ducklake_table WHERE table_name = 'a'
+----
+3	a
+
+query I
+SELECT reads FROM logged_reads()
+----
+1
+
+query I
+SELECT move FROM logged_moves()
+----
+next_catalog_id = 3 AND next_file_id = 1 THEN '4'
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+RESET ducklake_max_retry_count
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the batch of dev is open and holds the row while main commits a table
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (4, NOW(), 3, 5, 1, 1); UPDATE ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 4 AND next_file_id = 1 THEN ''5'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT), next_file_id = 1; INSERT INTO ducklake_view VALUES (4, ''00000000-0000-0000-0000-000000000002'', 4, 0, ''w2'', ''duckdb'', ''SELECT 42 AS a'', '''', 1); INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (4, ''created_view:"main"."w2"'', NULL, NULL, NULL, 1)', prepare=FALSE)
+
+# dev tells main with a file that its batch is open and commits once the batch of main waits for the row
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_retry.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+# main creates its table in a transaction at the start of its thread
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+# its commit comes once the batch of dev is open
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_retry.csv', 1, {wait})
+
+endloop
+
+# it reads the row dev has not committed, waits at the row and fails when dev commits, its retry lands
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT table_id, table_name FROM meta.ducklake_table WHERE table_name = 'b'
+----
+5	b
+
+query I
+SELECT reads FROM logged_reads()
+----
+2
+
+query I
+SELECT move FROM logged_moves()
+----
+next_catalog_id = 4 AND next_file_id = 1 THEN '5'
+next_catalog_id = 5 AND next_file_id = 1 THEN '6'
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the same without a retry, the commit of main ends with the text of the cast the server repeats
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (5, NOW(), 4, 7, 1, 1); UPDATE ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 6 AND next_file_id = 1 THEN ''7'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT), next_file_id = 1; INSERT INTO ducklake_view VALUES (6, ''00000000-0000-0000-0000-000000000003'', 5, 0, ''w3'', ''duckdb'', ''SELECT 42 AS a'', '''', 1); INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (5, ''created_view:"main"."w3"'', NULL, NULL, NULL, 1)', prepare=FALSE)
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_no_retry.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+SET ducklake_max_retry_count = 0
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_no_retry.csv', 1, {wait})
+
+endloop
+
+# the conflict text of the guard replaces the error of the cast and ends the message
+onlyif threadid=1
+statement error
+COMMIT
+----
+<REGEX>:.*Failed to commit DuckLake transaction\..*Transaction conflict - another commit moved the id counter\s*
+
+endloop
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_table WHERE table_name = 'c'), next_catalog_id, next_file_id
+FROM meta.ducklake_id_counter
+----
+0	7	1
+
+statement ok
+RESET ducklake_max_retry_count
+
+# an insert of a snapshot fails with an error that names no word of the retry
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE id_counter_attempts;
+CREATE FUNCTION id_counter_fail() RETURNS trigger AS $$
+BEGIN
+	PERFORM nextval(''id_counter_attempts'');
+	RAISE EXCEPTION ''unrelated failure'';
+END $$ LANGUAGE plpgsql;
+CREATE TRIGGER id_counter_fail BEFORE INSERT ON ducklake_snapshot
+FOR EACH ROW EXECUTE FUNCTION id_counter_fail()', prepare = false)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CREATE TABLE dl.d (i INTEGER)
+----
+unrelated failure
+
+statement ok
+CALL disable_logging()
+
+# the failed batch held the move with its conflict text, the commit made one attempt
+query I
+SELECT move FROM logged_moves()
+----
+next_catalog_id = 7 AND next_file_id = 1 THEN '8'
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE contains(query, 'Transaction conflict - another commit moved the id counter')
+----
+1
+
+query II
+SELECT last_value, is_called FROM postgres_query('meta', 'SELECT last_value, is_called FROM id_counter_attempts')
+----
+1	true
+
+statement ok
+CALL postgres_execute('meta', 'DROP TRIGGER id_counter_fail ON ducklake_snapshot;
+DROP FUNCTION id_counter_fail();
+DROP SEQUENCE id_counter_attempts', prepare = false)
+
+statement ok
+CREATE TABLE dl.d (i INTEGER)
+
+query II
+SELECT table_id, table_name FROM meta.ducklake_table ORDER BY table_id
+----
+1	t
+3	a
+5	b
+7	d
+
+# no catalog id stands twice, main holds its own snapshots only
+query I
+SELECT count(*) FROM (SELECT id FROM (SELECT table_id AS id FROM meta.ducklake_table
+    UNION ALL SELECT view_id FROM meta.ducklake_view UNION ALL SELECT schema_id FROM meta.ducklake_schema) ids
+    GROUP BY id HAVING count(*) > 1) doubles
+----
+0
+
+query IIII
+SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+ORDER BY branch_id, snapshot_id
+----
+0	0	1	0
+0	1	2	0
+0	2	2	1
+0	3	4	1
+0	4	6	1
+0	5	8	1
+1	3	3	1
+1	4	5	1
+1	5	7	1
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+8	1
+
+statement ok
+DETACH dl
