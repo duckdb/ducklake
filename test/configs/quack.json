@@ -204,6 +204,7 @@
         "test/sql/data_inlining/postgres_identifier_limit.test",
         "test/sql/data_inlining/postgres_system_column_names.test",
         "test/sql/metadata/postgres_text_protocol.test",
+        "test/sql/metadata/postgres_information_schema_introspection.test",
         "test/sql/data_inlining/postgres_column_limit.test",
         "test/sql/issues/issue_sqlite_snapshot_time.test",
         "test/sql/metadata/ducklake_settings_s3.test"
@@ -250,7 +251,8 @@
     {
       "reason": "FIXME: Each metadata query runs in its own server-side transaction on quack, so an expiry in a transaction that began before a concurrent tag commit already sees the tag.",
       "paths": [
-        "test/sql/tags/tags_expire_conflict.test"
+        "test/sql/tags/tags_expire_conflict.test",
+        "test/sql/branches/branch_snapshot_tags_expiry_concurrent.test"
       ]
     },
     {
