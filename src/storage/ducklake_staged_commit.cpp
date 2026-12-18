@@ -227,7 +227,7 @@ static void StageDataFiles(StagedRows &staged, const LocalTableChanges &local_ch
 }
 
 //! Stages the inlined rows as tuple literals, with their column stats
-static void StageInlinedData(StagedRows &staged, const LocalTableChanges &local_changes,
+static void StageInlinedData(ClientContext &context, StagedRows &staged, const LocalTableChanges &local_changes,
                              DuckLakeTransaction &transaction) {
 	for (auto &entry : local_changes.Changes()) {
 		auto table_id = entry.first;
@@ -239,7 +239,7 @@ static void StageInlinedData(StagedRows &staged, const LocalTableChanges &local_
 		const bool has_preserved = inlined.HasPreservedRowIds();
 		staged[DuckLakeStagedTableType::INLINED_DATA].push_back(
 		    StringUtil::Format("(%llu, %s)", table_id.index, DuckLakeUtil::BoolLiteral(has_preserved)));
-		auto rows = DuckLakeUtil::InlinedDataToSQL(transaction, *inlined.data);
+		auto rows = DuckLakeUtil::InlinedDataToSQL(context, transaction, *inlined.data);
 		for (idx_t row_order = 0; row_order < rows.size(); row_order++) {
 			string tuple = "(" + rows[row_order] + ")";
 			string preserved_row_id = "NULL";
@@ -375,7 +375,8 @@ static void StageDroppedData(StagedRows &staged, DuckLakeTransaction &transactio
 	}
 }
 
-string DuckLakeStagedCommit::Build(DuckLakeTransaction &transaction, const DuckLakeSnapshot &transaction_snapshot,
+string DuckLakeStagedCommit::Build(ClientContext &context, DuckLakeTransaction &transaction,
+                                   const DuckLakeSnapshot &transaction_snapshot,
                                    const DuckLakeRetryConfig &retry_config) const {
 	auto &ducklake_catalog = transaction.GetCatalog();
 	auto &local_changes = transaction.GetLocalChanges();
@@ -386,7 +387,7 @@ string DuckLakeStagedCommit::Build(DuckLakeTransaction &transaction, const DuckL
 	idx_t local_file_id = 0;
 	StageDataFiles(staged, local_changes, local_file_id);
 	StageCompactions(staged, local_changes, local_file_id);
-	StageInlinedData(staged, local_changes, transaction);
+	StageInlinedData(context, staged, local_changes, transaction);
 	StageInlinedDeletes(staged, local_changes);
 	StageDeleteFiles(staged, local_changes);
 	StageDroppedData(staged, transaction);
