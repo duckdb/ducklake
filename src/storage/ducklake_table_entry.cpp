@@ -1000,13 +1000,12 @@ static bool PromotionCanMergeValues(const LogicalType &source, const LogicalType
 		if (source.id() == LogicalTypeId::FLOAT) {
 			return false;
 		}
+		idx_t mantissa_bits = is_float ? std::numeric_limits<float>::digits : std::numeric_limits<double>::digits;
 		if (source.id() == LogicalTypeId::DECIMAL) {
-			// a decimal with no more digits than the type keeps reads back as itself
-			idx_t digits = is_float ? std::numeric_limits<float>::digits10 : std::numeric_limits<double>::digits10;
-			return DecimalType::GetWidth(source) > digits;
+			// a decimal whose digits fit in the mantissa keeps its values apart
+			return Hugeint::POWERS_OF_TEN[DecimalType::GetWidth(source)] > (int64_t(1) << mantissa_bits);
 		}
 		// an integer type that is no wider than the mantissa keeps every value
-		idx_t mantissa_bits = is_float ? std::numeric_limits<float>::digits : std::numeric_limits<double>::digits;
 		return !source.IsIntegral() || GetTypeIdSize(source.InternalType()) * 8 > mantissa_bits;
 	}
 	default:
