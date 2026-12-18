@@ -926,6 +926,13 @@ void DuckLakeTransaction::Commit() {
 			GetConnection().Commit();
 			DropEmptySupersededInlinedTablesClientSide();
 		} else if (connection) {
+			if (ducklake_catalog.OnBranch() && !IsReadOnly()) {
+				// a write statement that staged nothing sends no batch, so no commit attempt checks its branch
+				VerifyBranchWrites();
+				if (metadata_manager->CommitsEachStatement()) {
+					VerifyAttachedChain();
+				}
+			}
 			try {
 				connection->Commit();
 			} catch (std::exception &ex) {
@@ -1092,6 +1099,16 @@ void DuckLakeTransaction::ThrowUnsupportedBranchWrites() const {
 	ducklake_catalog.ThrowUnsupportedOnBranch(
 	    "writes while its metadata catalog reads at READ COMMITTED",
 	    "attach the branch with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to write it");
+}
+
+void DuckLakeTransaction::VerifyBranchWrites(optional_ptr<bool> check_failed) const {
+	// the metadata catalog can be detached or attached again under the attach of the branch
+	if (!SupportsBranchWrites()) {
+		if (check_failed) {
+			*check_failed = true;
+		}
+		ThrowUnsupportedBranchWrites();
+	}
 }
 
 bool DuckLakeTransaction::HasNewNameMaps() const {
@@ -1650,6 +1667,18 @@ void DuckLakeTransaction::FlushChanges() {
 	forget_columns_with_values();
 }
 
+void DuckLakeTransaction::VerifyAttachedChain(optional_ptr<bool> check_failed) {
+	auto branches = metadata_manager->LoadBranches();
+	try {
+		ducklake_catalog.VerifyAttachedChain(branches);
+	} catch (...) {
+		if (check_failed) {
+			*check_failed = true;
+		}
+		throw;
+	}
+}
+
 void DuckLakeTransaction::CleanupFiles() {
 	state->CleanupFiles();
 }
@@ -2038,20 +2067,10 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 	context.commit_chain = ducklake_catalog.AttachedChain();
 	if (ducklake_catalog.OnBranch()) {
 		context.verify_branch_writes = [&]() {
-			// the metadata catalog can be detached or attached again under the attach of the branch
-			if (!SupportsBranchWrites()) {
-				branch_check_failed = true;
-				ThrowUnsupportedBranchWrites();
-			}
+			VerifyBranchWrites(branch_check_failed);
 		};
 		context.verify_commit_chain = [&]() {
-			auto branches = metadata_manager->LoadBranches();
-			try {
-				ducklake_catalog.VerifyAttachedChain(branches);
-			} catch (...) {
-				branch_check_failed = true;
-				throw;
-			}
+			VerifyAttachedChain(branch_check_failed);
 		};
 	}
 	context.snapshot_and_stats_query =

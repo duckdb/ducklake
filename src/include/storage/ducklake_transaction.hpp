@@ -486,6 +486,10 @@ public:
 
 private:
 	void FlushChanges();
+	//! Fails where the metadata catalog of an attach at a branch does not support its writes, which sets check_failed
+	void VerifyBranchWrites(optional_ptr<bool> check_failed = nullptr) const;
+	//! Lists the branch rows and fails when they no longer give the attached branch its chain, which sets check_failed
+	void VerifyAttachedChain(optional_ptr<bool> check_failed = nullptr);
 	unique_ptr<Connection> NewMetadataConnection();
 	void BeginMetadataTransaction();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
