@@ -684,7 +684,9 @@
         "test/sql/branches/branch_merge_reset.test",
         "test/sql/branches/branch_merge_reset_concurrent.test",
         "test/sql/branches/branch_merge_reset_nested.test",
-        "test/sql/branches/branch_merge_reset_sweep.test"
+        "test/sql/branches/branch_merge_reset_sweep.test",
+        "test/sql/branches/branch_write_read_committed_rule_postgres.test",
+        "test/sql/branches/branch_write_remove_partial_file.test"
       ]
     }
   ]
