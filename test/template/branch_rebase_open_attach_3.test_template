@@ -486,13 +486,20 @@ SELECT count(*) FROM ducklake_delete_orphaned_files('side_reader', dry_run => tr
 ----
 0
 
-# nor does a statement that names no table of the attach in the client whose default database it is
+# nor does a statement that binds no function and no table in the client whose default database it is
 query I home
 SELECT 42
 ----
 42
 
 foreach reads <variable:reader_reads>
+
+# the engine binds a function through the default database, so a sum of that client asks the attach as a scan does
+onlyif reads=snapshot
+query I home
+SELECT 1 + 1
+----
+2
 
 # behind them a scan answers at the head of its transaction where the attach holds one snapshot
 onlyif reads=snapshot
@@ -507,7 +514,13 @@ SELECT count(*) FROM t
 ----
 5
 
-# where it reads what is committed the scan of each is refused
+# where it reads what is committed the sum and the scan of each are refused
+onlyif reads=committed
+statement error home
+SELECT 1 + 1
+----
+The branch "side" that DuckLake "side_home" is attached at was reset: detach and attach it again
+
 onlyif reads=committed
 statement error r_quiet
 SELECT count(*) FROM side_reader.t
@@ -527,6 +540,12 @@ COMMIT
 
 statement ok home
 COMMIT
+
+# on every catalog the sum is refused in the next transaction of that client
+statement error home
+SELECT 1 + 1
+----
+The branch "side" that DuckLake "side_home" is attached at was reset: detach and attach it again
 
 # a USE of two parts leaves the attach that ended
 statement ok home
