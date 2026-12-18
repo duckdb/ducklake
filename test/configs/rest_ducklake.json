@@ -524,6 +524,7 @@
         "test/sql/sorted_table/set_sorted_by_rollback_mixed.test",
         "test/sql/stats/alter_type_stats_reseed.test",
         "test/sql/stats/float_to_double_retype_stats.test",
+        "test/sql/stats/json_bounds_other_type.test",
         "test/sql/stats/min_max_nested_leaf_rewrite_corruption.test",
         "test/sql/stats/min_max_optimization_truncated_strings.test",
         "test/sql/stats/nan_column_stats_missing_min.test",

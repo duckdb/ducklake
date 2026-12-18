@@ -428,6 +428,10 @@ unique_ptr<BaseStatistics> DuckLakeColumnStats::CreateGeometryStats() const {
 
 unique_ptr<BaseStatistics> DuckLakeColumnStats::CreateStringStats() const {
 	auto stats = StringStats::CreateUnknown(type);
+	if (!BoundsAreTrusted(type)) {
+		SetValidity(stats);
+		return stats.ToUnique();
+	}
 	if (has_min) {
 		StringStats::SetMin(stats, string_t(min),
 		                    EffectiveMinIsExact() ? StringStatsType::EXACT_STATS : StringStatsType::TRUNCATED_STATS);
@@ -438,6 +442,11 @@ unique_ptr<BaseStatistics> DuckLakeColumnStats::CreateStringStats() const {
 	}
 	SetValidity(stats);
 	return stats.ToUnique();
+}
+
+bool DuckLakeColumnStats::BoundsAreTrusted(const LogicalType &type) {
+	// older versions changed columns of any type to JSON and kept the bounds of the old type for its files
+	return !type.IsJSONType();
 }
 
 bool DuckLakeColumnStats::StatsFromBounds(const LogicalType &type) {
