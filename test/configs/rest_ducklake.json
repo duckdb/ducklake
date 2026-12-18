@@ -897,7 +897,10 @@
         "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
         "test/sql/quack/branch_write_delete_fallback_date.test",
         "test/sql/data_inlining/postgres_inlined_end_stays_beside_version.test",
-        "test/sql/data_inlining/postgres_inlined_end_waits_for_late_payload.test"
+        "test/sql/data_inlining/postgres_inlined_end_waits_for_late_payload.test",
+        "test/sql/branches/branch_write_read_committed_rule_postgres.test",
+        "test/sql/quack/staged_commit_unknown_publication.test",
+        "test/sql/quack/rest_over_quack_unknown_publication.test"
       ]
     },
     {
@@ -1074,7 +1077,8 @@
         "test/sql/branches/branch_write_expire_rewrite_snapshot.test",
         "test/sql/branches/branch_write_feed_rewrite_below_fork.test",
         "test/sql/branches/branch_write_rewrite_same_id.test",
-        "test/sql/branches/branch_write_rewrite_lookup_statements.test"
+        "test/sql/branches/branch_write_rewrite_lookup_statements.test",
+        "test/sql/branches/branch_write_remove_partial_file.test"
       ]
     },
     {

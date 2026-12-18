@@ -67,7 +67,11 @@ static void DuckLakeCommitExecute(ClientContext &context, TableFunctionInput &da
 			ErrorOfCommitOutcome(commit.GetCommitOutcome(), error).Throw();
 		}
 		if (error.Type() != ExceptionType::INTERNAL) {
-			throw;
+			if (DuckLakeTransactionState::IsCommitRejection(error)) {
+				throw;
+			}
+			// a client takes an error without the start of a rejection for a commit of unknown publication
+			error.Throw("Server-side ducklake_commit failed: ");
 		}
 		// an internal error would invalidate the server database, which hosts the catalogs of other clients too
 		auto message = "Server-side ducklake_commit failed with an internal error: " + error.RawMessage();
