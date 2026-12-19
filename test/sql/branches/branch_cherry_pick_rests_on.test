@@ -226,12 +226,12 @@ SELECT list(id ORDER BY id) FROM lake.t
 statement error
 WITH d AS (DELETE FROM lake.t WHERE id = 4) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 7)
 ----
-Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 WITH u AS (UPDATE lake.t SET b = 0 WHERE id = 3) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 7)
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 # the scans of the pick are bound ahead of that write and would miss it on a row its transaction wrote before
 statement ok
@@ -243,7 +243,7 @@ UPDATE lake.t SET a = a WHERE id IN (1, 2)
 statement error
 WITH u AS (UPDATE lake.t SET a = 77 WHERE id = 1) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4)
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement ok
 ROLLBACK
@@ -252,31 +252,31 @@ ROLLBACK
 statement error
 DELETE FROM lake.t USING summary((SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4))) p WHERE lake.t.id = 2
 ----
-Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 UPDATE lake.t SET b = 99 FROM summary((SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4))) p WHERE lake.t.id = 2
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 MERGE INTO lake.t USING range((SELECT rows_updated FROM ducklake_cherry_pick('lake', 'dev', 4))) p ON lake.t.id = 2
 WHEN MATCHED THEN DELETE
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 WITH p AS (SELECT * FROM summary((SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4)))),
     d AS (DELETE FROM lake.t WHERE id = 2)
 SELECT table_name, rows_updated FROM p
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 WITH d AS (DELETE FROM lake.t WHERE id = 2)
 SELECT table_name, rows_updated FROM summary((SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4)))
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 query IT
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t)
@@ -347,20 +347,36 @@ UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4)
 ----
 ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
 
-# a statement of that kind is refused when it is prepared
-statement error
+# a PREPARE plans nothing, a statement of that kind is refused when it is executed
+statement ok
 PREPARE remove_beside_pick AS SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file'))
 UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4)
+
+statement error
+EXECUTE remove_beside_pick
 ----
 ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
 
-# so is a statement that asks no row of one of the two calls, whose plan drops that call
-statement error
+statement ok
+DEALLOCATE remove_beside_pick
+
+# a statement that asks no row of the pick plans no pick, the call runs alone and removes the file with its rows
+statement ok
+BEGIN
+
+statement ok
 SELECT * FROM (SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4) LIMIT 0)
 UNION ALL SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file'))
-----
-ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
 
+query I
+SELECT count(*) FROM lake.t
+----
+0
+
+statement ok
+ROLLBACK
+
+# a statement that asks no row of the call still plans the pick and is refused
 statement error
 SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4)
 UNION ALL SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file')) WHERE false
@@ -442,30 +458,395 @@ PIVOT (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 7)) ON table_name USING
 ----
 Cannot cherry pick snapshot 7 of branch "dev": it deletes row 2 of table "t", which the attached branch does not hold
 
-# FIXME: a scan bound ahead of the pick of its statement and started behind it reads neither version of an updated row
-statement ok
-BEGIN
-
-query IT
+# a statement holds no pick beside a scan of a table of the same attach, it is refused where it plans the pick
+statement error
 WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4))
 SELECT p.rows_updated, list((t.rowid, t.a) ORDER BY t.rowid) FROM lake.t t, p GROUP BY ALL
 ----
-1	[(1, 2), (2, 3), (3, 4)]
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
-# the pick landed whole, the next statement reads the row it updated under its row id
-query I
-SELECT list((rowid, a) ORDER BY rowid) FROM lake.t
+statement error
+WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4))
+SELECT p.rows_updated, list((t.rowid, t.a) ORDER BY t.rowid) FROM p, lake.t t GROUP BY ALL
 ----
-[(0, 50), (1, 2), (2, 3), (3, 4)]
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+# so is a join of the two in either order, beside a commit that deletes and beside one that only inserts
+statement error
+SELECT p.rows_deleted, list(t.id ORDER BY t.id) FROM lake.t t, ducklake_cherry_pick('lake', 'dev', 7) p GROUP BY ALL
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement error
+SELECT p.rows_inserted, list(t.id ORDER BY t.id) FROM ducklake_cherry_pick('lake', 'dev', 8) p, lake.t t GROUP BY ALL
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+# a union of the two in either order, a scalar subquery and an EXISTS over the table are refused the same way
+statement error
+SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4) UNION ALL SELECT id::VARCHAR FROM lake.t
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement error
+SELECT id::VARCHAR FROM lake.t UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 4)
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement error
+SELECT rows_updated, (SELECT list(id ORDER BY id) FROM lake.t) FROM ducklake_cherry_pick('lake', 'dev', 4)
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement error
+SELECT rows_deleted, EXISTS (SELECT 1 FROM lake.t WHERE id = 3) FROM ducklake_cherry_pick('lake', 'dev', 7)
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+# so is a scan of a table the commit does not touch
+statement error
+SELECT p.rows_updated, list(o.id ORDER BY o.id) FROM lake.o o, ducklake_cherry_pick('lake', 'dev', 4) p GROUP BY ALL
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+# a temporary view and a table macro over the table scan it in the statement that reads them
+statement ok
+CREATE TEMP VIEW rows_of_t AS SELECT rowid AS row_id, * FROM lake.t
 
 statement ok
-ROLLBACK
+CREATE TEMP MACRO scan_of_t() AS TABLE SELECT rowid AS row_id, * FROM lake.t
+
+statement error
+SELECT p.rows_updated, list((v.row_id, v.a) ORDER BY v.row_id)
+FROM rows_of_t v, ducklake_cherry_pick('lake', 'dev', 4) p GROUP BY ALL
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement error
+SELECT p.rows_updated, list((m.row_id, m.a) ORDER BY m.row_id)
+FROM ducklake_cherry_pick('lake', 'dev', 4) p, scan_of_t() m GROUP BY ALL
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+# a view over the pick beside a scan is created, a read of it is refused where it plans the pick
+statement ok
+CREATE TEMP VIEW pick_beside_scan AS
+SELECT p.rows_updated, t.id FROM lake.t t, ducklake_cherry_pick('lake', 'dev', 4) p
+
+statement error
+SELECT * FROM pick_beside_scan
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement ok
+DROP VIEW pick_beside_scan
+
+# an INSERT and a CREATE TABLE AS whose source scans a table of the lake beside the pick are refused
+statement error
+INSERT INTO lake.t SELECT t.id + 100, t.a, p.rows_updated FROM lake.t t, ducklake_cherry_pick('lake', 'dev', 4) p
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement error
+CREATE TABLE lake.kept AS SELECT t.id, p.rows_updated FROM lake.t t, ducklake_cherry_pick('lake', 'dev', 4) p
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+# the statement is refused under EXPLAIN, which plans it
+statement error
+EXPLAIN SELECT p.rows_updated, t.id FROM lake.t t, ducklake_cherry_pick('lake', 'dev', 4) p
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+# a DESCRIBE and a PREPARE plan nothing, the prepared statement is refused when it is executed
+query TTTTTT
+DESCRIBE SELECT p.rows_updated, t.id FROM ducklake_cherry_pick('lake', 'dev', 4) p, lake.t t
+----
+rows_updated	BIGINT	YES	NULL	NULL	NULL
+id	INTEGER	YES	NULL	NULL	NULL
+
+statement ok
+PREPARE scan_beside_pick AS SELECT p.rows_updated, t.id FROM lake.t t, ducklake_cherry_pick('lake', 'dev', 4) p
+
+statement error
+EXECUTE scan_beside_pick
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement ok
+DEALLOCATE scan_beside_pick
+
+# so is a prepared statement whose pick takes a parameter
+statement ok
+PREPARE scan_beside_pick AS WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', ?))
+SELECT p.rows_updated, list((t.rowid, t.a) ORDER BY t.rowid) FROM lake.t t, p GROUP BY ALL
+
+statement error
+EXECUTE scan_beside_pick(4)
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement ok
+DEALLOCATE scan_beside_pick
+
+# a statement that asks no row of the pick plans no pick, it reads the table and picks nothing
+query I
+SELECT id FROM lake.t
+UNION ALL SELECT rows_updated FROM (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4) LIMIT 0) ORDER BY 1
+----
+1
+2
+3
+4
 
 # none of these statements left a row of its own
 query IT
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t)
 ----
 3	[(0, 1, 1, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
+# where a binder error leaves a transaction open, the refused statement leaves it to the next one, which picks
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement error
+SELECT p.rows_updated, t.id FROM lake.t t, ducklake_cherry_pick('lake', 'dev', 4) p
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement error
+SELECT p.rows_updated, t.id FROM ducklake_cherry_pick('lake', 'dev', 4) p, lake.t t
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+# so does a prepared statement that is refused when it is executed
+statement ok
+PREPARE scan_beside_pick AS SELECT p.rows_updated, t.id FROM lake.t t, ducklake_cherry_pick('lake', 'dev', 4) p
+
+statement error
+EXECUTE scan_beside_pick
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement ok
+DEALLOCATE scan_beside_pick
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	0	1	0
+
+# the pick landed whole, the next statement reads the row it updated under its row id
+query I
+SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t
+----
+[(0, 1, 50, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
+statement ok
+ROLLBACK
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+# a scan through another attach of the lake reads what is committed and shares a statement with a pick
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS second (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+query IT
+SELECT p.rows_updated, list((t.rowid, t.id, t.a, t.b) ORDER BY t.rowid)
+FROM second.t t, ducklake_cherry_pick('lake', 'dev', 4) p GROUP BY ALL
+----
+1	[(0, 1, 1, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
+# the pick of each of these statements lands whole, the next statement reads the row it updated under its row id
+query I
+SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t
+----
+[(0, 1, 50, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query IT
+SELECT p.rows_updated, list((t.rowid, t.id, t.a, t.b) ORDER BY t.rowid)
+FROM ducklake_cherry_pick('lake', 'dev', 4) p, second.t t GROUP BY ALL
+----
+1	[(0, 1, 1, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
+query I
+SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t
+----
+[(0, 1, 50, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
+statement ok
+ROLLBACK
+
+# so does a scan through the attach of the branch, which reads the rows of dev
+statement ok
+BEGIN
+
+query IT
+SELECT p.rows_updated, list((t.rowid, t.id, t.a, t.b) ORDER BY t.rowid)
+FROM dev_at.t t, ducklake_cherry_pick('lake', 'dev', 4) p GROUP BY ALL
+----
+1	[(7, 10, 100, 10)]
+
+query I
+SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t
+----
+[(0, 1, 50, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query IT
+SELECT p.rows_updated, list((t.rowid, t.id, t.a, t.b) ORDER BY t.rowid)
+FROM ducklake_cherry_pick('lake', 'dev', 4) p, dev_at.t t GROUP BY ALL
+----
+1	[(7, 10, 100, 10)]
+
+query I
+SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t
+----
+[(0, 1, 50, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
+statement ok
+ROLLBACK
+
+# a scan at a snapshot reads the rows of that snapshot beside a pick, in either order
+statement ok
+BEGIN
+
+query IT
+SELECT p.rows_updated, list((t.rowid, t.id, t.a, t.b) ORDER BY t.rowid)
+FROM lake.t t AT (VERSION => 3), ducklake_cherry_pick('lake', 'dev', 4) p GROUP BY ALL
+----
+1	[(0, 1, 1, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
+query I
+SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t
+----
+[(0, 1, 50, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query IT
+SELECT p.rows_updated, list((t.rowid, t.id, t.a, t.b) ORDER BY t.rowid)
+FROM ducklake_cherry_pick('lake', 'dev', 4) p, lake.t t AT (VERSION => 3) GROUP BY ALL
+----
+1	[(0, 1, 1, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
+query I
+SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t
+----
+[(0, 1, 50, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
+statement ok
+ROLLBACK
+
+# the change feed reads what was committed ahead of the pick, in either order
+statement ok
+BEGIN
+
+query IT
+SELECT p.rows_updated, list((f.snapshot_id, f.rowid, f.change_type, f.id) ORDER BY f.rowid)
+FROM lake.table_changes('t', 0, 3) f, ducklake_cherry_pick('lake', 'dev', 4) p GROUP BY ALL
+----
+1	[(3, 0, insert, 1), (3, 1, insert, 2), (3, 2, insert, 3), (3, 3, insert, 4)]
+
+query I
+SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t
+----
+[(0, 1, 50, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query IT
+SELECT p.rows_updated, list((f.snapshot_id, f.rowid, f.change_type, f.id) ORDER BY f.rowid)
+FROM ducklake_cherry_pick('lake', 'dev', 4) p, lake.table_changes('t', 0, 3) f GROUP BY ALL
+----
+1	[(3, 0, insert, 1), (3, 1, insert, 2), (3, 2, insert, 3), (3, 3, insert, 4)]
+
+query I
+SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t
+----
+[(0, 1, 50, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
+statement ok
+ROLLBACK
+
+# the functions that list files, snapshots and tables answer the state ahead of the pick
+statement ok
+BEGIN
+
+query ITTIT
+SELECT p.rows_updated, (SELECT (count(*), count(delete_file)) FROM ducklake_list_files('lake', 't')),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')),
+    (SELECT id FROM lake.current_snapshot()),
+    (SELECT list((table_name, file_count, delete_file_count) ORDER BY table_name) FROM ducklake_table_info('lake'))
+FROM ducklake_cherry_pick('lake', 'dev', 4) p
+----
+1	(1, 0)	[0, 1, 2, 3]	3	[(o, 1, 0), (t, 1, 0)]
+
+query I
+SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t
+----
+[(0, 1, 50, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
+statement ok
+ROLLBACK
+
+# a WITH member that the statement never reads is not bound, a scan in it leaves the pick to land
+statement ok
+BEGIN
+
+query TTIII
+WITH unread AS (SELECT * FROM lake.t) SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	0	1	0
+
+query I
+SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t
+----
+[(0, 1, 50, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
+statement ok
+ROLLBACK
+
+# nor is a call in such a member bound, the statement reads the rows of the fork and nothing lands
+query I
+WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4))
+SELECT list((rowid, id, a, b) ORDER BY rowid) FROM lake.t
+----
+[(0, 1, 1, 1), (1, 2, 2, 2), (2, 3, 3, 3), (3, 4, 4, 4)]
+
+query I
+SELECT id FROM lake.current_snapshot()
+----
+3
+
+statement ok
+DETACH second
 
 # two picks that rest on each other land in one transaction, the second updates the version the first wrote
 statement ok
@@ -663,6 +1044,114 @@ query I
 SELECT list(id ORDER BY rowid) FROM lake.t
 ----
 [1, 10, 11, 10]
+
+# a listing binds a view for its columns and plans nothing, a view over a call picks nothing when it is listed
+statement ok
+CREATE TEMP VIEW picked_inserts AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 8)
+
+statement ok
+CREATE TEMP VIEW picked_delete AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 13)
+
+# the columns of two views over calls are listed in one statement, beside a scan and beside a file function
+query III
+SELECT (SELECT count(*) FROM pragma_table_info('picked_inserts')),
+    (SELECT count(*) FROM pragma_table_info('picked_delete')), (SELECT count(*) FROM lake.t)
+----
+5	5	4
+
+query II
+SELECT (SELECT count(*) FROM ducklake_flush_inlined_data('lake')),
+    (SELECT count(*) FROM pragma_table_info('picked_inserts'))
+----
+0	5
+
+# where a binder error leaves a transaction open, a listing behind the sink of a pick answers and the pick lands whole
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.o VALUES (77)
+
+query II
+SELECT p.rows_inserted, (SELECT count(*) FROM pragma_table_info('rows_of_t') WHERE p.rows_inserted >= 0)
+FROM ducklake_cherry_pick('lake', 'dev', 8) p
+----
+2	4
+
+statement ok
+COMMIT
+
+query TT
+SELECT (SELECT list(id ORDER BY rowid) FROM lake.t), (SELECT list(id ORDER BY id) FROM lake.o)
+----
+[1, 10, 11, 10, 10, 11]	[2, 77]
+
+# the columns of the two views over calls are listed behind a pick that has ended, which lands once
+statement ok
+BEGIN
+
+query III
+WITH p AS MATERIALIZED (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 8))
+SELECT (SELECT count(*) FROM p), (SELECT count(*) FROM pragma_table_info('picked_inserts')),
+    (SELECT count(*) FROM pragma_table_info('picked_delete'))
+----
+1	5	5
+
+statement ok
+COMMIT
+
+query T
+SELECT list(id ORDER BY rowid) FROM lake.t
+----
+[1, 10, 11, 10, 10, 11, 10, 11]
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+# views of the lake over the table and over a call, a new attach has bound neither
+statement ok
+CREATE VIEW lake.rows_view AS SELECT id, a, b FROM lake.t
+
+statement ok
+CREATE VIEW lake.picked_view AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 8)
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a listing binds both for their columns, it plans no pick and each view keeps its columns
+query TI
+SELECT table_name, count(*) FROM duckdb_columns() WHERE database_name = 'lake' AND table_name LIKE '%view'
+GROUP BY ALL ORDER BY ALL
+----
+picked_view	5
+rows_view	3
+
+# the columns of the view over the table are listed beside a pick, which is no scan of the table
+statement ok
+BEGIN
+
+query II
+SELECT p.rows_inserted, (SELECT count(*) FROM pragma_table_info('lake.rows_view'))
+FROM ducklake_cherry_pick('lake', 'dev', 8) p
+----
+2	3
+
+statement ok
+ROLLBACK
+
+# the listing behind that statement reads the columns as they are
+query TI
+SELECT table_name, count(*) FROM duckdb_columns() WHERE database_name = 'lake' AND table_name LIKE '%view'
+GROUP BY ALL ORDER BY ALL
+----
+picked_view	5
+rows_view	3
 
 # dev reads what it read
 query II

@@ -413,18 +413,17 @@ public:
 	bool ChangesMadeBesidesMerges() const;
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
-	//! Binds the one cherry pick a statement may hold, resolves the chain of its branch and returns the commit unread
-	shared_ptr<DuckLakePickedCommit> BindPickedCommit(ClientContext &context, const string &branch_name,
-	                                                  idx_t snapshot_id);
+	//! Binds a cherry pick, resolves the chain of its branch and returns the commit unread
+	shared_ptr<DuckLakePickedCommit> BindPickedCommit(const string &branch_name, idx_t snapshot_id);
 	//! Reads the bound commit and the snapshot before it over the chain of its branch, fails unless it is picked
 	void ReadPickedCommit(DuckLakePickedCommit &commit);
 	//! Fails with a conflict when the branch of the bound commit or a snapshot row that its read found is gone since
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
-	//! Sets the query whose statement holds a cherry pick, MAXIMUM_QUERY_ID while the steps of that pick are planned
-	void SetPickQuery(idx_t query);
-	//! Fails for a delete, an update or a merge of a statement that holds a cherry pick
-	void VerifyNoBoundPick(ClientContext &context);
-	//! Notes that the running query bound a function, fails in the statement of a cherry pick
+	//! Notes that the running query plans a cherry pick, fails if it plans a second or bound a function or a scan
+	void PlanPickAlone(ClientContext &context);
+	//! Whether the running query planned a cherry pick
+	bool QueryPlannedPick(ClientContext &context);
+	//! Notes that the running query bound a function or a scan of a table, a cherry pick it plans is refused
 	void BindWithoutPick(ClientContext &context, const string &function_name);
 	//! Notes that the steps of a cherry pick begin to run, the transaction commits only once the pick is recorded
 	void BeginPick();
