@@ -1058,6 +1058,9 @@ public:
 	static void ReadBranchHead(DuckLakeBranchMerge &merge, QueryResult &result);
 	//! A branch to merge with the newest snapshot it holds
 	DuckLakeBranchMerge LoadBranchMerge(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
+	//! The statement that counts what a merge does not replay of the commits a reset kept: the files that hold a
+	//! row or a deletion of an undone commit, and the data files with delete files on both sides of a reset
+	static string UnmergedKeptFilesQuery(const DuckLakeBranchChain &rows);
 	//! The statements that give the commits a reset kept under a merged branch the id of the branch
 	static string FoldKeptCommitsSql(const DuckLakeBranchMerge &merge);
 	//! The same for the inlined deletions of those commits

@@ -1308,6 +1308,24 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		                            "behind the snapshot it continues from",
 		                            name, fork + 1);
 	}
+	if (source.Segments().size() > 1) {
+		// a reader leaves out what lies above the cap of a row without a name and takes the nearest delete file
+		auto unmerged =
+		    read(DuckLakeMetadataManager::UnmergedKeptFilesQuery(source), "the files of the commits a reset kept");
+		for (auto &row : *unmerged) {
+			if (row.GetValue<idx_t>(1) == 0) {
+				continue;
+			}
+			if (row.GetValue<string>(0) == "undone") {
+				throw NotImplementedException("Cannot merge branch \"%s\" yet, a file of the commits its reset kept "
+				                              "holds rows or deletions of the commits the reset undid",
+				                              name);
+			}
+			throw NotImplementedException("Cannot merge branch \"%s\" yet, it deleted from a data file before and "
+			                              "behind the snapshot it was reset to",
+			                              name);
+		}
+	}
 	if (merge.snapshot_offset == 0) {
 		return;
 	}

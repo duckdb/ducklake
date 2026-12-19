@@ -1253,13 +1253,15 @@
         "test/sql/branches/branch_merge_reset_child.test",
         "test/sql/branches/branch_merge_reset_concurrent.test",
         "test/sql/branches/branch_merge_reset_conflict.test",
+        "test/sql/branches/branch_merge_reset_deleted_twice.test",
         "test/sql/branches/branch_merge_reset_expired.test",
         "test/sql/branches/branch_merge_reset_kept.test",
         "test/sql/branches/branch_merge_reset_maintained.test",
         "test/sql/branches/branch_merge_reset_nested.test",
         "test/sql/branches/branch_merge_reset_sweep.test",
         "test/sql/branches/branch_merge_reset_tags.test",
-        "test/sql/branches/branch_merge_reset_twice.test"
+        "test/sql/branches/branch_merge_reset_twice.test",
+        "test/sql/branches/branch_merge_reset_undone_rows.test"
       ]
     }
   ]

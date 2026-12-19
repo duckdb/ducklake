@@ -125,7 +125,8 @@ statement ok
 CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
 
 query I
-SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet')
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet')) +
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.puffin'))
 ----
 4
 
