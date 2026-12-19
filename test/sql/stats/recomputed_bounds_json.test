@@ -1,0 +1,96 @@
+# name: test/sql/stats/recomputed_bounds_json.test
+# description: A dropped data file recomputes the table bounds of a JSON column with inlined rows, in binary order
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/recomputed_bounds_json', DATA_INLINING_ROW_LIMIT 10)
+
+# each table has a data file with 20 rows of "Y" and the inlined rows "Y" and "a"
+foreach tbl deleted updated truncated merged
+
+statement ok
+CREATE TABLE ducklake.${tbl} (id INTEGER, payload JSON)
+
+statement ok
+INSERT INTO ducklake.${tbl} SELECT i, '"Y"' FROM range(1, 21) g(i)
+
+statement ok
+INSERT INTO ducklake.${tbl} VALUES (21, '"Y"'), (22, '"a"')
+
+endloop
+
+# a row that was inlined as text before the column became JSON
+statement ok
+CREATE TABLE ducklake.altered (id INTEGER, payload VARCHAR)
+
+statement ok
+INSERT INTO ducklake.altered SELECT i, '"Y"' FROM range(1, 21) g(i)
+
+statement ok
+INSERT INTO ducklake.altered VALUES (21, '"Y"')
+
+statement ok
+ALTER TABLE ducklake.altered ALTER COLUMN payload SET DATA TYPE JSON
+
+statement ok
+INSERT INTO ducklake.altered VALUES (22, '"a"')
+
+# "a" sorts before "Y" under nocase and after it in binary order
+statement ok
+SET GLOBAL default_collation = 'nocase'
+
+# each statement drops the data file
+statement ok
+DELETE FROM ducklake.deleted WHERE id <= 20
+
+statement ok
+UPDATE ducklake.updated SET id = id + 100 WHERE id <= 20
+
+statement ok
+TRUNCATE ducklake.truncated
+
+statement ok
+MERGE INTO ducklake.merged USING (SELECT i AS id FROM range(1, 21) g(i)) s ON merged.id = s.id WHEN MATCHED THEN DELETE
+
+statement ok
+DELETE FROM ducklake.altered WHERE id <= 20
+
+statement ok
+RESET GLOBAL default_collation
+
+query I
+SELECT count(*) FROM ducklake.truncated
+----
+0
+
+foreach tbl deleted updated merged altered
+
+query I
+SELECT payload FROM ducklake.${tbl} WHERE payload > '"Z"'
+----
+"a"
+
+query II
+SELECT min(payload), max(payload) FROM ducklake.${tbl}
+----
+"Y"	"a"
+
+statement ok
+DELETE FROM ducklake.${tbl} WHERE payload <= '"Z"'
+
+query II
+SELECT id, payload FROM ducklake.${tbl}
+----
+22	"a"
+
+endloop
