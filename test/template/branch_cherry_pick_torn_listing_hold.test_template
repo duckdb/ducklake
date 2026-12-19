@@ -1,0 +1,77 @@
+# Holds scans of the delete files of {schema} in the server by a plan of reads, needs pg and a lake at {schema}
+
+# the scans of the scanner over the delete files are counted, a plan names the ones that wait and their release
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE {schema}.read_count')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE {schema}.hold_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE {schema}.read_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TABLE {schema}.hold_plan (read_no BIGINT PRIMARY KEY, release_no BIGINT)')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE {schema}.ducklake_delete_file RENAME TO ducklake_delete_file_rows')
+
+# a listing of the change feed scans the rows of the delete files ahead of their events, the planned scan waits there
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION {schema}.hold_read() RETURNS SETOF {schema}.ducklake_delete_file_rows
+LANGUAGE plpgsql VOLATILE AS $f$
+DECLARE
+    n BIGINT;
+    k BIGINT;
+BEGIN
+    IF current_query() LIKE ''COPY (SELECT "%FROM "{schema}"."ducklake_delete_file"%'' THEN
+        n := nextval(''{schema}.read_count'');
+        SELECT release_no INTO k FROM {schema}.hold_plan WHERE read_no = n;
+        IF k IS NOT NULL THEN
+            PERFORM setval(''{schema}.hold_began'', k);
+            FOR tick IN 1..2400 LOOP
+                IF (SELECT is_called AND last_value >= k FROM {schema}.read_released) THEN
+                    RETURN;
+                END IF;
+                PERFORM pg_sleep(0.05);
+            END LOOP;
+            RAISE EXCEPTION ''the scan of the delete files was never released'';
+        END IF;
+    END IF;
+    RETURN;
+END $f$')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW {schema}.ducklake_delete_file AS
+    SELECT * FROM {schema}.ducklake_delete_file_rows UNION ALL SELECT * FROM {schema}.hold_read()')
+
+# a commit writes its delete files through the view and removes the ones it replaces
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION {schema}.write_rows() RETURNS trigger LANGUAGE plpgsql AS $t$
+BEGIN
+    IF TG_OP <> ''INSERT'' THEN
+        DELETE FROM {schema}.ducklake_delete_file_rows r WHERE r.delete_file_id = OLD.delete_file_id;
+    END IF;
+    IF TG_OP = ''DELETE'' THEN
+        RETURN OLD;
+    END IF;
+    INSERT INTO {schema}.ducklake_delete_file_rows VALUES (NEW.*);
+    RETURN NEW;
+END $t$')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER write_rows INSTEAD OF INSERT OR UPDATE OR DELETE
+    ON {schema}.ducklake_delete_file FOR EACH ROW EXECUTE FUNCTION {schema}.write_rows()')
+
+# the other thread goes on once the scan of a release waits, and lets it go on behind its commit
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION {schema}.hold_wait(k BIGINT) RETURNS BIGINT LANGUAGE plpgsql AS $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called AND last_value >= k FROM {schema}.hold_began) THEN
+            RETURN k;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''no scan of the delete files waited'';
+END $w$')

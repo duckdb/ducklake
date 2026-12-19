@@ -1,0 +1,277 @@
+# name: test/sql/branches/branch_cherry_pick_segments.test
+# description: a cherry pick reads a commit inside a dated delete file, inside a partial file and behind a reset
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of dev are made as commits of main through an attach of their own and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE seed.f (i INTEGER)
+
+statement ok
+CREATE TABLE seed.c (i INTEGER)
+
+statement ok
+CREATE TABLE seed.g (i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO seed.f VALUES (1), (2), (3), (4), (5), (6)
+
+statement ok
+INSERT INTO seed.g VALUES (1), (2), (3)
+
+statement ok
+COMMIT
+
+statement ok
+SET VARIABLE fork_bytes_f = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 1)
+
+statement ok
+SET VARIABLE fork_bytes_g = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 3)
+
+# the snapshots 5 and 6 insert into c, snapshot 7 merges their files into one that dates each row
+statement ok
+INSERT INTO seed.c VALUES (1), (2)
+
+statement ok
+INSERT INTO seed.c VALUES (3), (4)
+
+statement ok
+CALL ducklake_merge_adjacent_files('seed', 'c')
+
+# the snapshots 8 to 10 delete one row of f each, its delete file dates the three positions
+statement ok
+DELETE FROM seed.f WHERE i = 1
+
+statement ok
+DELETE FROM seed.f WHERE i = 2
+
+statement ok
+DELETE FROM seed.f WHERE i = 3
+
+statement ok
+DETACH seed
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 4 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 4 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 4 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1 WHERE snapshot_id > 4 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+
+# main counts the rows and bytes of its own files again
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 6, file_size_bytes = getvariable('fork_bytes_f') WHERE table_id = 1
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 0, file_size_bytes = 0 WHERE table_id = 2
+
+# one file of c holds the rows of two snapshots, one delete file of f the positions of three
+query III
+SELECT d.record_count, d.partial_max, e.snapshot_id FROM meta.ducklake_data_file d
+JOIN meta.ducklake_file_visibility e USING (data_file_id) WHERE d.table_id = 2 AND NOT e.is_delete
+    AND d.partial_max IS NOT NULL
+----
+4	6	5
+
+query III
+SELECT d.delete_count, d.partial_max, e.snapshot_id FROM meta.ducklake_delete_file d
+JOIN meta.ducklake_delete_file_visibility e USING (delete_file_id) WHERE d.table_id = 1 AND NOT e.is_delete
+----
+3	10	8
+
+# the picks of the two inserts read their rows inside the merged file, the commit that merged is not picked
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	c	2	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	c	2	0	0
+
+query I
+SELECT list(i ORDER BY rowid) FROM lake.c
+----
+[1, 2, 3, 4]
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+it holds the change merge_adjacent:2, only inserts, updates and deletes of rows are picked
+
+# the pick of the third delete reads its position inside the delete file, behind the two it dated before
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	f	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+main	f	0	0	1
+
+query I
+SELECT list(i ORDER BY i) FROM lake.f
+----
+[2, 4, 5, 6]
+
+# dev is reset to its snapshot 9, the delete file of f holds a position on either side of it
+statement ok
+CALL ducklake_reset_branch('lake', 'dev', version => 9)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	4
+2	dev	1	9
+
+query I
+SELECT id FROM lake.current_snapshot()
+----
+9
+
+# a number above the head of the name is no snapshot of its lineage, the retired id holds one under it
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 10
+----
+1
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+No snapshot found at version 10 of branch "dev"
+
+# the id 2 of dev commits snapshot 10 again, made as a commit of main, it inserts into f and deletes from g
+statement ok
+SET VARIABLE count_f = (SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 1)
+
+statement ok
+SET VARIABLE bytes_f = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO seed.f VALUES (99)
+
+statement ok
+DELETE FROM seed.g WHERE i = 2
+
+statement ok
+COMMIT
+
+statement ok
+DETACH seed
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 2 WHERE snapshot_id > 9 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 2 WHERE snapshot_id > 9 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 2 WHERE snapshot_id > 9 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 2 WHERE snapshot_id > 9 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = getvariable('count_f'), file_size_bytes = getvariable('bytes_f')
+    WHERE table_id = 1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_at (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query IIII
+SELECT (SELECT id FROM dev_at.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev_at.f),
+    (SELECT list(i ORDER BY i) FROM dev_at.c), (SELECT list(i ORDER BY i) FROM dev_at.g)
+----
+10	[3, 4, 5, 6, 99]	[1, 2, 3, 4]	[1, 3]
+
+# the pick of snapshot 9 reads the retired id up to its cap, the position dated above it is no row of the commit
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+main	f	0	0	1
+
+query I
+SELECT list(i ORDER BY i) FROM lake.f
+----
+[4, 5, 6]
+
+# the number 10 names the commit of the id 2 now, the commit the retired id held under it deleted a row main lacks
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	f	1	0	0
+main	g	0	0	1
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM lake.f), (SELECT list(i ORDER BY i) FROM lake.g)
+----
+[4, 5, 6, 99]	[1, 3]
+
+# a number above the heads of both ids names no snapshot of the lineage either
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id IN (1, 2) AND snapshot_id = 11
+----
+0
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+No snapshot found at version 11 of branch "dev"
+
+# an insert below the cap is picked through the retired id again, its rows stand twice
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	c	2	0	0
+
+query I
+SELECT list(i ORDER BY rowid) FROM lake.c
+----
+[1, 2, 3, 4, 1, 2]
+
+# dev reads what it read
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev_at.f), (SELECT list(i ORDER BY i) FROM dev_at.c),
+    (SELECT list(i ORDER BY i) FROM dev_at.g)
+----
+[3, 4, 5, 6, 99]	[1, 2, 3, 4]	[1, 3]
+
+statement ok
+DETACH dev_at
+
+statement ok
+DETACH lake

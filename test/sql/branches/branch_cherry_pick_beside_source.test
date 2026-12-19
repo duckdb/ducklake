@@ -1,0 +1,25 @@
+# name: test/sql/branches/branch_cherry_pick_beside_source.test
+# description: a pick on main beside a commit, maintenance, drop, reset and merge of its source lands or ends whole
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the branches attach with the metadata catalog of lake
+set variable branch_meta meta
+
+# the attach that picks drops, resets and merges the branches itself
+set variable other lake
+
+include test/template/branch_cherry_pick_beside_source.test_template
+
+include test/template/branch_write_invariants.test_template

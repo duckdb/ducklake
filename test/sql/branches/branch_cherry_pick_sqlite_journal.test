@@ -1,0 +1,113 @@
+# name: test/sql/branches/branch_cherry_pick_sqlite_journal.test
+# description: in the rollback journal mode of SQLite a pick beside an open transaction ends with the lock and its hint
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, this test checks them
+set ignore_error_messages
+
+# the catalog runs in the rollback journal mode, the default of SQLite
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1', META_BUSY_TIMEOUT 100)
+
+query I
+SELECT * FROM sqlite_query('meta', 'PRAGMA journal_mode')
+----
+delete
+
+# the commits of dev are made as commits of main through an attach of their own and relabelled below
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE seed.t AS SELECT * FROM (VALUES (1, 1, 1), (2, 2, 2)) v(id, a, b)
+
+statement ok
+SET VARIABLE fork_bytes = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 1)
+
+# snapshot 2 inserts a row, 3 deletes row 1
+statement ok
+INSERT INTO seed.t VALUES (10, 10, 10)
+
+statement ok
+DELETE FROM seed.t WHERE id = 2
+
+statement ok
+DETACH seed
+
+foreach rows ducklake_snapshot ducklake_snapshot_changes ducklake_file_visibility ducklake_delete_file_visibility
+
+statement ok
+UPDATE meta.{rows} SET branch_id = 1 WHERE snapshot_id > 1 AND branch_id = 0
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 1)
+
+# main counts the rows and bytes of its own file again
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 2, file_size_bytes = getvariable('fork_bytes') WHERE table_id = 1
+
+# a transaction that read the catalog is open on another connection
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.t
+----
+2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# no commit lands beside it, a pick ends with the lock of the catalog and the hint of its profile
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+<REGEX>:[\s\S]*META_JOURNAL_MODE[\s\S]*\nFailed to commit: Failed to execute query: database is locked[\s\S]*
+
+statement ok
+CALL disable_logging()
+
+# the lock met the commit of the batch, the pick read its snapshot rows at its call and in its one attempt
+query II
+SELECT count(*) FILTER (WHERE contains(query, 'snapshot_id = 3) OR (branch_id = 1 AND snapshot_id = 2)')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \(snapshot_id, snapshot_time'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+statement ok con1
+COMMIT
+
+# nothing of the pick stays, main holds its two rows at its snapshot 1
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id) ORDER BY rowid) FROM lake.t)
+----
+1	[(0, 1), (1, 2)]
+
+# behind the commit of that transaction the picks land
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	0	0	1
+
+query I
+SELECT list(id ORDER BY rowid) FROM lake.t
+----
+[1, 10]
+
+statement ok
+DETACH lake

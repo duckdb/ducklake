@@ -37,6 +37,13 @@ static void RefuseBranchAttach(const DuckLakeCatalog &catalog) {
 	}
 }
 
+DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
+                                                             DatabaseModificationType modification) {
+	auto &catalog = GetBranchCatalog(context, input);
+	RegisterCatalogWrite(context, input, catalog, modification);
+	return catalog;
+}
+
 static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = GetBranchChangeCatalog(context, input);
@@ -80,10 +87,8 @@ static void DropBranchExecute(ClientContext &context, TableFunctionInput &data_p
 
 static unique_ptr<FunctionData> ResetBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
-	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
-	                                                DatabaseModificationType::DROP_CATALOG_ENTRY |
-	                                                    DatabaseModificationType::CREATE_CATALOG_ENTRY);
+	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(
+	    context, input, DatabaseModificationType::DROP_CATALOG_ENTRY | DatabaseModificationType::CREATE_CATALOG_ENTRY);
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);

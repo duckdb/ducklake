@@ -1,0 +1,300 @@
+# name: test/sql/branches/branch_cherry_pick_attach_replace.test
+# description: a cherry pick through an alias that ATTACH OR REPLACE moved to a branch, before its transaction and in it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+# dev is branch 1 and continues from snapshot 2 of main, other is branch 2 and continues from snapshot 3
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_create_branch('lake', 'other')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO src.t VALUES (10, 'x'), (11, 'y')
+
+statement ok
+UPDATE src.t SET v = 'C' WHERE i = 3
+
+statement ok
+INSERT INTO src.t VALUES (12, 'z')
+
+statement ok
+DETACH src
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO src.t VALUES (20, 'o')
+
+statement ok
+INSERT INTO src.t VALUES (21, 'p')
+
+statement ok
+DETACH src
+
+# the number 4 names a commit of each lineage
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 2 ORDER BY ALL
+----
+0	3	created_branch:"dev"
+0	4	created_branch:"other"
+1	3	inserted_into_table:1
+1	4	inserted_into_table:1,deleted_from_table:1
+1	5	inserted_into_table:1
+2	4	inserted_into_table:1
+2	5	inserted_into_table:1
+
+# the commits of main behind the two branch rows
+statement ok
+CREATE MACRO main_commits() AS TABLE SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+    WHERE branch_id = 0 AND snapshot_id > 4
+
+statement ok
+CREATE MACRO alias_branch() AS (SELECT options['branch'] FROM duckdb_databases() WHERE database_name = 'lake')
+
+# the alias moved to dev in front of the call, the call is refused as on a branch attach, ahead of its arguments
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+foreach arguments 'other',4 'dev',4 'main',4 NULL,-1
+
+statement error
+CALL ducklake_cherry_pick('lake', {arguments})
+----
+A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+
+endloop
+
+query I
+SELECT count(*) FROM main_commits()
+----
+0
+
+# the alias moved back by a statement that names no branch, the call reads the chain of dev and writes main
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT alias_branch()
+----
+NULL
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	0	1	0
+
+# the alias attached anew by a statement that names main, the same number of other is its insert
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', BRANCH 'main',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT alias_branch()
+----
+main
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'other', 4)
+----
+main	t	1	0	0
+
+# the number in the lineage of main is a snapshot main holds
+statement error
+CALL ducklake_cherry_pick('lake', 'main', 4)
+----
+Cannot cherry pick snapshot 4 of branch "main": the attached branch holds it already
+
+query IT
+FROM main_commits() ORDER BY snapshot_id
+----
+5	inserted_into_table:1,deleted_from_table:1
+6	inserted_into_table:1
+
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY rowid
+----
+0	1	a
+1	2	b
+2	3	C
+3	4	d
+11	20	o
+
+# a transaction moves the alias from a branch to main and picks, the call lands on main with its commit
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', BRANCH 'main',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'other', 5)
+----
+main	t	1	0	0
+
+statement ok
+COMMIT
+
+query IT
+FROM main_commits() ORDER BY snapshot_id
+----
+5	inserted_into_table:1,deleted_from_table:1
+6	inserted_into_table:1
+7	inserted_into_table:1
+
+# a transaction moves the alias to a branch and picks, the call is refused there as well
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'other', 5)
+----
+A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+
+statement ok
+ROLLBACK
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a transaction that used the alias for a pick cannot move it, its rollback takes the pick back
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	1	0	0
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+query TI
+SELECT alias_branch(), (SELECT count(*) FROM lake.t WHERE i = 12)
+----
+NULL	0
+
+# every file under the data path is one that a row of the catalog names, the refused transaction left none
+statement ok
+SET VARIABLE file_rows = (SELECT count(*) FROM meta.ducklake_data_file)
+
+statement ok
+SET VARIABLE file_rows = getvariable('file_rows') + (SELECT count(*) FROM meta.ducklake_delete_file)
+
+statement ok
+SET VARIABLE file_rows = getvariable('file_rows') + (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query I
+SELECT count(*) - getvariable('file_rows') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+# another connection moves the alias beside a transaction that picked, which reads and writes main where it began
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	1	0	0
+
+statement ok con2
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query TI con2
+SELECT alias_branch(), (SELECT count(*) FROM lake.t)
+----
+dev	7
+
+# the name still reaches the attach of main in that transaction, a second call lands beside the first
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'other', 5)
+----
+main	t	1	0	0
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t WHERE i > 11
+----
+[12, 20, 21, 21]
+
+statement ok con1
+COMMIT
+
+# both calls are one commit of main, behind it the connection follows the alias to dev
+query IT
+FROM main_commits() ORDER BY snapshot_id
+----
+5	inserted_into_table:1,deleted_from_table:1
+6	inserted_into_table:1
+7	inserted_into_table:1
+8	inserted_into_table:1
+
+statement error con1
+CALL ducklake_cherry_pick('lake', 'other', 5)
+----
+A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+
+# no commit of the two branches was added or changed
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id > 0 ORDER BY ALL
+----
+1	3	inserted_into_table:1
+1	4	inserted_into_table:1,deleted_from_table:1
+1	5	inserted_into_table:1
+2	4	inserted_into_table:1
+2	5	inserted_into_table:1
+
+# an attach of main reads the rows of the picks
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3, 4, 12, 20, 21, 21]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake
