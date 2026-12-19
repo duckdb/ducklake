@@ -2997,16 +2997,23 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	if (!snapshot) {
 		// no snapshot loaded yet for this transaction - load it
 		snapshot = metadata_manager->GetSnapshot();
-	} else if (branch_checked_query != active_query && ducklake_catalog.OnBranch() && !metadata_manager->IsRemote() &&
-	           metadata_manager->ShowsConcurrentCommits()) {
-		// a later statement reads the commits of others, its chain reads main at the fork once its row is gone
-		auto branches = metadata_manager->LoadBranches();
-		if (!DuckLakeBranchChain::FindBranch(branches, ducklake_catalog.AttachedBranchId())) {
-			metadata_manager->VerifyAttachedBranch(branches);
-		}
+	} else if (branch_checked_query != active_query) {
+		// a later statement checks the row of the attached branch once
+		VerifyAttachedBranchRow();
 	}
 	branch_checked_query = active_query;
 	return *snapshot;
+}
+
+void DuckLakeTransaction::VerifyAttachedBranchRow() {
+	if (!ducklake_catalog.OnBranch() || metadata_manager->IsRemote() || !metadata_manager->ShowsConcurrentCommits()) {
+		return;
+	}
+	// a read that shows the commits of others follows its chain to main at the fork once its row is gone
+	auto branches = metadata_manager->LoadBranches();
+	if (!DuckLakeBranchChain::FindBranch(branches, ducklake_catalog.AttachedBranchId())) {
+		metadata_manager->VerifyAttachedBranch(branches);
+	}
 }
 
 void DuckLakeTransaction::SetSnapshot(DuckLakeSnapshot new_snapshot) {

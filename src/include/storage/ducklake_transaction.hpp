@@ -264,6 +264,8 @@ public:
 	idx_t GetNewestVisibleSnapshotId();
 	//! Whether the transaction has read its latest snapshot
 	bool HasLatestSnapshot();
+	//! Fails behind a read that shows the commits of others once the row of the attached branch is gone
+	void VerifyAttachedBranchRow();
 
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
 

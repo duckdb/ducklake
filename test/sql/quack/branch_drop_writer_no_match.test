@@ -302,11 +302,11 @@ CALL ducklake_remove_data_files('late', 't', []::VARCHAR[])
 statement ok
 CALL disable_logging()
 
-# each of the four listed the branches at its head read and once more at its commit
+# each of the four listed the branches at its head read and at its commit, and a scan behind each of its file lists
 query I
 SELECT branch_listings FROM sent('late')
 ----
-8
+16
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -318,10 +318,11 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement ok
 EXPLAIN DELETE FROM late.t WHERE i = 99
 
+# its plan reads two file lists and lists them behind each
 query I
 SELECT branch_listings FROM sent('late')
 ----
-2
+4
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -338,7 +339,7 @@ SELECT branch_listings FROM sent('late')
 statement ok
 CALL truncate_duckdb_logs()
 
-# a delete that matches nothing and is rolled back lists the branches at its head read alone, a rollback sends nothing
+# a delete that matches nothing and is rolled back lists them at its head read and behind its three file lists
 statement ok
 BEGIN
 
@@ -353,15 +354,16 @@ SET VARIABLE sent_before_rollback = (SELECT statements FROM sent('late'))
 statement ok
 ROLLBACK
 
+# the rollback sends nothing
 query II
 SELECT statements - getvariable('sent_before_rollback'), branch_listings FROM sent('late')
 ----
-0	1
+0	4
 
 statement ok
 CALL truncate_duckdb_logs()
 
-# a read in autocommit lists the branches at its head read, a transaction that only reads at each of its statements
+# a read lists the branches at its head read or its bind and behind its file list, in autocommit and in a transaction
 query I
 SELECT list(i ORDER BY i) FROM late.t
 ----
@@ -411,7 +413,7 @@ CALL disable_logging()
 query II
 SELECT (SELECT branch_listings FROM sent('late')), (SELECT branch_listings FROM sent('dl'))
 ----
-3	0
+6	0
 
 # by hand the row of late forks one snapshot earlier, a head read finds its id and the chain is another
 statement ok
@@ -447,15 +449,26 @@ DELETE FROM late.t WHERE i = 99
 ----
 0
 
+# stall forks from main and writes a row of its own
+statement ok
+CALL ducklake_create_branch('dl', 'stall')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS stall (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'stall', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO stall.t VALUES (40)
+
 # a delete in autocommit reads its head, stalls in front of its scan and late is dropped meanwhile
-# the filter on i has the scan of the target list its files when it starts
+# the filter on i has the scan of the target list its files when it starts, behind the drop, where it is refused
 concurrentloop threadid 0 2
 
 onlyif threadid=0
 statement error
 DELETE FROM late.t WHERE i >= 0 AND i IN (SELECT 20 WHERE sleep_ms(5000) IS NULL)
 ----
-<REGEX>:.*Failed to commit: The branch "late" that DuckLake "late" is attached at was dropped\s*
+<REGEX>:Invalid Input Error: The branch "late" that DuckLake "late" is attached at was dropped\s*
 
 onlyif threadid=1
 statement ok
@@ -469,6 +482,28 @@ endloop
 
 statement ok
 DETACH late
+
+# a delete whose filter names no column of t lists its files ahead of its stall, its commit meets the drop of stall
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+DELETE FROM stall.t WHERE (SELECT count(*) FROM range(1) WHERE sleep_ms(5000) IS NULL) = 99
+----
+<REGEX>:.*Failed to commit: The branch "stall" that DuckLake "stall" is attached at was dropped\s*
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(2000)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'stall')
+
+endloop
+
+statement ok
+DETACH stall
 
 # main reads its rows and no branch is left
 query I

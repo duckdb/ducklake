@@ -970,10 +970,22 @@ BEGIN
 statement ok c_reader
 SELECT count(*) FROM calm_reader.t
 
+foreach reads <variable:reader_reads>
+
+# each of the two lists them again behind its file list where the catalog reads what is committed
+onlyif reads=committed
+query I
+FROM listings('calm_reader')
+----
+4
+
+onlyif reads=snapshot
 query I
 FROM listings('calm_reader')
 ----
 2
+
+endloop
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -983,12 +995,12 @@ SELECT count(*) FROM calm_reader.t
 
 foreach reads <variable:reader_reads>
 
-# a scan behind the head read lists them once more where the catalog reads what is committed
+# a scan behind the head read lists them at its bind and behind its file list where the catalog reads what is committed
 onlyif reads=committed
 query I
 FROM listings('calm_reader')
 ----
-1
+2
 
 onlyif reads=snapshot
 query I
@@ -1096,14 +1108,26 @@ SET immediate_transaction_mode = true
 statement ok
 CALL truncate_duckdb_logs()
 
-# under immediate_transaction_mode a scan in autocommit lists them once as well
+# under immediate_transaction_mode a scan in autocommit lists them once at its head read as well
 statement ok
 SELECT count(*) FROM calm_reader.t
 
+foreach reads <variable:reader_reads>
+
+# and again behind its file list where the catalog reads what is committed
+onlyif reads=committed
+query I
+FROM listings('calm_reader')
+----
+2
+
+onlyif reads=snapshot
 query I
 FROM listings('calm_reader')
 ----
 1
+
+endloop
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -1125,12 +1149,12 @@ SELECT count(*) FROM calm_reader.t
 
 foreach reads <variable:reader_reads>
 
-# so the first scan behind it lists them once where the catalog reads what is committed
+# so the first scan behind it lists them at its bind and behind its file list where the catalog reads what is committed
 onlyif reads=committed
 query I
 FROM listings('calm_reader')
 ----
-1
+2
 
 onlyif reads=snapshot
 query I
