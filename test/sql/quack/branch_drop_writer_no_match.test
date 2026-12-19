@@ -302,11 +302,11 @@ CALL ducklake_remove_data_files('late', 't', []::VARCHAR[])
 statement ok
 CALL disable_logging()
 
-# each of the four listed the branches at its head read and at its commit, and a scan behind each of its file lists
+# each of the four listed the branches at its head read, at its commit and behind each of its file lists
 query I
 SELECT branch_listings FROM sent('late')
 ----
-16
+17
 
 statement ok
 CALL truncate_duckdb_logs()
