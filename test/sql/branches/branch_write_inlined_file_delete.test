@@ -170,6 +170,10 @@ CALL truncate_duckdb_logs()
 
 endloop
 
+# a first merge call reads what the catalog keeps for a schema version, the logged calls follow it
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'b')
+
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
