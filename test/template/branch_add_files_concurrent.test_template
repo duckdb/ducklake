@@ -148,14 +148,16 @@ SELECT next_row_id FROM meta.ducklake_table_stats
 
 # the commit of an add fails behind the drop of its branch, the file stays and nothing of it is registered
 statement ok
-COPY (SELECT 40 AS i, 'n' AS j)
+COPY (SELECT 'n' AS j)
 TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_d.parquet'
 
+# the file has the second column alone, so the transaction holds a name map the catalog does not have
 statement ok con_other
 BEGIN
 
 statement ok con_other
-CALL ducklake_add_data_files('other', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_d.parquet')
+CALL ducklake_add_data_files('other', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_d.parquet',
+    allow_missing => true)
 
 statement ok
 CALL ducklake_drop_branch('dl', 'other')
@@ -165,9 +167,9 @@ COMMIT
 ----
 was dropped
 
-query III
+query IIII
 SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_d*.parquet')),
        (SELECT count(*) FROM meta.ducklake_data_file WHERE path LIKE '%added_d%'),
-       (SELECT count(*) FROM meta.ducklake_column_mapping)
+       (SELECT count(*) FROM meta.ducklake_column_mapping), (SELECT count(*) FROM meta.ducklake_name_mapping)
 ----
-1	0	2
+1	0	2	3

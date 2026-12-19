@@ -100,7 +100,21 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2, 3, 10, 12]
 
+# the file is one of main now, its expiry and cleanup leave it
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+0
+
 query I
 SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added*.parquet')
 ----
 1
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 12]
