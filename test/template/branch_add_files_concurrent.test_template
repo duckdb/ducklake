@@ -1,4 +1,4 @@
-# Two branches add files beside each other, and a branch adds beside a commit of main
+# Two branches add files beside each other, a branch adds beside a commit of main and beside its own drop
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -80,7 +80,7 @@ SELECT i, j, rowid FROM other.t ORDER BY rowid
 21	NULL	5
 22	NULL	6
 
-# each file names the map of its own columns, also the file whose commit ran a second time
+# each file names the map of its own columns
 query II
 SELECT f.record_count, count(*)
 FROM meta.ducklake_data_file f JOIN meta.ducklake_name_mapping n USING (mapping_id)
@@ -145,3 +145,29 @@ query I
 SELECT next_row_id FROM meta.ducklake_table_stats
 ----
 9
+
+# the commit of an add fails behind the drop of its branch, the file stays and nothing of it is registered
+statement ok
+COPY (SELECT 40 AS i, 'n' AS j)
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_d.parquet'
+
+statement ok con_other
+BEGIN
+
+statement ok con_other
+CALL ducklake_add_data_files('other', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_d.parquet')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'other')
+
+statement error con_other
+COMMIT
+----
+was dropped
+
+query III
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_d*.parquet')),
+       (SELECT count(*) FROM meta.ducklake_data_file WHERE path LIKE '%added_d%'),
+       (SELECT count(*) FROM meta.ducklake_column_mapping)
+----
+1	0	2

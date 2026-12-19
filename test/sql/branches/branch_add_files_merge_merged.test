@@ -64,6 +64,17 @@ SELECT i, j, rowid FROM dl.t ORDER BY rowid
 3	c	6
 
 # the rows of the added file date from the replayed add, the row of the insert from the snapshot behind it
+query II
+SELECT i, snapshot_id FROM dl.t ORDER BY rowid
+----
+1	2
+2	2
+10	5
+11	5
+12	5
+13	6
+3	4
+
 query III
 SELECT (SELECT count(*) FROM dl.t AT (VERSION => 4)), (SELECT count(*) FROM dl.t AT (VERSION => 5)),
        (SELECT count(*) FROM dl.t AT (VERSION => 6))
