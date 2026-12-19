@@ -1,0 +1,124 @@
+# name: test/sql/quack/branch_inlined_default_order.test
+# description: a branch inlines rows and deletions and flushes them while the Quack server sets default_order to DESC
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/branch_inlined_default_order',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT range, 'm' || range FROM range(20)
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_lake', 'SET GLOBAL default_order = ''DESC''')
+
+statement ok
+CALL ducklake_create_branch('lake', 'b')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (DATA_PATH '{DATA_PATH}/branch_inlined_default_order', BRANCH 'b',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# inlined rows over two commits, a new version of one, an end of one, two deletion rows on the file of main
+statement ok
+INSERT INTO b.t VALUES (100, 'a'), (101, 'b'), (102, 'c')
+
+statement ok
+INSERT INTO b.t VALUES (103, 'd')
+
+statement ok
+UPDATE b.t SET v = 'B' WHERE i = 101
+
+statement ok
+DELETE FROM b.t WHERE i = 102
+
+statement ok
+DELETE FROM b.t WHERE i < 2
+
+query III
+SELECT list(i ORDER BY i ASC), list(v ORDER BY i ASC), list(rowid ORDER BY i ASC) FROM b.t WHERE i >= 100
+----
+[100, 101, 103]	[a, B, d]	[20, 21, 23]
+
+query III
+SELECT count(*), count(DISTINCT rowid), min(i) FROM b.t
+----
+21	21	2
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('b') WHERE snapshot_id > 2 ORDER BY snapshot_id ASC
+----
+3	{inlined_insert=[1]}
+4	{inlined_insert=[1]}
+5	{inlined_insert=[1], inlined_delete=[1]}
+6	{inlined_delete=[1]}
+7	{inlined_delete=[1]}
+
+# what the branch reads at its versions
+query II
+SELECT count(*), list(v ORDER BY i ASC) FILTER (WHERE i >= 100) FROM b.t AT (VERSION => 4)
+----
+24	[a, b, c, d]
+
+query II
+SELECT count(*), list(v ORDER BY i ASC) FILTER (WHERE i >= 100) FROM b.t AT (VERSION => 6)
+----
+23	[a, B, d]
+
+# the flush moves the rows and the deletion rows into files, each row keeps its id
+statement ok
+CALL ducklake_flush_inlined_data('b')
+
+query III
+SELECT list(i ORDER BY i ASC), list(v ORDER BY i ASC), list(rowid ORDER BY i ASC) FROM b.t WHERE i >= 100
+----
+[100, 101, 103]	[a, B, d]	[20, 21, 23]
+
+query III
+SELECT count(*), count(DISTINCT rowid), min(i) FROM b.t
+----
+21	21	2
+
+query II
+SELECT count(*), list(v ORDER BY i ASC) FILTER (WHERE i >= 100) FROM b.t AT (VERSION => 4)
+----
+24	[a, b, c, d]
+
+# a second round on the flushed file
+statement ok
+INSERT INTO b.t VALUES (104, 'e')
+
+statement ok
+DELETE FROM b.t WHERE i = 100
+
+statement ok
+CALL ducklake_flush_inlined_data('b')
+
+query III
+SELECT list(i ORDER BY i ASC), list(v ORDER BY i ASC), list(rowid ORDER BY i ASC) FROM b.t WHERE i >= 100
+----
+[101, 103, 104]	[B, d, e]	[21, 23, 24]
+
+query I
+SELECT count(*) FROM lake.t
+----
+20
+
+statement ok
+DETACH b
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_lake', 'RESET GLOBAL default_order')
