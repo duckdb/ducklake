@@ -103,7 +103,8 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)), (SELECT list(i O
 ----
 [1, 2, 3, 10, 11]	[2, 3, 10, 11]
 
+# the rows the reset left without a name went with the merge
 query I
-SELECT branch_name FROM ducklake_branches('dl') WHERE branch_name <> ''
+SELECT branch_name FROM ducklake_branches('dl')
 ----
 main

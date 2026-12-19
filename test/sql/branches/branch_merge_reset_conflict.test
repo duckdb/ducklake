@@ -119,8 +119,10 @@ SELECT i, rowid, snapshot_id FROM dl.t ORDER BY rowid
 12	4	9
 4	7	7
 
-query I
-SELECT branch_name FROM ducklake_branches('dl') WHERE branch_name <> '' ORDER BY branch_name
+# the row without a name under undone went with the merge, the one under kept stays
+query T
+SELECT branch_name FROM ducklake_branches('dl') ORDER BY branch_id
 ----
-kept
 main
+(empty)
+kept
