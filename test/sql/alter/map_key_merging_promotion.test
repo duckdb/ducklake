@@ -235,24 +235,24 @@ SELECT c, d FROM ducklake.ts
 ----
 {'2024-03-10 02:30:00'=a, '2024-03-10 03:30:00'=b}	{'2024-03-10 00:00:00'=d}
 
-# the text of two VARIANT or GEOMETRY values or of two instants can be the same, so they cannot become JSON
+# a VARIANT, a GEOMETRY or an instant that becomes JSON is no widening promotion, also as a key
 statement ok
 CREATE TABLE ducklake.j (v MAP(VARIANT, VARCHAR), g MAP(GEOMETRY, VARCHAR), z MAP(TIMESTAMPTZ, VARCHAR))
 
 statement error
 ALTER TABLE ducklake.j ALTER z SET DATA TYPE MAP(JSON, VARCHAR)
 ----
-<REGEX>:.*(a map key cannot change from TIMESTAMP WITH TIME ZONE to JSON, different keys could become equal|only widening type promotions are allowed).*
+<REGEX>:.*only widening type promotions are allowed.*
 
 statement error
 ALTER TABLE ducklake.j ALTER v SET DATA TYPE MAP(JSON, VARCHAR)
 ----
-<REGEX>:.*(a map key cannot change from VARIANT to JSON, different keys could become equal|only widening type promotions are allowed).*
+<REGEX>:.*only widening type promotions are allowed.*
 
 statement error
 ALTER TABLE ducklake.j ALTER g SET DATA TYPE MAP(JSON, VARCHAR)
 ----
-<REGEX>:.*(a map key cannot change from GEOMETRY to JSON, different keys could become equal|only widening type promotions are allowed).*
+<REGEX>:.*only widening type promotions are allowed.*
 
 # the value of a map and a plain column are still promoted, their values can round
 statement ok

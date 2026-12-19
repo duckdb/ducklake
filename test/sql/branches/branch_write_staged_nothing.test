@@ -1,0 +1,161 @@
+# name: test/sql/branches/branch_write_staged_nothing.test
+# description: the commit of a write through a branch attach that staged nothing lists the branches on Quack alone
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# dev forks from main at the insert and writes a row of its own
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+# the statements dev sent to its catalog since the log was emptied, and the branch listings among them
+statement ok
+CREATE MACRO sent() AS TABLE
+SELECT count(*) AS statements,
+       count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%'
+                        AND query LIKE '%ducklake_branch;%') AS branch_listings
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a read in autocommit
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10]
+
+statement ok
+SET VARIABLE sent_in_autocommit = (SELECT statements FROM sent())
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the same read in a transaction
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10]
+
+statement ok
+SET VARIABLE sent_before_commit = (SELECT statements FROM sent())
+
+statement ok
+COMMIT
+
+# neither commit sent a statement, the one branch listing of the transaction is that of its head read
+query III
+SELECT getvariable('sent_in_autocommit') - getvariable('sent_before_commit'),
+       statements - getvariable('sent_before_commit'), branch_listings FROM sent()
+----
+0	0	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a delete that matches nothing stages nothing
+statement ok
+BEGIN
+
+query I
+DELETE FROM dev.t WHERE i = 99
+----
+0
+
+statement ok
+SET VARIABLE sent_before_commit = (SELECT statements FROM sent())
+
+statement ok
+COMMIT
+
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one snapshot its commit sends nothing
+skipif catalog=quack
+query II
+SELECT statements - getvariable('sent_before_commit'), branch_listings FROM sent()
+----
+0	1
+
+# on Quack its commit lists the branches once more
+onlyif catalog=quack
+query II
+SELECT statements - getvariable('sent_before_commit'), branch_listings FROM sent()
+----
+1	2
+
+endloop
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# an insert of no row stages nothing either
+statement ok
+BEGIN
+
+query I
+INSERT INTO dev.t SELECT i FROM dev.t WHERE i = 99
+----
+0
+
+statement ok
+SET VARIABLE sent_before_commit = (SELECT statements FROM sent())
+
+statement ok
+COMMIT
+
+foreach catalog <variable:catalog_type>
+
+skipif catalog=quack
+query II
+SELECT statements - getvariable('sent_before_commit'), branch_listings FROM sent()
+----
+0	1
+
+onlyif catalog=quack
+query II
+SELECT statements - getvariable('sent_before_commit'), branch_listings FROM sent()
+----
+1	2
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the branch reads what it read before
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10]
+
+include test/template/branch_write_invariants.test_template

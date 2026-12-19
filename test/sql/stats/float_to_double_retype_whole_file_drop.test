@@ -1,0 +1,108 @@
+# name: test/sql/stats/float_to_double_retype_whole_file_drop.test
+# description: A retype from FLOAT to DOUBLE and a whole file drop in one commit keep table bounds that cover the rows
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/float_to_double_retype_whole_file_drop', DATA_INLINING_ROW_LIMIT 0
+)
+
+# a DELETE of every row of one file
+statement ok
+CREATE TABLE dl.t (k INTEGER, f FLOAT)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.t VALUES (0, 0.1), (1, 0.01), (2, 0.05)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.t ALTER COLUMN f TYPE DOUBLE
+
+statement ok
+DELETE FROM dl.t WHERE k = 1
+
+statement ok
+COMMIT
+
+query III
+SELECT (SELECT count(*) FROM dl.t WHERE f > 0.1), (SELECT count(*) FROM dl.t WHERE f <= 0.1),
+	(SELECT max(f) FROM dl.t) = 0.1::FLOAT
+----
+1	1	true
+
+# a file removed before the retype, it holds neither bound
+statement ok
+CREATE TABLE dl.r (k INTEGER, f FLOAT)
+
+statement ok
+ALTER TABLE dl.r SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.r VALUES (0, 0.1), (1, 0.01), (2, 0.05)
+
+statement ok
+SET VARIABLE removed_file = (SELECT filename FROM dl.r WHERE k = 2)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_remove_data_files('dl', 'r', getvariable('removed_file'))
+
+statement ok
+ALTER TABLE dl.r ALTER COLUMN f TYPE DOUBLE
+
+statement ok
+COMMIT
+
+query III
+SELECT (SELECT count(*) FROM dl.r WHERE f > 0.1), (SELECT count(*) FROM dl.r WHERE f < 0.01),
+	(SELECT min(f) FROM dl.r) = 0.01::FLOAT
+----
+1	1	true
+
+# inlined rows next to the files
+statement ok
+CREATE TABLE dl.i (k INTEGER, f FLOAT)
+
+statement ok
+ALTER TABLE dl.i SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.i VALUES (0, 0.1), (1, 0.01)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'i')
+
+statement ok
+INSERT INTO dl.i VALUES (2, 0.2)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.i ALTER COLUMN f TYPE DOUBLE
+
+statement ok
+DELETE FROM dl.i WHERE k = 1
+
+statement ok
+COMMIT
+
+query II
+SELECT (SELECT count(*) FROM dl.i WHERE f > 0.2), (SELECT max(f) FROM dl.i) = 0.2::FLOAT
+----
+1	true
