@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_add_files_drop.test
-# description: the lake owns a file a branch added: the drop of the branch and the cleanup of main delete it
+# description: the lake owns a file a branch added, the drop of the branch and the cleanup of main delete it
 # group: [branches]
 
 require ducklake

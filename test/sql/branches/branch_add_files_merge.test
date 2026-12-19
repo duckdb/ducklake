@@ -21,7 +21,7 @@ statement ok
 INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
 
 statement ok
-COPY (SELECT * FROM (VALUES (10, 'x'), (11, 'y'), (12, 'z')) v(i, j))
+COPY (SELECT * FROM (VALUES (10, 'x'), (11, NULL), (12, 'z')) v(i, j))
 TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet'
 
 statement ok
@@ -49,7 +49,7 @@ SELECT i, j, rowid FROM dl.t ORDER BY rowid
 1	a	0
 2	b	1
 10	x	2
-11	y	3
+11	NULL	3
 12	z	4
 3	c	5
 
@@ -66,17 +66,17 @@ SELECT count(*) FROM meta.ducklake_column_mapping
 ----
 1
 
-# the statistics of the table take the rows and the bounds of the file
+# the statistics of the table take the rows, the bounds and the NULL of the file
 query II
 SELECT record_count, next_row_id FROM meta.ducklake_table_stats
 ----
 6	6
 
-query II
-SELECT min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY column_id
+query III
+SELECT min_value, max_value, contains_null::BOOLEAN FROM meta.ducklake_table_column_stats ORDER BY column_id
 ----
-1	12
-a	z
+1	12	false
+a	z	true
 
 # main dates the rows at the replayed snapshot
 query II
