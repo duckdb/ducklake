@@ -1094,6 +1094,29 @@ statement ok
 CALL truncate_duckdb_logs()
 
 statement ok c_writer
+DELETE FROM calm.t WHERE i = 99
+
+foreach reads <variable:writer_reads>
+
+# a delete with a filter lists them at its bind and behind each of its three file lists there
+onlyif reads=committed
+query I
+FROM listings('calm')
+----
+4
+
+onlyif reads=snapshot
+query I
+FROM listings('calm')
+----
+0
+
+endloop
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok c_writer
 COMMIT
 
 # its commit lists them once on every catalog
