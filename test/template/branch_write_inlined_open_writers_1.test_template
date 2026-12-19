@@ -1,4 +1,4 @@
-# A branch dev with a deletion row and six open transactions of dev that staged a change of every kind
+# A branch dev with a deletion row and six open transactions of dev that staged inlined changes, files, a tag or a flush
 
 # main writes files, dev continues from the file of t and inlines
 statement ok
@@ -29,7 +29,7 @@ statement ok
 INSERT INTO dl.o VALUES (1)
 
 statement ok
-SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+SET VARIABLE files = (SELECT list(file ORDER BY file) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 
 statement ok
 SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
@@ -49,7 +49,7 @@ UPDATE dev.t SET i = 102 WHERE i = 2
 statement ok inserter
 CALL ducklake_create_tag('dev', 'pending')
 
-# one stages an inlined deletion, one a delete file of twelve rows, one a flush
+# one stages an inlined deletion, one a delete file of twelve rows and a data file of twelve, one a flush
 statement ok deleter
 BEGIN
 
@@ -64,13 +64,18 @@ DELETE FROM dev.t WHERE i BETWEEN 10 AND 21
 ----
 12
 
+query I file_deleter
+INSERT INTO dev.o SELECT range FROM range(1000, 1012)
+----
+12
+
 statement ok flusher
 BEGIN
 
 statement ok flusher
 CALL ducklake_flush_inlined_data('dev')
 
-# two more stage an inlined row and a flush and run a statement behind the call that follows
+# two more stage an inlined row and a flush and stay open across the call that follows
 statement ok late_inserter
 BEGIN
 
@@ -83,8 +88,8 @@ BEGIN
 statement ok late_flusher
 CALL ducklake_flush_inlined_data('dev')
 
-# the large delete and each flush wrote a delete file
+# the large delete and each flush wrote a delete file, the large insert a data file
 query I
-SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+SELECT count(*) - len(getvariable('files')) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
-3
+4
