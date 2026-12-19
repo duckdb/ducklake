@@ -427,6 +427,7 @@
         "test/sql/branches/branch_add_files.test",
         "test/sql/branches/branch_add_files_concurrent.test",
         "test/sql/branches/branch_add_files_drop.test",
+        "test/sql/branches/branch_add_files_internal_columns.test",
         "test/sql/branches/branch_add_files_maintenance.test",
         "test/sql/branches/branch_add_files_merge.test",
         "test/sql/branches/branch_add_files_partitioned.test",
