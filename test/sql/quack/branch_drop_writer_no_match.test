@@ -546,22 +546,23 @@ DELETE FROM to_own.t WHERE i = 99
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# the merge and the reset to the fork removed the row of their branch, each commit is refused
+# the merge removed the row of its branch, its commit is refused as behind a drop
 statement error con_to_main
 COMMIT
 ----
 <REGEX>:.*Failed to commit: The branch "to_main" that DuckLake "to_main" is attached at was dropped\s*
 
+# the reset to the fork left the name under another id, its commit is refused with the text of a reset
 statement error con_to_fork
 COMMIT
 ----
-<REGEX>:.*Failed to commit: The branch "to_fork" that DuckLake "to_fork" is attached at was (dropped|reset: detach and attach it again)\s*
+<REGEX>:.*Failed to commit: The branch "to_fork" that DuckLake "to_fork" is attached at was reset: detach and attach it again\s*
 
-# the reset to a snapshot of the branch left its row without the name, its commit is refused as well
+# the reset to a snapshot of the branch left its row without the name, its commit is refused with that text as well
 statement error con_to_own
 COMMIT
 ----
-<REGEX>:.*Failed to commit: (Branch "to_own" was dropped or changed since it was attached|The branch "to_own" that DuckLake "to_own" is attached at was reset): detach and attach it again\s*
+<REGEX>:.*Failed to commit: The branch "to_own" that DuckLake "to_own" is attached at was reset: detach and attach it again\s*
 
 statement ok
 CALL disable_logging()
@@ -648,16 +649,16 @@ DELETE FROM again_merge.t WHERE i = 99
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# each name stands again under another id, each commit is refused
+# each name stands again under another id, each commit is refused with the text of a reset
 statement error con_again_drop
 COMMIT
 ----
-<REGEX>:.*Failed to commit: The branch "again_drop" that DuckLake "again_drop" is attached at was (dropped|reset: detach and attach it again)\s*
+<REGEX>:.*Failed to commit: The branch "again_drop" that DuckLake "again_drop" is attached at was reset: detach and attach it again\s*
 
 statement error con_again_merge
 COMMIT
 ----
-<REGEX>:.*Failed to commit: The branch "again_merge" that DuckLake "again_merge" is attached at was (dropped|reset: detach and attach it again)\s*
+<REGEX>:.*Failed to commit: The branch "again_merge" that DuckLake "again_merge" is attached at was reset: detach and attach it again\s*
 
 statement ok
 CALL disable_logging()
