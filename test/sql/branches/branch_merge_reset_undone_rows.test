@@ -128,6 +128,15 @@ CALL ducklake_merge_branch('dl', 'deletes')
 ----
 Cannot merge branch "deletes" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
 
+# a catalog that names no newest snapshot for the delete file tells by its id that the file was written later
+statement ok
+UPDATE meta.ducklake_delete_file SET partial_max = NULL
+
+statement error
+CALL ducklake_merge_branch('dl', 'deletes')
+----
+Cannot merge branch "deletes" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+
 query IT
 SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT list(i ORDER BY i) FROM dl.t)
 ----

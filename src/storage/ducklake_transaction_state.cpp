@@ -1310,8 +1310,23 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	}
 	if (source.Segments().size() > 1) {
 		// a reader leaves out what lies above the cap of a row without a name and takes the nearest delete file
-		auto unmerged =
-		    read(DuckLakeMetadataManager::UnmergedKeptFilesQuery(source), "the files of the commits a reset kept");
+		map<idx_t, idx_t> next_file_ids;
+		for (auto &kept : source.Segments()) {
+			if (!kept.last_snapshot.IsValid()) {
+				continue;
+			}
+			// a cap without its snapshot row leaves the id at zero, every file of the row then counts as written later
+			auto &next_file_id = next_file_ids[kept.branch_id];
+			auto cap_record =
+			    read(DuckLakeMetadataManager::SnapshotRecordQuery(kept.branch_id, kept.last_snapshot.GetIndex()),
+			         "the snapshot a reset kept");
+			for (auto &row : *cap_record) {
+				next_file_id = row.GetValue<idx_t>(1);
+			}
+		}
+		bool deleted_twice = false;
+		auto unmerged = read(DuckLakeMetadataManager::UnmergedKeptFilesQuery(source, next_file_ids),
+		                     "the files of the commits a reset kept");
 		for (auto &row : *unmerged) {
 			if (row.GetValue<idx_t>(1) == 0) {
 				continue;
@@ -1321,6 +1336,17 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				                              "holds rows or deletions of the commits the reset undid",
 				                              name);
 			}
+			deleted_twice = true;
+		}
+		for (auto &table : list_inlined_tables().deletion_tables) {
+			// a delete file of the chain carries the inlined deletions its writer read, the merge would move both
+			auto doubled = read(DuckLakeMetadataManager::KeptDeletionsUnderDeleteFilesQuery(table, source),
+			                    "the inlined deletions of the commits a reset kept");
+			for (auto &row : *doubled) {
+				deleted_twice = deleted_twice || row.GetValue<idx_t>(0) > 0;
+			}
+		}
+		if (deleted_twice) {
 			throw NotImplementedException("Cannot merge branch \"%s\" yet, it deleted from a data file before and "
 			                              "behind the snapshot it was reset to",
 			                              name);

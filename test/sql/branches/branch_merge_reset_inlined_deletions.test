@@ -34,7 +34,7 @@ DELETE FROM dl.t WHERE i = 1
 statement ok
 DELETE FROM dl.t WHERE i = 2
 
-# no branch attach writes inlined deletions yet: the old row keeps 4 and undid 5, dev continues from 4 and holds 5
+# no branch attach writes inlined deletions yet, by hand the old row keeps 4 and undid 5 and dev holds its own 5
 statement ok
 BEGIN
 
