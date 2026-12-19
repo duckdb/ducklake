@@ -1252,6 +1252,7 @@
         "test/sql/branches/branch_merge_reset.test",
         "test/sql/branches/branch_merge_reset_child.test",
         "test/sql/branches/branch_merge_reset_concurrent.test",
+        "test/sql/branches/branch_merge_reset_concurrent_commit.test",
         "test/sql/branches/branch_merge_reset_conflict.test",
         "test/sql/branches/branch_merge_reset_deleted_twice.test",
         "test/sql/branches/branch_merge_reset_expired.test",
