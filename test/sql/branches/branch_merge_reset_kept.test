@@ -100,6 +100,17 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id BETW
 6	{tables_inserted_into=[1]}
 7	{tables_deleted_from=[1]}
 
+# the change rows of the two ended rows stay under their ids with the key each took last
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0 ORDER BY branch_id, snapshot_id
+----
+1	3
+1	4
+1	5
+2	4
+2	5
+2	6
+
 # the rows the reset left without a name went with the merge
 query I
 SELECT branch_name FROM ducklake_branches('dl')
