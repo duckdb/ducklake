@@ -51,7 +51,7 @@ SELECT count(*) FROM ducklake_list_files('ducklake', 'files')
 statement ok
 CREATE TABLE ducklake.keys (c MAP(TIMESTAMP, VARCHAR), d MAP(DATE, VARCHAR), e MAP(TIMESTAMPTZ_NS, VARCHAR))
 
-# and an instant cannot become text, which depends on the calendar of a reader
+# an instant that becomes JSON is no widening promotion, also as a key
 statement error
 ALTER TABLE ducklake.keys ALTER e SET DATA TYPE MAP(JSON, VARCHAR)
 ----
