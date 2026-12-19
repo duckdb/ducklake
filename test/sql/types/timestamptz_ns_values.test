@@ -57,6 +57,12 @@ ALTER TABLE ducklake.keys ALTER e SET DATA TYPE MAP(JSON, VARCHAR)
 ----
 <REGEX>:.*(a map key cannot change from TIMESTAMPTZ_NS to JSON, different keys could become equal|only widening type promotions are allowed).*
 
+# as a key it cannot become VARIANT either
+statement error
+ALTER TABLE ducklake.keys ALTER e SET DATA TYPE MAP(VARIANT, VARCHAR)
+----
+<REGEX>:.*a map key cannot change from TIMESTAMPTZ_NS to VARIANT, different keys could become equal.*
+
 statement error
 ALTER TABLE ducklake.keys ALTER c SET DATA TYPE MAP(TIMESTAMPTZ_NS, VARCHAR)
 ----
