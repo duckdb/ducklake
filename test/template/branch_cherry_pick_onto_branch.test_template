@@ -435,6 +435,71 @@ transaction is launched in read-only mode
 statement ok
 ROLLBACK
 
+# a scan of a table through the attach of dev shares no statement with a pick onto dev, in either order
+statement error
+SELECT p.rows_inserted, list(t.id ORDER BY t.id) FROM dev.t t, ducklake_cherry_pick('dev', 'main', 11) p GROUP BY ALL
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement error
+SELECT p.rows_inserted, list(t.id ORDER BY t.id) FROM ducklake_cherry_pick('dev', 'main', 11) p, dev.t t GROUP BY ALL
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+# a scan through the attach of main reads the rows of main and shares the statement
+statement ok
+BEGIN
+
+query IT
+SELECT p.rows_inserted, list(t.id ORDER BY t.id) FROM lake.t t, ducklake_cherry_pick('dev', 'main', 11) p GROUP BY ALL
+----
+1	[2, 5, 6, 7, 8, 12]
+
+# the pick landed whole
+query I
+SELECT list(id ORDER BY id) FROM dev.t
+----
+[1, 2, 5, 6, 12, 20, 21]
+
+statement ok
+ROLLBACK
+
+# a scan of dev at a snapshot reads the rows of that snapshot and shares the statement
+statement ok
+BEGIN
+
+query IT
+SELECT p.rows_inserted, list(t.id ORDER BY t.id)
+FROM dev.t t AT (VERSION => 10), ducklake_cherry_pick('dev', 'main', 11) p GROUP BY ALL
+----
+1	[1, 2, 5, 12, 20, 21]
+
+query I
+SELECT list(id ORDER BY id) FROM dev.t
+----
+[1, 2, 5, 6, 12, 20, 21]
+
+statement ok
+ROLLBACK
+
+# the change feed of dev reads the commits ahead of the pick and shares the statement
+statement ok
+BEGIN
+
+query IT
+SELECT p.rows_inserted, list((f.snapshot_id, f.change_type, f.id) ORDER BY f.change_type)
+FROM dev.table_changes('t', 9, 10) f, ducklake_cherry_pick('dev', 'main', 11) p GROUP BY ALL
+----
+1	[(9, update_postimage, 2), (9, update_preimage, 2)]
+
+query I
+SELECT list(id ORDER BY id) FROM dev.t
+----
+[1, 2, 5, 6, 12, 20, 21]
+
+statement ok
+ROLLBACK
+
 # a statement of the attach that deletes, updates or merges holds no pick, as on main
 statement error
 DELETE FROM dev.t USING ducklake_cherry_pick('dev', 'main', 11) p WHERE dev.t.id = 2
