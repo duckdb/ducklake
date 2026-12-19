@@ -910,6 +910,15 @@
     {
       "reason": "Attaches a BRANCH of the DuckLake, which the server of this configuration does not serve",
       "paths": [
+        "test/sql/branches/branch_add_files.test",
+        "test/sql/branches/branch_add_files_concurrent.test",
+        "test/sql/branches/branch_add_files_drop.test",
+        "test/sql/branches/branch_add_files_maintenance.test",
+        "test/sql/branches/branch_add_files_merge.test",
+        "test/sql/branches/branch_add_files_partitioned.test",
+        "test/sql/branches/branch_add_files_reset.test",
+        "test/sql/branches/branch_add_files_same_path.test",
+        "test/sql/branches/branch_add_files_transaction.test",
         "test/sql/branches/branch_attach_compacted.test",
         "test/sql/branches/branch_attach_inlined.test",
         "test/sql/branches/branch_attach_read.test",
