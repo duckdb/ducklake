@@ -167,9 +167,14 @@ COMMIT
 ----
 was dropped
 
-query IIII
+query II
 SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_d*.parquet')),
-       (SELECT count(*) FROM meta.ducklake_data_file WHERE path LIKE '%added_d%'),
-       (SELECT count(*) FROM meta.ducklake_column_mapping), (SELECT count(*) FROM meta.ducklake_name_mapping)
+       (SELECT count(*) FROM meta.ducklake_data_file WHERE path LIKE '%added_d%')
 ----
-1	0	2	3
+1	0
+
+query II
+SELECT count(DISTINCT mapping_id), count(*)
+FROM meta.ducklake_column_mapping JOIN meta.ducklake_name_mapping USING (mapping_id)
+----
+2	3

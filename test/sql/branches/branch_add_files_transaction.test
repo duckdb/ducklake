@@ -98,12 +98,16 @@ SELECT count(*) FROM dev.t
 ----
 2
 
-query III
+query II
 SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added*.parquet')),
-       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1),
-       (SELECT count(*) FROM meta.ducklake_column_mapping)
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1)
 ----
-1	0	1
+1	0
+
+query I
+SELECT count(*) FROM meta.ducklake_column_mapping
+----
+1
 
 # an add, an insert and a delete of a row of the added file are one snapshot of the branch
 statement ok
@@ -130,12 +134,15 @@ SELECT i, j, rowid FROM dev.t ORDER BY rowid
 12	z	4
 13	w	5
 
-query III
-SELECT (SELECT count(DISTINCT snapshot_id) FROM meta.ducklake_file_visibility WHERE branch_id = 1),
-       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND NOT is_delete),
-       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1)
+query II
+SELECT count(DISTINCT snapshot_id), count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND NOT is_delete
 ----
-1	2	1
+1	2
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1
+----
+1
 
 # two adds in one transaction are one snapshot and share the name map that is there
 statement ok

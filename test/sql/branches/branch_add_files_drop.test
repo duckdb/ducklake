@@ -66,11 +66,20 @@ SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added*.parq
 ----
 0
 
-query III
-SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_file_visibility),
-       (SELECT count(*) FROM meta.ducklake_column_mapping)
+query I
+SELECT count(*) FROM meta.ducklake_data_file
 ----
-1	1	1
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_column_mapping
+----
+1
 
 # main reads what it read and goes on behind the row ids the branch took
 statement ok
