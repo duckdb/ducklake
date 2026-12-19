@@ -345,6 +345,13 @@ EXPLAIN SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6)
 ----
 ducklake_cherry_pick: one call per statement, call it again for the next commit
 
+# so is a call beside a call that stands in the table argument of a function
+statement error
+SELECT * FROM summary((SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6))) s,
+    ducklake_cherry_pick('lake', 'dev', 10) p
+----
+ducklake_cherry_pick: one call per statement, call it again for the next commit
+
 # the checks of the branch and the snapshot of a second call stand at its bind and answer first
 statement error
 SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'nope', 99)

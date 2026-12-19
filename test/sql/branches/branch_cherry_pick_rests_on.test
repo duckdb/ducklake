@@ -528,6 +528,19 @@ FROM ducklake_cherry_pick('lake', 'dev', 4) p, scan_of_t() m GROUP BY ALL
 ----
 Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
+# a view over the pick beside a scan is created, a read of it is refused where it plans the pick
+statement ok
+CREATE TEMP VIEW pick_beside_scan AS
+SELECT p.rows_updated, t.id FROM lake.t t, ducklake_cherry_pick('lake', 'dev', 4) p
+
+statement error
+SELECT * FROM pick_beside_scan
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement ok
+DROP VIEW pick_beside_scan
+
 # an INSERT and a CREATE TABLE AS whose source scans a table of the lake beside the pick are refused
 statement error
 INSERT INTO lake.t SELECT t.id + 100, t.a, p.rows_updated FROM lake.t t, ducklake_cherry_pick('lake', 'dev', 4) p
