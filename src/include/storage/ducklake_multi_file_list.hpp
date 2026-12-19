@@ -36,6 +36,8 @@ public:
 	                                                MultiFilePushdownInfo &info,
 	                                                vector<unique_ptr<Expression>> &filters) const override;
 
+	//! Return the files with the scan metadata needed by external readers
+	vector<OpenFileInfo> GetAllFiles() const override;
 	FileExpandResult GetExpandResult() const override;
 	idx_t GetTotalFileCount() const override;
 	unique_ptr<NodeStatistics> GetCardinality(ClientContext &context) const override;
@@ -59,14 +61,23 @@ public:
 	bool SupportsFilterPushdown() const;
 	bool IsDeleteScan() const;
 	const DuckLakeDeleteScanEntry &GetDeleteScanEntry(idx_t file_idx);
+	bool HasLocalDelete(const DuckLakeFileListEntry &file_entry) const;
+	//! The newest snapshot whose deletes of a file apply to the scan, invalid if all of them apply
+	optional_idx GetDeleteSnapshotFilter(const DuckLakeFileListEntry &file_entry, bool has_local_delete) const;
 	static DuckLakeFileData GetDeleteData(const DuckLakeDataFile &file);
 	static DuckLakeFileData GetDeleteData(const DuckLakeDeleteFile &delete_file);
 
 protected:
-	//! Get the i-th expanded file
+	//! Get the i-th file with just the options used by the native scan
 	OpenFileInfo GetFile(idx_t i) const override;
 
 private:
+	OpenFileInfo GetFileInternal(idx_t i, const vector<DuckLakeFileListEntry> &entries) const;
+	//! Set the options an external reader needs to read a data file
+	void AddScanMetadata(const DuckLakeFileListEntry &file_entry, ExtendedOpenFileInfo &extended_info,
+	                     unordered_map<idx_t, Value> &name_maps) const;
+	//! The columns of a name map as a list of structs
+	Value GetNameMap(MappingIndex mapping_id) const;
 	void ApplyLocalChanges(DuckLakeTransaction &transaction) const;
 	void GetFilesForTable() const;
 	//! Read the committed files, and the committed inlined rows before them when each metadata query commits
