@@ -25,6 +25,8 @@ Transaction &DuckLakeTransactionManager::StartTransaction(ClientContext &context
 	if (Settings::Get<ImmediateTransactionModeSetting>(context) && get_snapshot && ducklake_catalog.IsInitialized() &&
 	    !context.registered_state->Get<DuckLakeInternalConnectionState>(DuckLakeInternalConnectionState::KEY)) {
 		get_snapshot = false;
+		// the head read belongs to the query that starts the transaction
+		transaction->active_query = MetaTransaction::Get(context).GetActiveQuery();
 		// no snapshot loaded yet for this transaction - load it
 		transaction->GetSnapshot();
 		get_snapshot = true;
