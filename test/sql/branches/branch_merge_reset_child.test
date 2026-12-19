@@ -1,0 +1,74 @@
+# name: test/sql/branches/branch_merge_reset_child.test
+# description: a reset branch whose old row another branch continues from stays refused by the merge, as its child
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+# no function creates a branch on a branch yet, kid continues from the head of dev by hand
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 4)
+
+# the reset of dev below the fork of kid leaves the old row to kid
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+query TII
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+main	NULL	NULL
+(empty)	0	2
+kid	1	4
+dev	1	3
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid')
+----
+Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]

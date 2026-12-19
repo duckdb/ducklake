@@ -19,6 +19,7 @@
 #include "common/index.hpp"
 #include "common/ducklake_data_file.hpp"
 #include "common/ducklake_name_map.hpp"
+#include "common/ducklake_branch_chain.hpp"
 #include "storage/ducklake_inlined_data.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/common/enums/order_type.hpp"
@@ -461,7 +462,10 @@ struct DuckLakeMergedDataFile {
 
 //! A branch that a commit merges into the branch it continues from
 struct DuckLakeBranchMerge {
+	//! The branch, continuing from where the oldest row that a reset left without a name under it does
 	DuckLakeBranchInfo branch;
+	//! The rows the merge replays, those of the branch and the commits a reset kept on a row without a name
+	DuckLakeBranchChain source = DuckLakeBranchChain::Main();
 	//! The newest snapshot the branch holds itself, the snapshot it continues from when it holds none
 	idx_t head = 0;
 	//! The highest schema version the snapshots of the branch recorded, zero when it holds none

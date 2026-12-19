@@ -1,0 +1,110 @@
+# name: test/sql/branches/branch_merge_reset_tags.test
+# description: the merge of a reset branch moves the tags of the commits the reset kept and none of those it undid
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# m names snapshot 2 of main, dev continues from snapshot 3
+statement ok
+CALL ducklake_create_tag('dl', 'm')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev inserts at 4 and tags it at 5, inserts at 6 and tags it at 7, and drops m at 8
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('dev', 'k')
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+CALL ducklake_create_tag('dev', 'u')
+
+statement ok
+CALL ducklake_drop_tag('dev', 'm')
+
+query TI
+SELECT tag_name, snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+k	4
+u	6
+
+statement ok
+DETACH dev
+
+# the reset keeps the first insert and its tag, it undoes the second insert, its tag and the drop of m
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+query TI
+SELECT tag_name, snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+k	4
+m	2
+
+statement ok
+DETACH dev
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6
+5	7
+6	8
+
+# k names the snapshot of main its commit became, m is still read and u never reached main
+query TI
+SELECT tag_name, snapshot_id FROM ducklake_tags('dl') ORDER BY tag_name
+----
+k	6
+m	2
+
+query III
+SELECT i, rowid, snapshot_id FROM dl.t ORDER BY rowid
+----
+1	0	2
+2	1	2
+3	2	2
+10	3	6
+12	5	8
+
+statement ok
+CALL ducklake_create_tag('dl', 'u')
+
+query TI
+SELECT tag_name, snapshot_id FROM ducklake_tags('dl') ORDER BY tag_name
+----
+k	6
+m	2
+u	9
