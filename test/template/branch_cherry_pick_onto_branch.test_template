@@ -439,17 +439,17 @@ ROLLBACK
 statement error
 DELETE FROM dev.t USING ducklake_cherry_pick('dev', 'main', 11) p WHERE dev.t.id = 2
 ----
-Binder Error: ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 UPDATE dev.t SET s = 'x' FROM ducklake_cherry_pick('dev', 'main', 11) p WHERE dev.t.id = 2
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 statement error
 MERGE INTO dev.t USING ducklake_cherry_pick('dev', 'main', 11) p ON dev.t.id = 2 WHEN MATCHED THEN UPDATE SET s = 'x'
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 # also where the DELETE stands in the WITH clause and the plan drops the call
 statement error

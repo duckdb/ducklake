@@ -152,7 +152,7 @@ a single transaction can only write to a single attached database
 statement error
 DELETE FROM dev.t WHERE id IN (SELECT rows_inserted FROM ducklake_cherry_pick('dev', 'main', 5))
 ----
-ducklake_cherry_pick: not inside a DELETE, an UPDATE or a MERGE, call it in a statement of its own
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 include test/template/branch_lake_state.test_template
 
