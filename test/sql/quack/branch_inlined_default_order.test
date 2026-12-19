@@ -78,9 +78,23 @@ SELECT count(*), list(v ORDER BY i ASC) FILTER (WHERE i >= 100) FROM b.t AT (VER
 ----
 23	[a, B, d]
 
-# the flush moves the rows and the deletion rows into files, each row keeps its id
-statement ok
-CALL ducklake_flush_inlined_data('b')
+# the flush moves the five inlined rows and the two deletion rows into files, each row keeps its id
+query I
+CALL quack_query_by_name('__ducklake_metadata_lake',
+    'SELECT count(*) FROM ducklake_inlined_delete_1 WHERE branch_id = 1')
+----
+2
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('b')
+----
+5
+
+query I
+CALL quack_query_by_name('__ducklake_metadata_lake',
+    'SELECT count(*) FROM ducklake_inlined_delete_1 WHERE branch_id = 1')
+----
+0
 
 query III
 SELECT list(i ORDER BY i ASC), list(v ORDER BY i ASC), list(rowid ORDER BY i ASC) FROM b.t WHERE i >= 100
@@ -104,8 +118,22 @@ INSERT INTO b.t VALUES (104, 'e')
 statement ok
 DELETE FROM b.t WHERE i = 100
 
-statement ok
-CALL ducklake_flush_inlined_data('b')
+query I
+CALL quack_query_by_name('__ducklake_metadata_lake',
+    'SELECT count(*) FROM ducklake_inlined_delete_1 WHERE branch_id = 1')
+----
+1
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('b')
+----
+1
+
+query I
+CALL quack_query_by_name('__ducklake_metadata_lake',
+    'SELECT count(*) FROM ducklake_inlined_delete_1 WHERE branch_id = 1')
+----
+0
 
 query III
 SELECT list(i ORDER BY i ASC), list(v ORDER BY i ASC), list(rowid ORDER BY i ASC) FROM b.t WHERE i >= 100

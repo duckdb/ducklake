@@ -128,12 +128,15 @@ SELECT count(*) FROM dev.b AT (VERSION => 10)
 ----
 22
 
-# one transaction on the file of c, three rows and then the 27 left, is the commit 12
+# one transaction on c writes a delete file and three deletion rows then deletes the twelve left
 statement ok
 BEGIN
 
 statement ok
-DELETE FROM dev.c WHERE i < 3
+DELETE FROM dev.c WHERE i < 15
+
+statement ok
+DELETE FROM dev.c WHERE i < 18
 
 statement ok
 DELETE FROM dev.c
