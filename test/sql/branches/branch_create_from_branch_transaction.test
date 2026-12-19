@@ -508,3 +508,32 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [7])
 
 statement ok
 ROLLBACK
+
+# no branch reads the tag until k continues from the row without a name, the expiry beside it keeps the snapshot
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [7], dry_run => true)
+----
+7
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'k', from_branch => 'h', version => 12)
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [7])
+----
+0
+
+statement ok
+COMMIT
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_k (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'k')
+
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('at_k')
+----
+kept	7	false
