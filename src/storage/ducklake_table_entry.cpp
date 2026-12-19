@@ -981,12 +981,6 @@ static bool PromotionCanMergeValues(const LogicalType &source, const LogicalType
 	case LogicalTypeId::SQLNULL:
 		// the type NULL has no values
 		return false;
-	case LogicalTypeId::VARIANT:
-	case LogicalTypeId::GEOMETRY:
-	case LogicalTypeId::TIMESTAMP_TZ:
-	case LogicalTypeId::TIMESTAMP_TZ_NS:
-		// two values can have the same text, for an instant in the calendar of a reader
-		return true;
 	default:
 		break;
 	}

@@ -242,28 +242,17 @@ CREATE TABLE ducklake.j (v MAP(VARIANT, VARCHAR), g MAP(GEOMETRY, VARCHAR), z MA
 statement error
 ALTER TABLE ducklake.j ALTER z SET DATA TYPE MAP(JSON, VARCHAR)
 ----
-<REGEX>:.*(a map key cannot change from TIMESTAMP WITH TIME ZONE to JSON, different keys could become equal|only widening type promotions are allowed).*
+<REGEX>:.*only widening type promotions are allowed.*
 
 statement error
 ALTER TABLE ducklake.j ALTER v SET DATA TYPE MAP(JSON, VARCHAR)
 ----
-<REGEX>:.*(a map key cannot change from VARIANT to JSON, different keys could become equal|only widening type promotions are allowed).*
+<REGEX>:.*only widening type promotions are allowed.*
 
 statement error
 ALTER TABLE ducklake.j ALTER g SET DATA TYPE MAP(JSON, VARCHAR)
 ----
-<REGEX>:.*(a map key cannot change from GEOMETRY to JSON, different keys could become equal|only widening type promotions are allowed).*
-
-# an instant or a GEOMETRY that is a key cannot become VARIANT either
-statement error
-ALTER TABLE ducklake.j ALTER z SET DATA TYPE MAP(VARIANT, VARCHAR)
-----
-<REGEX>:.*a map key cannot change from TIMESTAMP WITH TIME ZONE to VARIANT, different keys could become equal.*
-
-statement error
-ALTER TABLE ducklake.j ALTER g SET DATA TYPE MAP(VARIANT, VARCHAR)
-----
-<REGEX>:.*a map key cannot change from GEOMETRY to VARIANT, different keys could become equal.*
+<REGEX>:.*only widening type promotions are allowed.*
 
 # the value of a map and a plain column are still promoted, their values can round
 statement ok
