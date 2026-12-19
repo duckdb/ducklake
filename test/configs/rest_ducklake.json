@@ -1264,6 +1264,7 @@
         "test/sql/branches/branch_merge_reset_sweep.test",
         "test/sql/branches/branch_merge_reset_tags.test",
         "test/sql/branches/branch_merge_reset_twice.test",
+        "test/sql/branches/branch_merge_reset_undone_compaction.test",
         "test/sql/branches/branch_merge_reset_undone_rows.test"
       ]
     }

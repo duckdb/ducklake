@@ -1732,9 +1732,10 @@ string DuckLakeMetadataManager::UnmergedKeptFilesQuery(const DuckLakeBranchChain
 				continue;
 			}
 			auto cap = kept.last_snapshot.GetIndex();
-			// a file written behind the cap can be dated below it, by its oldest row or by the file it replaced
+			// a file names the newest date it holds, one without that name counts when it was written behind the cap
 			arms.push_back(StringUtil::Format("(event.branch_id = %llu AND event.snapshot_id <= %llu AND "
-			                                  "(file.partial_max > %llu OR file.%s >= %llu))",
+			                                  "(file.partial_max > %llu OR (file.partial_max IS NULL AND file.%s >= "
+			                                  "%llu)))",
 			                                  kept.branch_id, cap, cap, id_column, next_file_ids.at(kept.branch_id)));
 		}
 		return StringUtil::Join(arms, " OR ");

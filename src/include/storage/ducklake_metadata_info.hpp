@@ -462,13 +462,13 @@ struct DuckLakeMergedDataFile {
 
 //! A branch that a commit merges into the branch it continues from
 struct DuckLakeBranchMerge {
-	//! The branch, continuing from where the oldest row that a reset left without a name under it does
+	//! The branch, its parent fields name the target and the snapshot of it that the source continues from
 	DuckLakeBranchInfo branch;
 	//! The rows the merge replays, those of the branch and the commits a reset kept on a row without a name
 	DuckLakeBranchChain source = DuckLakeBranchChain::Main();
-	//! The newest snapshot the branch holds itself, the snapshot it continues from when it holds none
+	//! The newest snapshot of the source, the snapshot the branch continues from when the source holds none
 	idx_t head = 0;
-	//! The highest schema version the snapshots of the branch recorded, zero when it holds none
+	//! The highest schema version the snapshots of the source recorded, zero when it holds none
 	idx_t schema_version = 0;
 	//! How far the target has moved since the fork, its snapshots and schema versions the branch lands above
 	idx_t snapshot_offset = 0;

@@ -1339,6 +1339,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			deleted_twice = true;
 		}
 		for (auto &table : list_inlined_tables().deletion_tables) {
+			if (deleted_twice) {
+				break;
+			}
 			// a delete file of the chain carries the inlined deletions its writer read, the merge would move both
 			auto doubled = read(DuckLakeMetadataManager::KeptDeletionsUnderDeleteFilesQuery(table, source),
 			                    "the inlined deletions of the commits a reset kept");
