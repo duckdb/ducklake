@@ -79,6 +79,12 @@ SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 2
 ----
 1
 
+# dev reads both in front of the flush as behind it
+query I
+SELECT list(i ORDER BY i) = ([0] || range(2, 30) || [100]) FROM dev.t
+----
+true
+
 statement ok
 CALL ducklake_flush_inlined_data('dev')
 

@@ -32,3 +32,17 @@ include test/template/branch_lake_state.test_template
 include test/template/table_count_by_name.test_template
 
 include test/template/branch_write_inlined_reset_open_3.test_template
+
+include test/template/branch_write_inlined_reset_open_4.test_template
+
+# a second reset returns dev to the snapshot in front of that row
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => getvariable('kept_version'))
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_inlined_reset_open_5.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_inlined_reset_open_6.test_template

@@ -1,0 +1,12 @@
+# The commits of the two open transactions behind a reset of dev to a snapshot of its own
+
+# the reset keeps the row of the old id without its name, each commit is refused
+statement error ender
+COMMIT
+----
+Branch "dev" was dropped or changed since it was attached
+
+statement error payload_flusher
+COMMIT
+----
+Branch "dev" was dropped or changed since it was attached
