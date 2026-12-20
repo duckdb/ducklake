@@ -520,7 +520,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS expire_{event}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'expire_{event}')
 
-# the log is on while the expiry first runs
+# the log is on until the held expiry has ended
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
@@ -540,10 +540,6 @@ SELECT list(snapshot_id) FROM ducklake_expire_snapshots('expire_{event}_reader',
 onlyif threadid=0
 statement ok
 ROLLBACK
-
-onlyif threadid=0
-statement ok
-CALL disable_logging()
 
 # the transaction that is held reads its head by a scan
 onlyif threadid=0
@@ -614,6 +610,13 @@ SELECT 42
 ----
 42
 
+# that commit reads the head of its branch, the log is off ahead of it
+onlyif threadid=0
+skipif event=rebase
+skipif event=reset
+statement ok
+CALL disable_logging()
+
 onlyif threadid=0
 onlyif event=drop
 statement error
@@ -674,12 +677,17 @@ statement ok
 
 endloop
 
-# ahead of the event the expiry made the reads of its selection and then listed the branches
+statement ok
+CALL disable_logging()
+
+# the last listing of the selection waited, behind it the expiry read the tags and the snapshots and listed again
 query T
-SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
-    ORDER BY timestamp)[-2:] FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'expire_{event}_reader'
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches'
+    WHEN query LIKE '%ducklake_snapshot_changes%' THEN 'snapshots' ELSE 'read' END ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'expire_{event}_reader' AND timestamp > (
+    SELECT max(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl')
 ----
-[read, branches]
+[branches, read, snapshots, branches]
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -722,7 +730,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tag_{event}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'tag_{event}')
 
-# the log is on while the call first runs
+# the log is on until the held call has ended
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
@@ -748,10 +756,6 @@ Cannot tag snapshot 5, it is expired by this transaction
 onlyif threadid=0
 statement ok
 ROLLBACK
-
-onlyif threadid=0
-statement ok
-CALL disable_logging()
 
 # the transaction that is held reads its head by a scan and holds the expiry
 onlyif threadid=0
@@ -866,12 +870,17 @@ statement ok
 
 endloop
 
-# ahead of the event the call made the reads of the selection and then listed the branches
+statement ok
+CALL disable_logging()
+
+# the last listing of the selection waited, behind it the call read the tags and the snapshots and listed again
 query T
-SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
-    ORDER BY timestamp)[-2:] FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'tag_{event}_reader'
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches'
+    WHEN query LIKE '%ducklake_snapshot_changes%' THEN 'snapshots' ELSE 'read' END ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'tag_{event}_reader' AND timestamp > (
+    SELECT max(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl')
 ----
-[read, branches]
+[branches, read, snapshots, branches]
 
 statement ok
 CALL truncate_duckdb_logs()

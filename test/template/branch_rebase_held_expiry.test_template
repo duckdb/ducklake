@@ -27,7 +27,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dry_{event}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'dry_{event}')
 
-# the log is on while the dry run first runs
+# the log is on until the held dry run has ended
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
@@ -47,10 +47,6 @@ query T
 SELECT list(snapshot_id) FROM ducklake_expire_snapshots('dry_{event}_reader', dry_run => true, versions => [5])
 ----
 [5]
-
-onlyif threadid=0
-statement ok
-CALL disable_logging()
 
 onlyif threadid=0
 statement ok
@@ -156,12 +152,17 @@ statement ok
 
 endloop
 
-# ahead of the event the dry run made the reads of its selection and then listed the branches
+statement ok
+CALL disable_logging()
+
+# the last listing of the selection waited, behind it the dry run read the tags and the snapshots and listed again
 query T
-SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
-    ORDER BY timestamp)[-2:] FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dry_{event}_reader'
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches'
+    WHEN query LIKE '%ducklake_snapshot_changes%' THEN 'snapshots' ELSE 'read' END ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dry_{event}_reader' AND timestamp > (
+    SELECT max(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl')
 ----
-[read, branches]
+[branches, read, snapshots, branches]
 
 statement ok
 CALL truncate_duckdb_logs()
