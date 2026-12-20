@@ -246,6 +246,8 @@ def run_one_test(
                     str(unittest_bin),
                     "--test-config",
                     str(config_path),
+                    "--test-dir",
+                    str(REPO_ROOT),
                     str(rel),
                 ],
                 cwd=str(REPO_ROOT),
