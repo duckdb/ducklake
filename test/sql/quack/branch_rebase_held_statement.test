@@ -747,6 +747,18 @@ SELECT list(snapshot_id) FROM ducklake_expire_snapshots('tag_{event}_reader', ve
 ----
 [5]
 
+# the transaction holds a second expiry
+onlyif threadid=0
+query T
+SELECT list(snapshot_id) FROM ducklake_expire_snapshots('tag_{event}_reader', versions => [4])
+----
+[4]
+
+# the log is emptied ahead of the tag call
+onlyif threadid=0
+statement ok
+CALL truncate_duckdb_logs()
+
 onlyif threadid=0
 statement error
 CALL ducklake_create_tag('tag_{event}_reader', 'late', version => 5)
@@ -756,6 +768,14 @@ Cannot tag snapshot 5, it is expired by this transaction
 onlyif threadid=0
 statement ok
 ROLLBACK
+
+# the tag call lists behind its head read and its tags, twice in each selection and once behind the two of them
+onlyif threadid=0
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%parent_branch_snapshot%ducklake_branch;%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'tag_{event}_reader'
+----
+26	7
 
 # the transaction that is held reads its head by a scan and holds the expiry
 onlyif threadid=0
