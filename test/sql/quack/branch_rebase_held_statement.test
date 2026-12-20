@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_rebase_held_statement.test
-# description: on Quack a read, a maintenance or a tag call of a branch attach that a rebase commits inside is refused
+# description: on Quack a read, maintenance, tag or expiry call of a branch attach that a rebase lands inside is refused
 # group: [quack]
 
 require ducklake
@@ -481,6 +481,416 @@ held_create	2	[own_create]	0
 held_drop	2	[own_drop]	0
 held_expiry	2	[own_expiry]	0
 held_replace	2	[own_replace]	0
+
+# an expiry probes the branch table and lists it twice, the arming of its selection names the third read
+statement ok
+SET VARIABLE arm_selected = replace(getvariable('arm'), 'SET k = 1 +', 'SET k = 3 +')
+
+set variable arm_selected <variable:arm_selected>
+
+set variable began_selected <variable:began>
+
+include test/template/branch_rebase_held_expiry.test_template
+
+# the expiry itself waits the same way, a Quack catalog expires when the transaction commits
+foreach event rebase reset drop merge
+
+statement ok
+CALL ducklake_create_branch('dl', 'expire_{event}', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS expire_{event} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'expire_{event}')
+
+# the branch commits its snapshots 4 to 6
+statement ok
+INSERT INTO expire_{event}.t VALUES (10)
+
+statement ok
+INSERT INTO expire_{event}.t VALUES (11)
+
+statement ok
+INSERT INTO expire_{event}.t VALUES (12)
+
+statement ok
+DETACH expire_{event}
+
+# the attach that expires writes, it reads the lake through the views
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS expire_{event}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'expire_{event}')
+
+# the log is on while the expiry first runs
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# ahead of the event the expiry selects snapshot 5 in a transaction that is rolled back
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query T
+SELECT list(snapshot_id) FROM ducklake_expire_snapshots('expire_{event}_reader', versions => [5])
+----
+[5]
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+onlyif threadid=0
+statement ok
+CALL disable_logging()
+
+# the transaction that is held reads its head by a scan
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+SELECT count(*) FROM expire_{event}_reader.t
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS ready) TO '{TEST_DIR}/{BASE_TEST_NAME}_ready_expire_{event}.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_expire_{event}.csv', 1, {wait})
+
+endloop
+
+# the last listing of the selection returns the row of the branch, the listing behind the selection finds it gone
+onlyif threadid=0
+onlyif event=rebase
+statement error
+SELECT list(snapshot_id) FROM ducklake_expire_snapshots('expire_rebase_reader', versions => [5])
+----
+The branch "expire_rebase" that DuckLake "expire_rebase_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif event=reset
+statement error
+SELECT list(snapshot_id) FROM ducklake_expire_snapshots('expire_reset_reader', versions => [5])
+----
+The branch "expire_reset" that DuckLake "expire_reset_reader" is attached at was reset: detach and attach it again
+
+# a branch that a drop or a merge ended holds no snapshot to expire
+onlyif threadid=0
+skipif event=rebase
+skipif event=reset
+query T
+SELECT list(snapshot_id) FROM ducklake_expire_snapshots('expire_{event}_reader', versions => [5])
+----
+NULL
+
+# the engine ends the statement behind a refused expiry and its commit rolls back
+onlyif threadid=0
+skipif event=drop
+skipif event=merge
+statement error
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif threadid=0
+skipif event=drop
+skipif event=merge
+statement ok
+COMMIT
+
+# the transaction of an answered one goes on and its commit is refused as every commit of an ended branch
+onlyif threadid=0
+skipif event=rebase
+skipif event=reset
+query I
+SELECT 42
+----
+42
+
+onlyif threadid=0
+onlyif event=drop
+statement error
+COMMIT
+----
+The branch "expire_drop" that DuckLake "expire_drop_reader" is attached at was dropped
+
+onlyif threadid=0
+onlyif event=merge
+statement error
+COMMIT
+----
+The branch "expire_merge" that DuckLake "expire_merge_reader" is attached at was dropped
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_ready_expire_{event}.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm_selected}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_expire_{event}.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+onlyif event=rebase
+statement ok
+CALL ducklake_rebase_branch('dl', 'expire_rebase')
+
+onlyif threadid=1
+onlyif event=reset
+statement ok
+CALL ducklake_reset_branch('dl', 'expire_reset', version => 3)
+
+onlyif threadid=1
+onlyif event=drop
+statement ok
+CALL ducklake_drop_branch('dl', 'expire_drop')
+
+onlyif threadid=1
+onlyif event=merge
+statement ok
+CALL ducklake_merge_branch('dl', 'expire_merge')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# ahead of the event the expiry made the reads of its selection and then listed the branches
+query T
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
+    ORDER BY timestamp)[-2:] FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'expire_{event}_reader'
+----
+[read, branches]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DETACH expire_{event}_reader
+
+endloop
+
+# a tag call of a transaction that holds an expiry reads the head, the tags and the selection, its fifth read lists last
+statement ok
+SET VARIABLE arm_selected = replace(getvariable('arm'), 'SET k = 1 +', 'SET k = 5 +')
+
+set variable arm_selected <variable:arm_selected>
+
+# the creation of a tag on the snapshot that an expiry of its transaction selects waits in that selection
+foreach event rebase reset drop merge
+
+statement ok
+CALL ducklake_create_branch('dl', 'tag_{event}', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tag_{event} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'tag_{event}')
+
+# the branch commits its snapshots 4 to 6
+statement ok
+INSERT INTO tag_{event}.t VALUES (10)
+
+statement ok
+INSERT INTO tag_{event}.t VALUES (11)
+
+statement ok
+INSERT INTO tag_{event}.t VALUES (12)
+
+statement ok
+DETACH tag_{event}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tag_{event}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'tag_{event}')
+
+# the log is on while the call first runs
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# ahead of the event the tag is refused for the expiry of its transaction, which ends that transaction
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query T
+SELECT list(snapshot_id) FROM ducklake_expire_snapshots('tag_{event}_reader', versions => [5])
+----
+[5]
+
+onlyif threadid=0
+statement error
+CALL ducklake_create_tag('tag_{event}_reader', 'late', version => 5)
+----
+Cannot tag snapshot 5, it is expired by this transaction
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+onlyif threadid=0
+statement ok
+CALL disable_logging()
+
+# the transaction that is held reads its head by a scan and holds the expiry
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+SELECT count(*) FROM tag_{event}_reader.t
+
+onlyif threadid=0
+query T
+SELECT list(snapshot_id) FROM ducklake_expire_snapshots('tag_{event}_reader', versions => [5])
+----
+[5]
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS ready) TO '{TEST_DIR}/{BASE_TEST_NAME}_ready_tag_{event}.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_tag_{event}.csv', 1, {wait})
+
+endloop
+
+# the last listing of the selection returns the row of the branch, the listing behind the selection finds it gone
+onlyif threadid=0
+onlyif event=rebase
+statement error
+CALL ducklake_create_tag('tag_rebase_reader', 'late', version => 5)
+----
+The branch "tag_rebase" that DuckLake "tag_rebase_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif event=reset
+statement error
+CALL ducklake_create_tag('tag_reset_reader', 'late', version => 5)
+----
+The branch "tag_reset" that DuckLake "tag_reset_reader" is attached at was reset: detach and attach it again
+
+# a tag call is refused behind a drop and a merge as well
+onlyif threadid=0
+onlyif event=drop
+statement error
+CALL ducklake_create_tag('tag_drop_reader', 'late', version => 5)
+----
+The branch "tag_drop" that DuckLake "tag_drop_reader" is attached at was dropped
+
+onlyif threadid=0
+onlyif event=merge
+statement error
+CALL ducklake_create_tag('tag_merge_reader', 'late', version => 5)
+----
+The branch "tag_merge" that DuckLake "tag_merge_reader" is attached at was dropped
+
+onlyif threadid=0
+statement error
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_ready_tag_{event}.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm_selected}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_tag_{event}.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+onlyif event=rebase
+statement ok
+CALL ducklake_rebase_branch('dl', 'tag_rebase')
+
+onlyif threadid=1
+onlyif event=reset
+statement ok
+CALL ducklake_reset_branch('dl', 'tag_reset', version => 3)
+
+onlyif threadid=1
+onlyif event=drop
+statement ok
+CALL ducklake_drop_branch('dl', 'tag_drop')
+
+onlyif threadid=1
+onlyif event=merge
+statement ok
+CALL ducklake_merge_branch('dl', 'tag_merge')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# ahead of the event the call made the reads of the selection and then listed the branches
+query T
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
+    ORDER BY timestamp)[-2:] FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'tag_{event}_reader'
+----
+[read, branches]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DETACH tag_{event}_reader
+
+endloop
+
+# no refused call expired a snapshot or left a tag, a rebased branch holds its three commits and a reset one none
+query TII
+SELECT b.branch_name, (SELECT count(*) FROM meta.ducklake_snapshot s WHERE s.branch_id = b.branch_id),
+    (SELECT count(*) FROM meta.ducklake_snapshot_tag t WHERE t.branch_id = b.branch_id)
+FROM meta.ducklake_branch b WHERE b.branch_name SIMILAR TO '(expire|tag)_(rebase|reset|drop|merge)' ORDER BY ALL
+----
+expire_rebase	3	0
+expire_reset	0	0
+tag_rebase	3	0
+tag_reset	0	0
 
 include test/template/branch_write_invariants.test_template
 

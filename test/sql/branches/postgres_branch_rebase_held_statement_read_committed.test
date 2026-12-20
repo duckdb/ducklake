@@ -43,6 +43,34 @@ include test/template/branch_listing_gate.test_template
 
 include test/template/branch_rebase_held_statement.test_template
 
+# a dry run of an expiry probes the branch view for one row and lists it twice, the view counts each row it returns
+statement ok
+CALL postgres_execute('pg', 'ALTER SEQUENCE public.listing_began MINVALUE -100')
+
+# the arming of its selection counts up to the first row of the second listing, past the probe and the first listing
+statement ok
+SET VARIABLE arm_selected = 'CALL postgres_execute(''pg'', ''SELECT setval(''''public.listing_began'''',
+    -(SELECT count(*) FROM public.ducklake_branch_rows), false), setval(''''public.listing_released'''', 1, false)'')'
+
+set variable arm_selected <variable:arm_selected>
+
+# the other thread starts once that row waits
+statement ok
+SET VARIABLE began_selected = 'CALL postgres_execute(''pg'', ''DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT last_value = 1 FROM public.listing_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''''no branch listing waited'''';
+END $w$'')'
+
+set variable began_selected <variable:began_selected>
+
+include test/template/branch_rebase_held_expiry.test_template
+
 include test/template/branch_write_invariants.test_template
 
 include test/template/branch_named_files.test_template
