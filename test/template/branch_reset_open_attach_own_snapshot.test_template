@@ -103,6 +103,10 @@ SELECT len(getvariable('first_reads'))
 ----
 {scan_reads}
 
+# the transaction that ends below is compared with the distinct statements of the scan
+statement ok
+SET VARIABLE first_reads = list_sort(list_distinct(getvariable('first_reads')))
+
 # a transaction of the attach of dev reads its head before the reset
 statement ok con1
 BEGIN
@@ -175,7 +179,7 @@ SELECT list(i ORDER BY i) FROM at_dev.t
 ----
 The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
 
-# the transaction that ends issued its head read and one listing of the branches and no other statement
+# the transaction that ends issued its head read and the listing of the branches and no other statement
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -191,8 +195,7 @@ statement ok
 CALL disable_logging()
 
 query I
-SELECT list_sort(list(query)) = list_sort(list_distinct(getvariable('first_reads')))
-FROM duckdb_logs_parsed('DuckLakeMetadata')
+SELECT list_sort(list(query)) = getvariable('first_reads') FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 true
 
