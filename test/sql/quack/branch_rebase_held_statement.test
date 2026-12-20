@@ -697,7 +697,7 @@ DETACH expire_{event}_reader
 
 endloop
 
-# a tag call of a transaction that holds an expiry reads the head, the tags and the selection, its fifth read lists last
+# a tag call of a transaction that holds an expiry lists at its head and behind its tags, read five ends the selection
 statement ok
 SET VARIABLE arm_selected = replace(getvariable('arm'), 'SET k = 1 +', 'SET k = 5 +')
 

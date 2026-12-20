@@ -1,5 +1,5 @@
 # name: test/sql/branches/postgres_branch_rebase_held_statement_read_committed.test
-# description: under READ COMMITTED a read of a branch attach that a rebase commits inside is refused
+# description: under READ COMMITTED a read or dry run of an expiry that a rebase of its branch lands inside is refused
 # group: [branches]
 
 require ducklake
