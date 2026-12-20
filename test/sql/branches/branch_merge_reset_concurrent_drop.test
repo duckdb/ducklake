@@ -1,0 +1,13 @@
+# name: test/sql/branches/branch_merge_reset_concurrent_drop.test
+# description: the commit of a merge of a reset branch is refused when the branch was dropped behind its call
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_merge_reset_concurrent_drop.test_template
