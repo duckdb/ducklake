@@ -692,6 +692,8 @@
         "test/sql/branches/branch_merge_reset_concurrent_drop.test",
         "test/sql/branches/branch_merge_reset_concurrent_commit.test",
         "test/sql/branches/branch_merge_reset_conflict.test",
+        "test/sql/branches/branch_merge_reset_end_conflict.test",
+        "test/sql/branches/branch_merge_reset_file_conflict.test",
         "test/sql/branches/branch_merge_reset_deleted_twice.test",
         "test/sql/branches/branch_merge_reset_ended.test",
         "test/sql/branches/branch_merge_reset_expired.test",
