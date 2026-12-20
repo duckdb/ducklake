@@ -779,6 +779,7 @@
         "test/sql/branches/sqlite_wal_branch_write_orphans_other_connection.test",
         "test/sql/quack/branch_drop_flush_no_match.test",
         "test/sql/quack/branch_flush_between_scan_reads.test",
+        "test/sql/quack/branch_inlined_default_order.test",
         "test/sql/quack/branch_relist_counts_branch_files.test",
         "test/sql/quack/quack_branch_inlined_commit_client_loop.test",
         "test/sql/quack/quack_main_beside_branch_tables.test",
