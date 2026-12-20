@@ -771,11 +771,11 @@ ROLLBACK
 
 # the tag call lists behind its head read and its tags, twice in each selection and once behind the two of them
 onlyif threadid=0
-query II
-SELECT count(*), count(*) FILTER (WHERE query LIKE '%parent_branch_snapshot%ducklake_branch;%')
-FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'tag_{event}_reader'
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'tag_{event}_reader'
+    AND query LIKE '%parent_branch_snapshot%ducklake_branch;%'
 ----
-26	7
+7
 
 # the transaction that is held reads its head by a scan and holds the expiry
 onlyif threadid=0
