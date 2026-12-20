@@ -252,6 +252,11 @@ public:
 	DuckLakeSharedSnapshotFunction();
 };
 
+class DuckLakeCurrentBranchFunction : public DuckLakeBaseMetadataFunction {
+public:
+	DuckLakeCurrentBranchFunction();
+};
+
 class DuckLakeOptionsFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeOptionsFunction();
