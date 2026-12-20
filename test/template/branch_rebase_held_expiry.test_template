@@ -10,7 +10,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dry_{event} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{writer_catalog}', BRANCH 'dry_{event}')
 
-# the branch commits its snapshots 4 to 6, an expiry can take the one between its fork and its head
+# the branch commits its snapshots 4 to 6, an expiry can take those between its fork and its head
 statement ok
 INSERT INTO dry_{event}.t VALUES (10)
 
