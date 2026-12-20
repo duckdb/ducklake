@@ -2266,6 +2266,10 @@ void DuckLakeTransaction::CheckNotExpiredInTransaction(idx_t snapshot_id, const 
 		auto selected = ExpirableSnapshotsInternal(filter);
 		expired.insert(expired.end(), selected.begin(), selected.end());
 	}
+	if (!expiry_filters.empty()) {
+		// the selections followed the chain of the attached branch
+		VerifyAttachedBranchRow();
+	}
 	for (auto &snapshot : expired) {
 		if (snapshot.id == snapshot_id) {
 			throw InvalidInputException("Cannot %s snapshot %d, it is expired by this transaction", action,
@@ -2670,7 +2674,9 @@ vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTagsInternal(boo
 
 vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshots(const DuckLakeSnapshotFilter &filter) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	return ExpirableSnapshotsInternal(filter);
+	auto selected = ExpirableSnapshotsInternal(filter);
+	VerifyAttachedBranchRow(true);
+	return selected;
 }
 
 vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshotsInternal(const DuckLakeSnapshotFilter &filter) {
@@ -2733,9 +2739,11 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshots(const DuckLake
 	}
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	if (GetMetadataManager().CommitsEachStatement()) {
+		auto selected = ExpirableSnapshotsInternal(filter);
+		VerifyAttachedBranchRow(true);
 		// expired when the transaction commits, so a rollback keeps the snapshots
 		expiry_filters.push_back(filter);
-		return ExpirableSnapshotsInternal(filter);
+		return selected;
 	}
 	if (ducklake_catalog.SupportsSnapshotTags()) {
 		// a retry of the commit expires again with what the commits before it changed
@@ -2789,6 +2797,7 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 	if (latest_snapshot_id.IsValid()) {
 		expired_tags = ExpiredSnapshotTagsInternal();
 	}
+	VerifyAttachedBranchRow(true);
 	if (expired.empty() && expired_tags.empty()) {
 		return expired;
 	}
@@ -3008,14 +3017,14 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	return *snapshot;
 }
 
-void DuckLakeTransaction::VerifyAttachedBranchRow() {
+void DuckLakeTransaction::VerifyAttachedBranchRow(bool allow_missing) {
 	if (!ducklake_catalog.OnBranch() || metadata_manager->IsRemote() || !metadata_manager->ShowsConcurrentCommits()) {
 		return;
 	}
 	// a read that shows the commits of others follows its chain to main at the fork once its row is gone
 	auto branches = metadata_manager->LoadBranches();
 	if (!DuckLakeBranchChain::FindBranch(branches, ducklake_catalog.AttachedBranchId())) {
-		metadata_manager->VerifyAttachedBranch(branches);
+		metadata_manager->VerifyAttachedBranch(branches, allow_missing);
 	}
 }
 
