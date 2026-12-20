@@ -1,0 +1,19 @@
+# name: test/sql/branches/branch_attached_branch_transactions.test
+# description: ducklake_current_branch answers the branch a transaction is at while another connection moves its alias
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+include test/template/branch_attached_branch_transactions.test_template
+
+include test/template/branch_write_invariants.test_template
