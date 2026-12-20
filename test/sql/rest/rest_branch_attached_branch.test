@@ -84,4 +84,4 @@ FROM ducklake_current_branch('dl') m, ducklake_current_branch('dev') d, ducklake
 statement error
 SELECT list(i ORDER BY i) FROM dl.t
 ----
-Could not establish connection
+Failed to send DuckLake REST request
