@@ -2739,10 +2739,10 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshots(const DuckLake
 	}
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	if (GetMetadataManager().CommitsEachStatement()) {
-		auto selected = ExpirableSnapshotsInternal(filter);
-		VerifyAttachedBranchRow(true);
 		// expired when the transaction commits, so a rollback keeps the snapshots
 		expiry_filters.push_back(filter);
+		auto selected = ExpirableSnapshotsInternal(filter);
+		VerifyAttachedBranchRow(true);
 		return selected;
 	}
 	if (ducklake_catalog.SupportsSnapshotTags()) {
