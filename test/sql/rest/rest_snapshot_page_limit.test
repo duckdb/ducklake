@@ -12,8 +12,8 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{B
 
 # Populate a catalog with more than the maximum number of snapshots in one transaction.
 statement ok rest_db:rest_server_con
-INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) SELECT i, NOW(), schema_version, next_catalog_id, next_file_id, branch_id
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id)
+    SELECT i, NOW(), schema_version, next_catalog_id, next_file_id
     FROM meta.ducklake_snapshot, range(1, 10001) r(i) WHERE snapshot_id = 0
 
 statement ok rest_db:rest_server_con
