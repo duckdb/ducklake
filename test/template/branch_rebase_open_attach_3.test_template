@@ -1111,6 +1111,15 @@ FROM listings('calm')
 ----
 0
 
+# each listing behind the first follows a list, the second list is the one with the row counts of the files
+onlyif reads=committed
+query T
+SELECT list(CASE WHEN query LIKE '%ducklake_branch;%' THEN 'branches' WHEN query LIKE '%data.record_count%'
+    THEN 'row counts' ELSE 'files' END ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'calm' AND (query LIKE '%ducklake_branch;%' OR query LIKE '%ducklake_data_file%')
+----
+[branches, files, branches, row counts, branches, files, branches]
+
 endloop
 
 statement ok

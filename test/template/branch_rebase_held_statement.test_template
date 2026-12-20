@@ -38,6 +38,10 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{held}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'held_{held}')
 
+# the log is on while the statement first runs
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 concurrentloop threadid 0 2
 
 # the transaction reads its head by the statement it runs again
@@ -78,6 +82,10 @@ onlyif threadid=0
 onlyif held=size
 statement ok
 PRAGMA database_size
+
+onlyif threadid=0
+statement ok
+CALL disable_logging()
 
 onlyif threadid=0
 statement ok
@@ -178,6 +186,17 @@ statement ok
 {release}
 
 endloop
+
+# ahead of the rebase the statement made its read and then listed the branches, the last statement it sent
+skipif held=auto
+query T
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
+    ORDER BY timestamp)[-2:] FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'held_{held}_reader'
+----
+[read, branches]
+
+statement ok
+CALL truncate_duckdb_logs()
 
 statement ok
 DETACH held_{held}_reader

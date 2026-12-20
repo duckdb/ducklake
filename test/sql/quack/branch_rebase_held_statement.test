@@ -123,6 +123,10 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{held}_reader (DATA_PATH '{DATA_
 statement ok
 SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 
+# the log is on while the call first runs
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 concurrentloop threadid 0 2
 
 # ahead of the rebase the call finds its files in a transaction that is rolled back
@@ -163,6 +167,10 @@ onlyif threadid=0
 onlyif held=remove
 statement ok
 CALL ducklake_remove_data_files('held_remove_reader', 't', [getvariable('branch_file')])
+
+onlyif threadid=0
+statement ok
+CALL disable_logging()
 
 onlyif threadid=0
 statement ok
@@ -257,6 +265,16 @@ statement ok
 {release}
 
 endloop
+
+# ahead of the rebase the call made the reads of its bind or its list and then listed the branches
+query T
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
+    ORDER BY timestamp)[-2:] FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'held_{held}_reader'
+----
+[read, branches]
+
+statement ok
+CALL truncate_duckdb_logs()
 
 # neither the call that was rolled back nor the refused one left a file
 query I
