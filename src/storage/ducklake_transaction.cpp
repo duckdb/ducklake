@@ -2210,6 +2210,7 @@ string DuckLakeTransaction::FindSnapshotTag(const string &name) {
 		return name;
 	}
 	auto tags = GetMetadataManager().GetSnapshotTags();
+	VerifyAttachedBranchRow();
 	auto committed = FindCommittedSnapshotTag(name, tags);
 	return committed ? committed->name : string();
 }
@@ -2289,6 +2290,7 @@ DuckLakeSnapshotTagInfo DuckLakeTransaction::LiveSnapshotTag(const string &name)
 		return local_tag->second;
 	}
 	auto tags = GetMetadataManager().GetSnapshotTags();
+	VerifyAttachedBranchRow();
 	auto committed = FindCommittedSnapshotTag(name, tags);
 	if (!committed) {
 		throw InvalidInputException("A snapshot tag with the name \"%s\" does not exist", name);
@@ -2339,6 +2341,7 @@ void DuckLakeTransaction::DropSnapshotTag(const string &name) {
 		return;
 	}
 	auto tags = GetMetadataManager().GetSnapshotTags();
+	VerifyAttachedBranchRow();
 	auto committed = FindCommittedSnapshotTag(name, tags);
 	if (!committed) {
 		throw InvalidInputException("A snapshot tag with the name \"%s\" does not exist", name);
