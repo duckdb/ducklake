@@ -172,7 +172,7 @@ public:
 	void SetFilesPerPage(idx_t files_per_page_p) {
 		files_per_page = files_per_page_p;
 	}
-	//! The number of entries of a page if the request does not ask for a number
+	//! The configured number of entries per page if the request omits page_size; list responses are capped at 10000
 	idx_t DefaultPageSize() const {
 		return default_page_size;
 	}

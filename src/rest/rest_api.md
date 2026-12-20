@@ -35,7 +35,7 @@ SELECT listen_uri FROM ducklake_rest_serve('ducklake:metadata.ducklake', port :=
 | `prefix`         | The prefix of the catalog in the URLs of the server (default: the name of the catalog).  |
 | `inlined_data_path` | Optional private directory or object storage prefix for published inline rows of this catalog. |
 | `files_per_page` | The number of files in a response of a scan and in each of its pages (default 10000).   |
-| `page_size`      | The number of entries of a page of a list if the request has no `page_size` (default 1000). |
+| `page_size`      | The requested default number of entries per list page when the request has no `page_size` (default 1000, capped at 10000). |
 | `defaults`       | A `MAP` of the properties that clients use unless they have a value of their own.        |
 | `overrides`      | A `MAP` of the properties that clients use instead of their own values.                  |
 
