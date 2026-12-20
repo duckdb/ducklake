@@ -91,7 +91,7 @@ SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_{held}.csv', 1, {wait})
 
 endloop
 
-# the listing at the head of the statement returns the row of the branch, the read behind the rebase finds it gone
+# the listing at the head of the statement returns the row of the branch, the listing behind its read finds it gone
 onlyif threadid=0
 onlyif held=files
 statement error
