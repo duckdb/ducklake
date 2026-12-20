@@ -382,12 +382,18 @@ SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev}
 ----
 0
 
-# dev inlines a row into t and a deletion on a data file of main
+# dev inlines a row into t and a deletion on a data file of each of t and u
 statement ok
 INSERT INTO dev.t VALUES (43)
 
 statement ok
 DELETE FROM dev.t WHERE i = 200
+
+statement ok
+INSERT INTO dev.u SELECT range FROM range(300, 320)
+
+statement ok
+DELETE FROM dev.u WHERE i = 300
 
 statement ok
 SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
@@ -425,12 +431,12 @@ SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev}
 ----
 1
 
-# prepared and executed in one transaction the flush is bound twice and writes each of its files once
+# prepared and executed in one transaction the flush of both tables is bound twice and writes each of its files once
 statement ok
 BEGIN
 
 statement ok
-PREPARE flush_t AS SELECT * FROM ducklake_flush_inlined_data('dev', table_name => 't')
+PREPARE flush_t AS SELECT * FROM ducklake_flush_inlined_data('dev')
 
 query TTI
 EXECUTE flush_t
@@ -440,16 +446,21 @@ main	t	1
 statement ok
 COMMIT
 
-# one data file and one delete file are new, the row and the deletion row left the tables of dev
+# one data file and two delete files are new, the row and the deletion rows left the tables of dev
 query I
 SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files')
 ----
-2
+3
 
 query I
 SELECT (SELECT count(*) FROM meta.ducklake_delete_file) - getvariable('delete_files')
 ----
-1
+2
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_2" WHERE branch_id = {dev}
+----
+0
 
 query I
 SELECT count(*) FROM meta."{dev_t}"
@@ -494,11 +505,11 @@ SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev}
 ----
 0
 
-# the new delete file took the place of the one the first flush wrote
+# the new delete file took the place of the one the first flush wrote for t
 query I
 SELECT (SELECT count(*) FROM meta.ducklake_delete_file) - getvariable('delete_files')
 ----
-1
+2
 
 # the table of dev is registered and empty, an execution runs its flush operator and a second one is refused
 statement ok

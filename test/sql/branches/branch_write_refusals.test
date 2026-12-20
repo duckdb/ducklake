@@ -438,6 +438,21 @@ A DuckLake attached at a branch does not support flushing inlined data together 
 statement ok
 ROLLBACK
 
+# a flush that is prepared behind a tag change of its transaction is refused where it is bound
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_tag('dev', 'v1')
+
+statement error
+PREPARE flush_changed AS SELECT * FROM ducklake_flush_inlined_data('dev')
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
+
 # two flushes of one statement are refused where the second is bound, also where the statement is prepared
 statement error
 SELECT * FROM ducklake_flush_inlined_data('dev') UNION ALL SELECT * FROM ducklake_flush_inlined_data('dev')
@@ -454,6 +469,22 @@ PREPARE flush_twice AS SELECT * FROM ducklake_flush_inlined_data('dev')
 UNION ALL SELECT * FROM ducklake_flush_inlined_data('dev')
 ----
 A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+# so it is behind a prepared flush of its transaction, the first of the two binds takes the place of that one
+statement ok
+BEGIN
+
+statement ok
+PREPARE flush_seed AS SELECT * FROM ducklake_flush_inlined_data('dev')
+
+statement error
+PREPARE flush_twice AS SELECT * FROM ducklake_flush_inlined_data('dev')
+UNION ALL SELECT * FROM ducklake_flush_inlined_data('dev')
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
 
 # a flush prepared and executed in one transaction is bound by both statements and runs once, here it moves nothing
 statement ok
@@ -516,7 +547,7 @@ A DuckLake attached at a branch does not support flushing inlined data together 
 statement ok
 ROLLBACK
 
-# a call of the flush behind its prepare is refused, only the statement that executes it binds it again
+# a call of the flush behind its prepare is refused, it binds in the standard mode
 statement ok
 BEGIN
 
