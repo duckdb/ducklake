@@ -2797,7 +2797,6 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 	if (latest_snapshot_id.IsValid()) {
 		expired_tags = ExpiredSnapshotTagsInternal();
 	}
-	VerifyAttachedBranchRow(true);
 	if (expired.empty() && expired_tags.empty()) {
 		return expired;
 	}
