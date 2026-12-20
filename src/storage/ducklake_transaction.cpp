@@ -2923,14 +2923,23 @@ bool DuckLakeTransaction::InlinedFileDeletionsFlushed(TableIndex table_id) {
 	return state->flushed_inlined_file_deletions.count(table_id) > 0;
 }
 
-void DuckLakeTransaction::MarkBranchFlush() {
+void DuckLakeTransaction::MarkBranchFlush(bool prepared) {
 	lock_guard<mutex> guard(flushed_inlined_lock);
 	state->holds_branch_flush = true;
+	// only a prepared flush is bound a second time, by the statement that executes it
+	state->branch_flush_query = prepared ? active_query.load() : MAXIMUM_QUERY_ID;
 }
 
 bool DuckLakeTransaction::HoldsBranchFlush() {
 	lock_guard<mutex> guard(flushed_inlined_lock);
 	return state->holds_branch_flush;
+}
+
+bool DuckLakeTransaction::HoldsPreparedBranchFlush() {
+	lock_guard<mutex> guard(flushed_inlined_lock);
+	// a flush operator that ran left its inlined table in the list
+	return state->branch_flush_query != MAXIMUM_QUERY_ID && state->branch_flush_query != active_query.load() &&
+	       state->flushed_inlined_tables.empty();
 }
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {

@@ -494,6 +494,8 @@ public:
 	map<TableIndex, FlushedInlinedFileDeletions> flushed_inlined_file_deletions;
 	//! Whether the transaction called a flush through an attach at a branch
 	bool holds_branch_flush = false;
+	//! The query that bound that flush for a prepared statement, which a bind of another query may follow
+	transaction_t branch_flush_query = MAXIMUM_QUERY_ID;
 	vector<DuckLakeConfigOption> committed_table_options;
 	//! The statistics written for the fields that this commit adds to existing tables
 	map<TableIndex, map<FieldIndex, DuckLakeColumnStats>> added_field_stats;

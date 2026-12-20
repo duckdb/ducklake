@@ -382,6 +382,140 @@ SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev}
 ----
 0
 
+# dev inlines a row into t and a deletion on a data file of main
+statement ok
+INSERT INTO dev.t VALUES (43)
+
+statement ok
+DELETE FROM dev.t WHERE i = 200
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement ok
+SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
+
+# the prepare of a flush writes the delete file of the deletion rows, a rollback removes it
+statement ok
+BEGIN
+
+statement ok
+PREPARE flush_t AS SELECT * FROM ducklake_flush_inlined_data('dev', table_name => 't')
+
+query I
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files')
+----
+1
+
+statement ok
+ROLLBACK
+
+query I
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files')
+----
+0
+
+query I
+SELECT count(*) FROM meta."{dev_t}"
+----
+1
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev}
+----
+1
+
+# prepared and executed in one transaction the flush is bound twice and writes each of its files once
+statement ok
+BEGIN
+
+statement ok
+PREPARE flush_t AS SELECT * FROM ducklake_flush_inlined_data('dev', table_name => 't')
+
+query TTI
+EXECUTE flush_t
+----
+main	t	1
+
+statement ok
+COMMIT
+
+# one data file and one delete file are new, the row and the deletion row left the tables of dev
+query I
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files')
+----
+2
+
+query I
+SELECT (SELECT count(*) FROM meta.ducklake_delete_file) - getvariable('delete_files')
+----
+1
+
+query I
+SELECT count(*) FROM meta."{dev_t}"
+----
+0
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev}
+----
+0
+
+query TII
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100 OR i > 219), count(DISTINCT rowid) = count(*),
+       count(*) FILTER (WHERE i = 200) FROM dev.t
+----
+[1, 2, 3, 41, 43, 420]	1	0
+
+# a second deletion on that data file, the prepared flush replaces the delete file of dev once and moves no row
+statement ok
+DELETE FROM dev.t WHERE i = 201
+
+statement ok
+BEGIN
+
+statement ok
+PREPARE flush_t AS SELECT * FROM ducklake_flush_inlined_data('dev', table_name => 't')
+
+query TTI
+EXECUTE flush_t
+----
+
+statement ok
+COMMIT
+
+query II
+SELECT count(DISTINCT rowid) = count(*), count(*) FILTER (WHERE i IN (200, 201)) FROM dev.t
+----
+1	0
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev}
+----
+0
+
+# the new delete file took the place of the one the first flush wrote
+query I
+SELECT (SELECT count(*) FROM meta.ducklake_delete_file) - getvariable('delete_files')
+----
+1
+
+# the table of dev is registered and empty, an execution runs its flush operator and a second one is refused
+statement ok
+BEGIN
+
+query TTI
+EXECUTE flush_t
+----
+
+statement error
+EXECUTE flush_t
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
+
 include test/template/branch_write_invariants.test_template
 
 statement ok

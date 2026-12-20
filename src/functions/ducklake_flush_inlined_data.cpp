@@ -313,6 +313,10 @@ struct FileDeleteInfo {
 static void FlushBranchInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &catalog,
                                             DuckLakeTransaction &transaction, DuckLakeTableEntry &table) {
 	auto table_id = table.GetTableId();
+	if (transaction.InlinedFileDeletionsFlushed(table_id)) {
+		// an earlier bind of the flush wrote the delete files of the table
+		return;
+	}
 	auto snapshot = transaction.GetSnapshot();
 	auto branch_id = catalog.AttachedBranchId();
 	auto &fs = FileSystem::GetFileSystem(context);
@@ -475,7 +479,10 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 	DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, ducklake_catalog);
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
 	bool on_branch = ducklake_catalog.OnBranch();
-	if (on_branch && (transaction.ChangesMade() || transaction.HoldsBranchFlush())) {
+	bool prepared = input.binder->GetBindingMode() == BindingMode::PREPARE;
+	// the statement that executes a prepared flush binds it again
+	if (on_branch && !(prepared && transaction.HoldsPreparedBranchFlush()) &&
+	    (transaction.ChangesMade() || transaction.HoldsBranchFlush())) {
 		transaction.ThrowBranchFlushNotAlone();
 	}
 	return_names.push_back("schema_name");
@@ -492,14 +499,14 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 	auto tables_in_scope = DuckLakeBaseMetadataFunction::GetTablesInScope(context, ducklake_catalog, schema, table);
 	if (on_branch) {
 		// set before the first listing and write, a transaction that flushes on a branch holds nothing else
-		transaction.MarkBranchFlush();
+		transaction.MarkBranchFlush(prepared);
 	}
 	for (auto &table_ref : tables_in_scope) {
 		auto &table_entry = table_ref.get();
 		if (!ducklake_catalog.AutoCompactEnabled(table_entry)) {
 			continue;
 		}
-		// the listing of a branch leaves out the local changes, which are those of this bind alone
+		// the listing of a branch leaves out the local changes, which are those of the binds of this flush
 		auto inlined_tables = table_entry.GetInlinedDataTables(transaction, transaction.GetSnapshot(), !on_branch);
 		for (auto &inlined_table : inlined_tables) {
 			if (on_branch && inlined_table.branch_id != ducklake_catalog.AttachedBranchId()) {
