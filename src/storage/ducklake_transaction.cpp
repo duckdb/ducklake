@@ -1043,6 +1043,8 @@ unique_ptr<Connection> DuckLakeTransaction::NewMetadataConnection() {
 	Settings::Set<DefaultOrderSetting>(*result->context, SetScope::SESSION, Value("ASC"));
 	// commit retries read the errors of metadata queries, which a global SET errors_as_json would turn into JSON
 	Settings::Set<ErrorsAsJSONSetting>(*result->context, SetScope::SESSION, Value::BOOLEAN(false));
+	// metadata queries compare text byte for byte, which a global SET default_collation would change
+	Settings::Set<DefaultCollationSetting>(*result->context, SetScope::SESSION, Value(""));
 	return result;
 }
 

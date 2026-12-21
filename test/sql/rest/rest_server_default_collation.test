@@ -1,0 +1,62 @@
+# name: test/sql/rest/rest_server_default_collation.test
+# description: the files of a scan are pruned and ordered by byte order when the REST server sets a default collation
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+SET GLOBAL default_collation = 'nocase'
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, s VARCHAR)
+
+# the bounds APPLE and banana order differently without case
+statement ok
+INSERT INTO dl.t VALUES (1, 'APPLE'), (2, 'MANGO'), (3, 'banana')
+
+query II
+SELECT id, s FROM dl.t WHERE s LIKE 'M%'
+----
+2	MANGO
+
+query II
+SELECT id, s FROM dl.t WHERE starts_with(s, 'M')
+----
+2	MANGO
+
+# a top-N reads the file with the highest bound first, which rules out the other file
+statement ok
+CREATE TABLE dl.o (s VARCHAR)
+
+statement ok
+INSERT INTO dl.o VALUES ('Xenops'), ('Yak'), ('Zebra')
+
+statement ok
+INSERT INTO dl.o VALUES ('ant'), ('apple')
+
+statement ok
+PRAGMA threads=1
+
+query II
+EXPLAIN ANALYZE SELECT s FROM dl.o ORDER BY s DESC LIMIT 1
+----
+analyzed_plan	<REGEX>:.*optional: Dynamic Filter.*2 rows.*
+
+query I
+DELETE FROM dl.t WHERE s LIKE 'M%'
+----
+1
+
+query I
+SELECT id FROM dl.t ORDER BY id
+----
+1
+3
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template
