@@ -562,7 +562,12 @@ public:
 	                                                                  DuckLakeSnapshot snapshot,
 	                                                                  DuckLakeFileSizeOptions options);
 	virtual idx_t GetBeginSnapshotForTable(TableIndex table_id);
-	virtual idx_t GetBeginSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version);
+	//! The begin snapshot and schema version of the latest version row of the table at or below the schema version.
+	//! The table is the same at both versions, and the snapshot has the version, so it can load the cached schema
+	virtual DuckLakeSnapshot GetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version);
+	//! The snapshot that created the table, with the schema version of that snapshot, or with the schema version that
+	//! was asked for if the snapshot was expired
+	DuckLakeSnapshot GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version);
 	//! The snapshot that loads a table at a schema version, on a branch through the version rows of main alone
 	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version);
 	virtual DuckLakeTableSchemaVersions GetTableSchemaVersions(TableIndex table_id, DuckLakeSnapshot snapshot);
@@ -987,7 +992,7 @@ public:
 	                                         const string &file_id_column);
 	static string GetSnapshotTagTableStatement();
 	static string GetBranchTableStatement();
-	//! The record of the snapshots that merges renumbered
+	//! The record of the snapshots that merges and rebases renumbered
 	static string GetSnapshotRemapTableStatement(bool if_not_exists = false);
 	//! Inserts the row of the main branch unless the table has it
 	static string GetMainBranchRowStatement();
@@ -1101,13 +1106,13 @@ public:
 	static string FileColumnStatsQuery(const set<DataFileIndex> &file_ids, bool include_exactness);
 	//! The statement that records the snapshots of a merged branch with the ids they had and the ids they get
 	static string RecordMergedSnapshotsSql(const DuckLakeBranchMerge &merge);
-	//! The statement that gives the snapshots of a merged branch to the branch it continues from
+	//! The statement that gives the snapshots of a merged branch to the branch that takes its rows
 	static string MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge);
 	//! The statements that give it the other rows of the merged branch, the changes rows as copies
 	static string MoveBranchRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
-	//! The resolved chain of every branch other than main, fails for a reset or dropped attach that read no head yet
+	//! The resolved chain of every branch other than main, checks the attach that read no head or lost its row
 	vector<DuckLakeBranchChain> LoadBranchChains();
 	//! The snapshots of a branch that the chains of the other branches continue from, the root caps for main
 	set<idx_t> LoadBranchCaps(idx_t branch_id);
@@ -1231,7 +1236,7 @@ public:
 	V2_0ColumnIdCounter ProbeV2_0ColumnIdCounter();
 	//! Builds the column id counter table a catalog lacks from the column ids it holds, an interrupted step starts over
 	static string V2_0ColumnIdCounterSql(const V2_0ColumnIdCounter &column_id_counter);
-	//! The record of the snapshots that merges renumbered, probed so an interrupted step resumes
+	//! The record of the snapshots that merges and rebases renumbered, probed so an interrupted step resumes
 	struct V2_0SnapshotRemap {
 		bool has_table = false;
 	};
@@ -1421,14 +1426,14 @@ protected:
 	virtual bool ValueIsFinite(const Value &val);
 	//! Unknown bounds must keep the file
 	static string BoundOrInfinity(const string &bound, const string &type_name, StatsCastType cast_type);
+	virtual string CastStatsToTarget(const string &stats, const LogicalType &type,
+	                                 StatsCastType cast_type = StatsCastType::ORDERING);
 
 private:
 	virtual string GenerateFilterFromExpression(const Expression &expr, const LogicalType *type,
 	                                            unordered_set<string> &referenced_stats, const string &stats_alias,
 	                                            bool &complete);
 	virtual string CastValueToTarget(const Value &val, const LogicalType &type);
-	virtual string CastStatsToTarget(const string &stats, const LogicalType &type,
-	                                 StatsCastType cast_type = StatsCastType::ORDERING);
 	virtual string GenerateConstantFilter(ExpressionType comparison_type, const Value &constant,
 	                                      const LogicalType &type, unordered_set<string> &referenced_stats,
 	                                      const string &stats_alias);

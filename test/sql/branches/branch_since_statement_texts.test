@@ -15,6 +15,9 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
     METADATA_CATALOG 'meta')
 
 statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
 CREATE TABLE dl.t (i INTEGER)
 
 statement ok
@@ -483,7 +486,10 @@ SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dev', 'main',
 statement ok
 CALL disable_logging()
 
+foreach catalog <variable:catalog_type>
+
 # a row function reads its steps under the predicate of the chain of dev too, and looks up the head of the chain once
+skipif catalog=quack
 query IIIII
 SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
@@ -496,10 +502,32 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 2	2	1	1	1
 
 # the head with its own listing of the branches, the listing of the bind, the steps, then the end of the changes
+skipif catalog=quack
 query I
 FROM logged_steps(2)
 ----
 [head, branches, branches, steps, end]
+
+# where reads show concurrent commits the statement lists the branches once more behind its list of insertions
+onlyif catalog=quack
+query IIIII
+SELECT count(*) FILTER (WHERE lists_branches(query)),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
+    count(*) FILTER (WHERE reads_steps(query,
+        '((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1) AND snapshot_id > 1 AND snapshot_id <= 2')),
+    count(*) FILTER (WHERE query LIKE '%FULL JOIN%'),
+    count(*) FILTER (WHERE looks_up(query, 2))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+3	3	1	1	1
+
+onlyif catalog=quack
+query I
+FROM logged_steps(2)
+----
+[head, branches, branches, steps, end, branches]
+
+endloop
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -515,7 +543,10 @@ FROM ducklake_table_changes_since('dev', 'main', 't', 'low')
 statement ok
 CALL disable_logging()
 
+foreach catalog <variable:catalog_type>
+
 # the four binds of the macro list the branches once each behind the listing of the head read, and read their steps
+skipif catalog=quack
 query IIIII
 SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
@@ -528,10 +559,34 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 5	5	4	4	1
 
 # the head with its own listing of the branches, then the four binds, the first one looks up the end of the changes
+skipif catalog=quack
 query I
 FROM logged_steps(2)
 ----
 [head, branches, branches, steps, end, branches, steps, branches, steps, branches, steps]
+
+# where reads show concurrent commits the statement lists the branches once more behind each of its four file lists
+onlyif catalog=quack
+query IIIII
+SELECT count(*) FILTER (WHERE lists_branches(query)),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
+    count(*) FILTER (WHERE reads_steps(query,
+        '((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1) AND snapshot_id > 1 AND snapshot_id <= 2')),
+    count(*) FILTER (WHERE query LIKE '%FULL JOIN%'),
+    count(*) FILTER (WHERE looks_up(query, 2))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+9	9	4	4	1
+
+# its statements up to the last bind are those of the other catalogs, the four listings follow them
+onlyif catalog=quack
+query II
+SELECT steps[:11] = ['head', 'branches', 'branches', 'steps', 'end', 'branches', 'steps', 'branches', 'steps',
+    'branches', 'steps'], steps[12:] FROM logged_steps(2) logged(steps)
+----
+true	[branches, branches, branches, branches]
+
+endloop
 
 statement ok
 BEGIN
@@ -563,7 +618,10 @@ CALL disable_logging()
 statement ok
 COMMIT
 
+foreach catalog <variable:catalog_type>
+
 # behind the head read every bind lists the branches once there too and no statement reads a snapshot
+skipif catalog=quack
 query III
 SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
@@ -571,6 +629,18 @@ SELECT count(*) FILTER (WHERE lists_branches(query)),
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 2	2	0
+
+# where reads show concurrent commits each of the two statements lists the branches once more
+onlyif catalog=quack
+query III
+SELECT count(*) FILTER (WHERE lists_branches(query)),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
+    count(*) FILTER (WHERE query LIKE '%ducklake_snapshot%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+4	4	0
+
+endloop
 
 statement ok
 BEGIN
@@ -602,7 +672,10 @@ CALL disable_logging()
 statement ok
 COMMIT
 
+foreach catalog <variable:catalog_type>
+
 # behind the head read every bind lists the branches once and reads its steps once there too
+skipif catalog=quack
 query IIIII
 SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
@@ -614,6 +687,22 @@ SELECT count(*) FILTER (WHERE lists_branches(query)),
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 2	2	1	1	2
+
+# where reads show concurrent commits each of the two statements lists the branches once more
+onlyif catalog=quack
+query IIIII
+SELECT count(*) FILTER (WHERE lists_branches(query)),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
+    count(*) FILTER (WHERE reads_steps(query,
+        '((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1) AND snapshot_id > 1 AND snapshot_id <= 2')),
+    count(*) FILTER (WHERE reads_steps(query,
+        '((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1) AND snapshot_id > 2 AND snapshot_id <= 2')),
+    count(*) FILTER (WHERE query LIKE '%ducklake_snapshot%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+4	4	1	1	2
+
+endloop
 
 statement ok
 BEGIN
@@ -645,7 +734,10 @@ CALL disable_logging()
 statement ok
 COMMIT
 
+foreach catalog <variable:catalog_type>
+
 # behind the head read every bind of a row function lists the branches and reads its steps once there too
+skipif catalog=quack
 query IIII
 SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
@@ -656,6 +748,21 @@ SELECT count(*) FILTER (WHERE lists_branches(query)),
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 2	2	1	1
+
+# where reads show concurrent commits each of the two statements lists the branches once more and behind its file list
+onlyif catalog=quack
+query IIII
+SELECT count(*) FILTER (WHERE lists_branches(query)),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
+    count(*) FILTER (WHERE reads_steps(query,
+        '((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1) AND snapshot_id > 1 AND snapshot_id <= 2')),
+    count(*) FILTER (WHERE reads_steps(query,
+        '((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1) AND snapshot_id > 2 AND snapshot_id <= 2'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+6	6	1	1
+
+endloop
 
 # the head of the chain is looked up once for the transaction, and no snapshot above it for the empty side
 query II
@@ -695,7 +802,10 @@ CALL disable_logging()
 statement ok
 COMMIT
 
+foreach catalog <variable:catalog_type>
+
 # behind the head read the four binds of each macro call list the branches and read their steps once each there too
+skipif catalog=quack
 query IIII
 SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
@@ -706,6 +816,21 @@ SELECT count(*) FILTER (WHERE lists_branches(query)),
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 8	8	4	4
+
+# where reads show concurrent commits each of the two statements lists them once more and behind each of its four lists
+onlyif catalog=quack
+query IIII
+SELECT count(*) FILTER (WHERE lists_branches(query)),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b')),
+    count(*) FILTER (WHERE reads_steps(query,
+        '((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1) AND snapshot_id > 1 AND snapshot_id <= 2')),
+    count(*) FILTER (WHERE reads_steps(query,
+        '((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1) AND snapshot_id > 2 AND snapshot_id <= 2'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+18	18	4	4
+
+endloop
 
 # the head of the chain is looked up once for the eight binds, and no snapshot above it
 query II

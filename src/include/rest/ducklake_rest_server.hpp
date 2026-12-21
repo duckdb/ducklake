@@ -130,6 +130,8 @@ struct DuckLakeRESTPlan {
 	idx_t table_id = 0;
 	//! The number of entries of a page
 	idx_t page_size = 1;
+	//! The number of page tokens returned for this plan
+	idx_t page_count = 0;
 	//! The column mappings that the client of the scan has
 	set<idx_t> known_mappings;
 	//! The entries that are not in the response of the scan, whichever the scan returns
