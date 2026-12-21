@@ -1853,6 +1853,9 @@ ObjectCache &DuckLakeCatalog::GetObjectCacheInstance() {
 	return GetDatabase().GetObjectCache();
 }
 
+//! The longest a caller waits for the load of another caller, a load that stalls must not hold up every reader
+static constexpr int64_t MAX_SHARED_LOAD_WAIT_SECONDS = 30;
+
 DuckLakeCatalog::SharedLoadGuard::SharedLoadGuard(DuckLakeCatalog &catalog_p, string key_p)
     : catalog(catalog_p), key(std::move(key_p)) {
 	shared_ptr<SharedLoad> in_progress;
@@ -1867,7 +1870,8 @@ DuckLakeCatalog::SharedLoadGuard::SharedLoadGuard(DuckLakeCatalog &catalog_p, st
 		in_progress = slot;
 	}
 	unique_lock<mutex> guard(in_progress->lock);
-	in_progress->finished_cv.wait(guard, [&]() { return in_progress->finished; });
+	in_progress->finished_cv.wait_for(guard, std::chrono::seconds(MAX_SHARED_LOAD_WAIT_SECONDS),
+	                                  [&]() { return in_progress->finished; });
 }
 
 DuckLakeCatalog::SharedLoadGuard::~SharedLoadGuard() {

@@ -582,7 +582,7 @@ private:
 		condition_variable finished_cv;
 		bool finished = false;
 	};
-	//! Waits for the load in progress under the key, or keeps the load of the caller under it until destroyed
+	//! Waits a bounded time for the load in progress under the key, or keeps the load of the caller under it
 	class SharedLoadGuard {
 	public:
 		SharedLoadGuard(DuckLakeCatalog &catalog, string key);
