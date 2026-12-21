@@ -62,6 +62,13 @@ public:
 				throw InvalidInputException("unknown field \"%s\"", key);
 			}
 		});
+		if (profile.natively_unsupported_types.count(LogicalTypeId::VARCHAR) &&
+		    !profile.column_type_overrides.count(LogicalTypeId::VARCHAR)) {
+			// strings are written as bytes then, a column of a string type would keep their escaped text
+			throw InvalidInputException("\"types.natively_unsupported\" lists VARCHAR, strings are then stored as "
+			                            "bytes and \"types.column_type_overrides\" must name a binary column type "
+			                            "for VARCHAR");
+		}
 	}
 
 private:

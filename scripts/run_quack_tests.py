@@ -206,6 +206,16 @@ def stop_sidecar(sidecar: subprocess.Popen) -> None:
         sidecar.wait()
 
 
+def kill_process_group(proc: subprocess.Popen) -> None:
+    try:
+        if os.name == "posix":
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        else:
+            proc.kill()
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def run_one_test(
     unittest_bin: Path,
     config_path: Path,
@@ -240,12 +250,29 @@ def run_one_test(
                 f"sidecar failed to listen; log tail:\n{log_tail}",
             )
 
+        # The unittest is a wrapper that runs the test in child processes, so it gets a process
+        # group of its own that a timeout stops as a whole.
+        proc = subprocess.Popen(
+            [
+                str(unittest_bin),
+                "--test-config",
+                str(config_path),
+                str(rel),
+            ],
+            cwd=str(REPO_ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=os.name == "posix",
+        )
         try:
             proc = subprocess.run(
                 [
                     str(unittest_bin),
                     "--test-config",
                     str(config_path),
+                    "--test-dir",
+                    str(REPO_ROOT),
                     str(rel),
                 ],
                 cwd=str(REPO_ROOT),
@@ -254,31 +281,38 @@ def run_one_test(
                 timeout=timeout,
             )
         except subprocess.TimeoutExpired as ex:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_process_group(proc)
+            stdout, stderr = proc.communicate()
             parts = [f"hung > {timeout}s"]
-            if ex.stdout:
+            if stdout:
                 parts.append("--- stdout ---")
-                parts.append((ex.stdout.decode(errors="replace") if isinstance(ex.stdout, bytes) else ex.stdout).rstrip())
-            if ex.stderr:
+                parts.append(stdout.rstrip())
+            if stderr:
                 parts.append("--- stderr ---")
-                parts.append((ex.stderr.decode(errors="replace") if isinstance(ex.stderr, bytes) else ex.stderr).rstrip())
+                parts.append(stderr.rstrip())
             return TestResult(
                 test_path,
                 "timeout",
                 time.monotonic() - start,
                 "\n".join(parts),
             )
+        except BaseException:
+            kill_process_group(proc)
+            raise
 
         duration = time.monotonic() - start
         if proc.returncode == 0:
             return TestResult(test_path, "passed", duration)
         # Capture full output so the user can see the actual failure.
         parts = []
-        if proc.stdout:
+        if stdout:
             parts.append("--- stdout ---")
-            parts.append(proc.stdout.rstrip())
-        if proc.stderr:
+            parts.append(stdout.rstrip())
+        if stderr:
             parts.append("--- stderr ---")
-            parts.append(proc.stderr.rstrip())
+            parts.append(stderr.rstrip())
         parts.append(f"--- exit code: {proc.returncode} ---")
         return TestResult(test_path, "failed", duration, "\n".join(parts))
     finally:
