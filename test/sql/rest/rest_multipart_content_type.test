@@ -1,0 +1,91 @@
+# name: test/sql/rest/rest_multipart_content_type.test
+# description: Multipart boundary parameter parsing is independent of parameter order and case
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+SET VARIABLE mime_body = E'--part\r\nContent-Type: application/json\r\nContent-Disposition: form-data; name="request"\r\n\r\n{}\r\n--part--\r\n'
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('mime_body'), content_type := 'multipart/mixed; boundary=part')
+----
+200
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('mime_body'), content_type := 'multipart/mixed; boundary=part; x-extra=value')
+----
+200
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('mime_body'), content_type := 'Multipart/Mixed; BOUNDARY = "part"')
+----
+200
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('mime_body'), content_type := 'multipart/mixed; x-extra="a;boundary=wrong"; boundary=part')
+----
+200
+
+# A parameter without a value before the boundary is skipped.
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('mime_body'), content_type := 'multipart/mixed; flag; boundary=part')
+----
+200
+
+# An equals sign in the quoted boundary belongs to its value.
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', replace(getvariable('mime_body'), '--part', '--p=art'), content_type := 'multipart/mixed; boundary="p=art"; x-extra=value')
+----
+200
+
+# Quoted-pair escaping preserves the underlying boundary value.
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('mime_body'), content_type := 'multipart/mixed; boundary="p' || chr(92) || 'art"')
+----
+200
+
+# An empty or unrelated parameter is not the required boundary.
+query IT
+SELECT status, response->'error'->>'type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('mime_body'), content_type := 'multipart/mixed')
+----
+400	Invalid Input
+
+query IT
+SELECT status, response->'error'->>'type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('mime_body'), content_type := 'multipart/mixed; boundary=')
+----
+400	Invalid Input
+
+query IT
+SELECT status, response->'error'->>'type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('mime_body'), content_type := 'multipart/mixed; x-boundary=part')
+----
+400	Invalid Input
+
+query IT
+SELECT status, response->'error'->>'type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('mime_body'), content_type := 'multipart/mixed; boundary=""')
+----
+400	Invalid Input
+
+query IT
+SELECT status, response->'error'->>'type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('mime_body'), content_type := 'multipart/mixed; boundary="part')
+----
+400	Invalid Input
+
+query IT
+SELECT status, response->'error'->>'type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('mime_body'), content_type := 'multipart/mixed; boundary="part"junk')
+----
+400	Invalid Input
+
+# The parameter name is case-insensitive, but its value is not.
+query IT
+SELECT status, response->'error'->>'type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('mime_body'), content_type := 'multipart/mixed; boundary=PART')
+----
+400	Invalid Input
