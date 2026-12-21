@@ -1,5 +1,5 @@
-# name: test/sql/branches/postgres_branch_create_from_branch_held_listing.test
-# description: a creation under a branch that is dropped or reset behind its first listing is told it does not exist
+# name: test/sql/branches/postgres_branch_create_from_branch_held_listing_read_committed.test
+# description: on Postgres under READ COMMITTED a creation under a branch dropped or reset behind its first listing
 # group: [branches]
 
 require ducklake
