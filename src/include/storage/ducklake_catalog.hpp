@@ -571,7 +571,7 @@ private:
 	void AddNameMapsInternal(vector<DuckLakeColumnMappingInfo> column_mappings);
 	string StatsCacheKey(idx_t next_file_id, TableIndex table_id) const;
 	//! The key that a load of the stats of a whole snapshot runs under
-	string StatsLoadKey(idx_t next_file_id, idx_t schema_version) const;
+	string StatsLoadKey(const DuckLakeSnapshot &snapshot) const;
 	string RecordCountCacheKey(idx_t snapshot_id) const;
 	string NetRowCountCacheKey(TableIndex table_id) const;
 	string SchemaCacheKey(idx_t schema_version) const;

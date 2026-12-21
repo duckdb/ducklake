@@ -1222,7 +1222,7 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 		requested_entry = LoadTableStats(transaction, snapshot, table_id, schema_entry->catalog_set, load_tables);
 	} else {
 		// a caller that misses the stats of the snapshot while they load waits for that load, then looks again
-		SharedLoadGuard shared_load(*this, StatsLoadKey(snapshot.next_file_id, snapshot.schema_version));
+		SharedLoadGuard shared_load(*this, StatsLoadKey(snapshot));
 		requested_entry = cache.Get<DuckLakeTableStatsCacheEntry>(key);
 		if (!requested_entry || requested_entry->schema_version != snapshot.schema_version) {
 			requested_entry = LoadTableStats(transaction, snapshot, table_id, schema_entry->catalog_set, nullptr);
@@ -1802,8 +1802,10 @@ string DuckLakeCatalog::StatsCacheKey(idx_t next_file_id, TableIndex table_id) c
 	return StringUtil::Format("ducklake:%s:stats:%llu:table:%llu", instance_id, next_file_id, table_id.index);
 }
 
-string DuckLakeCatalog::StatsLoadKey(idx_t next_file_id, idx_t schema_version) const {
-	return StringUtil::Format("ducklake:%s:stats:%llu:load:%llu", instance_id, next_file_id, schema_version);
+string DuckLakeCatalog::StatsLoadKey(const DuckLakeSnapshot &snapshot) const {
+	// only the readers of one snapshot share a load, a commit can change the stats and keep the next file id
+	return StringUtil::Format("ducklake:%s:stats:%llu:load:%llu:%llu:%llu", instance_id, snapshot.next_file_id,
+	                          snapshot.schema_version, snapshot.branch_id, snapshot.snapshot_id);
 }
 
 string DuckLakeCatalog::RecordCountCacheKey(idx_t snapshot_id) const {
