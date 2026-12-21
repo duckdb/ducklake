@@ -25,13 +25,13 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 statement error behind
 COMMIT
 ----
-<REGEX>:.*transaction\.\nBranch "dev" was dropped or changed since it was attached: detach and attach it again\n
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev_new" is attached at was reset: detach and attach it again\s*
 
 # the writer that was open across the rebase and the reset finds no row of its attach
 statement error across
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\s*
 
 # the next transaction of the attach the reset ended ends at its head read as well
 statement error
