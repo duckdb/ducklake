@@ -245,6 +245,17 @@ SELECT (SELECT count(*) FROM dev.table_changes('vr', 20, 22)), (SELECT count(*) 
 ----
 0	0
 
+# a range that begins at the moved event of a vector holds its deletion
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('vr', 19, 19)
+----
+19	1	delete	1
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('qr', 21, 21)
+----
+21	1	delete	1
+
 # a second deletion row on the data file of vr at 23, the flush at 24 dates the first at the moved event
 statement ok
 DELETE FROM dev.vr WHERE i = 2
