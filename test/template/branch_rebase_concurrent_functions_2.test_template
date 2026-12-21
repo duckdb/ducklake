@@ -1,0 +1,75 @@
+# A compaction of main lands behind the call of a rebase, needs branch_rebase_concurrent_functions_1, {writer_catalog}
+
+# c is snapshot 25 of main, the creation 26, the branch takes the id 14, continues from 25 and commits its snapshot 26
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'compacted')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS compacted (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'compacted')
+
+statement ok
+INSERT INTO compacted.t VALUES (80)
+
+statement ok
+DETACH compacted
+
+# main writes three files of c above the fork, its snapshots 27 to 29
+statement ok
+INSERT INTO dl.c VALUES (1)
+
+statement ok
+INSERT INTO dl.c VALUES (2)
+
+statement ok
+INSERT INTO dl.c VALUES (3)
+
+# a compaction of the three lands behind the call of a rebase as snapshot 30
+statement ok rebase
+BEGIN
+
+query II rebase
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'compacted')
+----
+26	30
+
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'c')
+----
+c	3	1
+
+statement ok rebase
+COMMIT
+
+# the commit planned again, the branch continues from the snapshot of the compaction
+query IIIITT
+SELECT b.branch_id, b.parent_branch_snapshot, r.merge_snapshot_id, r.old_branch_id,
+    list(r.old_snapshot_id ORDER BY r.old_snapshot_id), list(r.new_snapshot_id ORDER BY r.old_snapshot_id)
+FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot_remap r USING (branch_id) WHERE b.branch_name = 'compacted'
+GROUP BY ALL
+----
+15	30	31	14	[26]	[31]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 29
+ORDER BY snapshot_id
+----
+30	merge_adjacent:3
+31	created_branch:"compacted",dropped_branch:"compacted"
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS compacted (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'compacted')
+
+# the branch reads the three rows of main through the file the compaction wrote
+query ITT
+SELECT (SELECT id FROM compacted.current_snapshot()), (SELECT list(i ORDER BY i) FROM compacted.c),
+    (SELECT list(i ORDER BY i) FROM compacted.t)
+----
+31	[1, 2, 3]	[1, 51, 53, 80]
+
+statement ok
+DETACH compacted
