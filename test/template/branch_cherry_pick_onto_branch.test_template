@@ -208,17 +208,19 @@ SELECT (list(pick_read(query) ORDER BY timestamp))[1:5] FROM duckdb_logs_parsed(
 ----
 [head of dev, branch rows, branch rows, commit, picked snapshots]
 
-# where the catalog shows the commits of others the row of the attach is checked once more ahead of the commit
+# where the catalog shows the commits of others the commit lists the branch rows once more ahead of its reads
 query I
-SELECT count(*) FROM (SELECT pick_read(query) AS read, timestamp FROM duckdb_logs_parsed('DuckLakeMetadata')
-    ORDER BY timestamp OFFSET 5 LIMIT {row_checks}) WHERE read = 'branch rows'
+SELECT (list(read ORDER BY timestamp))[:{row_checks}] = (['branch rows'])[:{row_checks}]
+FROM (SELECT pick_read(query) AS read, timestamp FROM duckdb_logs_parsed('DuckLakeMetadata')
+    ORDER BY timestamp OFFSET 5)
+WHERE read IN ('changes of dev', 'picked snapshots', 'branch rows', 'id counter')
 ----
-{row_checks}
+true
 
 # its commit reads the picked snapshots behind the changes of dev and ahead of the branch rows and the id counter
 query I
-SELECT list(read ORDER BY timestamp) FROM (SELECT pick_read(query) AS read, timestamp
-    FROM duckdb_logs_parsed('DuckLakeMetadata') ORDER BY timestamp OFFSET 5 + {row_checks})
+SELECT (list(read ORDER BY timestamp))[1 + {row_checks}:] FROM (SELECT pick_read(query) AS read, timestamp
+    FROM duckdb_logs_parsed('DuckLakeMetadata') ORDER BY timestamp OFFSET 5)
 WHERE read IN ('changes of dev', 'picked snapshots', 'branch rows', 'id counter')
 ----
 [changes of dev, picked snapshots, branch rows, id counter]
