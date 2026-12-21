@@ -225,6 +225,11 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 			throw InvalidInputException(
 			    "Branch \"%s\" is created by this transaction and can be compared after its commit", name);
 		}
+		if (StringUtil::CIEquals(name, catalog.AttachedBranchName())) {
+			// the row of that name is the row of the attach until another connection resets the branch
+			vector<DuckLakeBranchInfo> named {*base};
+			transaction.VerifyAttachedBranchRow(named);
+		}
 		base_id = base->branch_id;
 	}
 	// the base can continue from a branch this transaction resets, which the listing leaves out

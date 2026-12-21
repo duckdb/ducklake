@@ -670,7 +670,124 @@ SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('expired_rea
 statement ok
 DETACH expired_reader
 
-# a rebased branch holds its two commits under its new id, a reset one none, a dropped or merged one has no row
+# a call can name the branch of its attach as the base, no gate holds the calls of this branch
+statement ok
+CALL ducklake_create_branch('dl', 'own_base', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own_base (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'own_base')
+
+statement ok
+INSERT INTO own_base.t VALUES (10)
+
+statement ok
+INSERT INTO own_base.t VALUES (11)
+
+statement ok
+DETACH own_base
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own_base_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'own_base')
+
+# three transactions read their head by the call they run again behind a reset, a branch shares its head with itself
+statement ok own_steps
+BEGIN
+
+query II own_steps
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('own_base_reader', 'own_base')
+----
+0	0
+
+statement ok own_rows
+BEGIN
+
+query I own_rows
+SELECT count(*) FROM ducklake_table_insertions_since('own_base_reader', 'main', 't', 'own_base')
+----
+0
+
+statement ok own_shared
+BEGIN
+
+# 30 is the id of the branch
+query II own_shared
+SELECT * FROM ducklake_shared_snapshot('own_base_reader', 'own_base')
+----
+30	5
+
+# another connection resets the branch to its snapshot 4, the row of the attach stays without its name
+statement ok
+CALL ducklake_reset_branch('dl', 'own_base', version => 4)
+
+# against main each transaction answers what it read
+query II own_steps
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('own_base_reader', 'main')
+----
+2	2
+
+query I own_rows
+SELECT count(*) FROM ducklake_table_insertions_since('own_base_reader', 'main', 't', 'main')
+----
+2
+
+query II own_shared
+SELECT * FROM ducklake_shared_snapshot('own_base_reader', 'main')
+----
+0	3
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the name stands under the row that continues from the attached one, a call that names it is refused
+statement error own_steps
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('own_base_reader', 'own_base')
+----
+The branch "own_base" that DuckLake "own_base_reader" is attached at was reset: detach and attach it again
+
+statement error own_rows
+SELECT count(*) FROM ducklake_table_insertions_since('own_base_reader', 'main', 't', 'own_base')
+----
+The branch "own_base" that DuckLake "own_base_reader" is attached at was reset: detach and attach it again
+
+statement error own_shared
+SELECT * FROM ducklake_shared_snapshot('own_base_reader', 'own_base')
+----
+The branch "own_base" that DuckLake "own_base_reader" is attached at was reset: detach and attach it again
+
+statement ok
+CALL disable_logging()
+
+# each call listed for the check of its statement and for its side and read nothing behind them
+query T
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
+    ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'own_base_reader'
+----
+[branches, branches, branches, branches, branches, branches]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the engine ends each transaction behind its refused call and its commit rolls back
+statement error own_steps
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok own_steps
+COMMIT
+
+statement ok own_rows
+COMMIT
+
+statement ok own_shared
+COMMIT
+
+statement ok
+DETACH own_base_reader
+
+# a rebased branch and a retired row hold two commits, a reset branch none, a dropped or merged one has no row
 query TI
 SELECT b.branch_name, count(s.snapshot_id)
 FROM meta.ducklake_branch b LEFT JOIN meta.ducklake_snapshot s USING (branch_id)
@@ -683,9 +800,11 @@ deletions_open	2
 expired	2
 insertions_auto	2
 insertions_open	2
+own_base	0
 rebase_auto	2
 rebase_open	2
 reset_auto	0
 reset_open	0
 shared_main	2
 shared_own	2
+NULL	2
