@@ -217,6 +217,7 @@ class AdaptiveBenchmarkTest(FreshBudgetTest):
         status = "slower (fastest runs +0.0%, below the +5.0% noise guard)"
         self.assertIn(f"confirm: benchmark/example.benchmark: 15 pairs | median change +30.0% | {status}\n", output)
         self.assertEqual(run.REGRESSED.findall(output), [])
+        self.assertAlmostEqual(compare._confirmation_seconds, 15 * 0.46)
 
     def test_a_fast_initial_run_keeps_slow_confirmation_runs_from_failing(self):
         initial = [[0.2, 0.26, 0.26, 0.26, 0.26]] * 2
@@ -235,6 +236,19 @@ class AdaptiveBenchmarkTest(FreshBudgetTest):
         self.assertIn("confirm: benchmark/example.benchmark: 30 pairs | median change +6.0% | slower\n", output)
         self.assertEqual(run.REGRESSED.findall(output), [])
         self.assertAlmostEqual(compare._confirmation_seconds, 30 * 2.15)
+
+    def test_a_fast_run_in_the_extra_pairs_keeps_a_regression_from_failing(self):
+        # The initial pairs change by +20%, so the lines below can only show the change of the confirmation pairs
+        new_batches = [[1.2] * 5] * 2 + [[1.15] * 5] * 2 + [[1.0, 1.15, 1.15, 1.15, 1.15]] + [[1.15] * 5] * 3
+        result, output, _ = compare_batches([[1.0] * 5] * 8, new_batches)
+        self.assertEqual((result.initial_runs, result.confirmation_runs), (10, 30))
+        self.assertEqual(test_runner.classify_result(result), test_runner.BUCKET_SLOWER)
+        capped = "10 pairs | median change +15.0% | regression on fewer than 30 pairs; measuring 20 more\n"
+        self.assertIn(f"confirm: benchmark/example.benchmark: {capped}", output)
+        status = "slower (fastest runs +0.0%, below the +5.0% noise guard)"
+        self.assertIn(f"confirm: benchmark/example.benchmark: 30 pairs | median change +15.0% | {status}\n", output)
+        self.assertEqual(run.REGRESSED.findall(output), [])
+        self.assertAlmostEqual(compare._confirmation_seconds, 10 * 2.2 + 20 * 2.15)
 
     def test_more_pairs_do_not_stop_early(self):
         # Both builds take 2 s for two batches, which puts the first ten of the extra pairs within noise
