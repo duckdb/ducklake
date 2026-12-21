@@ -133,6 +133,11 @@ public:
 	DuckLakeSnapshotsSinceFunction();
 };
 
+class DuckLakeTablesChangedSinceFunction : public DuckLakeBaseMetadataFunction {
+public:
+	DuckLakeTablesChangedSinceFunction();
+};
+
 class DuckLakeTableInfoFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeTableInfoFunction();
