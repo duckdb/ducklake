@@ -91,15 +91,31 @@ int32_t DuckLakeRESTClient::Send(const string &method, const string &target, con
 	for (idx_t attempt = 0;; attempt++) {
 		bool reused;
 		auto connection = GetConnection(reused);
-		auto result = method == "GET" ? connection->Get(target, headers)
-		                              : connection->Post(target, headers, body, request_content_type);
-		if (result) {
-			ReturnConnection(std::move(connection));
-			response = std::move(result->body);
-			content_type = result->get_header_value("Content-Type");
-			return result->status;
+		duckdb_httplib::Request request;
+		request.method = method == "GET" ? "GET" : "POST";
+		request.path = target;
+		request.headers = headers;
+		if (request.method == "POST") {
+			request.body = body;
+			if (!request_content_type.empty()) {
+				request.set_header("Content-Type", request_content_type);
+			}
 		}
-		auto error = result.error();
+		duckdb_httplib::Response result;
+		auto error = duckdb_httplib::Error::Success;
+		if (connection->send(request, result, error)) {
+			ReturnConnection(std::move(connection));
+			response = std::move(result.body);
+			content_type = result.get_header_value("Content-Type");
+			return result.status;
+		}
+		auto response_length = result.get_header_value_u64("Content-Length");
+		if (error == duckdb_httplib::Error::Read && CPPHTTPLIB_PAYLOAD_MAX_LENGTH > 0 &&
+		    response_length > CPPHTTPLIB_PAYLOAD_MAX_LENGTH) {
+			throw IOException("DuckLake REST response to \"%s %s\" from %s declares %llu bytes, which exceeds the "
+			                  "client response size limit of %llu bytes",
+			                  method, target, server_url, idx_t(response_length), idx_t(CPPHTTPLIB_PAYLOAD_MAX_LENGTH));
+		}
 		bool closed = error == duckdb_httplib::Error::Read || error == duckdb_httplib::Error::Write ||
 		              error == duckdb_httplib::Error::Connection;
 		if (attempt == 0 && reused && closed && idempotent) {

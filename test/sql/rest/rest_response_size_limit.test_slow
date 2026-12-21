@@ -1,0 +1,32 @@
+# name: test/sql/rest/rest_response_size_limit.test_slow
+# description: Report when a REST response exceeds the client's size limit
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+SET ducklake_default_data_inlining_row_limit = 100000000
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.small AS SELECT range AS id FROM range(3)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.large AS SELECT range AS id FROM range(3300000)
+
+query I rest_db:rest_server_con
+SELECT sum(id) FROM rest_lake.large
+----
+5444998350000
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query I
+SELECT sum(id) FROM dl.small
+----
+3
+
+statement error
+SELECT sum(id) FROM dl.large
+----
+exceeds the client response size limit
