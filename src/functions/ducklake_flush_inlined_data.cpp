@@ -355,7 +355,10 @@ static void FlushBranchInlinedFileDeletions(ClientContext &context, DuckLakeCata
 		                                              DeleteFileSource::FLUSH};
 		auto delete_file = DuckLakeDeleteFileWriter::Write(file_input, use_deletion_vectors);
 		delete_file.data_file_id = file_entry.file_id;
-		delete_file.max_snapshot = max_snapshot;
+		if (delete_file.format != DeleteFileFormat::PUFFIN || delete_file.footer_size > 0) {
+			// the row names the newest snapshot id of the file, a deletion vector of one date holds none
+			delete_file.max_snapshot = max_snapshot;
+		}
 		// the file begins at its first moved deletion, the writer would take a date an ancestor wrote
 		idx_t begin_snapshot = max_snapshot;
 		for (auto &deletion : moved_deletions) {

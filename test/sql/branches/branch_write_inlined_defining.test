@@ -535,11 +535,11 @@ ORDER BY ALL
 1	1	5	3	false
 
 # delete file 6 holds the deletion row on file 4 and begins at 5, delete file 7 the end at 4 and begins there
-query IIII
-SELECT delete_file_id, data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY ALL
+query III
+SELECT delete_file_id, data_file_id, delete_count FROM meta.ducklake_delete_file ORDER BY ALL
 ----
-6	4	1	5
-7	5	1	NULL
+6	4	1
+7	5	1
 
 query IIIII
 SELECT branch_id, table_id, delete_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility

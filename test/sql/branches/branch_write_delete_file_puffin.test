@@ -284,7 +284,7 @@ JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id
 1	puffin	3	10	10
 2	puffin	13	11	11
 3	puffin	3	17	14
-14	puffin	2	18	18
+14	puffin	2	NULL	18
 
 # a vector of several dates is a container of dated blobs, the vector of one date a bare blob without a date
 statement ok
@@ -293,7 +293,7 @@ SET VARIABLE dated_vector = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/'
 
 statement ok
 SET VARIABLE bare_vector = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path
-    FROM meta.ducklake_delete_file WHERE delete_count = 2 AND partial_max = 18)
+    FROM meta.ducklake_delete_file WHERE data_file_id = 14)
 
 query I
 SELECT content[1:4] = 'PFA1'::BLOB FROM read_blob(getvariable('dated_vector'))
