@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_functions.test
-# description: A REST client creates, lists and drops branches and is refused a reset, a merge and a diff
+# description: A REST client creates, lists and drops branches and is refused a reset, a merge, a rebase and a diff
 # group: [rest]
 
 include test/template/rest_setup.test_template
@@ -64,6 +64,16 @@ DuckLake REST catalogs do not support branches
 
 statement error
 DESCRIBE SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+DESCRIBE SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ----
 DuckLake REST catalogs do not support branches
 
