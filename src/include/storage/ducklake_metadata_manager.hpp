@@ -509,7 +509,7 @@ public:
 	//! Pure parsers for the results of the above queries.
 	static unique_ptr<DuckLakeSnapshot> ParseSnapshot(QueryResult &result,
 	                                                  optional_ptr<string> catalog_version = nullptr);
-	static vector<DuckLakeGlobalStatsInfo> ParseGlobalTableStats(QueryResult &result);
+	static DuckLakeGlobalStats ParseGlobalTableStats(QueryResult &result);
 	//! Take the table sizes that stats rows lack from the live data files of the source
 	static void FillMissingTableSizes(vector<DuckLakeGlobalStatsInfo> &stats,
 	                                  const std::function<unique_ptr<QueryResult>(string)> &executor,
@@ -528,8 +528,8 @@ public:
 	                        const string &base_data_path, const string &separator, bool supports_v1_1_metadata,
 	                        bool row_visibility, const DuckLakeBranchChain &chain);
 	//! The global stats and their snapshot, optionally restricted to the given tables
-	virtual vector<DuckLakeGlobalStatsInfo> GetGlobalTableStats(DuckLakeSnapshot snapshot, idx_t &latest_snapshot_id,
-	                                                            const vector<TableIndex> &table_ids = {});
+	virtual DuckLakeGlobalStats GetGlobalTableStats(DuckLakeSnapshot snapshot,
+	                                                const vector<TableIndex> &table_ids = {});
 	//! Get the record count of every table that has global stats
 	virtual map<TableIndex, idx_t> GetTableRecordCounts(DuckLakeSnapshot snapshot);
 	//! The projection lists the top-level columns that the scan reads, all of them if it is not set

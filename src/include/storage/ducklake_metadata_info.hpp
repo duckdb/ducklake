@@ -318,6 +318,12 @@ struct DuckLakeGlobalStatsInfo {
 	}
 };
 
+struct DuckLakeGlobalStats {
+	//! Absent if there are no rows or the query did not request a snapshot.
+	optional_idx snapshot_id;
+	vector<DuckLakeGlobalStatsInfo> tables;
+};
+
 struct SnapshotChangeInfo {
 	string changes_made;
 };

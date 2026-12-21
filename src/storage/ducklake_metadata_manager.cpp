@@ -4176,14 +4176,19 @@ string DuckLakeMetadataManager::GlobalTableStatsQuery(bool include_exactness, co
 	return TableStatsQuery(select_list, true, table_ids);
 }
 
-vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::ParseGlobalTableStats(QueryResult &result) {
+DuckLakeGlobalStats DuckLakeMetadataManager::ParseGlobalTableStats(QueryResult &result) {
 	result.ThrowIfError("Failed to get global stats information from DuckLake: ");
-	vector<DuckLakeGlobalStatsInfo> global_stats;
-	bool has_exactness = ResultHasColumn(result, "min_is_exact");
+	DuckLakeGlobalStats stats;
+	const auto has_exactness = ResultHasColumn(result, "min_is_exact");
+	const auto &names = result.GetNames();
+	const auto has_snapshot = names.back() == "latest_snapshot_id";
 	for (auto &row : result) {
-		TransformGlobalStatsRow(row, global_stats, 0, has_exactness);
+		if (has_snapshot && !stats.snapshot_id.IsValid()) {
+			stats.snapshot_id = row.GetValue<idx_t>(names.size() - 1);
+		}
+		TransformGlobalStatsRow(row, stats.tables, 0, has_exactness);
 	}
-	return global_stats;
+	return stats;
 }
 
 void DuckLakeMetadataManager::FillMissingTableSizes(vector<DuckLakeGlobalStatsInfo> &stats,
@@ -4224,20 +4229,13 @@ string DuckLakeMetadataManager::GetGlobalTableStatsQuery(const vector<TableIndex
 	return GlobalTableStatsQuery(catalog.SupportsV1_1Metadata(), table_ids, true, head_predicate);
 }
 
-vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(DuckLakeSnapshot snapshot,
-                                                                             idx_t &latest_snapshot_id,
-                                                                             const vector<TableIndex> &table_ids) {
+DuckLakeGlobalStats DuckLakeMetadataManager::GetGlobalTableStats(DuckLakeSnapshot snapshot,
+                                                                 const vector<TableIndex> &table_ids) {
 	auto result = Query(snapshot, GetGlobalTableStatsQuery(table_ids));
-	result->ThrowIfError("Failed to get global stats information from DuckLake: ");
-	vector<DuckLakeGlobalStatsInfo> global_stats;
-	bool has_exactness = ResultHasColumn(*result, "min_is_exact");
-	for (auto &row : *result) {
-		latest_snapshot_id = row.GetValue<idx_t>(has_exactness ? 12 : 10);
-		TransformGlobalStatsRow(row, global_stats, 0, has_exactness);
-	}
+	auto stats = ParseGlobalTableStats(*result);
 	FillMissingTableSizes(
-	    global_stats, [&](string query) { return Query(snapshot, query); }, DataFiles());
-	return global_stats;
+	    stats.tables, [&](string query) { return Query(snapshot, query); }, DataFiles());
+	return stats;
 }
 
 map<TableIndex, idx_t> DuckLakeMetadataManager::GetTableRecordCounts(DuckLakeSnapshot snapshot) {

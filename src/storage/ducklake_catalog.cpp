@@ -1244,22 +1244,21 @@ DuckLakeCatalog::GetTableStatsInternal(DuckLakeTransaction &transaction, DuckLak
 			}
 		}
 	}
-	idx_t latest_snapshot_id = DConstants::INVALID_INDEX;
 	auto global_stats = transaction.GetMetadataManager().GetGlobalTableStats(
-	    snapshot, latest_snapshot_id, load_tables ? cache_tables : vector<TableIndex>());
-	if (!global_stats.empty() && latest_snapshot_id != snapshot.snapshot_id) {
+	    snapshot, load_tables ? cache_tables : vector<TableIndex>());
+	if (!global_stats.tables.empty() && global_stats.snapshot_id != snapshot.snapshot_id) {
 		// Global stats are mutable, so older snapshots must not use newer, narrower bounds
 		if (retry_on_snapshot_mismatch) {
 			throw TransactionException("Transaction conflict - concurrent DuckLake commit changed table statistics");
 		}
-		if (latest_snapshot_id > snapshot.snapshot_id) {
+		if (global_stats.snapshot_id.IsValid() && global_stats.snapshot_id.GetIndex() > snapshot.snapshot_id) {
 			// Snapshot IDs cannot go backwards. Avoid repeating a full-lake stats read for every optimizer call.
 			// This memo belongs to the reader; a commit still has to check and retry with its attempt snapshot.
 			transaction.MarkStatsSnapshotStale(snapshot.snapshot_id);
 		}
 		return nullptr;
 	}
-	auto lake_stats = ConstructStatsMap(global_stats, schema_entry->catalog_set);
+	auto lake_stats = ConstructStatsMap(global_stats.tables, schema_entry->catalog_set);
 
 	shared_ptr<DuckLakeTableStatsCacheEntry> requested_entry;
 	vector<pair<TableIndex, shared_ptr<ObjectCacheEntry>>> cache_entries_to_put;

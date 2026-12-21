@@ -252,16 +252,14 @@ DuckLakeCatalogInfo RESTMetadataManager::GetCatalogForSnapshot(DuckLakeSnapshot 
 	return std::move(*response.catalog);
 }
 
-vector<DuckLakeGlobalStatsInfo> RESTMetadataManager::GetGlobalTableStats(DuckLakeSnapshot snapshot,
-                                                                         idx_t &latest_snapshot_id,
-                                                                         const vector<TableIndex> &table_ids) {
+DuckLakeGlobalStats RESTMetadataManager::GetGlobalTableStats(DuckLakeSnapshot snapshot,
+                                                             const vector<TableIndex> &table_ids) {
 	// The server omits mutable statistics that no longer describe the requested snapshot.
-	latest_snapshot_id = snapshot.snapshot_id;
 	{
 		lock_guard<mutex> guard(cache_lock);
 		auto entry = table_stats.find(snapshot.snapshot_id);
 		if (entry != table_stats.end()) {
-			return entry->second;
+			return {snapshot.snapshot_id, entry->second};
 		}
 	}
 	auto response = GetSnapshotData(snapshot, false, true);
@@ -269,13 +267,13 @@ vector<DuckLakeGlobalStatsInfo> RESTMetadataManager::GetGlobalTableStats(DuckLak
 	lock_guard<mutex> guard(cache_lock);
 	table_stats.emplace(snapshot.snapshot_id, result);
 	GetClient().loaded_data_version = snapshot.next_file_id;
-	return std::move(result);
+	return {snapshot.snapshot_id, std::move(result)};
 }
 
 map<TableIndex, idx_t> RESTMetadataManager::GetTableRecordCounts(DuckLakeSnapshot snapshot) {
 	map<TableIndex, idx_t> result;
-	idx_t latest_snapshot_id;
-	for (auto &stats : GetGlobalTableStats(snapshot, latest_snapshot_id)) {
+	auto global_stats = GetGlobalTableStats(snapshot);
+	for (auto &stats : global_stats.tables) {
 		if (!stats.record_count_unknown) {
 			result.emplace(stats.table_id, stats.record_count);
 		}

@@ -545,7 +545,7 @@ shared_ptr<DuckLakeTableStats> DuckLakeServerSideCommit::GetExistingTableStats(T
 	auto result =
 	    RunQuery(DuckLakeMetadataManager::GlobalTableStatsQuery(SupportsV1_1Metadata(catalog_version), read_tables),
 	             "read existing table stats");
-	auto global_stats = DuckLakeMetadataManager::ParseGlobalTableStats(*result);
+	auto global_stats = DuckLakeMetadataManager::ParseGlobalTableStats(*result).tables;
 	DuckLakeMetadataManager::FillMissingTableSizes(
 	    global_stats, [&](string query) { return RunQuery(std::move(query), "read missing table sizes"); },
 	    DuckLakeMetadataManager::DataFileSource(SupportsFileVisibilityEvents(catalog_version), "{METADATA_CATALOG}"));
