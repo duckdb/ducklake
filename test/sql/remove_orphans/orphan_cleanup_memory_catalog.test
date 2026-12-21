@@ -1,0 +1,78 @@
+# name: test/sql/remove_orphans/orphan_cleanup_memory_catalog.test
+# description: on a DuckDB catalog in memory orphan cleanup reads the catalog at its head, a failed read ends the call
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake::memory:' AS dl (DATA_PATH '{TEST_DIR}/orphan_cleanup_memory_catalog', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT COUNT(*) FROM dl.t
+----
+1
+
+statement ok con2
+INSERT INTO dl.t VALUES (2)
+
+# such a catalog takes a second transaction, the file of the later commit is no orphan
+query I con1
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT COUNT(*) FROM dl.t
+----
+2
+
+statement ok con2
+INSERT INTO dl.t VALUES (3)
+
+# the head no longer has the table of scheduled files, the transaction of con1 still reads it
+statement ok con2
+ALTER TABLE meta.main.ducklake_files_scheduled_for_deletion RENAME TO hidden_schedule
+
+statement error con1
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+Failed to get files scheduled for deletion from DuckLake
+
+statement ok con1
+ROLLBACK
+
+statement ok
+ALTER TABLE meta.main.hidden_schedule RENAME TO ducklake_files_scheduled_for_deletion
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+query I
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0

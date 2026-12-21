@@ -1,0 +1,21 @@
+# Sets {column_id_counter_state}, the check of the column ids of a lake on meta where every column holds one row
+
+# the rows of the counter, the column ids held twice in a table, what is off, the snapshots and the changes of main
+statement ok
+SET VARIABLE column_id_counter_state = $state$WITH numbered AS (SELECT table_id, count(*) AS columns,
+        max(column_id) AS last_id FROM meta.ducklake_column GROUP BY table_id),
+    counters AS (SELECT table_id, count(*) AS counter_rows, max(next_column_id) AS next_column_id
+        FROM meta.ducklake_column_id_counter GROUP BY table_id)
+SELECT (SELECT map(list(table_id ORDER BY table_id), list(next_column_id ORDER BY table_id))
+        FROM meta.ducklake_column_id_counter) AS counter,
+    (SELECT count(*) FROM (SELECT table_id, column_id FROM meta.ducklake_column GROUP BY table_id, column_id
+        HAVING count(*) > 1)) AS twice,
+    (SELECT count(*) FROM numbered n FULL JOIN counters c USING (table_id) WHERE c.counter_rows IS DISTINCT FROM 1
+        OR c.next_column_id IS DISTINCT FROM n.columns + 1 OR c.next_column_id IS DISTINCT FROM n.last_id + 1)
+        + (SELECT count(*) FROM meta.ducklake_table_column_stats s ANTI JOIN (SELECT table_id, column_id
+            FROM meta.ducklake_column WHERE branch_id = 0) c USING (table_id, column_id)) AS off,
+    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0) AS main_snapshots,
+    (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 0) AS main_changes$state$
+
+# off counts a table whose one row is not behind its dense column ids and a statistics row of no column of main
+set variable column_id_counter_state <variable:column_id_counter_state>

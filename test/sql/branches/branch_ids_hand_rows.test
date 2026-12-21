@@ -1,0 +1,129 @@
+# name: test/sql/branches/branch_ids_hand_rows.test
+# description: a branch or changes row written by hand counts for the next id while it exists, a deleted one does not
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+# the next id is above the highest id of the rows, which is not the row written last
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (50, 'far', 0, 1)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (7, 'low', 0, 1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'g')
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+7	low
+50	far
+51	g
+
+# with the two rows deleted by hand the highest id is 51
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id IN (7, 50)
+
+statement ok
+CALL ducklake_create_branch('dl', 'h')
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+51	g
+52	h
+
+# no drop ran, so nothing keeps the ids of the rows deleted by hand
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id IN (51, 52)
+
+statement ok
+CALL ducklake_create_branch('dl', 'again')
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	again
+
+# no id is left above a row at the largest id of the column, the creation fails in the catalog
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9223372036854775807, 'top', 0, 1)
+
+statement error
+CALL ducklake_create_branch('dl', 'over')
+----
+out of range
+
+# the row lists as it is stored, the failed creation left no branch and no snapshot
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	again
+9223372036854775807	top
+
+query I
+SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
+----
+4
+
+# a commit that only drops takes no id, the row is dropped and its id stays with the changes row the drop leaves
+statement ok
+CALL ducklake_drop_branch('dl', 'top')
+
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
+----
+9223372036854775807	2
+
+# the id of the dropped branch is not given out again and no id is left above it
+statement error
+CALL ducklake_create_branch('dl', 'over')
+----
+out of range
+
+# with that row deleted by hand the next id is above the highest id of the rows again
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 9223372036854775807
+
+statement ok
+CALL ducklake_create_branch('dl', 'after')
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	again
+2	after
+
+# a changes row written by hand under an id that no branch row holds counts as the changes rows of a drop do
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (1, NULL, NULL, NULL, NULL, 70)
+
+statement ok
+CALL ducklake_create_branch('dl', 'seeded')
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	again
+2	after
+71	seeded

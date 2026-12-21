@@ -1,0 +1,601 @@
+# name: test/sql/branches/postgres_branch_read_committed.test
+# description: the names of main and of a branch on Postgres under READ COMMITTED stay within what the transaction sees
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branches_rc CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/branches_rc', METADATA_SCHEMA 'branches_rc', META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# a snapshot committed by another connection mid transaction stays invisible to the name main
+statement ok con1
+BEGIN
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'main')
+----
+1
+
+statement ok con2
+INSERT INTO dl.t VALUES (2)
+
+# another spelling of the name is resolved again, the transaction holds the first one
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'MAIN')
+----
+1
+
+# a branch created mid transaction continues from the head of main the transaction sees
+statement ok con1
+CALL ducklake_create_branch('dl', 'mid')
+
+statement ok con1
+COMMIT
+
+query I
+SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'mid'
+----
+2
+
+query I
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'mid')
+----
+1
+
+# a branch another connection creates mid transaction is listed, its name reads a snapshot the transaction sees
+statement ok con1
+BEGIN
+
+query I con1
+SELECT COUNT(*) FROM dl.t
+----
+2
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'older', version => 2)
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'newer')
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'older')
+----
+1
+
+# newer continues from the creation of older, a snapshot the transaction does not see
+statement error con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'newer')
+----
+No snapshot found at version newer
+
+statement ok con1
+ROLLBACK
+
+# level continues from the head the transaction sees, so the transaction reads it by name
+statement ok con1
+BEGIN
+
+query I con1
+SELECT COUNT(*) FROM dl.t
+----
+2
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'level')
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'level')
+----
+2
+
+statement ok con1
+ROLLBACK
+
+query II
+SELECT branch_name, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0 ORDER BY branch_id
+----
+mid	2
+older	2
+newer	5
+level	6
+
+# a transaction that drops a tag named main reads the head it saw by the name, not a snapshot committed since
+statement ok
+CALL ducklake_create_tag('dl', 'main', version => 2)
+
+query I
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'main')
+----
+1
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT COUNT(*) FROM dl.t
+----
+2
+
+statement ok con2
+INSERT INTO dl.t VALUES (3)
+
+statement ok con1
+CALL ducklake_drop_tag('dl', 'main')
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'main')
+----
+2
+
+statement ok con1
+ROLLBACK
+
+# a branch another connection drops mid transaction is no longer listed, the spelling the transaction read stays
+statement ok con1
+BEGIN
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'older')
+----
+1
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'older')
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'older')
+----
+1
+
+query I con1
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+[main, mid, newer, level]
+
+# another spelling of the name is resolved again and finds no branch
+statement error con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'OLDER')
+----
+No snapshot tag with the name "OLDER" exists, nor does a branch
+
+statement ok con1
+ROLLBACK
+
+# a tag another connection creates under the name of a branch the transaction created, the name keeps what it read
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'shared', version => 3)
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'shared')
+----
+2
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'shared', version => 2)
+
+query II con1
+SELECT (SELECT COUNT(*) FROM dl.t AT (VERSION => 'shared')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 'SHARED'))
+----
+2	2
+
+statement ok con1
+COMMIT
+
+# behind the commit the tag answers ahead of the branch
+query I
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'shared')
+----
+1
+
+# a tag another connection moves under the name of a branch the transaction dropped, the name keeps what it read
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'shared')
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'shared')
+----
+1
+
+statement ok con2
+CALL ducklake_replace_tag('dl', 'shared', version => 3)
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'shared')
+----
+1
+
+statement ok con1
+ROLLBACK
+
+# a branch another connection replaces under the name of a tag the transaction dropped, the name keeps what it read
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_tag('dl', 'shared')
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'shared')
+----
+2
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'shared')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'shared', version => 2)
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'shared')
+----
+2
+
+statement ok con1
+ROLLBACK
+
+# a tag another connection creates answers ahead of a branch the transaction creates again under the name
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'again', version => 3)
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'again')
+----
+2
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'again', version => 2)
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'again')
+
+# nothing of the transaction is under the name, the tag answers
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'again')
+----
+1
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'again', version => 3)
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'again')
+----
+1
+
+statement ok con1
+ROLLBACK
+
+# a tag another connection moves answers as moved once the transaction dropped its branch and created it again
+statement ok
+CALL ducklake_create_tag('dl', 'moved', version => 2)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'moved', version => 9)
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'moved')
+----
+1
+
+statement ok con2
+CALL ducklake_replace_tag('dl', 'moved', version => 3)
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'moved')
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'moved', version => 9)
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'moved')
+----
+2
+
+statement ok con1
+ROLLBACK
+
+# a tag another connection creates answers once the transaction dropped its branch and the branch of that connection
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'other', version => 9)
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'other')
+----
+3
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'other', version => 2)
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'other', version => 3)
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'other')
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'other')
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'other')
+----
+1
+
+statement ok con1
+ROLLBACK
+
+# a branch another connection drops is gone for the name once the transaction created and dropped a branch under it
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_tag('dl', 'shared')
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'shared')
+----
+1
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'shared')
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'shared', version => 3)
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'shared')
+
+statement error con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'shared')
+----
+No snapshot tag with the name "shared" exists, nor does a branch
+
+statement ok con1
+ROLLBACK
+
+# the transaction expires a snapshot that a tag and a branch read by name kept until other connections dropped them
+statement ok
+CALL ducklake_create_tag('dl', 'lapsed', version => 4)
+
+statement ok
+CALL ducklake_create_tag('dl', 'left', version => 9)
+
+statement ok
+CALL ducklake_create_branch('dl', 'left', version => 4)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'lapsed', version => 9)
+
+statement ok con1
+CALL ducklake_drop_tag('dl', 'left')
+
+query II con1
+SELECT (SELECT COUNT(*) FROM dl.t AT (VERSION => 'lapsed')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 'left'))
+----
+2	2
+
+statement ok con2
+CALL ducklake_drop_tag('dl', 'lapsed')
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'left')
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4])
+----
+4
+
+# the branch of the transaction answers for the name of the dropped tag, nothing has the name of the dropped branch
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'lapsed')
+----
+3
+
+statement error con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'left')
+----
+No snapshot tag with the name "left" exists, nor does a branch
+
+statement ok con1
+ROLLBACK
+
+# a name keeps what it read behind an expiry of the transaction and behind the drop of another branch it created
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'untouched', version => 9)
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'aside', version => 9)
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'again', version => 9)
+
+query II con1
+SELECT (SELECT COUNT(*) FROM dl.t AT (VERSION => 'untouched')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 'again'))
+----
+3	1
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'untouched', version => 2)
+
+statement ok con2
+CALL ducklake_replace_tag('dl', 'again', version => 3)
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4])
+----
+4
+
+query II con1
+SELECT (SELECT COUNT(*) FROM dl.t AT (VERSION => 'untouched')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 'again'))
+----
+3	1
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'aside')
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'untouched')
+----
+3
+
+statement ok con1
+ROLLBACK
+
+# behind the rollback the tag answers
+query I
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'untouched')
+----
+1
+
+# a branch another connection creates at a snapshot the transaction expired is not read by its name there
+statement ok con1
+BEGIN
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4])
+----
+4
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'late', version => 4)
+
+statement error con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'late')
+----
+No snapshot found at version late
+
+statement ok con1
+ROLLBACK
+
+# behind the rollback the name reads the branch
+query I
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'late')
+----
+2
+
+# the same for a name the transaction changed, whose branch is created again at a snapshot the transaction expired
+statement ok
+CALL ducklake_create_tag('dl', 'kept', version => 2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kept', version => 7)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_tag('dl', 'kept')
+
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'kept')
+----
+2
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'kept')
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [7])
+----
+7
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'kept', version => 7)
+
+statement error con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'kept')
+----
+No snapshot found at version kept
+
+statement ok con1
+ROLLBACK
+
+# a name read ahead of a branch the transaction creates under it asks the tags again once the branch is dropped
+statement ok
+CALL ducklake_create_tag('dl', 'reread', version => 2)
+
+statement ok
+CALL ducklake_create_tag('dl', 'stays', version => 2)
+
+statement ok con1
+BEGIN
+
+query III con1
+SELECT (SELECT COUNT(*) FROM dl.t AT (VERSION => 'reread')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 'REREAD')),
+    (SELECT COUNT(*) FROM dl.t AT (VERSION => 'stays'))
+----
+1	1	1
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'reread', version => 9)
+
+statement ok con2
+CALL ducklake_replace_tag('dl', 'reread', version => 3)
+
+statement ok con2
+CALL ducklake_replace_tag('dl', 'stays', version => 3)
+
+# the tag answers ahead of the branch of the transaction, as the other connection moved it
+query I con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'reread')
+----
+2
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'reread')
+
+# nothing of the transaction is under the name, both spellings read the moved tag, the other name what it read first
+query III con1
+SELECT (SELECT COUNT(*) FROM dl.t AT (VERSION => 'reread')), (SELECT COUNT(*) FROM dl.t AT (VERSION => 'REREAD')),
+    (SELECT COUNT(*) FROM dl.t AT (VERSION => 'stays'))
+----
+2	2	1
+
+statement ok con1
+ROLLBACK
+
+statement ok
+DETACH dl

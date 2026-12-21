@@ -1,0 +1,480 @@
+# name: test/sql/branches/branch_snapshot_tags_merge.test
+# description: a merge gives main the tags a branch wrote through its attach, at the snapshots its commits become
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main holds 1 the table t, 2 the table o, 3 a row, 4 the tag rep on 3 and 5 the tag gone on 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_tag('dl', 'rep', version => 3)
+
+statement ok
+CALL ducklake_create_tag('dl', 'gone', version => 3)
+
+# the creation of dev is snapshot 6 of main, dev continues from 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev holds 6 a row, 7 the tag v1 on 6, 8 the tag far on 6 with a time ahead and 9 a row
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+CALL ducklake_create_tag('dev', 'v1')
+
+statement ok
+CALL ducklake_create_tag('dev', 'far', version => 6, expires_at => TIMESTAMPTZ '2100-01-01 00:00:00+00')
+
+statement ok
+INSERT INTO dev.t VALUES (21)
+
+# dev holds 10 the move of v1 to 9, 11 a time for v1, 12 the tag tmp on 11 and 13 the drop of tmp
+statement ok
+CALL ducklake_replace_tag('dev', 'v1', version => 9, expected_snapshot => 6)
+
+statement ok
+CALL ducklake_set_tag_expiry('dev', 'v1', TIMESTAMPTZ '2099-01-01 00:00:00+00')
+
+statement ok
+CALL ducklake_create_tag('dev', 'tmp')
+
+statement ok
+CALL ducklake_drop_tag('dev', 'tmp')
+
+# dev holds 14 the move of the inherited tag rep to 6 and 15 the drop of the inherited tag gone
+statement ok
+CALL ducklake_replace_tag('dev', 'rep', version => 6)
+
+statement ok
+CALL ducklake_drop_tag('dev', 'gone')
+
+# dev holds 16 one commit of a row and of the tag mix on 15, the snapshot its transaction reads
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (22)
+
+statement ok
+CALL ducklake_create_tag('dev', 'mix')
+
+statement ok
+COMMIT
+
+# main commits behind the fork, 7 a row of the other table and 8 the tag m1 on 7
+statement ok
+INSERT INTO dl.o VALUES (7)
+
+statement ok
+CALL ducklake_create_tag('dl', 'm1')
+
+# the rows of the tags in front of the merge, the last column is the year of the expiry time or 0 for none
+query TIIIII
+SELECT tag_name, snapshot_id, begin_snapshot, branch_id, snapshot_branch_id,
+       CASE WHEN expires_at IS NULL THEN 0
+            WHEN expires_at::TIMESTAMPTZ = TIMESTAMPTZ '2100-01-01 00:00:00+00' THEN 2100
+            WHEN expires_at::TIMESTAMPTZ = TIMESTAMPTZ '2099-01-01 00:00:00+00' THEN 2099 ELSE -1 END
+FROM meta.ducklake_snapshot_tag ORDER BY branch_id, begin_snapshot
+----
+rep	3	4	0	0	0
+gone	3	5	0	0	0
+m1	7	8	0	0	0
+v1	6	7	1	1	0
+far	6	8	1	1	2100
+v1	9	10	1	1	0
+v1	9	11	1	1	2099
+tmp	11	12	1	1	0
+rep	6	14	1	1	0
+mix	15	16	1	1	0
+
+query ITIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+ORDER BY end_snapshot
+----
+1	v1	1	7	10
+1	v1	1	10	11
+1	tmp	1	12	13
+1	rep	0	4	14
+1	gone	0	5	15
+
+# main lists its own tags, dev lists its own live rows and not m1 that main made behind the fork
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') ORDER BY tag_name
+----
+gone	3	5
+m1	7	8
+rep	3	4
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+far	6	8
+mix	15	16
+rep	6	14
+v1	9	11
+
+# at its tag dev reads its own rows, and at its head no row main committed behind the fork
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'far')),
+       (SELECT count(*) FROM dev.o AT (VERSION => 'far')), (SELECT count(*) FROM dev.o)
+----
+[1, 20]	0	0
+
+# main cannot tag a snapshot the branch alone holds
+statement error
+CALL ducklake_create_tag('dl', 'x', version => 12)
+----
+No snapshot found at version 12
+
+# a tag call through the branch attach and a merge of that branch do not share a transaction
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_tag('dev', 'x')
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+a single transaction can only write to a single attached database
+
+statement ok
+ROLLBACK
+
+# a tag call of main is a change, a merge behind it is refused at its call
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_tag('dl', 'x')
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# a tag call of main behind the merge fails the commit of both
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_drop_tag('dl', 'm1')
+
+statement error
+COMMIT
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+# the transaction of a merge reads no tag of the branch and no replayed snapshot before its commit
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT count(*) FROM ducklake_tags('dl') WHERE tag_name IN ('v1', 'far', 'mix')
+----
+0
+
+statement error
+CALL ducklake_create_tag('dl', 'x', version => 9)
+----
+No snapshot found at version 9
+
+statement ok
+ROLLBACK
+
+# every snapshot of dev lands three above its id, a tag commit meets no commit of main
+query IITTI
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+6	9	{tables_inserted_into=[1]}	NULL	0
+7	10	{tags_created=[v1]}	NULL	0
+8	11	{tags_created=[far]}	NULL	0
+9	12	{tables_inserted_into=[1]}	NULL	0
+10	13	{tags_created=[v1], tags_dropped=[v1]}	NULL	0
+11	14	{tags_created=[v1], tags_dropped=[v1]}	NULL	0
+12	15	{tags_created=[tmp]}	NULL	0
+13	16	{tags_dropped=[tmp]}	NULL	0
+14	17	{tags_created=[rep], tags_dropped=[rep]}	NULL	0
+15	18	{tags_dropped=[gone]}	NULL	0
+16	19	{tables_inserted_into=[1], tags_created=[mix]}	NULL	0
+
+# the refused calls, the transactions that rolled back and the dry run wrote nothing
+query III
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag)
+----
+8	16	10
+
+query I
+SELECT count(*) FROM ducklake_tags('dl')
+----
+3
+
+query IITTI
+SELECT * FROM ducklake_merge_branch('dl', 'dev')
+----
+6	9	{tables_inserted_into=[1]}	NULL	0
+7	10	{tags_created=[v1]}	NULL	0
+8	11	{tags_created=[far]}	NULL	0
+9	12	{tables_inserted_into=[1]}	NULL	0
+10	13	{tags_created=[v1], tags_dropped=[v1]}	NULL	0
+11	14	{tags_created=[v1], tags_dropped=[v1]}	NULL	0
+12	15	{tags_created=[tmp]}	NULL	0
+13	16	{tags_dropped=[tmp]}	NULL	0
+14	17	{tags_created=[rep], tags_dropped=[rep]}	NULL	0
+15	18	{tags_dropped=[gone]}	NULL	0
+16	19	{tables_inserted_into=[1], tags_created=[mix]}	NULL	0
+
+# every row of dev is a row of main three above, a row of main keeps its numbers
+query TIIIII
+SELECT tag_name, snapshot_id, begin_snapshot, branch_id, snapshot_branch_id,
+       CASE WHEN expires_at IS NULL THEN 0
+            WHEN expires_at::TIMESTAMPTZ = TIMESTAMPTZ '2100-01-01 00:00:00+00' THEN 2100
+            WHEN expires_at::TIMESTAMPTZ = TIMESTAMPTZ '2099-01-01 00:00:00+00' THEN 2099 ELSE -1 END
+FROM meta.ducklake_snapshot_tag ORDER BY branch_id, begin_snapshot
+----
+rep	3	4	0	0	0
+gone	3	5	0	0	0
+m1	7	8	0	0	0
+v1	9	10	0	0	0
+far	9	11	0	0	2100
+v1	12	13	0	0	0
+v1	12	14	0	0	2099
+tmp	14	15	0	0	0
+rep	9	17	0	0	0
+mix	18	19	0	0	0
+
+# the ends dev wrote are ends of main, also those over the two rows main wrote below the fork
+query ITIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+ORDER BY end_snapshot
+----
+0	v1	0	10	13
+0	v1	0	13	14
+0	tmp	0	15	16
+0	rep	0	4	17
+0	gone	0	5	18
+
+# main lists the tags of the branch at the replayed snapshots with their times, beside its own
+query TIII
+SELECT tag_name, snapshot_id, created_snapshot_id,
+       CASE WHEN expires_at IS NULL THEN 0
+            WHEN expires_at = TIMESTAMPTZ '2100-01-01 00:00:00+00' THEN 2100
+            WHEN expires_at = TIMESTAMPTZ '2099-01-01 00:00:00+00' THEN 2099 ELSE -1 END
+FROM ducklake_tags('dl') ORDER BY tag_name
+----
+far	9	11	2100
+m1	7	8	0
+mix	18	19	0
+rep	9	17	0
+v1	12	14	2099
+
+# a read at a moved tag returns the replayed snapshot, which holds what main committed behind the fork
+query IIIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'v1')),
+       (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'far')),
+       (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'rep')),
+       (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'mix')),
+       (SELECT list(i ORDER BY i) FROM dl.o AT (VERSION => 'far'))
+----
+[1, 20, 21]	[1, 20]	[1, 20]	[1, 20, 21]	[7]
+
+# the names the branch dropped are gone on main
+statement error
+SELECT * FROM dl.t AT (VERSION => 'gone')
+----
+No snapshot tag with the name "gone" exists, nor does a branch
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'tmp')
+----
+No snapshot tag with the name "tmp" exists, nor does a branch
+
+# the snapshots of main list the tag commits of the branch between its own and the merge
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 5 ORDER BY snapshot_id
+----
+6	{branches_created=[dev]}
+7	{tables_inserted_into=[2]}
+8	{tags_created=[m1]}
+9	{tables_inserted_into=[1]}
+10	{tags_created=[v1]}
+11	{tags_created=[far]}
+12	{tables_inserted_into=[1]}
+13	{tags_created=[v1], tags_dropped=[v1]}
+14	{tags_created=[v1], tags_dropped=[v1]}
+15	{tags_created=[tmp]}
+16	{tags_dropped=[tmp]}
+17	{tags_created=[rep], tags_dropped=[rep]}
+18	{tags_dropped=[gone]}
+19	{tables_inserted_into=[1], tags_created=[mix]}
+20	{branches_merged=[dev]}
+
+# a replayed snapshot carries the time of the merge, so a moved tag lists that time and a tag of main its own
+query TT
+SELECT tag_name, snapshot_time = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 20)
+FROM ducklake_tags('dl') ORDER BY tag_name
+----
+far	true
+m1	false
+mix	true
+rep	true
+v1	true
+
+# the record of the merge names every snapshot of the branch, the tag commits among them
+query IIITT
+SELECT branch_id, merge_snapshot_id, old_branch_id, list(old_snapshot_id ORDER BY old_snapshot_id),
+    list(new_snapshot_id ORDER BY old_snapshot_id) FROM meta.ducklake_snapshot_remap GROUP BY ALL
+----
+0	20	1	[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]	[9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+
+include test/template/branch_write_invariants.test_template
+
+# the attach of the merged branch lists and writes no tag any more
+statement error
+SELECT * FROM ducklake_tags('dev')
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+statement error
+CALL ducklake_create_tag('dev', 'late')
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+statement ok
+DETACH dev
+
+# main tags a replayed snapshot, 21, and moves a tag the branch wrote, 22
+statement ok
+CALL ducklake_create_tag('dl', 'pin', version => 12)
+
+statement ok
+CALL ducklake_replace_tag('dl', 'far', version => 3)
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') WHERE tag_name IN ('pin', 'far')
+ORDER BY tag_name
+----
+far	3	22
+pin	12	21
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'pin')
+----
+[1, 20, 21]
+
+# the creation of d2 is snapshot 23 of main, d2 continues from 22
+statement ok
+CALL ducklake_create_branch('dl', 'd2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS d2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'd2', DATA_INLINING_ROW_LIMIT 0)
+
+# d2 holds 23 a row, 24 the tag Both, 25 the drop of m1, 26 the drop of Both and 27 the move of pin to 23
+statement ok
+INSERT INTO d2.t VALUES (30)
+
+statement ok
+CALL ducklake_create_tag('d2', 'Both')
+
+statement ok
+CALL ducklake_drop_tag('d2', 'm1')
+
+statement ok
+CALL ducklake_drop_tag('d2', 'Both')
+
+statement ok
+CALL ducklake_replace_tag('d2', 'pin', version => 23)
+
+statement ok
+DETACH d2
+
+# behind the fork main creates the name in another case, 24, drops m1, 25, and drops pin, 26
+statement ok
+CALL ducklake_create_tag('dl', 'both')
+
+statement ok
+CALL ducklake_drop_tag('dl', 'm1')
+
+statement ok
+CALL ducklake_drop_tag('dl', 'pin')
+
+# a tag commit of the branch meets a tag commit of main on its name by the four rules of a commit
+query IIT
+SELECT source_snapshot, snapshot, replace(conflict, ' - but another transaction has', ',')
+FROM ducklake_merge_branch('dl', 'd2', dry_run => true)
+----
+23	27	NULL
+24	28	snapshot 24 of main - attempting to create tag with name Both, created a tag with this name already
+25	29	snapshot 25 of main - attempting to drop tag with name m1, dropped it already
+26	30	snapshot 24 of main - attempting to drop tag with name Both, created a tag with this name
+27	31	snapshot 26 of main - attempting to create tag with name pin, dropped a tag with this name
+
+# the merge fails on the first of them
+statement error
+CALL ducklake_merge_branch('dl', 'd2')
+----
+its snapshot 24 meets snapshot 24 of main - attempting to create tag with name Both - but another transaction has
+
+# the refused merge wrote nothing, main holds one tag of the name and the branch keeps its rows
+query II
+SELECT (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'd2'),
+       (SELECT count(*) FROM ducklake_tags('dl') WHERE lower(tag_name) = 'both')
+----
+1	1
+
+query III
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id = 2),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE branch_id = 2)
+----
+26	2	3
+
+# the drop of the branch that cannot be merged takes its tag rows and its ends
+statement ok
+CALL ducklake_drop_branch('dl', 'd2')
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 OR snapshot_branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE branch_id <> 0 OR row_branch_id <> 0)
+----
+0	0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

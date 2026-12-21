@@ -1,0 +1,88 @@
+# name: test/sql/quack/branch_stale_tag_deferred_expiry.test
+# description: Quack selects an expiry at the commit, where a branch the transaction creates keeps the tags it reads
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL ducklake_create_tag('dl', 'old', version => 2)
+
+# the statement returns the snapshot it would expire, the commit selects again with the branch
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_tag('dl', 'old')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+COMMIT
+
+# the branch reads the tag at its fork, so the snapshot the tag names stays
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
+----
+[0, 1, 2, 3, 4, 5]
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 5
+----
+{tags_dropped=[old], branches_created=[dev]}
+
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+dev	0	4
+
+query I
+SELECT COUNT(*) FROM ducklake_tags('dl')
+----
+0
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', BRANCH 'dev',
+    READ_ONLY)
+
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('dev')
+----
+old	2	false
+
+query I
+SELECT i FROM dev.t AT (VERSION => 'old')
+----
+1
+
+statement ok
+DETACH dev

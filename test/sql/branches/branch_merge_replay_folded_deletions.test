@@ -1,0 +1,183 @@
+# name: test/sql/branches/branch_merge_replay_folded_deletions.test
+# description: a delete file that holds deletions of main is written again when main has committed since the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT * FROM range(40)
+
+# 4 an inlined deletion of main on the data file, the fork
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+CREATE TEMP TABLE fork_inlined_deletions AS SELECT * FROM meta.ducklake_inlined_delete_1
+
+query I
+SELECT count(*) FROM fork_inlined_deletions
+----
+1
+
+# 5 a delete file on the data file, 6 a flush folds the inlined deletion into it with the snapshot of each deletion
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 1 AND 11
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, n BIGINT)
+
+loop v 3 7
+
+statement ok
+INSERT INTO want SELECT {v}, count(*) FROM dl.t AT (VERSION => {v})
+
+endloop
+
+query II
+SELECT v, n FROM want ORDER BY v
+----
+3	40
+4	39
+5	28
+6	28
+
+statement ok
+CREATE TEMP TABLE branch_file AS SELECT delete_file_id, path, delete_count, partial_max FROM meta.ducklake_delete_file
+
+query III
+SELECT count(*), max(delete_count), (SELECT count(*) FROM meta.ducklake_inlined_delete_1) FROM branch_file
+----
+1	12	0
+
+# 5 and 6 become the commits of a branch that forks at 4 and wrote that file by its deletes, main holds its inlined
+# deletion again
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 4
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1, changes_made = 'deleted_from_table:1' WHERE snapshot_id > 4
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1, snapshot_id = 5
+
+# the catalog names no newest snapshot for the file, the inlined deletion of main alone marks it
+statement ok
+UPDATE meta.ducklake_delete_file SET partial_max = NULL
+
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 SELECT * FROM fork_inlined_deletions
+
+statement ok
+DELETE FROM meta.ducklake_files_scheduled_for_deletion
+
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot)
+WHERE branch_id = 0 AND snapshot_id = 4
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT count(*) FROM dl.t
+----
+39
+
+# main commits its snapshot 5 on another table
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+5	6	1
+6	7	0
+
+# the file the merge wrote stands from the snapshot of the inlined deletion on, which is gone from its table
+query III
+SELECT count(*), count(*) FILTER (WHERE delete_file_id IN (SELECT delete_file_id FROM branch_file)),
+    count(*) FILTER (WHERE path IN (SELECT path FROM branch_file))
+FROM meta.ducklake_delete_file
+----
+1	0	0
+
+query I
+SELECT list((branch_id, snapshot_id))::VARCHAR FROM meta.ducklake_delete_file_visibility
+----
+[(0, 4)]
+
+query III
+SELECT (SELECT max(delete_count) FROM meta.ducklake_delete_file), (SELECT count(*) FROM meta.ducklake_inlined_delete_1),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+12	0	1
+
+# the deletion of main keeps its snapshot inside the file, the deletions of the branch stand one snapshot later
+query II
+SELECT snapshot_id, count(*) FROM dl.table_changes('t', 4, 8) GROUP BY ALL ORDER BY snapshot_id
+----
+4	1
+6	11
+
+query IIIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 4)), (SELECT count(*) FROM dl.t AT (VERSION => 5)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t AT (VERSION => 7)),
+    (SELECT count(*) FROM (SELECT i FROM dl.t WHERE i >= 0))
+----
+39	39	28	28	28
+
+query I
+SELECT count(*) FROM dl.t
+----
+28
+
+# main deletes again, inlined and into the file
+statement ok
+DELETE FROM dl.t WHERE i = 12
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 13 AND 24
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t WHERE i < 30)
+----
+15	[25, 26, 27, 28, 29]
+
+query I
+SELECT count(*) FROM dl.t AT (VERSION => 4)
+----
+39
+
+statement ok
+DETACH dl

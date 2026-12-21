@@ -1,0 +1,93 @@
+# name: test/sql/branches/branch_stale_tag_same_transaction.test
+# description: a branch created after its transaction dropped a tag and expired its snapshot lists the tag alone
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL ducklake_create_tag('dl', 'old', version => 2)
+
+# the expiry runs before the branch is created, so nothing keeps the snapshot the tag names
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_tag('dl', 'old')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+COMMIT
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
+----
+[0, 1, 3, 4, 5]
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 5
+----
+{tags_dropped=[old], branches_created=[dev], snapshots_expired=[2]}
+
+# the commit records the branch behind its tag changes and ahead of the snapshots it expires
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5 AND branch_id = 0
+----
+dropped_tag:"old",created_branch:"dev",expired_snapshot:2
+
+# the branch continues from the snapshot its transaction read
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+dev	0	4
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
+
+# the tag was live at the fork, it lists without the time of its snapshot and does not read
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('dev')
+----
+old	2	true
+
+statement error
+SELECT i FROM dev.t AT (VERSION => 'old')
+----
+No snapshot found at version old
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2]
+
+statement ok
+DETACH dev

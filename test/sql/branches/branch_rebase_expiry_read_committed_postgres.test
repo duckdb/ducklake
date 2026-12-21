@@ -1,0 +1,156 @@
+# name: test/sql/branches/branch_rebase_expiry_read_committed_postgres.test
+# description: under READ COMMITTED a rebase frees the old fork of its branch for an expiry, also one whose batch waits
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+# an attach at that level does not write, the attach of the branch has a catalog of its own at the default level
+set variable writer_catalog meta_writer
+
+include test/template/branch_rebase_expiry_1.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_rebase_expiry_2.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+# the snapshot row of main is the first statement of a commit batch, it waits in the server the first time it is sent
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE expiry_batch_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE expiry_batch_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION hold_expiry_batch() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''expiry_batch_began'') = 1 THEN
+        FOR tick IN 1..2400 LOOP
+            IF (SELECT is_called FROM expiry_batch_released) THEN
+                RETURN NEW;
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the batch of the expiry was never released'';
+    END IF;
+    RETURN NEW;
+END $f$')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER hold_expiry_batch BEFORE INSERT ON ducklake_snapshot
+    FOR EACH ROW WHEN (NEW.branch_id = 0) EXECUTE FUNCTION hold_expiry_batch()')
+
+concurrentloop threadid 0 2
+
+# the expiry finds the fork 12 held and the head 15, its statement takes snapshot 14 and its batch waits
+onlyif threadid=0
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [12, 14, 15])
+----
+[14]
+
+# a third rebase lands meanwhile as snapshot 16 of main, the name moves to the id 4, which continues from 15
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM expiry_batch_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the expiry never sent its batch'';
+END $w$')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''expiry_batch_released''); END $r$')
+
+endloop
+
+# the held batch lost the key of main, the batch sent again selected behind the rebase and took the old fork as well
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 15 ORDER BY snapshot_id
+----
+15	{snapshots_expired=[13]}
+16	{branches_created=[dev], branches_dropped=[dev]}
+17	{snapshots_expired=[12, 14]}
+
+# the snapshot row was sent by the expiry, by the rebase and by the expiry again
+query I
+SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM expiry_batch_began')
+----
+3
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	dev	0	15
+
+statement ok
+CALL postgres_execute('pg', 'DROP FUNCTION hold_expiry_batch() CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SEQUENCE expiry_batch_began, expiry_batch_released')
+
+statement ok
+DETACH pg
+
+# a new attach reads the three commits of the branch above the new fork
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_writer', BRANCH 'dev')
+
+query IT
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+18	[1, 2, 3, 10, 11, 12]
+
+statement ok
+DETACH dev
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH dl

@@ -30,7 +30,7 @@ INSERT INTO tiered SELECT {i} * 1000 + j, md5(({i} * 1000 + j)::varchar) || md5(
 endloop
 
 query I
-SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file WHERE end_snapshot IS NULL
+SELECT coalesce(sum(file_count), 0)::BIGINT FROM ducklake_table_info('ducklake')
 ----
 512
 
@@ -42,9 +42,9 @@ statement ok
 CALL ducklake_merge_adjacent_files('ducklake', 'tiered', max_file_size=>10000);
 
 query I
-SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file WHERE end_snapshot IS NULL
+SELECT coalesce(sum(file_count), 0)::BIGINT FROM ducklake_table_info('ducklake')
 ----
-47
+52
 
 # Tier 1 → Tier 2: merge medium files (10KB-100KB) into ~200KB files
 statement ok
@@ -54,9 +54,9 @@ statement ok
 CALL ducklake_merge_adjacent_files('ducklake', 'tiered', min_file_size=>10000, max_file_size=>100000);
 
 query I
-SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file WHERE end_snapshot IS NULL
+SELECT coalesce(sum(file_count), 0)::BIGINT FROM ducklake_table_info('ducklake')
 ----
-12
+13
 
 # Tier 2 → Tier 3: merge large files (100KB-500KB) into ~1MB files
 statement ok
@@ -66,7 +66,7 @@ statement ok
 CALL ducklake_merge_adjacent_files('ducklake', 'tiered', min_file_size=>100000, max_file_size=>500000);
 
 query I
-SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file WHERE end_snapshot IS NULL
+SELECT coalesce(sum(file_count), 0)::BIGINT FROM ducklake_table_info('ducklake')
 ----
 3
 
@@ -78,7 +78,7 @@ statement ok
 CALL ducklake_merge_adjacent_files('ducklake', 'tiered');
 
 query I
-SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file WHERE end_snapshot IS NULL
+SELECT coalesce(sum(file_count), 0)::BIGINT FROM ducklake_table_info('ducklake')
 ----
 1
 

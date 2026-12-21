@@ -1,0 +1,114 @@
+# name: test/sql/rest/rest_column_id_counter_expired_snapshot.test
+# description: a REST client adds a column and a file in a transaction whose snapshot the server expired meanwhile
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS k, 'x' AS v
+
+statement ok
+CREATE TABLE dl.f AS SELECT 1 AS k, 'x' AS v
+
+statement ok
+CREATE TABLE dl.other AS SELECT 1 AS k
+
+statement ok
+COPY (SELECT 2 AS k, 'y' AS v) TO '{TEST_DIR}/{BASE_TEST_NAME}_f.parquet' (FORMAT PARQUET)
+
+# the transaction of the client reads at the head, the server commits behind it and expires the snapshot it holds
+statement ok
+BEGIN
+
+query II
+SELECT k, v FROM dl.t
+----
+1	x
+
+statement ok rest_db:rest_server_con
+SET VARIABLE held = (SELECT max(snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.other VALUES (2)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', older_than => now())
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE snapshot_id = getvariable('held')
+----
+0
+
+# the ALTER needs no catalog of the expired snapshot for its number, the transaction lands
+statement ok
+ALTER TABLE dl.t ADD COLUMN w INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (2, 'y', 42)
+
+statement ok
+COMMIT
+
+query III
+SELECT k, v, w FROM dl.t ORDER BY k
+----
+1	x	NULL
+2	y	42
+
+query III rest_db:rest_server_con
+SELECT k, v, w FROM rest_lake.t ORDER BY k
+----
+1	x	NULL
+2	y	42
+
+# the same for a file added in such a transaction
+statement ok
+BEGIN
+
+query II
+SELECT k, v FROM dl.f
+----
+1	x
+
+statement ok rest_db:rest_server_con
+SET VARIABLE held = (SELECT max(snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.other VALUES (3)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', older_than => now())
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE snapshot_id = getvariable('held')
+----
+0
+
+statement ok
+CALL ducklake_add_data_files('dl', 'f', '{TEST_DIR}/{BASE_TEST_NAME}_f.parquet')
+
+statement ok
+COMMIT
+
+query II
+SELECT k, v FROM dl.f ORDER BY k
+----
+1	x
+2	y
+
+query II rest_db:rest_server_con
+SELECT k, v FROM rest_lake.f ORDER BY k
+----
+1	x
+2	y
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

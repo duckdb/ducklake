@@ -1,0 +1,132 @@
+# name: test/sql/stats/filter_pushdown_default_collation.test
+# description: file pruning compares the string bounds of a file byte for byte under a global default collation
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (
+	DATA_PATH '{DATA_PATH}/filter_pushdown_default_collation', DATA_INLINING_ROW_LIMIT 0
+)
+
+statement ok
+CREATE TABLE ducklake.t (id INTEGER, s VARCHAR)
+
+# the bounds APPLE and banana order differently without case
+statement ok
+INSERT INTO ducklake.t VALUES (1, 'APPLE'), (2, 'MANGO'), (3, 'banana')
+
+# the bounds apple and zebra lie above every upper case prefix
+statement ok
+INSERT INTO ducklake.t VALUES (4, 'apple'), (5, 'mango'), (6, 'zebra')
+
+statement ok
+SET GLOBAL default_collation = 'nocase'
+
+# these filters are pushed down as byte ranges
+query II
+SELECT id, s FROM ducklake.t WHERE s LIKE 'M%'
+----
+2	MANGO
+
+query II
+SELECT id, s FROM ducklake.t WHERE starts_with(s, 'M')
+----
+2	MANGO
+
+query II
+SELECT id, s FROM ducklake.t WHERE s GLOB 'M*'
+----
+2	MANGO
+
+query II
+SELECT id, s FROM ducklake.t WHERE regexp_matches(s, '^MAN')
+----
+2	MANGO
+
+query II
+SELECT id, s FROM ducklake.t WHERE s COLLATE "binary" = 'MANGO'
+----
+2	MANGO
+
+query II
+SELECT id, s FROM ducklake.t WHERE s ILIKE 'm%' ORDER BY id
+----
+2	MANGO
+5	mango
+
+# the second file is still pruned by its bounds
+query II
+EXPLAIN ANALYZE SELECT id FROM ducklake.t WHERE s LIKE 'M%'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# a top-N in byte order reads the file with the highest bound first, which rules out the other file
+statement ok
+CREATE TABLE ducklake.o (s VARCHAR)
+
+statement ok
+INSERT INTO ducklake.o VALUES ('Xenops'), ('Yak'), ('Zebra')
+
+statement ok
+INSERT INTO ducklake.o VALUES ('ant'), ('apple')
+
+statement ok
+PRAGMA threads=1
+
+query I
+SELECT s FROM ducklake.o ORDER BY s COLLATE "binary" DESC LIMIT 1
+----
+apple
+
+query II
+EXPLAIN ANALYZE SELECT s FROM ducklake.o ORDER BY s COLLATE "binary" DESC LIMIT 1
+----
+analyzed_plan	<REGEX>:.*optional: Dynamic Filter.*2 rows.*
+
+# a comparison under the collation matches both spellings
+query I
+SELECT id FROM ducklake.t WHERE s = 'mango' ORDER BY id
+----
+2
+5
+
+# the file list names no collation on these catalogs, the sqlite scanner pushes no such query down
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT count(*) FROM ducklake.t WHERE s LIKE 'M%'
+----
+1
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT CASE WHEN (SELECT catalog_type FROM ducklake.settings()) IN ('duckdb', 'sqlite') THEN
+    (SELECT count(*) > 0 AND count(*) FILTER (WHERE query ILIKE '%collate%') = 0
+     FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%col_2_stats%')
+    ELSE true END
+----
+true
+
+query I
+DELETE FROM ducklake.t WHERE s LIKE 'M%'
+----
+1
+
+query I
+SELECT id FROM ducklake.t ORDER BY id
+----
+1
+3
+4
+5
+6

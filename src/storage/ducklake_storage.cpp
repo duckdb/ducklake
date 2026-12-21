@@ -11,7 +11,8 @@
 
 namespace duckdb {
 
-static void HandleDuckLakeOption(DuckLakeOptions &options, const string &option, const Value &value) {
+static void HandleDuckLakeOption(ClientContext &context, DuckLakeOptions &options, const string &option,
+                                 const Value &value) {
 	// options of a secret skip the NULL check of ATTACH
 	if (value.IsNull()) {
 		throw BinderException("NULL is not supported as a valid option for ATTACH option \"%s\"", option);
@@ -28,7 +29,28 @@ static void HandleDuckLakeOption(DuckLakeOptions &options, const string &option,
 	} else if (lcase == "metadata_path") {
 		options.metadata_path = value.ToString();
 	} else if (lcase == "metadata_parameters") {
-		auto &children = MapValue::GetChildren(value);
+		// a MAP of parameter names keeps its values, any other value is cast as the option of a secret is
+		optional<Value> cast_value;
+		auto &type = value.type();
+		if (type.id() != LogicalTypeId::MAP || MapType::KeyType(type).id() != LogicalTypeId::VARCHAR) {
+			auto map_type = LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR);
+			string error;
+			try {
+				cast_value = value.DefaultTryCastAs(map_type, &error);
+			} catch (std::exception &ex) {
+				// the cast of an unnamed STRUCT is refused when it is bound
+				ErrorData cast_error(ex);
+				if (cast_error.Type() != ExceptionType::MISMATCH_TYPE) {
+					throw;
+				}
+				error = cast_error.RawMessage();
+			}
+			if (!cast_value) {
+				throw BinderException("Failed to cast ATTACH option \"%s\" to type '%s': '%s'", option,
+				                      map_type.ToString(), error);
+			}
+		}
+		auto &children = MapValue::GetChildren(cast_value ? *cast_value : value);
 		for (auto &child : children) {
 			auto &key_value = StructValue::GetChildren(child);
 			auto &parameter_name = StringValue::Get(key_value[0]);
@@ -42,6 +64,11 @@ static void HandleDuckLakeOption(DuckLakeOptions &options, const string &option,
 		}
 	} else if (lcase == "data_inlining_row_limit") {
 		options.config_options["data_inlining_row_limit"] = value.DefaultCastAs(LogicalType::UBIGINT).ToString();
+	} else if (lcase == "branch") {
+		if (value.IsNull() || value.ToString().empty()) {
+			throw InvalidInputException("BRANCH cannot be NULL or empty");
+		}
+		options.branch_name = value.ToString();
 	} else if (lcase == "snapshot_version") {
 		if (options.at_clause) {
 			throw InvalidInputException("Cannot specify both VERSION and TIMESTAMP");
@@ -51,7 +78,8 @@ static void HandleDuckLakeOption(DuckLakeOptions &options, const string &option,
 		if (options.at_clause) {
 			throw InvalidInputException("Cannot specify both VERSION and TIMESTAMP");
 		}
-		options.at_clause = make_uniq<BoundAtClause>("timestamp", value.DefaultCastAs(LogicalType::TIMESTAMP_TZ));
+		// a time without an offset is read in the time zone of the session, as in an AT clause
+		options.at_clause = make_uniq<BoundAtClause>("timestamp", value.CastAs(context, LogicalType::TIMESTAMP_TZ));
 	} else if (StringUtil::StartsWith(lcase, "meta_")) {
 		auto parameter_name = lcase.substr(5);
 		options.metadata_parameters[parameter_name] = value;
@@ -68,6 +96,19 @@ static void HandleDuckLakeOption(DuckLakeOptions &options, const string &option,
 		options.ducklake_version = ParseWritableDuckLakeVersion(value.ToString(), "ducklake_version");
 	} else {
 		throw NotImplementedException("Unsupported option %s for DuckLake", option);
+	}
+}
+
+//! ducklake:rest: connects to a DuckLake REST server, it does not start one (see ducklake_rest_serve)
+static void CheckRESTPath(const DuckLakeOptions &options) {
+	if (!StringUtil::StartsWith(options.metadata_path, "rest:")) {
+		return;
+	}
+	auto url = options.metadata_path.substr(5);
+	if (!StringUtil::StartsWith(url, "http://") && !StringUtil::StartsWith(url, "https://")) {
+		throw InvalidInputException("ducklake:rest: requires the URL of a DuckLake REST server (http:// or https://), "
+		                            "but got \"%s\". Use ducklake_rest_serve to start a server.",
+		                            url);
 	}
 }
 
@@ -105,17 +146,24 @@ static unique_ptr<Catalog> DuckLakeAttach(optional_ptr<StorageExtensionInfo> sto
 		// if we have a secret - handle the options
 		auto &kv_secret = secret->secret->Cast<KeyValueSecret>();
 		for (auto &entry : kv_secret.secret_map) {
-			HandleDuckLakeOption(options, entry.first.GetIdentifierName(), entry.second);
+			HandleDuckLakeOption(context, options, entry.first.GetIdentifierName(), entry.second);
 		}
 	}
 	options.access_mode = attach_options.access_mode;
+	// the spellings of the access mode are one setting
+	auto access_mode_setting = AttachOptions::OptionSetting("read_write");
+	for (auto &entry : info.options) {
+		if (AttachOptions::OptionSetting(entry.first) == access_mode_setting) {
+			options.names_access_mode = true;
+		}
+	}
 	options.on_conflict = info.on_conflict;
 	bool is_create_if_not_exists_set = false;
 	for (auto &entry : attach_options.options) {
 		if (StringUtil::Lower(entry.first) == "create_if_not_exists") {
 			is_create_if_not_exists_set = true;
 		}
-		HandleDuckLakeOption(options, entry.first, entry.second);
+		HandleDuckLakeOption(context, options, entry.first, entry.second);
 	}
 	if (options.access_mode == AccessMode::READ_ONLY && !is_create_if_not_exists_set) {
 		options.create_if_not_exists = false;
@@ -131,6 +179,7 @@ static unique_ptr<Catalog> DuckLakeAttach(optional_ptr<StorageExtensionInfo> sto
 		attach_options.access_mode = AccessMode::READ_ONLY;
 		db.SetReadOnlyDatabase();
 	}
+	CheckRESTPath(options);
 	attach_options.options["busy_timeout"] = Value::INTEGER(options.busy_timeout);
 	return make_uniq<DuckLakeCatalog>(db, std::move(options));
 }

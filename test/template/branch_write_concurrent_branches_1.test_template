@@ -1,0 +1,58 @@
+# Setup of the threads test of four branches on dl and meta, three tables of main and the branches b1 to b4
+
+statement ok
+SET ducklake_retry_wait_ms = 10
+
+statement ok
+SET ducklake_retry_backoff = 1.0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+# file 0 of t holds the row id 0
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (0)
+
+# d holds one file of a hundred rows and a delete file of main on it
+statement ok
+CREATE TABLE dl.d (i INTEGER)
+
+statement ok
+INSERT INTO dl.d SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.d WHERE i = 99
+
+# n holds ten files of one row, a delete of one value ends a whole file and takes no id
+statement ok
+CREATE TABLE dl.n (i INTEGER)
+
+statement ok
+ALTER TABLE dl.n SET PARTITIONED BY (i)
+
+statement ok
+INSERT INTO dl.n SELECT range FROM range(10)
+
+# each branch continues from the head of main at its creation
+loop b 1 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'b{b}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b{b} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'b{b}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# the id counter row, the stats rows and the files scheduled for deletion before the threads
+query IITI
+SELECT next_catalog_id, next_file_id,
+       (SELECT list((table_id, record_count, next_row_id) ORDER BY table_id) FROM meta.ducklake_table_stats),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+FROM meta.ducklake_id_counter
+----
+5	13	[(1, 1, 1), (2, 100, 100), (3, 10, 10)]	0

@@ -1,6 +1,6 @@
 {
   "description": "Run DuckLake tests using Postgres as a catalog DBMS.",
-  "on_init": "ATTACH 'dbname=ducklakedb' AS pg (TYPE postgres); USE pg; DROP SCHEMA public CASCADE; DROP SCHEMA IF EXISTS metadata_s1 CASCADE; DROP SCHEMA IF EXISTS metadata_s2 CASCADE; DROP SCHEMA IF EXISTS junk_1064 CASCADE; DROP SCHEMA IF EXISTS scoped_meta_1064 CASCADE; DROP SCHEMA IF EXISTS read_only_new_lake CASCADE; DROP SCHEMA IF EXISTS read_only_v10_lake CASCADE; CREATE SCHEMA public;USE memory; DETACH pg;",
+  "on_init": "ATTACH 'dbname=ducklakedb' AS pg (TYPE postgres); DROP SCHEMA pg.public CASCADE; DROP SCHEMA IF EXISTS pg.metadata_s1 CASCADE; DROP SCHEMA IF EXISTS pg.metadata_s2 CASCADE; DROP SCHEMA IF EXISTS pg.junk_1064 CASCADE; DROP SCHEMA IF EXISTS pg.scoped_meta_1064 CASCADE; DROP SCHEMA IF EXISTS pg.read_only_new_lake CASCADE; DROP SCHEMA IF EXISTS pg.read_only_v10_lake CASCADE; CREATE SCHEMA pg.public; DETACH pg;",
   "autoloading": "none",
   "statically_loaded_extensions": [
     "core_functions",
@@ -49,12 +49,22 @@
         "test/sql/general/missing_parquet.test",
         "test/sql/general/paths.test",
         "test/sql/general/default_path.test",
+        "test/sql/general/scan_without_parquet.test",
         "test/sql/autoloading/autoload_data_path.test",
         "test/sql/general/metadata_parameters.test",
         "test/sql/issues/corrupted_catalog_fault_isolation.test",
         "test/sql/metadata/ducklake_settings.test",
         "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test",
-        "test/sql/remove_orphans/metadata_in_data_path.test"
+        "test/sql/remove_orphans/metadata_in_data_path.test",
+        "test/sql/branches/branch_merge_unknown_publication_files.test",
+        "test/sql/branches/branch_rebase_unknown_publication_files.test",
+        "test/sql/transaction/commit_unknown_publication_fatal_error.test",
+        "test/sql/transaction/commit_unknown_publication_files.test",
+        "test/sql/transaction/commit_unknown_publication_conflict_words.test",
+        "test/sql/transaction/commit_unknown_publication_initial_database.test",
+        "test/sql/branches/branch_write_unknown_publication_files.test",
+        "test/sql/remove_orphans/orphan_cleanup_head_error.test",
+        "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow"
       ]
     },
     {
@@ -72,10 +82,10 @@
       ]
     },
     {
-      "reason": "on_init ends with USE memory, which a DuckLake opened as the main database does not have",
+      "reason": "A restart runs on_init again, which drops the schemas of the shared database that hold the lake",
       "paths": [
-        "test/sql/attach/ducklake_main_database.test",
-        "test/sql/attach/ducklake_main_database_reopen.test"
+        "test/sql/transaction/commit_unknown_publication_internal_error.test",
+        "test/sql/branches/branch_rebase_unknown_publication_internal_error.test"
       ]
     },
     {
@@ -88,7 +98,25 @@
         "test/sql/issues/issue_1309.test",
         "test/sql/retry/sqlite_lock_retry_errors_as_json.test",
         "test/sql/issues/issue_sqlite_snapshot_time.test",
-        "test/sql/data_inlining/data_inlining_variant_sql_rollback.test"
+        "test/sql/data_inlining/data_inlining_variant_sql_rollback.test",
+        "test/sql/catalog/snapshot_branch_key_statements_sqlite.test",
+        "test/sql/branches/branchless_commit_texts_sqlite.test",
+        "test/sql/retry/retry_conflict_read_branch_events_sqlite.test",
+        "test/sql/retry/branch_shared_ids_recompute_row_counter_sqlite.test",
+        "test/sql/retry/id_counter_conflict_sqlite.test",
+        "test/sql/retry/id_counter_conflict_branch_functions_sqlite.test",
+        "test/sql/retry/column_id_counter_conflict_sqlite.test",
+        "test/sql/retry/id_counter_row_ids_sqlite.test",
+        "test/sql/retry/id_counter_sqlite_native_cast.test",
+        "test/sql/branches/branch_reset_commit_concurrent_sqlite.test",
+        "test/sql/branches/branch_reset_drop_concurrent_sqlite.test",
+        "test/sql/branches/branch_reset_drop_concurrent_sqlite_journal.test",
+        "test/sql/branches/branch_reset_open_attach_sqlite.test",
+        "test/sql/retry/commit_batch_error_conflict_words.test",
+        "test/sql/branches/column_id_counter_hand_commit_read_sqlite.test",
+        "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
+        "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
+        "test/sql/concurrent/id_counter_concurrent_sqlite.test"
       ]
     },
     {
@@ -116,9 +144,17 @@
       ]
     },
     {
-      "reason": "The commit batch of a Postgres catalog is not logged through DuckLakeMetadata, so the number of column inserts cannot be counted",
+      "reason": "duckdb_columns lists every schema of the PostgreSQL database, also the catalogs of other tests",
       "paths": [
-        "test/sql/issues/issue_1146_column_insert_batches.test"
+        "test/sql/branches/branch_keyed_tables.test",
+        "test/sql/branches/branch_merge_statements.test"
+      ]
+    },
+    {
+      "reason": "The commit batch of a Postgres catalog is logged as the literal of one postgres_execute call behind a SET LOCAL statement, so each statement stands one position later with its strings quoted twice, and test/sql/branches/branch_rebase_statements.test attaches its two lakes at {DUCKLAKE_CONNECTION}_merged and {DUCKLAKE_CONNECTION}_rebased, which names no second catalog on Postgres",
+      "paths": [
+        "test/sql/branches/branch_merge_batch_pinned.test",
+        "test/sql/branches/branch_rebase_statements.test"
       ]
     }
   ]

@@ -1,0 +1,100 @@
+# A late delete of the branch behind the call of a rebase, needs piece 1, dev attached, main_reads, {writer_catalog}
+
+# the call plans a second rebase above the first, then the branch deletes again, which replaces its delete file
+statement ok con1
+BEGIN
+
+query III con1
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+----
+7	8	1
+8	9	0
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+DETACH dev
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE OR REPLACE TEMP TABLE attempts AS SELECT written_file(query) AS name FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+
+foreach reads <variable:main_reads>
+
+# a transaction that holds one snapshot writes the file of the call again first, that batch loses to the late delete
+onlyif reads=snapshot
+query II
+SELECT count(*), count(DISTINCT name) FROM attempts
+----
+2	2
+
+# a commit that reads what is committed holds the late delete in the plan of its one attempt
+onlyif reads=committed
+query II
+SELECT count(*), count(DISTINCT name) FROM attempts
+----
+1	1
+
+endloop
+
+# the attempt that landed moved the three commits of the branch
+query IIIITT
+SELECT b.branch_id, b.parent_branch_snapshot, r.merge_snapshot_id, r.old_branch_id,
+    list(r.old_snapshot_id ORDER BY r.old_snapshot_id), list(r.new_snapshot_id ORDER BY r.old_snapshot_id)
+FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot_remap r USING (branch_id) GROUP BY ALL
+----
+3	7	8	2	[7, 8, 9]	[8, 9, 10]
+
+# no file of an attempt that lost is left, the one new file is the delete file of the late delete written again
+query III
+SELECT (SELECT count(*) FROM attempts WHERE name IN (
+        SELECT regexp_extract(file, '[^/\\]+$') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))),
+    (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	1	0
+
+# the catalog names the file that stands
+query I
+SELECT count(*) FROM attempts WHERE name IN (SELECT path FROM meta.ducklake_delete_file)
+----
+1
+
+query IIIII
+SELECT v.branch_id, v.snapshot_id, f.data_file_id, f.delete_count, f.partial_max
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+----
+3	8	0	3	10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM dev.table_changes('t', 4, 10) WHERE change_type = 'delete'
+GROUP BY ALL ORDER BY ALL
+----
+8	[1]
+9	[2]
+10	[3]
+
+statement ok
+DETACH dev

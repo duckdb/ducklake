@@ -1,0 +1,333 @@
+# name: test/sql/branches/branchless_ddl_texts.test
+# description: the DDL commits of main write and end their catalog rows under branch 0, with and without a branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the logged statements of the lake with the quotes of a quoted batch undoubled and white space folded
+statement ok
+CREATE MACRO logged() AS TABLE
+SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q,
+       query LIKE '%INSERT INTO %ducklake_snapshot_changes %' AS batch
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+
+statement ok
+CREATE MACRO occurrences(pattern) AS (SELECT coalesce(sum(len(regexp_extract_all(q, pattern))), 0) FROM logged())
+
+# the inserts of version rows into a row table whose last tuple ends in branch 0
+statement ok
+CREATE MACRO births(row_table) AS occurrences('INSERT INTO \S*' || row_table || ' \([^)]*\) VALUES \([^;]*, 0\);')
+
+# the statements of the end writer over the companion of a kind
+statement ok
+CREATE MACRO end_statements(kind) AS
+    occurrences('INSERT INTO \S*ducklake_' || kind || '_visibility \(branch_id, [^)]*\) SELECT ')
+
+# the text of one that ends for branch 0 the rows the view of main holds at the commit
+statement ok
+CREATE MACRO main_end(kind, keys := '[^;]*') AS
+    'INSERT INTO \S*ducklake_' || kind || '_visibility \(branch_id, [^)]*\) SELECT 0, ' || keys || ', ' ||
+    't\.branch_id, t\.begin_snapshot, \d+ FROM \S+ t WHERE [^;]* AND t\.branch_id = 0 AND ' ||
+    't\.begin_snapshot <= \d+ AND NOT EXISTS \(SELECT 1 FROM \S+ vis WHERE [^;]* AND vis\.row_branch_id = ' ||
+    't\.branch_id AND vis\.row_snapshot = t\.begin_snapshot AND vis\.branch_id = 0 AND vis\.end_snapshot <= \d+\);'
+
+# the statements with that text
+statement ok
+CREATE MACRO main_ends(kind, keys := '[^;]*') AS occurrences(main_end(kind, keys))
+
+# the ends the commit of a snapshot writes as tuples for the rows it bears, by branch 0 over a row of branch 0
+statement ok
+CREATE MACRO same_commit_ends(kind, keys, key_values, snapshot) AS
+    occurrences('INSERT INTO \S*ducklake_' || kind || '_visibility \(branch_id, ' || keys || ', row_branch_id, ' ||
+        'row_snapshot, end_snapshot\) VALUES \(0, ' || key_values || ', 0, ' || snapshot || ', ' || snapshot || '\);')
+
+# the delete events of branch 0 for the files of a table that the events of main hold without one
+statement ok
+CREATE MACRO main_file_ends(event_table, file_id) AS
+    occurrences('INSERT INTO \S*' || event_table || ' SELECT 0, v\.table_id, v\.' || file_id || ', \d+, TRUE ' ||
+        'FROM \S+ v WHERE v\.branch_id = 0 AND v\.is_delete = FALSE AND v\.table_id IN \(\d+\) AND NOT EXISTS ' ||
+        '\( SELECT 1 FROM \S+ d WHERE d\.branch_id = 0 AND d\.is_delete = TRUE AND d\.' || file_id || ' = v\.' ||
+        file_id || '\);')
+
+# the commits run twice, the second time beside the branch the first round leaves
+loop round 1 3
+
+query I
+SELECT count(*) = {round} FROM ducklake_branches('dl')
+----
+true
+
+statement ok
+CREATE SCHEMA dl.s{round}
+
+statement ok
+CREATE TABLE dl.s{round}.t (i INTEGER, k INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.s{round}.t VALUES (1, 1, 'a')
+
+# a birth of each of the eleven kinds
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CREATE SCHEMA dl.b{round}
+
+statement ok
+CREATE TABLE dl.b{round}.u (x INTEGER)
+
+statement ok
+ALTER TABLE dl.b{round}.u SET PARTITIONED BY (x)
+
+statement ok
+ALTER TABLE dl.b{round}.u SET SORTED BY (x)
+
+statement ok
+CREATE VIEW dl.b{round}.w AS SELECT 1 AS a, 2 AS b
+
+statement ok
+CREATE MACRO dl.b{round}.m(x) AS x + 1
+
+statement ok
+COMMENT ON TABLE dl.b{round}.u IS 'a table'
+
+statement ok
+COMMENT ON COLUMN dl.b{round}.u.x IS 'a column'
+
+statement ok
+COMMENT ON COLUMN dl.b{round}.w.a IS 'a view column'
+
+statement ok
+CALL ducklake_create_tag('dl', 'tag{round}')
+
+statement ok
+CALL disable_logging()
+
+# each is one insert that ends in branch 0, and so are the two version rows of the table
+query IIIIIIIIIIII
+SELECT births('ducklake_schema'), births('ducklake_table'), births('ducklake_column'), births('ducklake_view'),
+       births('ducklake_macro'), births('ducklake_partition_info'), births('ducklake_sort_info'),
+       births('ducklake_tag'), births('ducklake_column_tag'), births('ducklake_view_column_tag'),
+       births('ducklake_snapshot_tag'),
+       occurrences('INSERT INTO \S*ducklake_schema_versions VALUES \(\d+,\d+,\d+, 0\);')
+----
+1	1	1	1	1	1	1	1	1	1	1	2
+
+# no row of these kinds is born in another form
+query I
+SELECT sum(len(regexp_extract_all(q, 'INSERT INTO \S*ducklake_(schema|table|column|view|macro|partition_info|' ||
+                                     'sort_info|tag|column_tag|view_column_tag|snapshot_tag) \(')))
+FROM logged()
+----
+11
+
+# a new spec and a comment end what they replace, each end is an end of branch 0 over the view of main
+query II
+SELECT end_statements('\w+'), main_ends('\w+')
+----
+5	5
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the rename and the drop of a view with a column comment
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ALTER VIEW dl.b{round}.w RENAME TO w2
+
+statement ok
+DROP VIEW dl.b{round}.w2
+
+statement ok
+CALL disable_logging()
+
+# the rename ends the view row and the column comment and writes both again, the drop ends the rows the view owns
+query IIIIII
+SELECT end_statements('\w+'), main_ends('view', 't\.view_id'), main_ends('view_column_tag'), main_ends('tag'),
+       births('ducklake_view'), births('ducklake_view_column_tag')
+----
+5	2	2	1	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a column added and dropped in one transaction
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.s{round}.t ADD COLUMN x INTEGER
+
+statement ok
+ALTER TABLE dl.s{round}.t DROP COLUMN x
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# its row is born and ended by branch 0 at the snapshot of the commit
+query II
+SELECT births('ducklake_column'), same_commit_ends('column', 'table_id, column_id', '\d+, \d+',
+                                                 (SELECT max(snapshot_id) FROM dl.snapshots()))
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# two partition specs in one transaction with an insert between them
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.s{round}.t SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.s{round}.t VALUES (2, 2, 'b')
+
+statement ok
+ALTER TABLE dl.s{round}.t SET PARTITIONED BY (i)
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# both specs are born on branch 0 and the first is ended by branch 0 at the snapshot of the commit
+query III
+SELECT occurrences('ducklake_partition_info \([^)]*\) VALUES \(\d+, \d+, \d+, 0\), \(\d+, \d+, \d+, 0\);'),
+       same_commit_ends('partition', 'partition_id', '\d+', (SELECT max(snapshot_id) FROM dl.snapshots())),
+       main_ends('partition')
+----
+1	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# an expiry behind the expiry time of a tag
+statement ok
+CALL ducklake_create_tag('dl', 'soon{round}', expires_at => now()::TIMESTAMP + INTERVAL 2 SECOND)
+
+sleep 2100 milliseconds
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [{round}])
+----
+1
+
+statement ok
+CALL disable_logging()
+
+# its one batch deletes the snapshot and ends the tag for branch 0
+query III
+SELECT count(*) FILTER (WHERE batch),
+       count(*) FILTER (WHERE batch AND q LIKE '%DELETE FROM %ducklake_snapshot WHERE snapshot_id IN ({round})%'
+                              AND regexp_matches(q, main_end('snapshot_tag'))),
+       main_ends('snapshot_tag')
+FROM logged()
+----
+1	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a table of 650 columns
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CREATE TABLE dl.s{round}.wide AS SELECT * FROM (PIVOT (SELECT i FROM range(650) t(i)) ON i USING first(i)) WHERE false
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'dl' AND schema_name = 's{round}' AND table_name = 'wide'
+----
+650
+
+# the column rows of its one commit are one insert, 650 tuples with the branch as a number stay below the cut of a list
+query II
+SELECT count(*) FILTER (WHERE batch),
+       (SELECT sum(len(regexp_extract_all(query, 'INSERT INTO [^ ]*ducklake_column( \([^)]*\))? VALUES')))
+        FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl')
+FROM logged()
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a retype to DOUBLE
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ALTER TABLE dl.s{round}.wide ALTER "0" TYPE DOUBLE
+
+statement ok
+CALL disable_logging()
+
+# the commit reads which version row of the column is live in the view of main
+query III
+SELECT sum(len(regexp_extract_all(q, 'SELECT c\.table_id, c\.column_id, c\.column_type, c\.branch_id = 0 AND ' ||
+           'c\.begin_snapshot <= \d+ AND NOT EXISTS \(SELECT 1 FROM \S+ vis WHERE [^;]* AND vis\.row_branch_id = ' ||
+           'c\.branch_id AND vis\.row_snapshot = c\.begin_snapshot AND vis\.branch_id = 0 AND ' ||
+           'vis\.end_snapshot <= \d+\) FROM \S+ c WHERE \(c\.table_id, c\.column_id\) IN \(\(\d+, 1\)\)'))),
+       main_ends('column'), births('ducklake_column')
+FROM logged()
+----
+1	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the drop of a table
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+DROP TABLE dl.b{round}.u
+
+statement ok
+CALL disable_logging()
+
+# the rows the table owns are ended for branch 0, and so are its data files and delete files in the events of main
+query IIII
+SELECT end_statements('\w+'), main_ends('\w+'), main_file_ends('ducklake_file_visibility', 'data_file_id'),
+       main_file_ends('ducklake_delete_file_visibility', 'delete_file_id')
+----
+6	6	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# each round ends by creating a branch, outside every logged section
+statement ok
+CALL ducklake_create_branch('dl', 'dev{round}')
+
+endloop

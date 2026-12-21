@@ -1,0 +1,219 @@
+# name: test/sql/quack/id_counter_commits.test
+# description: on a Quack catalog staged commits and commits of the client loop take ids behind the row a branch moved
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the table is created on the client loop, the insert is a staged commit the server runs
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	1
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+# the files dev adds to t, two rows each
+loop k 1 3
+
+statement ok
+COPY (SELECT i::INTEGER AS i FROM (VALUES ({k}0), ({k}1)) v(i)) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_{k}.parquet'
+    (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+SET VARIABLE size_dev_{k} = (SELECT file_size_bytes
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_{k}.parquet'))
+
+endloop
+
+# no commit of main below may need a second attempt, a staged commit takes the retry count along
+statement ok
+SET ducklake_max_retry_count = 0
+
+# dev commits a view and a file in one call of the server, it read the pair 2 and 1 and the row counter 2 of t
+statement ok
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (3, NOW(), 2, 3, 2, 1);
+UPDATE main.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 2 AND next_file_id = 1 THEN ''3'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT), next_file_id = 2;
+INSERT INTO main.ducklake_view VALUES (2, ''00000000-0000-0000-0000-000000000001'', 3, 0, ''w1'', ''duckdb'', ''SELECT 42 AS a'', '''', 1);
+UPDATE main.ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 2 THEN ''4'' ELSE ''Transaction conflict - another commit moved the row id counter of table 1'' END AS BIGINT) WHERE table_id=1;
+INSERT INTO main.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count, file_size_bytes, row_id_start) VALUES (1, 1, ''{TEST_DIR}/{BASE_TEST_NAME}_dev_1.parquet'', false, ''parquet'', 2, ' || getvariable('size_dev_1') || ', 2);
+INSERT INTO main.ducklake_file_visibility VALUES (1, 1, 1, 3, false);
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (3, ''created_view:"main"."w1",inserted_into_table:1'', NULL, NULL, NULL, 1);
+COMMIT;')
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+3	2
+
+# the query log of the server shows the statements of the commits it runs
+statement ok
+CALL quack_query_by_name('meta', 'CALL enable_logging(''QueryLog'', storage => ''memory'')')
+
+# a staged insert of main reads the row on the server and takes the file id behind the file of dev
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+CALL quack_query_by_name('meta', 'CALL disable_logging()')
+
+# the server read the id counter row and behind it the row counter of t, moved the row and guarded the row counter
+query I
+SELECT * FROM quack_query_by_name('meta', 'SELECT regexp_replace(trim(regexp_replace(message, ''\s+'', '' '', ''g'')), ''file_size_bytes=\d+'', ''file_size_bytes=N'') FROM duckdb_logs WHERE type = ''QueryLog'' AND (message LIKE ''%ducklake_id_counter%'' OR message LIKE ''%SELECT table_id, next_row_id%'' OR message LIKE ''UPDATE %ducklake_table_stats SET record_count=%'') ORDER BY timestamp')
+----
+SELECT next_catalog_id, next_file_id FROM "main".ducklake_id_counter;
+SELECT table_id, next_row_id FROM "main".ducklake_table_stats WHERE table_id IN (1) ;
+UPDATE "main".ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 3 AND next_file_id = 2 THEN '3' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 3;
+UPDATE "main".ducklake_table_stats SET record_count=3, file_size_bytes=N, next_row_id=CAST(CASE WHEN next_row_id = 4 THEN '5' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1;
+
+query IIII
+SELECT s.snapshot_id, s.next_catalog_id, s.next_file_id,
+    s.next_catalog_id = c.next_catalog_id AND s.next_file_id = c.next_file_id
+FROM meta.ducklake_snapshot s, meta.ducklake_id_counter c WHERE s.branch_id = 0 ORDER BY s.snapshot_id DESC LIMIT 1
+----
+3	3	3	true
+
+# a table created on the client loop takes the catalog id behind the view of dev
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+query IIII
+SELECT s.snapshot_id, s.next_catalog_id, s.next_file_id,
+    s.next_catalog_id = c.next_catalog_id AND s.next_file_id = c.next_file_id
+FROM meta.ducklake_snapshot s, meta.ducklake_id_counter c WHERE s.branch_id = 0 ORDER BY s.snapshot_id DESC LIMIT 1
+----
+4	4	3	true
+
+# a transaction of main creates a table, dev commits a view while it is open
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (4, NOW(), 3, 5, 3, 1);
+UPDATE main.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 4 AND next_file_id = 3 THEN ''5'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT), next_file_id = 3;
+INSERT INTO main.ducklake_view VALUES (4, ''00000000-0000-0000-0000-000000000002'', 4, 0, ''w2'', ''duckdb'', ''SELECT 42 AS a'', '''', 1);
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (4, ''created_view:"main"."w2"'', NULL, NULL, NULL, 1);
+COMMIT;')
+
+# each call of the client loop reads what is committed, so the first attempt of main reads the moved row and lands
+statement ok con1
+COMMIT
+
+query IIII
+SELECT s.snapshot_id, s.next_catalog_id, s.next_file_id,
+    s.next_catalog_id = c.next_catalog_id AND s.next_file_id = c.next_file_id
+FROM meta.ducklake_snapshot s, meta.ducklake_id_counter c WHERE s.branch_id = 0 ORDER BY s.snapshot_id DESC LIMIT 1
+----
+5	6	3	true
+
+# a transaction of main inserts, dev commits a file while it is open, it read the pair 6 and 3 and the row counter 5
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION;
+INSERT INTO main.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (5, NOW(), 3, 6, 4, 1);
+UPDATE main.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 6 AND next_file_id = 3 THEN ''6'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT), next_file_id = 4;
+UPDATE main.ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 5 THEN ''7'' ELSE ''Transaction conflict - another commit moved the row id counter of table 1'' END AS BIGINT) WHERE table_id=1;
+INSERT INTO main.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count, file_size_bytes, row_id_start) VALUES (3, 1, ''{TEST_DIR}/{BASE_TEST_NAME}_dev_2.parquet'', false, ''parquet'', 2, ' || getvariable('size_dev_2') || ', 5);
+INSERT INTO main.ducklake_file_visibility VALUES (1, 1, 3, 5, false);
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (5, ''inserted_into_table:1'', NULL, NULL, NULL, 1);
+COMMIT;')
+
+# the staged commit starts from the snapshot of its client and reads the row inside the transaction of the server
+statement ok con1
+COMMIT
+
+query IIII
+SELECT s.snapshot_id, s.next_catalog_id, s.next_file_id,
+    s.next_catalog_id = c.next_catalog_id AND s.next_file_id = c.next_file_id
+FROM meta.ducklake_snapshot s, meta.ducklake_id_counter c WHERE s.branch_id = 0 ORDER BY s.snapshot_id DESC LIMIT 1
+----
+6	6	5	true
+
+statement ok
+RESET ducklake_max_retry_count
+
+# the tables of main and the views of dev took their catalog ids in turn
+query II
+SELECT table_id, table_name FROM meta.ducklake_table ORDER BY table_id
+----
+1	t
+3	a
+5	b
+
+query II
+SELECT view_id, branch_id FROM meta.ducklake_view ORDER BY view_id
+----
+2	1
+4	1
+
+# the file ids and the row ids each file took with the branch that added it
+query IIII
+SELECT v.branch_id, f.data_file_id, f.row_id_start, f.record_count FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility v ON v.data_file_id = f.data_file_id ORDER BY f.data_file_id
+----
+0	0	0	2
+1	1	2	2
+0	2	4	1
+1	3	5	2
+0	4	7	1
+
+# the stats row counts the rows of main, its row counter lies behind the rows of both
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	4	8
+
+# the snapshots record the pairs their commits ended at, main holds its own snapshots only
+query IIII
+SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+ORDER BY branch_id, snapshot_id
+----
+0	0	1	0
+0	1	2	0
+0	2	2	1
+0	3	3	3
+0	4	4	3
+0	5	6	3
+0	6	6	5
+1	3	3	2
+1	4	5	3
+1	5	6	4
+
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+0	1
+1	2
+4	3
+7	4
+
+statement ok
+DETACH dl

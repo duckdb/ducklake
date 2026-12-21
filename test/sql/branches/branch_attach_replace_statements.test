@@ -1,0 +1,189 @@
+# name: test/sql/branches/branch_attach_replace_statements.test
+# description: a kept ATTACH OR REPLACE issues no statement, one that attaches anew issues the statements of an ATTACH
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# the lakes are DuckDB files in every configuration
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 2)
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# without a branch over an attach of main the statement keeps the attached database
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT database_oid = getvariable('oid'), (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata'))
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# with a branch it attaches anew
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (BRANCH 'dev')
+
+statement ok
+CALL disable_logging()
+
+statement ok
+SET VARIABLE replaced = (SELECT list(query ORDER BY query) FROM duckdb_logs_parsed('DuckLakeMetadata'))
+
+statement ok
+DETACH lake
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (BRANCH 'dev')
+
+statement ok
+CALL disable_logging()
+
+# its statements are the statements of the ATTACH at the branch behind a DETACH
+query II
+SELECT count(*) > 0, list(query ORDER BY query) = getvariable('replaced')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	true
+
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the refusal of a name that the transaction used issues no statement
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0
+
+# a catalog before 2.0
+foreach version 1.1 1.0
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS old (METADATA_CATALOG 'old_meta',
+    DUCKLAKE_VERSION '{version}')
+
+statement ok
+CREATE TABLE old.t (i INTEGER)
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'old')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# without a branch the statement keeps the attached database
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS old (METADATA_CATALOG 'old_meta')
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT database_oid = getvariable('oid'), (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata'))
+FROM duckdb_databases() WHERE database_name = 'old'
+----
+true	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# an attach with a branch under a second alias fails behind the statements that load the catalog
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS second (METADATA_CATALOG 'old_meta', BRANCH 'dev')
+----
+does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement ok
+CALL disable_logging()
+
+statement ok
+SET VARIABLE attached = (SELECT list(query ORDER BY query) FROM duckdb_logs_parsed('DuckLakeMetadata'))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the statement that names main issues these statements and fails the same way
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS old (METADATA_CATALOG 'old_meta',
+    BRANCH 'main')
+----
+does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT count(*) > 0, list(query ORDER BY query) = getvariable('attached'),
+    (SELECT database_oid = getvariable('oid') FROM duckdb_databases() WHERE database_name = 'old')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	true	true
+
+statement ok
+DETACH old
+
+endloop
