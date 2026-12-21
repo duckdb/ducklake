@@ -94,7 +94,7 @@ CALL ducklake_create_branch('dl', 'held_{held}', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{held} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_{held}')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_{held}', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch writes two small files, the rewrite gets a file with a delete file in the place of the second
 statement ok
@@ -118,7 +118,8 @@ DETACH held_{held}
 # the attach that makes the call writes, it reads the lake through the views
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{held}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'held_{held}')
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'held_{held}',
+    DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
@@ -306,7 +307,7 @@ CALL ducklake_create_branch('dl', 'held_{held}', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{held} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_{held}')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_{held}', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch commits a file as its snapshot 4 and a tag on it as its snapshot 5
 statement ok
@@ -321,7 +322,8 @@ DETACH held_{held}
 # the attach that changes the tag writes, it reads the lake through the views
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{held}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'held_{held}')
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'held_{held}',
+    DATA_INLINING_ROW_LIMIT 0)
 
 # the log is on while the call first runs
 statement ok
@@ -500,7 +502,7 @@ CALL ducklake_create_branch('dl', 'expire_{event}', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS expire_{event} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'expire_{event}')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'expire_{event}', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch commits its snapshots 4 to 6
 statement ok
@@ -518,7 +520,8 @@ DETACH expire_{event}
 # the attach that expires writes, it reads the lake through the views
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS expire_{event}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'expire_{event}')
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'expire_{event}',
+    DATA_INLINING_ROW_LIMIT 0)
 
 # the log is on until the held expiry has ended
 statement ok
@@ -711,7 +714,7 @@ CALL ducklake_create_branch('dl', 'tag_{event}', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tag_{event} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'tag_{event}')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'tag_{event}', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch commits its snapshots 4 to 6
 statement ok
@@ -728,7 +731,8 @@ DETACH tag_{event}
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tag_{event}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'tag_{event}')
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'tag_{event}',
+    DATA_INLINING_ROW_LIMIT 0)
 
 # the log is on until the held call has ended
 statement ok

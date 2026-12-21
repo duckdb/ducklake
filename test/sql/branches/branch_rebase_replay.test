@@ -294,13 +294,13 @@ SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME
 ----
 0	0	0
 
-include test/template/branch_write_invariants.test_template
+include test/template/branch_rebase_replay_invariants.test_template
 
 include test/template/branch_named_files.test_template
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query I
 SELECT id FROM dev.current_snapshot()
@@ -382,7 +382,7 @@ SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(ii ORDER BY ii) FRO
 statement ok
 DETACH dev
 
-include test/template/branch_write_invariants.test_template
+include test/template/branch_rebase_replay_invariants.test_template
 
 include test/template/branch_named_files.test_template
 

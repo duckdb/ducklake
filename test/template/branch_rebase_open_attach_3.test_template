@@ -8,18 +8,18 @@ CALL ducklake_create_branch('dl', '{branch}', version => 7)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH '{branch}')
+    METADATA_CATALOG '{writer_catalog}', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{reader_catalog}', BRANCH '{branch}')
+    METADATA_CATALOG '{reader_catalog}', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
 
 endloop
 
 # a third attach of side is the default database of a client of its own
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side_home (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{reader_catalog}', BRANCH 'side')
+    METADATA_CATALOG '{reader_catalog}', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok home
 USE side_home
@@ -1214,7 +1214,7 @@ DETACH calm_reader
 # a new attach of side reads the branch above the commit of main with the rows it held
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'side')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
 
 query ITT
 SELECT (SELECT id FROM side.current_snapshot()), (SELECT list(i ORDER BY i) FROM side.t),

@@ -345,7 +345,7 @@ SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch reads at every moved commit the rows and the row ids it read two snapshots earlier
 loop v 3 9
@@ -428,7 +428,7 @@ SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 loop v 3 9
 

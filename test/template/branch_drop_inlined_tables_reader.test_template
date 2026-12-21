@@ -131,12 +131,12 @@ SELECT list(i ORDER BY i) FROM dev.t
 ----
 [1, 2, 3, 40]
 
-# where reads show concurrent commits it reads the rows of the snapshot the branch continued from, with no error
+# where reads show concurrent commits its read is refused as its next transaction is
 onlyif catalog=quack
-query I con_reader
+statement error con_reader
 SELECT list(i ORDER BY i) FROM dev.t
 ----
-[1, 2, 3]
+The branch "dev" that DuckLake "dev" is attached at was dropped
 
 skipif catalog=postgres
 statement ok con_reader

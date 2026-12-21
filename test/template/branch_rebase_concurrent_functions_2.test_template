@@ -9,7 +9,7 @@ CALL ducklake_create_branch('dl', 'compacted')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS compacted (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'compacted')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'compacted', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO compacted.t VALUES (80)
@@ -62,7 +62,7 @@ ORDER BY snapshot_id
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS compacted (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'compacted')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'compacted', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch reads the three rows of main through the file the compaction wrote
 query ITT

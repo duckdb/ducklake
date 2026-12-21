@@ -6,7 +6,7 @@ CALL ducklake_create_branch('dl', 'parent')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS parent (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'parent')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'parent', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO parent.t VALUES (30)

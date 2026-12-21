@@ -12,7 +12,7 @@ CALL ducklake_create_branch('dl', 'open')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS open (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'open')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'open', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO open.t VALUES (40)
@@ -179,7 +179,7 @@ DETACH open
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS open (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'open')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'open', DATA_INLINING_ROW_LIMIT 0)
 
 query ITT
 SELECT (SELECT id FROM open.current_snapshot()), (SELECT list(i ORDER BY i) FROM open.t),

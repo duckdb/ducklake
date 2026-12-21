@@ -150,7 +150,7 @@ ROLLBACK
 # a rebase is called on an attach of main, an attach of a branch refuses it when the call is bound
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement error
 CALL ducklake_rebase_branch('dev', 'main')
@@ -694,7 +694,7 @@ FROM meta.ducklake_branch WHERE branch_name = 'work'
 ----
 11	9	10	10
 
-# a commit of a branch that flushed inlined data, by a changes row by hand as a branch attach refuses a flush
+# a commit of a branch that flushed inlined data, by a changes row by hand as the attach of the branch inlines nothing
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inline_flush:1' WHERE branch_id = 11 AND snapshot_id = 10
 

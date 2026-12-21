@@ -35,7 +35,7 @@ CALL ducklake_create_branch('dl', 'beside')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO beside.t VALUES (50)
@@ -163,7 +163,7 @@ CALL ducklake_create_branch('dl', 'beside')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO beside.t VALUES (51)
@@ -205,7 +205,7 @@ CALL ducklake_create_branch('dl', 'beside')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO beside.t VALUES (52)
@@ -237,7 +237,7 @@ ORDER BY branch_id
 # a branch that shares no table with the rebase inserts behind its call on once, which makes one attempt
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'other')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok once
 BEGIN
@@ -310,7 +310,7 @@ CALL ducklake_create_branch('dl', 'beside')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO beside.t VALUES (53)
