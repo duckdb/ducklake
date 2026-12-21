@@ -236,12 +236,12 @@ dev_late	true
 dev_repeatable	true
 dev_shared	true
 
-# the read only attaches issue the statements of the attaches at the default level, one by one
+# the read only attaches issue the statements of the attaches at the default level and one listing of the branches more
 query I
 SELECT count(DISTINCT statements)
 FROM (SELECT catalog, list(query ORDER BY timestamp) AS statements FROM dev_statements() GROUP BY ALL)
 ----
-1
+2
 
 statement ok
 CALL truncate_duckdb_logs()
