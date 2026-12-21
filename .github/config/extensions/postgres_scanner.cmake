@@ -2,12 +2,14 @@
 #       uses a remote rds server but that's not something we want to run here.
 if (NOT MINGW AND NOT ${WASM_ENABLED})
     set(POSTGRES_SCANNER_GIT_URL https://github.com/duckdb/duckdb-postgres)
-    set(POSTGRES_SCANNER_GIT_TAG 8b9d0bbe8de4c57fb90d9e2530f9ce39f8c4baf3)
-    # The patches of DuckDB followed by the ones of this repository, the first declaration of the content is used
+    set(POSTGRES_SCANNER_GIT_TAG a179fcad0e5278b44ea314bcb298134f0541a393)
+    # The patches of DuckDB, if any, followed by the ones of this repository, the first declaration is used
     set(POSTGRES_SCANNER_PATCH_DIR ${CMAKE_BINARY_DIR}/ducklake_patches/postgres_scanner)
+    set(POSTGRES_SCANNER_DUCKDB_PATCH_DIR ${DUCKDB_MODULE_BASE_DIR}/.github/patches/extensions/postgres_scanner)
     file(REMOVE_RECURSE ${POSTGRES_SCANNER_PATCH_DIR})
-    file(COPY ${DUCKDB_MODULE_BASE_DIR}/.github/patches/extensions/postgres_scanner/
-            DESTINATION ${POSTGRES_SCANNER_PATCH_DIR})
+    if (EXISTS ${POSTGRES_SCANNER_DUCKDB_PATCH_DIR})
+        file(COPY ${POSTGRES_SCANNER_DUCKDB_PATCH_DIR}/ DESTINATION ${POSTGRES_SCANNER_PATCH_DIR})
+    endif()
     file(COPY ${CMAKE_CURRENT_LIST_DIR}/../../patches/extensions/postgres_scanner/
             DESTINATION ${POSTGRES_SCANNER_PATCH_DIR})
     include(FetchContent)
