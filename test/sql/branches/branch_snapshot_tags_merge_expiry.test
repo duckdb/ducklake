@@ -1,0 +1,307 @@
+# name: test/sql/branches/branch_snapshot_tags_merge_expiry.test
+# description: an expiry of main behind a merge keeps the replayed snapshots the moved tags name and ends a passed one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the logged statements of the lake with the quotes of a quoted batch undoubled and white space folded
+statement ok
+CREATE MACRO logged() AS TABLE
+SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+
+# main holds 1 the table, 2 and 3 a row each, 4 the tag base on 2 and 5 the tag held on 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL ducklake_create_tag('dl', 'base', version => 2)
+
+statement ok
+CALL ducklake_create_tag('dl', 'held', version => 3)
+
+# the creation of dev is snapshot 6 of main, dev continues from 5 and reads base and held
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main drops held, 7, then other continues from 7 and reads base alone, 8, then main adds a row, 9
+statement ok
+CALL ducklake_drop_tag('dl', 'held')
+
+statement ok
+CALL ducklake_create_branch('dl', 'other')
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev holds 6 a row, 7 the tag v1 on 6, 8 a row and 9 the tag brief on 8, whose time passes
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('dev', 'v1')
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+CALL ducklake_create_tag('dev', 'brief', expires_at => now()::TIMESTAMP + INTERVAL 3 SECOND)
+
+# dev holds 10 a row, 11 the tag moved on 10, 12 a row, 13 the move of moved to 12, 14 the drop of base and 15 a row
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+CALL ducklake_create_tag('dev', 'moved', version => 10)
+
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+statement ok
+CALL ducklake_replace_tag('dev', 'moved', version => 12)
+
+statement ok
+CALL ducklake_drop_tag('dev', 'base')
+
+statement ok
+INSERT INTO dev.t VALUES (14)
+
+statement ok
+DETACH dev
+
+# in front of the merge dev keeps 3 by the tag held it still reads and 5 as its fork, base keeps 2
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', dry_run => true, versions => [1, 2, 3, 5])
+----
+1
+
+# the plan names the five tag commits, each four above its snapshot of dev
+query IITTI
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true) WHERE changes::VARCHAR LIKE '%tags_%'
+ORDER BY source_snapshot
+----
+7	11	{tags_created=[v1]}	NULL	0
+9	13	{tags_created=[brief]}	NULL	0
+11	15	{tags_created=[moved]}	NULL	0
+13	17	{tags_created=[moved], tags_dropped=[moved]}	NULL	0
+14	18	{tags_dropped=[base]}	NULL	0
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
+----
+10
+
+# the rows of the tags of dev are rows of main, the end dev wrote for base is an end of main
+query TIIIIT
+SELECT tag_name, snapshot_id, begin_snapshot, branch_id, snapshot_branch_id, expires_at IS NULL
+FROM meta.ducklake_snapshot_tag ORDER BY begin_snapshot
+----
+base	2	4	0	0	true
+held	3	5	0	0	true
+v1	10	11	0	0	true
+brief	12	13	0	0	false
+moved	14	15	0	0	true
+moved	16	17	0	0	true
+
+query ITIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+ORDER BY end_snapshot
+----
+0	held	0	5	7
+0	moved	0	15	17
+0	base	0	4	18
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') ORDER BY tag_name
+----
+brief	12	13
+moved	16	17
+v1	10	11
+
+# the merge ended dev, so 3 and 5 are free as behind its drop, other still reads base and keeps 2
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', dry_run => true, versions => [1, 2, 3, 5]) ORDER BY snapshot_id
+----
+1
+3
+5
+
+sleep 3100 milliseconds
+
+# 2 is named by base in the view of other, 7 is the fork of other, 10 and 16 are named by v1 and moved, 20 is the head
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', dry_run => true, older_than => now())
+----
+[0, 1, 3, 4, 5, 6, 8, 9, 11, 12, 13, 14, 15, 17, 18, 19]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+[0, 1, 3, 4, 5, 6, 8, 9, 11, 12, 13, 14, 15, 17, 18, 19]
+
+statement ok
+CALL disable_logging()
+
+# its one batch deletes the snapshots, then their records, then ends the tag whose time has passed for branch 0
+query II
+SELECT count(*), count(*) FILTER (WHERE regexp_matches(q,
+    'DELETE FROM \S*ducklake_snapshot WHERE snapshot_id IN \(0, 1, 3, [0-9, ]*, 19\) AND branch_id = 0; ' ||
+    'DELETE FROM \S*ducklake_snapshot_remap WHERE new_snapshot_id IN \(0, 1, 3, [0-9, ]*, 19\) AND branch_id = 0; ' ||
+    'INSERT INTO \S*ducklake_snapshot_tag_visibility \(branch_id, tag_name, row_branch_id, row_snapshot, ' ||
+    'end_snapshot\) SELECT 0, [^;]* = ''brief'' AND t\.branch_id = 0 AND t\.begin_snapshot = 13 AND '))
+FROM logged() WHERE q LIKE '%INSERT INTO %ducklake_snapshot_changes %'
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the expiry is snapshot 21, it lists the tag it dropped ahead of the sixteen snapshots
+query TI
+SELECT changes_made LIKE 'dropped_tag:"brief",expired_snapshot:0,%', len(string_split(changes_made, ','))
+FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 21
+----
+true	17
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot
+----
+[2, 7, 10, 16, 20, 21]
+
+# the records of the two replayed snapshots that stay
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+0	20	1	6	10
+0	20	1	12	16
+
+# the row of held went with the snapshots between its birth and its end, the others stand
+query TIII
+SELECT tag_name, snapshot_id, begin_snapshot, branch_id FROM meta.ducklake_snapshot_tag ORDER BY begin_snapshot
+----
+base	2	4	0
+v1	10	11	0
+brief	12	13	0
+moved	14	15	0
+moved	16	17	0
+
+# brief has its end at the snapshot of the expiry, as a tag of main gets it
+query ITIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+ORDER BY end_snapshot
+----
+0	moved	0	15	17
+0	base	0	4	18
+0	brief	0	13	21
+
+query TIIT
+SELECT tag_name, snapshot_id, created_snapshot_id, snapshot_time IS NULL FROM ducklake_tags('dl') ORDER BY tag_name
+----
+moved	16	17	false
+v1	10	11	false
+
+# a replayed snapshot reads the rows main held at the merge and the rows of dev up to it
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'v1')),
+       (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'moved')), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[1, 2, 3, 10]	[1, 2, 3, 10, 11, 12, 13]	[1, 2, 3, 10, 11, 12, 13, 14]
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'brief')
+----
+No snapshot tag with the name "brief" exists, nor does a branch
+
+# other reads the tag the merged branch dropped, the end the merge gave main lies above its fork
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
+
+# eleven commits bring other to its snapshot 18, the snapshot of main that holds the end of base
+loop i 0 11
+
+statement ok
+INSERT INTO other.t VALUES (100 + {i})
+
+endloop
+
+query I
+SELECT id FROM other.current_snapshot()
+----
+18
+
+query TIIT
+SELECT tag_name, snapshot_id, created_snapshot_id, snapshot_time IS NULL FROM ducklake_tags('other')
+----
+base	2	4	false
+
+query I
+SELECT list(i ORDER BY i) FROM other.t AT (VERSION => 'base')
+----
+[1]
+
+statement ok
+DETACH other
+
+# kid continues from 21 and reads v1 and moved, 22, then main drops v1, 23
+statement ok
+CALL ducklake_create_branch('dl', 'kid')
+
+statement ok
+CALL ducklake_drop_tag('dl', 'v1')
+
+query T
+SELECT tag_name FROM ducklake_tags('dl')
+----
+moved
+
+# kid keeps the replayed snapshot the dropped tag names until kid is dropped, its record goes with it
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', dry_run => true, versions => [10])
+----
+0
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [10])
+----
+10
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+----
+0	20	1	12	16
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

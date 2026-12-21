@@ -1,0 +1,119 @@
+# A reset of a branch lands behind the call of its rebase, needs dl and meta with limit 0 and {writer_catalog}
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev takes the id 1, continues from snapshot 2 of main and commits its snapshots 3 and 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+# a reset to a snapshot of the branch retires its row while the rebase is open
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+----
+3	4
+4	5
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+# the commit finds the row of its branch without the name and ends, it is not retried to its limit
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name dev - but another transaction has reset it already\n
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	2
+2	dev	1	3
+
+# the rebase moved no commit, the commit the reset removed stands under the id 1 alone
+query ITT
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot_remap),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_snapshot WHERE snapshot_id = 4)
+----
+0	[3, 4]	[0, 1]
+
+# a reset to the fork removes the row of the branch while the rebase is open, which reads as a drop of it
+statement ok
+CALL ducklake_create_branch('dl', 'far')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS far (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'far')
+
+statement ok
+INSERT INTO far.t VALUES (20)
+
+statement ok
+DETACH far
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'far')
+----
+5	6
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'far', version => 4)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name far - but another transaction has dropped, merged or rebased it already\n
+
+# nothing of either rebase landed, the commit of far is gone with its row and the new branch of the name rebases
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+6	[1, 2, 3]
+
+query I
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'far')
+----
+0
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	2
+2	dev	1	3
+5	far	0	6
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS far (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'far')
+
+query II
+SELECT (SELECT id FROM far.current_snapshot()), (SELECT list(i ORDER BY i) FROM far.t)
+----
+6	[1, 2, 3]
+
+statement ok
+DETACH far

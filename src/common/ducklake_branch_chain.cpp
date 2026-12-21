@@ -117,6 +117,12 @@ bool DuckLakeBranchChain::OnBranch() const {
 	return BranchId() != 0;
 }
 
+DuckLakeBranchChain DuckLakeBranchChain::OwnSegment() const {
+	vector<DuckLakeBranchSegment> own;
+	own.push_back({BranchId(), optional_idx()});
+	return DuckLakeBranchChain(std::move(own));
+}
+
 optional_idx DuckLakeBranchChain::ForkSnapshot() const {
 	if (segments.size() < 2) {
 		return optional_idx();

@@ -1,0 +1,224 @@
+# name: test/sql/branches/branch_merge_replay_delete_files_without_ids.test
+# description: a merge above commits of main refuses at its commit a delete file of the branch without snapshot ids
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the test reads a delete file as parquet
+statement ok
+SET ducklake_write_deletion_vectors = false
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+# one data file with the rows 1 to 8
+statement ok
+INSERT INTO dl.t SELECT * FROM range(1, 9)
+
+# 4 the fork, main deletes from the data file
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# the creation is snapshot 5 of main, the branch deletes from the same data file as its snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DETACH dev
+
+# the delete file of the branch stands in for the one of main and holds both deletions with their snapshots
+query IIII
+SELECT v.branch_id, v.snapshot_id, f.delete_count, f.partial_max
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE NOT v.is_delete ORDER BY ALL
+----
+0	4	1	NULL
+1	5	2	5
+
+# main commits its snapshot 6 on another table, so a merge has to move the snapshots inside the file
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# the delete file of the branch is written again by hand without its snapshot ids
+statement ok
+SET VARIABLE branch_file = (SELECT max(delete_file_id) FROM meta.ducklake_delete_file)
+
+statement ok
+SET VARIABLE old_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path FROM meta.ducklake_delete_file
+    WHERE delete_file_id = getvariable('branch_file'))
+
+statement ok
+COPY (SELECT file_path, pos FROM read_parquet(getvariable('old_file')) ORDER BY pos)
+    TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/hand-delete.parquet' (FORMAT PARQUET)
+
+statement ok
+SET VARIABLE hand_size = (SELECT file_size_bytes
+    FROM parquet_file_metadata('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/hand-delete.parquet'))
+
+statement ok
+SET VARIABLE hand_footer = (SELECT footer_size
+    FROM parquet_file_metadata('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/hand-delete.parquet'))
+
+statement ok
+UPDATE meta.ducklake_delete_file SET path = 'hand-delete.parquet', partial_max = NULL,
+    file_size_bytes = getvariable('hand_size'), footer_size = getvariable('hand_footer')
+WHERE delete_file_id = getvariable('branch_file')
+
+# a reader of the branch takes the file as it is and dates both deletions by its event
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4))
+----
+[3, 4, 5, 6, 7, 8]	[2, 3, 4, 5, 6, 7, 8]
+
+statement ok
+DETACH dev
+
+# the call plans the merge and counts the file as one to write again
+statement ok
+BEGIN
+
+query IIII
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+5	7	NULL	1
+
+# the commit finds no snapshot id to tell the deletion of main from the one of the branch
+statement error
+COMMIT
+----
+Cannot merge branch "dev", its delete file hand-delete.parquet holds no snapshot ids for the deletions main made on its data file before the fork
+
+# the branch stays, main holds no new snapshot and reads what it read
+query III
+SELECT (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'),
+    (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+1	6	[2, 3, 4, 5, 6, 7, 8]
+
+statement ok
+DETACH dl
+
+# main attaches again, a delete of one row is inlined from here on
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.s (i INTEGER)
+
+statement ok
+INSERT INTO dl.s SELECT * FROM range(1, 31)
+
+# 9 the fork, an inlined deletion of main on the data file
+statement ok
+DELETE FROM dl.s WHERE i = 1
+
+# the creation is snapshot 10 of main, the second branch deletes from the data file as its snapshot 10
+statement ok
+CALL ducklake_create_branch('dl', 'fold')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fold (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'fold', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM fold.s WHERE i = 2
+
+statement ok
+DETACH fold
+
+# the delete file of the branch folds the inlined deletion of main and holds both deletions with their snapshots
+query IIII
+SELECT v.branch_id, v.snapshot_id, f.delete_count, f.partial_max
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE f.table_id = 3 AND NOT v.is_delete ORDER BY ALL
+----
+2	10	2	10
+
+query II
+SELECT begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_3
+----
+9	0
+
+# main commits its snapshot 11, a file on another table
+statement ok
+INSERT INTO dl.o SELECT * FROM range(100, 120)
+
+# the delete file of the branch is written again by hand without its snapshot ids
+statement ok
+SET VARIABLE branch_file = (SELECT max(delete_file_id) FROM meta.ducklake_delete_file WHERE table_id = 3)
+
+statement ok
+SET VARIABLE old_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/s/' || path FROM meta.ducklake_delete_file
+    WHERE delete_file_id = getvariable('branch_file'))
+
+statement ok
+COPY (SELECT file_path, pos FROM read_parquet(getvariable('old_file')) ORDER BY pos)
+    TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/s/hand-fold.parquet' (FORMAT PARQUET)
+
+statement ok
+SET VARIABLE hand_size = (SELECT file_size_bytes
+    FROM parquet_file_metadata('{DATA_PATH}/{BASE_TEST_NAME}_files/main/s/hand-fold.parquet'))
+
+statement ok
+SET VARIABLE hand_footer = (SELECT footer_size
+    FROM parquet_file_metadata('{DATA_PATH}/{BASE_TEST_NAME}_files/main/s/hand-fold.parquet'))
+
+statement ok
+UPDATE meta.ducklake_delete_file SET path = 'hand-fold.parquet', partial_max = NULL,
+    file_size_bytes = getvariable('hand_size'), footer_size = getvariable('hand_footer')
+WHERE delete_file_id = getvariable('branch_file')
+
+# the call plans the merge and counts the file as one to write again
+statement ok
+BEGIN
+
+query IIII
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'fold')
+----
+10	12	NULL	1
+
+# the commit finds no snapshot id to tell the inlined deletion of main from the deletion of the branch
+statement error
+COMMIT
+----
+Cannot merge branch "fold", its delete file hand-fold.parquet holds no snapshot ids for the deletions main made on its data file before the fork
+
+# the branch stays, main holds no new snapshot and keeps its inlined deletion
+query III
+SELECT (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'fold'),
+    (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.s WHERE i < 5)
+----
+1	11	[2, 3, 4]
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_3
+----
+1
+
+statement ok
+DETACH dl

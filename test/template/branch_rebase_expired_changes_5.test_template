@@ -1,0 +1,30 @@
+# What the refused commit left and what a call behind it answers, needs two state rows around that commit
+
+# the refused commit wrote no row and no file, late and main are as they were
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+query ITII
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	3
+3	late	0	9
+
+query IT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+11	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+
+# a call behind it is refused at once, and dev counts both snapshots without a changes row
+statement error
+CALL ducklake_rebase_branch('dl', 'late')
+----
+Invalid Input Error: Cannot rebase branch "late", main holds no changes row for 1 of its 2 snapshots since snapshot 9, which the branch continues from, so what they changed cannot be compared with the branch
+
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+Invalid Input Error: Cannot rebase branch "dev", main holds no changes row for 2 of its 8 snapshots since snapshot 3, which the branch continues from, so what they changed cannot be compared with the branch
