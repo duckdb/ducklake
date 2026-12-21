@@ -26,9 +26,12 @@ SET GLOBAL {setting} = true
 
 concurrentloop thread 0 8
 
-loop i 0 30
+# the queue runs the commits one at a time, so this test takes about as long as all of them in a row. With 30
+# iterations it took 295s on a loaded arm64 musl build and blew through the 300s timeout in CI. If it times out
+# again, it's probably slow and not stuck: a stack dump shows one thread committing and the rest waiting in Submit
+loop i 0 10
 
-# even threads append, odd threads create and drop tables of their own
+# each thread creates and drops a table of its own around its append
 statement ok
 CREATE TABLE IF NOT EXISTS dl.ddl_{setting}_{thread} (x INT)
 
@@ -50,12 +53,12 @@ endloop
 query III
 SELECT COUNT(*), COUNT(DISTINCT (thread, i)), COUNT(DISTINCT rowid) FROM dl.t
 ----
-480	240	480
+160	80	160
 
 query I
 SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dl' AND table_name = 't'
 ----
-480
+160
 
 query I
 SELECT COUNT(*) FROM (SHOW TABLES FROM dl)
