@@ -237,7 +237,7 @@ class AdaptiveBenchmarkTest(FreshBudgetTest):
         self.assertAlmostEqual(compare._confirmation_seconds, 30 * 2.15)
 
     def test_more_pairs_do_not_stop_early(self):
-        # Both builds take twice as long for two batches, which puts the first ten of the extra pairs within noise
+        # Both builds take 2 s for two batches, which puts the first ten of the extra pairs within noise
         old_batches = [[1.0] * 5] * 4 + [[2.0] * 5] * 2 + [[1.0] * 5] * 2
         new_batches = [[1.15] * 5] * 4 + [[2.0] * 5] * 2 + [[1.15] * 5] * 2
         result, output, _ = compare_batches(old_batches, new_batches)
@@ -379,7 +379,7 @@ class RegressionJobTest(unittest.TestCase):
         self.assertIn("confirm: benchmark/slow.benchmark: 30 pairs | median change +12.0% | regression\n", output)
         self.assertEqual(output.count("::error::"), 1)
         self.assertIn("::error::benchmark/slow.benchmark (micro) is at least 10% and 5 ms slower", output)
-        self.assertIn("+5.0% slower than the fastest base run", output)
+        self.assertIn("+5.0% slower than the fastest base run; otherwise the benchmark reports as slower", output)
         self.assertIn("the fastest runs are taken over the initial and the confirmation pairs; a regression", output)
         self.assertIn("a regression is measured on at least 30 confirmation pairs while the budget lasts", output)
 
@@ -390,7 +390,7 @@ class RegressionJobTest(unittest.TestCase):
         guarded = "slower (fastest runs +0.0%, below the +5.0% noise guard)"
         self.assertIn(f"samples: benchmark/noisy.benchmark: 10 pairs | median change +30.0% | {guarded}\n", output)
         self.assertNotIn("::error::", output)
-        self.assertIn("+5.0% slower than the fastest base run", output)
+        self.assertIn("+5.0% slower than the fastest base run; otherwise the benchmark reports as slower", output)
         self.assertNotIn("confirmation pairs", output)
 
 

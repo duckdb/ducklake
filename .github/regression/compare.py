@@ -12,13 +12,14 @@ from comparison import CONFIRMATION_TARGET_SECONDS, MAX_CONFIRMATION_RUNS, SAMPL
 REGRESSION_FLOOR_SECONDS = 0.005
 # Subtracting float medians can fall a few ULPs short of a floor they meet exactly
 FLOOR_TOLERANCE_SECONDS = 1e-9
-# A busy runner slows some runs and a slower build slows them all, so the fastest runs must show half the limit
+# Runs that a busy runner slowed must not fail CI either, so the fastest runs must show half the limit as well
+# A slowdown that the fastest PR run does not show is therefore reported as slower
 FASTEST_RUN_LIMIT = 1.05
 # Dividing float timings can fall a few ULPs short of a limit they meet exactly
 FASTEST_RUN_TOLERANCE = 1e-9
 # Two batches already double the initial pairs, and thirty would take minutes on the slowest benchmarks
 MIN_CONFIRMATION_RUNS = 2 * SAMPLE_BATCH_SIZE
-# A regression fails CI, so one confirmed on fewer pairs is first measured up to DuckDB's own minimum
+# A regression fails CI, so while the budget lasts one confirmed on fewer pairs is measured up to DuckDB's minimum
 REGRESSION_CONFIRMATION_RUNS = 6 * SAMPLE_BATCH_SIZE
 # Candidates share this estimated budget; once it cannot cover a minimum confirmation, the initial pairs decide
 CONFIRMATION_BUDGET_SECONDS = 1200.0
@@ -179,7 +180,8 @@ def print_benchmark_report(rows, missing_base_names, common_prefix, samples, *ar
     floor = round(REGRESSION_FLOOR_SECONDS * 1000)
     print("", flush=True)
     print(test_runner.gray(f"gate: a query regression fails CI at ≥ +10.0% and ≥ +{floor} ms; below the floor reports as slower"), flush=True)
-    guard = f"noise guard: the fastest PR run must also be ≥ {FASTEST_RUN_CHANGE} slower than the fastest base run"
+    guard = f"noise guard: the fastest PR run must also be ≥ {FASTEST_RUN_CHANGE} slower than the fastest base run; "
+    guard += "otherwise the benchmark reports as slower"
     print(test_runner.gray(guard), flush=True)
     if samples is None:
         pairs = REGRESSION_CONFIRMATION_RUNS
