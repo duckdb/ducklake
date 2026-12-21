@@ -63,7 +63,7 @@ SET ducklake_max_retry_count = 2
 statement error
 DELETE FROM dev.x WHERE i = 3
 ----
-<REGEX>:.*Exceeded the maximum retry count of 2 .*: ERROR:\s+type "ducklake_inlined_delete_1" already exists\nCONTEXT.*
+<REGEX>:.*Exceeded the maximum retry count of 2 .*: ERROR:\s+type "ducklake_inlined_delete_1" already exists.*
 
 query I
 SELECT last_value FROM postgres_query('meta', 'SELECT last_value FROM creation_attempts')

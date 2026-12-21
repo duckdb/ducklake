@@ -965,17 +965,18 @@ FROM frame_log
 ----
 38	0	0
 
-# on a DuckDB file the later commit is sent again where dev inlines or flushes beside the flush, both take a file id
+# the later commit is sent again beside a flush with an insert or a flush of dev and beside a delete of a whole file
 onlyif catalog=duckdb
 query TTIII
 SELECT * FROM frame_log WHERE conflict_reads > 0 ORDER BY rowid
 ----
 flush beside insert, dev later	dev	2	1	1
 flush beside insert, main later	dl	2	1	1
+whole file beside insert, dev later	dev	2	1	1
+whole file beside insert, main later	dl	0	1	1
 flush beside flush of dev, dev later	dev	2	1	1
 flush beside flush of dev, main later	dl	2	1	1
 
-# on Postgres also beside the delete of main that ends a whole file, both write the stats row of t
 onlyif catalog=postgres
 query TTIII
 SELECT * FROM frame_log WHERE conflict_reads > 0 ORDER BY rowid
