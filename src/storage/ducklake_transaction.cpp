@@ -3025,11 +3025,16 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 }
 
 void DuckLakeTransaction::VerifyAttachedBranchRow(bool allow_missing) {
+	VerifyAttachedBranchRow(nullptr, allow_missing);
+}
+
+void DuckLakeTransaction::VerifyAttachedBranchRow(optional_ptr<const vector<DuckLakeBranchInfo>> listed,
+                                                  bool allow_missing) {
 	if (!ducklake_catalog.OnBranch() || metadata_manager->IsRemote() || !metadata_manager->ShowsConcurrentCommits()) {
 		return;
 	}
 	// a read that shows the commits of others follows its chain to main at the fork once its row is gone
-	auto branches = metadata_manager->LoadBranches();
+	auto branches = listed ? *listed : metadata_manager->LoadBranches();
 	if (!DuckLakeBranchChain::FindBranch(branches, ducklake_catalog.AttachedBranchId())) {
 		metadata_manager->VerifyAttachedBranch(branches, allow_missing);
 	}
