@@ -112,8 +112,7 @@ static void WriteBlobs(Allocator &allocator, PuffinFileWriter &file,
                        const vector<DuckLakePuffinWriter::BlobInput> &blobs, const string &data_file_path,
                        DuckLakePuffinWriteResult &result) {
 	if (blobs.size() == 1) {
-		// A single deletion vector is a bare deletion-vector-v1 blob with no puffin container or footer, matching how
-		// Iceberg stores deletion vectors.
+		// a single deletion vector is a bare blob with no puffin container, like Iceberg
 		auto blob_data = BlobBytes(allocator, blobs[0]);
 		file.Write(blob_data);
 		result.delete_count = blobs[0].Cardinality();
@@ -147,8 +146,7 @@ DuckLakePuffinWriteResult DuckLakePuffinWriter::Write(Allocator &allocator, File
 		WriteBlobs(allocator, file, blobs, data_file_path, result);
 		file.handle->Close();
 	} catch (...) {
-		// Encoding a blob counts against memory_limit so it can fail halfway. AbortWrite keeps object stores from
-		// publishing the half we wrote. It only removes local files opened exclusive, so we remove it ourselves.
+		// encoding can run out of memory halfway, AbortWrite unpublishes from object stores but local files are on us
 		auto error = std::current_exception();
 		try {
 			file.handle->AbortWrite();

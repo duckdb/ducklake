@@ -32,8 +32,7 @@ void MergeDeletesWithSnapshots(const T &deletes, idx_t fallback_snapshot, DuckLa
 	}
 }
 
-//! How a delete file input holds its positions. Without snapshots it points at the bitmap of the DELETE. With them
-//! it owns the sorted positions the caller built.
+//! Without snapshots the input borrows the DELETE's positions, with them it owns them
 template <typename PositionType>
 struct DeleteFilePositions;
 

@@ -39,7 +39,7 @@ struct DuckLakePuffinWriter {
 		optional_idx snapshot_id;
 		//! The bitmap of a DELETE, when the blob has no snapshot
 		optional_ptr<const DuckLakeDeletedRows> rows;
-		//! Or these deletes, the blob is the complete deletion vector as of snapshot_id (cumulative, not a delta)
+		//! Or these deletes, cumulative as of snapshot_id
 		optional_ptr<const DuckLakeDeletesWithSnapshots> deletes;
 		//! How many positions the blob of deletes holds
 		idx_t deletes_count = 0;

@@ -17,17 +17,8 @@
 
 namespace duckdb {
 
-//! The positions deleted from one data file, sorted and without duplicates.
-//!
-//! They're a sorted list of positions, 8 bytes each, or a mask with a bit per row of the file, whichever is smaller.
-//! Files are mostly small so the mask usually wins by a mile. But compression lets a 512MB file hold a couple billion
-//! rows, and the mask of one deleted row in that is 300MB.
-//!
-//! Both come from the buffer allocator so a DELETE too big for memory_limit fails with an Out of Memory Error instead
-//! of growing until the OS kills us. They can't spill though.
-//!
-//! In the mask a deleted row is an *invalid* row, so a fresh or grown mask deletes nothing.
-//! Call Finalize() after adding and before reading.
+//! Deleted positions of one data file, as a sorted list or a row mask, whichever is smaller.
+//! Memory comes from the buffer allocator so it counts against memory_limit. Finalize() before reading.
 class DuckLakeDeletedRows {
 public:
 	//! row_count_p is the rows of the data file, zero if we don't know. expected is how many we're about to Add().
@@ -159,8 +150,7 @@ private:
 	}
 
 	Allocator &allocator;
-	//! Rows of the file, or one past the highest position we've seen if that's more. Only kept up in list mode, the
-	//! mask's own capacity takes over after.
+	//! Rows of the file or one past the highest position, whichever is more. Only kept up in list mode.
 	idx_t row_count;
 	bool use_mask = false;
 	bool finalized = false;

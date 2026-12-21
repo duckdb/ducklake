@@ -59,14 +59,8 @@ unique_ptr<DuckLakeDeletionVectorData> DuckLakeDeletionVectorData::FromBlob(data
 	return result;
 }
 
-// We write the portable roaring format straight from the positions so we never hold a Roaring64Map of every delete
-// next to the blob. Roaring's own allocations don't count against memory_limit.
-//
-// The bytes are what Roaring64Map::write(portable) gives for a bitmap built with add(), which never makes run
-// containers. That's a uint64 count of 32 bit buckets, then per bucket its uint32 high key and a 32 bit roaring in the
-// SERIAL_COOKIE_NO_RUNCONTAINER layout. The 32 bit roaring is the cookie, the container count, a uint16 key and
-// cardinality - 1 per container, a uint32 offset per container, then the containers. A container holds 65536 rows,
-// as an array of uint16 when it has 4096 deletes or fewer and as an 8KB bitmap when it has more. All little endian.
+// Writes the bytes of Roaring64Map::write(portable) straight from the positions, without a Roaring64Map whose
+// allocations don't count against memory_limit. No run containers, arrays up to 4096 deletes, bitmaps past that.
 // https://github.com/RoaringBitmap/RoaringFormatSpec
 static constexpr uint32_t ROARING_NO_RUN_COOKIE = 12346;
 static constexpr idx_t ROARING_ARRAY_MAX = 4096;
@@ -102,8 +96,7 @@ static void StoreLE64(uint64_t value, data_ptr_t ptr) {
 	}
 }
 
-//! for_each calls its argument with every deleted position in ascending order, we walk them twice: once to size the
-//! containers and once to fill them
+//! Walks the ascending positions twice, once to size the containers and once to fill them
 template <class FOR_EACH>
 static AllocatedData PositionsToBlob(Allocator &allocator, FOR_EACH &&for_each) {
 	vector<RoaringContainer> containers;
@@ -135,9 +128,7 @@ static AllocatedData PositionsToBlob(Allocator &allocator, FOR_EACH &&for_each) 
 
 	//! https://iceberg.apache.org/puffin-spec/#deletion-vector-v1-blob-type
 	idx_t vector_size = DELETION_VECTOR_MAGIC_SIZE + bitmap_size;
-	// Zeroed, so bitmap containers only need their deleted bits set. A blob is up to a bit per row of the file, about
-	// 300MB for the 2.4B row files I've seen in the wild, so it comes from the allocator and counts against
-	// memory_limit.
+	// zeroed so bitmaps only set their deleted bits, from the allocator since it can be a bit per row of the file
 	auto blob_size = sizeof(uint32_t) + vector_size + sizeof(uint32_t);
 	auto blob_output = allocator.Allocate(blob_size);
 	auto blob_ptr = blob_output.get();

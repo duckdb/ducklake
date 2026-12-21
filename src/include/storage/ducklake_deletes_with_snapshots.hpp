@@ -30,8 +30,7 @@ public:
 		Reserve(expected);
 	}
 
-	//! Add a position/snapshot_id pair. When a position is added twice, the first one wins. Call Finalize()
-	//! after adding before reading.
+	//! The first add of a position wins. Finalize() before reading.
 	void Add(idx_t position, idx_t snapshot_id) {
 		if (count == Capacity()) {
 			Reserve(MaxValue<idx_t>(count * 2, 64));
@@ -69,7 +68,7 @@ public:
 		return count;
 	}
 
-	//! The distinct snapshots, ascending. There are few of them, one per transaction that deleted from the file.
+	//! The distinct snapshots, ascending
 	const vector<idx_t> &Snapshots() const {
 		D_ASSERT(finalized);
 		return snapshots;
@@ -132,10 +131,7 @@ private:
 		storage = std::move(grown);
 	}
 
-	//! Bottom up merge sort over the runs that are already sorted. The callers mostly add a few sorted runs, the
-	//! deletes a file has and then the new ones, so that's a pass or two. It's stable, which keeps the first of
-	//! duplicates first, and its scratch comes from the buffer allocator too. std::stable_sort would take its scratch
-	//! from plain new.
+	//! Stable merge of already sorted runs, with scratch from the buffer allocator unlike std::stable_sort
 	void StableSortByPosition() {
 		auto entries = Entries();
 		vector<idx_t> run_starts;

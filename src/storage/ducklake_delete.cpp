@@ -215,8 +215,7 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::Write(WriteDeleteFileWithSnapshotsI
 		// DuckLake 1.0 reads one deletion vector per file, so the snapshots go into a parquet delete file
 		return WriteParquetDeleteFile(input);
 	}
-	// One cumulative deletion vector per snapshot, each filtered from the same deletes as it's encoded.
-	// Snapshot ids are pre-commit values, matching the parquet writer.
+	// one cumulative deletion vector per snapshot, with pre-commit snapshot ids like the parquet writer
 	vector<DuckLakePuffinWriter::BlobInput> blobs;
 	for (auto snapshot_id : snapshots) {
 		DuckLakePuffinWriter::BlobInput blob;
@@ -485,8 +484,7 @@ bool DuckLakeDelete::TryDropFullyDeletedFile(ClientContext &context, DuckLakeTra
 	return true;
 }
 
-//! Writes the delete file of a data file of the table, which takes over the pending state of delete_file.
-//! The positions are the biggest thing a DELETE holds so they're moved into the input, never copied.
+//! Writes the delete file, moving the positions in since they're the biggest thing a DELETE holds
 template <class POSITION, class POSITIONS>
 static DuckLakeDeleteFile WriteTableDeleteFile(const DuckLakeDelete &op, ClientContext &context,
                                                DuckLakeTransaction &transaction, const string &filename,
@@ -585,8 +583,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 
 	if (data_file_info.data_type == DuckLakeDataType::TRANSACTION_LOCAL_INLINED_DATA ||
 	    data_file_info.data_type == DuckLakeDataType::INLINED_DATA) {
-		// inlined rows are addressed by row id, not by a position in a file, so a bitmap could be huge. There are
-		// at most as many as the data inlining row limit, so a set is fine here.
+		// inlined rows are few but addressed by row id, so a set beats a mask here
 		set<idx_t> sorted_deletes;
 		for (auto &chunk : deleted_rows.Chunks()) {
 			auto row_data = FlatVector::GetData<uint64_t>(chunk.data[0]);
