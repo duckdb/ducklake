@@ -1,0 +1,35 @@
+# name: test/sql/branches/sqlite_wal_branch_rebase_concurrent_attempts.test
+# description: on a SQLite catalog in WAL mode the attempts a commit makes when a rebase landed behind its call
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, the first attempts here end with one and are retried
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# in WAL mode a commit runs while another transaction is open on the catalog
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
+
+# a first attempt with a data file appends its rows ahead of its batch and meets the lock there, it sends no batch
+set variable writer_batches 0
+
+set variable insert_batches 1
+
+include test/template/branch_rebase_concurrent_attempts.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+DETACH dl
