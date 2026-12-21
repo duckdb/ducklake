@@ -2429,14 +2429,25 @@ void DuckLakeTransaction::CreateBranch(const string &name, const string &from_br
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", from_branch);
 	}
 	auto chain = DuckLakeBranchChain::Resolve(branches, named->branch_id);
+	// the row of the source has to stand under its name among the rows of now
+	auto check_source_row = [&](const vector<DuckLakeBranchInfo> &rows) {
+		auto row = DuckLakeBranchChain::FindBranch(rows, named->branch_id);
+		if (!row || !StringUtil::CIEquals(row->name, named->name)) {
+			throw InvalidInputException("A branch with the name \"%s\" does not exist", from_branch);
+		}
+	};
 	unique_ptr<DuckLakeSnapshot> head;
-	auto fork = FindBranchSnapshot(chain, named->name, at_clause, "branch from", head);
+	unique_ptr<DuckLakeSnapshot> fork;
+	try {
+		fork = FindBranchSnapshot(chain, named->name, at_clause, "branch from", head);
+	} catch (InvalidInputException &) {
+		// a refusal rests on rows read behind the listing, a source that is gone or lost its name is told first
+		check_source_row(GetMetadataManager().LoadBranches());
+		throw;
+	}
 	// the branches are listed again behind the lookups, a row found now was there when they ran
 	auto rows_now = GetMetadataManager().LoadBranches();
-	auto row_now = DuckLakeBranchChain::FindBranch(rows_now, named->branch_id);
-	if (!row_now || !StringUtil::CIEquals(row_now->name, named->name)) {
-		throw InvalidInputException("A branch with the name \"%s\" does not exist", from_branch);
-	}
+	check_source_row(rows_now);
 	// the commit ends the creation once its parent lost the name it holds now
 	QueueNewBranch(name, fork->branch_id, fork->snapshot_id, rows_now);
 }
