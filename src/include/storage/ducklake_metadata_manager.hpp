@@ -546,8 +546,7 @@ public:
 	//! The earlier delete files of the view dating the rows the undated chosen files of the entries copied
 	void ReadEarlierDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
 	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &undated_entries);
-	//! The snapshots of the range that rewrote or merged data files of the table and still exist, memoized per
-	//! transaction
+	//! The snapshots of the range that rewrote or merged files of the table and still exist, memoized per transaction
 	set<idx_t> GetTableCompactionSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot,
 	                                       DuckLakeSnapshot snapshot);
 	//! Forgets the memoized compaction snapshots, as an expiry of the transaction removes some of them
