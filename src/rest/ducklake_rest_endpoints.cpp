@@ -781,7 +781,8 @@ RESTCompactResponse DuckLakeRESTEndpoints::Compact(DuckLakeRESTRequest &request,
 	add_timestamp("newer_than", parameters.newer_than);
 	add_timestamp("older_than", parameters.older_than);
 	if (parameters.delete_threshold.has_value) {
-		arguments.push_back(StringUtil::Format("delete_threshold => %f", parameters.delete_threshold.value));
+		auto threshold = Value::DOUBLE(parameters.delete_threshold.value).ToSQLString();
+		arguments.push_back(StringUtil::Format("delete_threshold => %s", threshold));
 	}
 	Connection con(db);
 	auto columns =
