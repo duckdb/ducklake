@@ -513,11 +513,11 @@ moved, scan 1	1
 # the statements of each step by catalog, on Postgres and through Quack with its listings of the deletion tables
 query I
 SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
-           WHEN 'duckdb' THEN totals = [4, 10, 3, 18, 4, 4, 3, 3, 5, 4, 4] AND list_sum(listings) = 0
-           WHEN 'sqlite' THEN totals = [4, 10, 3, 18, 4, 4, 3, 3, 5, 4, 4] AND list_sum(listings) = 0
-           WHEN 'postgres' THEN totals = [5, 11, 3, 19, 4, 5, 3, 3, 6, 5, 4]
+           WHEN 'duckdb' THEN totals = [4, 4, 3, 12, 4, 4, 3, 3, 5, 4, 4] AND list_sum(listings) = 0
+           WHEN 'sqlite' THEN totals = [4, 4, 3, 12, 4, 4, 3, 3, 5, 4, 4] AND list_sum(listings) = 0
+           WHEN 'postgres' THEN totals = [5, 5, 3, 13, 4, 5, 3, 3, 6, 5, 4]
                                 AND listings = [1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 0]
-           WHEN 'quack' THEN totals = [5, 11, 3, 19, 4, 5, 3, 3, 6, 5, 4]
+           WHEN 'quack' THEN totals = [5, 5, 3, 13, 4, 5, 3, 3, 6, 5, 4]
                              AND listings = [1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 0] END
 FROM (SELECT list(statements ORDER BY step) AS totals, list(listings ORDER BY step) AS listings FROM main_log)
 ----
