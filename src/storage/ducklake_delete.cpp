@@ -44,6 +44,19 @@ static void ForEachPosition(const DuckLakeDeletedRows &positions, F &&callback) 
 	positions.ForEach(callback);
 }
 
+static void SetDeleteRow(idx_t position, idx_t row, int64_t *pos_data, int64_t *, optional_idx &) {
+	pos_data[row] = NumericCast<int64_t>(position);
+}
+
+static void SetDeleteRow(const PositionWithSnapshot &entry, idx_t row, int64_t *pos_data, int64_t *snapshot_data,
+                         optional_idx &begin_snapshot) {
+	if (!begin_snapshot.IsValid() || entry.snapshot_id < begin_snapshot.GetIndex()) {
+		begin_snapshot = entry.snapshot_id;
+	}
+	pos_data[row] = NumericCast<int64_t>(entry.position);
+	snapshot_data[row] = NumericCast<int64_t>(entry.snapshot_id);
+}
+
 template <typename InputType>
 static DuckLakeDeleteFile WriteParquetDeleteFile(InputType &input) {
 	constexpr bool with_snapshots = std::is_same<InputType, WriteDeleteFileWithSnapshotsInput>::value;
@@ -120,15 +133,7 @@ static DuckLakeDeleteFile WriteParquetDeleteFile(InputType &input) {
 	}
 
 	ForEachPosition(input.positions, [&](const auto &entry) {
-		if constexpr (with_snapshots) {
-			if (!begin_snapshot.IsValid() || entry.snapshot_id < begin_snapshot.GetIndex()) {
-				begin_snapshot = entry.snapshot_id;
-			}
-			pos_data[row_count] = NumericCast<int64_t>(entry.position);
-			snapshot_data[row_count] = NumericCast<int64_t>(entry.snapshot_id);
-		} else {
-			pos_data[row_count] = NumericCast<int64_t>(entry);
-		}
+		SetDeleteRow(entry, row_count, pos_data, snapshot_data, begin_snapshot);
 		row_count++;
 		if (row_count >= STANDARD_VECTOR_SIZE) {
 			write_chunk.SetChildCardinality(row_count);
@@ -285,7 +290,11 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &contex
 		if (!delete_file.data_file_moved) {
 			return DuckLakeDeleteFile();
 		}
-		DuckLakeDeletedRows positions(context, 0, deletes.deleted_rows.size());
+		idx_t row_bound = 0;
+		for (auto position : deletes.deleted_rows) {
+			row_bound = MaxValue(row_bound, position + 1);
+		}
+		DuckLakeDeletedRows positions(context, row_bound, deletes.deleted_rows.size());
 		for (auto position : deletes.deleted_rows) {
 			positions.Add(position);
 		}
