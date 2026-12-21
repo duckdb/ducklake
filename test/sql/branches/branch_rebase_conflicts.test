@@ -1,0 +1,371 @@
+# name: test/sql/branches/branch_rebase_conflicts.test
+# description: a rebase is refused where a commit of the branch meets what main committed since the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables 1 to 12 with the rows 0 to 3 in one data file each, 12 the head of main
+foreach name ins_ins apart apart_main ins_del del_ins upd_ins ins_alt same_file r calm e a
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT range::INTEGER AS i FROM range(4)
+
+endloop
+
+# dev is branch 1 and continues from 12, its commits 13 to 21 are one half of each pair
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.ins_ins VALUES (10)
+
+statement ok
+INSERT INTO dev.apart VALUES (10)
+
+statement ok
+INSERT INTO dev.ins_del VALUES (10)
+
+statement ok
+DELETE FROM dev.del_ins WHERE i = 1
+
+statement ok
+UPDATE dev.upd_ins SET i = 11 WHERE i = 1
+
+statement ok
+INSERT INTO dev.ins_alt VALUES (10)
+
+# three deletes from the one data file of a table, the delete file of the last holds a snapshot per deletion
+statement ok
+DELETE FROM dev.same_file WHERE i = 1
+
+statement ok
+DELETE FROM dev.same_file WHERE i = 2
+
+statement ok
+DELETE FROM dev.same_file WHERE i = 3
+
+statement ok
+DETACH dev
+
+# main commits the other half of each pair as its snapshots 14 to 20
+statement ok
+INSERT INTO dl.ins_ins VALUES (20)
+
+statement ok
+INSERT INTO dl.apart_main VALUES (20)
+
+statement ok
+DELETE FROM dl.ins_del WHERE i = 2
+
+statement ok
+INSERT INTO dl.del_ins VALUES (20)
+
+statement ok
+INSERT INTO dl.upd_ins VALUES (20)
+
+statement ok
+ALTER TABLE dl.ins_alt ADD COLUMN w INTEGER
+
+statement ok
+DELETE FROM dl.same_file WHERE i = 0
+
+# the three deletes of the branch stand in one delete file, which the plan lists at its first and its last snapshot
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file WHERE table_id = 8 AND partial_max > 20
+----
+7	3	21
+
+# every commit names the oldest commit of main it cannot follow, the first two and the second delete name none
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+13	21	NULL
+14	22	NULL
+15	23	snapshot 16 of main - attempting to insert into table with index "4" - but another transaction has deleted from it
+16	24	snapshot 17 of main - attempting to delete from table with index "5" - but another transaction has inserted into it
+17	25	snapshot 18 of main - attempting to delete from table with index "6" - but another transaction has inserted into it
+18	26	snapshot 19 of main - attempting to insert into table with index "7" - but another transaction has altered it
+19	27	snapshot 20 of main - attempting to delete from file with index "7" - but another transaction has deleted from it
+20	28	NULL
+21	29	snapshot 20 of main - attempting to delete from file with index "7" - but another transaction has deleted from it
+
+include test/template/branch_lake_state.test_template
+
+# the call names the first of them and is refused whole
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Transaction conflict - attempting to rebase branch "dev" - but its snapshot 15 meets snapshot 16 of main - attempting to insert into table with index "4" - but another transaction has deleted from it
+
+include test/template/branch_lake_state.test_template
+
+# it wrote no row and no file
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	12
+
+# the branch is as it was
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query IIII
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.ins_del),
+    (SELECT list(i ORDER BY i) FROM dev.upd_ins), (SELECT list(i ORDER BY i) FROM dev.same_file)
+----
+21	[0, 1, 2, 3, 10]	[0, 2, 3, 11]	[0]
+
+statement ok
+DETACH dev
+
+# ren is branch 2 and continues from 20, it inserts into a table and deletes from it as its snapshots 21 and 22
+statement ok
+CALL ducklake_create_branch('dl', 'ren')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ren (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ren')
+
+statement ok
+INSERT INTO ren.r VALUES (10)
+
+statement ok
+DELETE FROM ren.r WHERE i = 1
+
+# its snapshot 23 tries to delete a row its table does not hold and inserts it
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM ren.calm WHERE i = 7
+
+statement ok
+INSERT INTO ren.calm VALUES (7)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH ren
+
+# main renames the first table as its snapshot 22 and inserts into a table the branch left alone as 23
+statement ok
+ALTER TABLE dl.r RENAME TO r2
+
+statement ok
+INSERT INTO dl.apart_main VALUES (21)
+
+# a rename meets neither the insert nor the delete, a delete that matched no row meets no insert of main
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict FROM ducklake_rebase_branch('dl', 'ren')
+----
+21	24	{tables_inserted_into=[9]}	NULL
+22	25	{tables_deleted_from=[9]}	NULL
+23	26	{tables_inserted_into=[10], tables_delete_attempted=[10]}	NULL
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	12
+3	ren	0	23
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ren (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ren')
+
+# the branch reads its rows under the name of main, the name it wrote the table by is gone
+query III
+SELECT (SELECT id FROM ren.current_snapshot()), (SELECT list(i ORDER BY i) FROM ren.r2),
+    (SELECT list(i ORDER BY i) FROM ren.calm)
+----
+26	[0, 2, 3, 10]	[0, 1, 2, 3, 7]
+
+statement error
+SELECT * FROM ren.r
+----
+Table with name r does not exist
+
+statement ok
+DETACH ren
+
+# the moved commit keeps the record of the delete it tried, the snapshot of the rebase holds none
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE (branch_id = 3 AND snapshot_id = 26) OR (branch_id = 0 AND snapshot_id = 24) ORDER BY ALL
+----
+0	24	created_branch:"ren",dropped_branch:"ren"
+3	26	inserted_into_table:10,delete_attempted_on_table:10
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+# aged is branch 4 and continues from 24, its snapshot 25 inserts into a table main deletes from as its snapshot 26
+statement ok
+CALL ducklake_create_branch('dl', 'aged')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS aged (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'aged')
+
+statement ok
+INSERT INTO aged.e VALUES (10)
+
+statement ok
+DETACH aged
+
+statement ok
+DELETE FROM dl.e WHERE i = 2
+
+statement ok
+INSERT INTO dl.apart_main VALUES (22)
+
+# main expires the snapshot of its delete and removes the files no snapshot needs
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [26])
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query IT
+SELECT snapshot_id, changes::VARCHAR FROM ducklake_snapshots('dl') WHERE snapshot_id > 24 ORDER BY snapshot_id
+----
+25	{branches_created=[aged]}
+27	{tables_inserted_into=[3]}
+28	{snapshots_expired=[26]}
+
+# the change list of the expired snapshot stays, the commit of the branch still meets it
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'aged', dry_run => true)
+----
+25	29	snapshot 26 of main - attempting to insert into table with index "11" - but another transaction has deleted from it
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_rebase_branch('dl', 'aged')
+----
+Transaction conflict - attempting to rebase branch "aged" - but its snapshot 25 meets snapshot 26 of main - attempting to insert into table with index "11" - but another transaction has deleted from it
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# att is branch 5 and continues from 28, its snapshot 29 tries to delete a row its table does not hold and inserts it
+statement ok
+CALL ducklake_create_branch('dl', 'att')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS att (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'att')
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM att.a WHERE i = 7
+
+statement ok
+INSERT INTO att.a VALUES (7)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH att
+
+# main has not inserted into the table since the fork, the plan names no conflict
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict FROM ducklake_rebase_branch('dl', 'att', dry_run => true)
+----
+29	30	{tables_inserted_into=[12], tables_delete_attempted=[12]}	NULL
+
+# main inserts the row as its snapshot 30
+statement ok
+INSERT INTO dl.a VALUES (7)
+
+# the commit that tried the delete meets the insert of main, as a commit of main would
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'att', dry_run => true)
+----
+29	31	snapshot 30 of main - attempting to delete from table with index "12" - but another transaction has inserted into it
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_rebase_branch('dl', 'att')
+----
+Transaction conflict - attempting to rebase branch "att" - but its snapshot 29 meets snapshot 30 of main - attempting to delete from table with index "12" - but another transaction has inserted into it
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# the three refused branches stand where they stood
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	12
+3	ren	0	23
+4	aged	0	24
+5	att	0	28
+
+# the branch and main hold the row once each
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS att (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'att')
+
+query III
+SELECT (SELECT id FROM att.current_snapshot()), (SELECT list(i ORDER BY i) FROM att.a),
+    (SELECT list(i ORDER BY i) FROM dl.a)
+----
+29	[0, 1, 2, 3, 7]	[0, 1, 2, 3, 7]
+
+statement ok
+DETACH att
+
+# no later commit of main lifts a conflict, the first branch meets the commits it met
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+WHERE source_snapshot IN (13, 15, 20, 21) ORDER BY source_snapshot
+----
+13	31	NULL
+15	33	snapshot 16 of main - attempting to insert into table with index "4" - but another transaction has deleted from it
+20	38	NULL
+21	39	snapshot 20 of main - attempting to delete from file with index "7" - but another transaction has deleted from it
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+DETACH dl
