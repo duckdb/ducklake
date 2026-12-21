@@ -1,3 +1,4 @@
+#include "common/ducklake_util.hpp"
 #include "ducklake_extension.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/connection.hpp"
@@ -19,8 +20,9 @@ void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) 
 	auto conn =
 	    DuckLakeInternalConnectionState::CreateConnection(ducklake_catalog.GetDatabase(), context.shared_from_this());
 	// the steps name the catalog, and its name can come to stand for another attach while they run
-	conn->context->registered_state->GetOrCreate<DuckLakeCheckpointState>(DuckLakeCheckpointState::KEY,
-	                                                                      ducklake_catalog);
+	auto &registered_state = conn->context->GetContext().GetRegisteredState();
+	registered_state.GetOrCreate<DuckLakeCheckpointState>(DuckLakeCheckpointState::KEY, ducklake_catalog);
+	DuckLakeUtil::CopyExtensionSettings(context, *conn->context);
 	// the errors of the steps become part of the CHECKPOINT error, which a global SET errors_as_json would nest
 	Settings::Set<ErrorsAsJSONSetting>(*conn->context, SetScope::SESSION, Value::BOOLEAN(false));
 	// 1. We first flush inlined data, since these can generate many files, which would be important for compaction

@@ -1,4 +1,4 @@
-# Open attaches up to a reset to the fork on dl and meta, needs {DUCKLAKE_CONNECTION} and {open_dry_run}
+# Open attaches up to a reset to the fork on dl and meta, needs {DUCKLAKE_CONNECTION}, {open_dry_run}, {scan_reads}
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -97,10 +97,15 @@ statement ok
 SET VARIABLE first_reads = (SELECT list_sort(list(query)) FROM duckdb_logs_parsed('DuckLakeMetadata')
     WHERE query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %' OR regexp_matches(query, 'ducklake_branch\b'))
 
+# the including file holds how many statements of the scan read the head or the branch table on its catalog
 query I
 SELECT len(getvariable('first_reads'))
 ----
-2
+{scan_reads}
+
+# the transaction that ends below is compared with the distinct statements of the scan
+statement ok
+SET VARIABLE first_reads = list_sort(list_distinct(getvariable('first_reads')))
 
 # a transaction of the attach of dev reads its head before the reset
 statement ok con1
@@ -174,7 +179,8 @@ SELECT list(i ORDER BY i) FROM at_dev.t
 ----
 The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
 
-# the transaction that ends issued its head read and the listing of the branches and no other statement
+# the transaction that ends issued its head read and the listing of the branches and no other statement, a failing
+# bind may run twice
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -190,7 +196,7 @@ statement ok
 CALL disable_logging()
 
 query I
-SELECT list_sort(list(query)) = getvariable('first_reads') FROM duckdb_logs_parsed('DuckLakeMetadata')
+SELECT list_sort(list(DISTINCT query)) = getvariable('first_reads') FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 true
 

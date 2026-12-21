@@ -1,0 +1,54 @@
+# name: test/sql/add_files/add_files_invalid_utf8_stats.test
+# description: A string statistic of the footer that is no valid UTF-8 is no bound of the added file
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/add_files_invalid_utf8_stats')
+
+# the max of the footer is the first 32 bytes of the largest of three values, which ends inside a character
+statement ok
+CREATE TABLE dl.t AS
+SELECT tenant_code, location FROM 'duckdb/data/parquet-testing/invalid_utf8_stats.parquet' LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', 'duckdb/data/parquet-testing/invalid_utf8_stats.parquet',
+                             ignore_extra_columns => true)
+
+statement ok
+CREATE TABLE native AS
+SELECT tenant_code, location FROM 'duckdb/data/parquet-testing/invalid_utf8_stats.parquet'
+
+statement ok
+SET VARIABLE largest = (SELECT max(location) FROM native)
+
+statement ok
+SET VARIABLE middle = (SELECT location FROM native ORDER BY location LIMIT 1 OFFSET 1)
+
+query III
+SELECT (SELECT list(tenant_code) FROM dl.t WHERE location = getvariable('largest')),
+       (SELECT list(tenant_code ORDER BY tenant_code) FROM dl.t WHERE location >= getvariable('middle')),
+       (SELECT list(tenant_code ORDER BY tenant_code) FROM dl.t WHERE location < getvariable('middle'))
+----
+[test-tenant-1]	[test-tenant-1, test-tenant-3]	[test-tenant-2]
+
+query II
+SELECT (SELECT count(*) FROM dl.t WHERE location > 'a'), (SELECT max(location) = getvariable('largest') FROM dl.t)
+----
+2	true
+
+# a DELETE keeps the two rows that do not match
+statement ok
+DELETE FROM dl.t WHERE location < 'z'
+
+query I
+SELECT list(tenant_code ORDER BY tenant_code) FROM dl.t
+----
+[test-tenant-1, test-tenant-3]
