@@ -9632,11 +9632,13 @@ static string SumRowCountsSql(vector<string> counts) {
 }
 
 string DuckLakeMetadataManager::RefreshTableRowCountSql(TableIndex table_id, const set<string> &inlined_tables,
-                                                        idx_t pending_inlined_rows,
-                                                        const DuckLakeInlinedColNames &col_names,
-                                                        bool include_exactness, FileRows file_rows,
-                                                        bool refresh_file_size, bool supports_data_modifying_cte,
-                                                        bool file_events, bool row_visibility) {
+                                                        idx_t pending_inlined_rows, FileRows file_rows,
+                                                        bool refresh_file_size, DuckLakeVersion version,
+                                                        bool supports_data_modifying_cte) {
+	const auto file_events = SupportsFileVisibilityEvents(version);
+	const auto include_exactness = SupportsV1_1Metadata(version);
+	const auto row_visibility = SupportsRowVisibility(version);
+	const DuckLakeInlinedColNames col_names(include_exactness, row_visibility);
 	auto data_files = DataFileSource(file_events, "{METADATA_CATALOG}", table_id.index);
 	auto delete_files = DeleteFileSource(file_events, "{METADATA_CATALOG}", table_id.index);
 	vector<string> counts;
@@ -9712,11 +9714,13 @@ SET min_value=NULL, max_value=NULL%s WHERE table_id = %d AND (%s) = 0 AND EXISTS
 	return invalidate_bounds + ";\n" + refresh_totals;
 }
 
-string DuckLakeMetadataManager::RefreshTableFileTotalsSql(const set<TableIndex> &table_ids, bool include_exactness,
-                                                          bool supports_data_modifying_cte, bool file_events) {
+string DuckLakeMetadataManager::RefreshTableFileTotalsSql(const set<TableIndex> &table_ids, DuckLakeVersion version,
+                                                          bool supports_data_modifying_cte) {
 	if (table_ids.empty()) {
 		return string();
 	}
+	const auto file_events = SupportsFileVisibilityEvents(version);
+	const auto include_exactness = SupportsV1_1Metadata(version);
 	auto data_files = DataFileSource(file_events, "{METADATA_CATALOG}", table_ids);
 	auto delete_files = DeleteFileSource(file_events, "{METADATA_CATALOG}", table_ids);
 	auto ids = GenerateIDList(table_ids);

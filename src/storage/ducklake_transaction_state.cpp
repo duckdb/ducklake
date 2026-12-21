@@ -4460,13 +4460,11 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			continue;
 		}
 		batch_queries += DuckLakeMetadataManager::RefreshTableRowCountSql(
-		    table_id, row_count_inlined_tables[table_id], pending_inlined_rows[table_id], context.InlinedColNames(),
-		    context.SupportsV1_1Metadata(), file_rows, refresh_file_size, context.supports_data_modifying_cte,
-		    context.SupportsFileVisibilityEvents(), context.SupportsRowVisibility());
+		    table_id, row_count_inlined_tables[table_id], pending_inlined_rows[table_id], file_rows, refresh_file_size,
+		    context.catalog_version, context.supports_data_modifying_cte);
 	}
-	batch_queries += DuckLakeMetadataManager::RefreshTableFileTotalsSql(file_totals, context.SupportsV1_1Metadata(),
-	                                                                    context.supports_data_modifying_cte,
-	                                                                    context.SupportsFileVisibilityEvents());
+	batch_queries += DuckLakeMetadataManager::RefreshTableFileTotalsSql(file_totals, context.catalog_version,
+	                                                                    context.supports_data_modifying_cte);
 	batch_queries +=
 	    DuckLakeMetadataManager::RefreshTableSizesSql(refreshed_table_sizes, context.SupportsFileVisibilityEvents());
 

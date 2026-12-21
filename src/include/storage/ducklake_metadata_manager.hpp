@@ -25,6 +25,7 @@
 #include "storage/ducklake_metadata_info.hpp"
 #include "common/ducklake_encryption.hpp"
 #include "common/ducklake_options.hpp"
+#include "common/ducklake_version.hpp"
 #include "common/index.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/table_filter.hpp"
@@ -828,13 +829,12 @@ public:
 	//! Set the stored table sizes to the size of the live data files
 	static string RefreshTableSizesSql(const set<TableIndex> &table_ids, bool file_events);
 	//! Refresh tables without inlined rows or inlined file deletions together.
-	static string RefreshTableFileTotalsSql(const set<TableIndex> &table_ids, bool include_exactness,
-	                                        bool supports_data_modifying_cte, bool file_events);
+	static string RefreshTableFileTotalsSql(const set<TableIndex> &table_ids, DuckLakeVersion version,
+	                                        bool supports_data_modifying_cte);
 	enum class FileRows : uint8_t { NONE, DATA_FILES, WITH_INLINED_DELETIONS };
 	static string RefreshTableRowCountSql(TableIndex table_id, const set<string> &inlined_tables,
-	                                      idx_t pending_inlined_rows, const DuckLakeInlinedColNames &col_names,
-	                                      bool include_exactness, FileRows file_rows, bool refresh_file_size,
-	                                      bool supports_data_modifying_cte, bool file_events, bool row_visibility);
+	                                      idx_t pending_inlined_rows, FileRows file_rows, bool refresh_file_size,
+	                                      DuckLakeVersion version, bool supports_data_modifying_cte);
 	static SnapshotChangeInfo
 	GetSnapshotAndStatsAndChanges(SnapshotAndStats &current_snapshot,
 	                              const std::function<unique_ptr<QueryResult>(string)> &executor, const string &query,
