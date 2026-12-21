@@ -116,6 +116,7 @@ static void SplitIntoPages(DuckLakeRESTRequest &request, TableIndex table_id, ve
 	}
 	entries.erase(entries.begin() + NumericCast<int64_t>(page_size), entries.end());
 	auto page_count = (remainder.size() + page_size - 1) / page_size;
+	plan->page_count = page_count;
 	auto id = request.server->Plans().Add(std::move(plan));
 	for (idx_t i = 0; i < page_count; i++) {
 		page_tokens.push_back(id + "." + to_string(i));
@@ -472,6 +473,9 @@ static shared_ptr<DuckLakeRESTPlan> GetPlanOfPage(DuckLakeRESTRequest &request, 
 	}
 	if (!plan || plan->prefix != request.prefix || plan->table_id != table_id) {
 		throw CatalogException("The page \"%s\" does not exist: it expired or it belongs to another table", page_token);
+	}
+	if (page_index >= plan->page_count) {
+		throw CatalogException("The page \"%s\" does not exist: its index is out of range", page_token);
 	}
 	return plan;
 }
