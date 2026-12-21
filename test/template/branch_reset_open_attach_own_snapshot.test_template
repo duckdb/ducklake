@@ -179,7 +179,8 @@ SELECT list(i ORDER BY i) FROM at_dev.t
 ----
 The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
 
-# the transaction that ends issued its head read and the listing of the branches and no other statement
+# the transaction that ends issued its head read and the listing of the branches and no other statement, a failing
+# bind may run twice
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -195,7 +196,7 @@ statement ok
 CALL disable_logging()
 
 query I
-SELECT list_sort(list(query)) = getvariable('first_reads') FROM duckdb_logs_parsed('DuckLakeMetadata')
+SELECT list_sort(list(DISTINCT query)) = getvariable('first_reads') FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 true
 
