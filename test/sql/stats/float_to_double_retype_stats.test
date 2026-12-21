@@ -10,6 +10,10 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
 
 test-env DATA_PATH {TEST_DIR}
 
+# a cached file is not opened again, so the cache is off and the log holds every file that is read
+statement ok
+SET enable_external_file_cache=false
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/float_to_double_retype_stats', DATA_INLINING_ROW_LIMIT 0)
 

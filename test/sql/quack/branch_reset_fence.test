@@ -402,15 +402,24 @@ INSERT INTO main.ducklake_branch VALUES (6, ''dev'', 5, 8);
 INSERT INTO main.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (10, 5);
 INSERT INTO main.ducklake_snapshot_changes VALUES (9, ''created_branch:"dev",dropped_branch:"dev"'', NULL, NULL, NULL, 0);')
 
-# a drop of dev lands beside it, the open update of the branch row does not stop the delete of the drop
+# a drop of dev beside it is answered at once, its batch ends on the delete of the branch row
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+Failed to flush changes into DuckLake: Conflict on tuple deletion!
+
+statement ok
+RESET ducklake_max_retry_count
+
+# the batch of the reset is given up, the drop takes snapshot 9 of main and the key 10 of the id 5
+statement ok
+CALL quack_query_by_name('srv1', 'ROLLBACK')
+
 statement ok
 CALL ducklake_drop_branch('dl', 'dev')
-
-# the drop took snapshot 9 of main and the key 10 of the id 5, the batch of the reset ends at its commit on either key
-statement error
-CALL quack_query_by_name('srv1', 'COMMIT')
-----
-<REGEX>:.*Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "(5, 10|0, 9)".*
 
 # snapshot 9 of main records the drop and the id 5 holds the key 10 above its changes rows, both are of the drop
 query II

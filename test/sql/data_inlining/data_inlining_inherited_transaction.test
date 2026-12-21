@@ -1,0 +1,48 @@
+# name: test/sql/data_inlining/data_inlining_inherited_transaction.test
+# description: Rows inlined through a connection that inherits the transaction outlive that connection
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require tpch
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/data_inlining_inherited_transaction', DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+BEGIN
+
+# dbgen loads each table through a connection of its own, closed before the transaction ends
+statement ok
+CALL dbgen(sf=0.001, catalog='ducklake')
+
+# the transaction reads and changes the rows that those connections inlined
+query II
+SELECT (SELECT count(*) FROM ducklake.region), (SELECT count(*) FROM ducklake.nation)
+----
+5	25
+
+statement ok
+DELETE FROM ducklake.nation WHERE n_regionkey = 0
+
+statement ok
+COMMIT
+
+query II
+SELECT (SELECT count(*) FROM ducklake.region), (SELECT count(*) FROM ducklake.nation)
+----
+5	20
+
+# the rows of the small tables are inlined, the rows of lineitem are in a file
+query III
+SELECT (SELECT count(*) FROM ducklake_list_files('ducklake', 'region')),
+    (SELECT count(*) FROM ducklake_list_files('ducklake', 'nation')),
+    (SELECT count(*) FROM ducklake_list_files('ducklake', 'lineitem'))
+----
+0	0	1

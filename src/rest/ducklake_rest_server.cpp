@@ -597,7 +597,7 @@ static Value ResolveAttachBranchOption(ClientContext &context, AttachInfo &info)
 	if (expression != info.parsed_options.end()) {
 		auto binder = Binder::CreateBinder(context);
 		TableFunctionBinder option_binder(*binder, context, "Attach", "Attach parameter");
-		auto bound_expression = option_binder.Bind(expression->second);
+		auto bound_expression = option_binder.Bind(*expression->second);
 		auto branch = ExpressionExecutor::EvaluateScalar(context, *bound_expression, true);
 		if (branch.IsNull()) {
 			throw BinderException("ducklake_rest_serve: BRANCH cannot be NULL");
