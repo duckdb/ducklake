@@ -45,7 +45,8 @@
     "Can't convert TableFilterType",
     "Triggers are not supported for this table type",
     "Failed to cast value: Unimplemented type for cast",
-    "DuckLake does not support secure views"
+    "DuckLake does not support secure views",
+    "DuckLake does not support macros with a RETURNS type"
   ],
   "skip_tests": [
     {
@@ -136,7 +137,10 @@
         "test/sql/storage/compression/roaring/roaring_bool_analyze_bitset.test",
         "test/sql/storage/compression/roaring/roaring_bool_analyze_run.test",
         "test/sql/storage/compression/roaring/roaring_bool_analyze_array.test",
-        "test/sql/copy/parquet/multi_file/adaptive_filter_carryover.test"
+        "test/sql/copy/parquet/multi_file/adaptive_filter_carryover.test",
+        "test/sql/copy/parquet/page_index/page_index_read.test",
+        "test/sql/json/table/json_table_in_out_threads.test",
+        "test/sql/table_function/range_lateral_threads.test"
       ]
     },
     {
@@ -184,7 +188,61 @@
         "test/optimizer/partial_aggregate_pushdown.test",
         "test/sql/optimizer/pushdown_extract_reapplied.test",
         "test/sql/optimizer/variant_json_cast_pushdown.test",
-        "test/sql/aggregate/grouping_sets/grouping_sets_sum_having.test"
+        "test/sql/aggregate/grouping_sets/grouping_sets_sum_having.test",
+        "test/optimizer/case_to_filter_aggregate.test",
+        "test/optimizer/case_to_filter_aggregate_distinct_filter.test",
+        "test/optimizer/case_to_filter_aggregate_exactness.test",
+        "test/optimizer/cte_semi_join_filter_transfer.test",
+        "test/optimizer/deliminator.test",
+        "test/optimizer/existence_domain_plan.test",
+        "test/optimizer/filter_pushdown/existing_scan_filters.test",
+        "test/optimizer/filter_pushdown/multi_column_native.test",
+        "test/optimizer/filter_pushdown/multi_column_native_legacy_plan.test",
+        "test/optimizer/generated_domain_plan.test",
+        "test/optimizer/group_by_top_key.test",
+        "test/optimizer/group_by_top_key_guards.test",
+        "test/optimizer/join_dependent_filter.test",
+        "test/optimizer/joins/greedy_input_join_order.test",
+        "test/optimizer/joins/integer_range_selectivity_floor.test",
+        "test/optimizer/joins/left_join_reordering/left_join_composite_domain.test",
+        "test/optimizer/joins/one_sided_distinct_count_domain.test",
+        "test/optimizer/joins/unnest_list_aggregate_estimate.test",
+        "test/optimizer/joins/unnest_select_cardinality.test",
+        "test/optimizer/joins/unsupported_conjunct_selectivity.test",
+        "test/optimizer/partial_aggregate_pushdown_throwing_argument.test",
+        "test/optimizer/partitioned_execution_dml_cte.test",
+        "test/optimizer/projection_placement_traversal.test",
+        "test/optimizer/pushdown/join_filter_pushdown_compression.test",
+        "test/optimizer/pushdown/non_inner_join_subquery_pushdown.test",
+        "test/optimizer/pushdown/pushdown_window_partition_filter.test",
+        "test/optimizer/statistics/scan_selectivity_zonemaps.test",
+        "test/optimizer/statistics/statistics_all_null_comparison.test",
+        "test/optimizer/statistics/statistics_all_null_operand.test",
+        "test/optimizer/statistics/statistics_count_not_null_pruning.test",
+        "test/optimizer/statistics/statistics_join_aggregate_bounds.test",
+        "test/optimizer/topn_window_elimination_late_materialization_scan.test",
+        "test/optimizer/zonemaps.test",
+        "test/sql/index/art/scan/test_hash_join_in_filter_index_scan.test",
+        "test/sql/join/external/exact_anti_filter_external.test",
+        "test/sql/join/semianti/exact_anti_scan_filter.test",
+        "test/sql/join/semianti/exact_prf_anti_scan_filter.test",
+        "test/sql/join/semianti/exact_prf_anti_scan_filter_plan.test",
+        "test/sql/join/semianti/perfect_hash_anti_scan_filter.test",
+        "test/sql/optimizer/aggregate_filter_pushdown_plan.test",
+        "test/sql/optimizer/cse_volatile_aggregate_filter.test",
+        "test/sql/optimizer/interval_arithmetic_zonemap_pruning.test",
+        "test/sql/optimizer/predicate_factoring.test",
+        "test/sql/optimizer/pushdown/pushdown_safe_decimal_cast.test",
+        "test/sql/optimizer/self_join_aggregate.test",
+        "test/sql/optimizer/statistics/list_aggregate_stats_propagation.test",
+        "test/sql/optimizer/statistics/list_length_stats_propagation.test",
+        "test/sql/optimizer/statistics/unnest_cardinality_bounds.test",
+        "test/sql/optimizer/struct_extract_cast_filter.test",
+        "test/sql/optimizer/test_common_subplan_repeatability_system.test",
+        "test/sql/optimizer/test_rowid_pushdown_plan.test",
+        "test/sql/setops/compression_expression_collation.test",
+        "test/sql/subquery/lateral/lateral_filter_into_delim_cte.test",
+        "test/sql/types/struct/struct_variant_projection_pushdown.test"
       ]
     },
     {
@@ -211,14 +269,42 @@
         "test/sql/sql_export/rewritten_functions.test",
         "test/optimizer/statistics/statistics_early_join_range.test",
         "test/sql/serialization/logical_operator_serialization.test",
-        "test/sql/parser/reject_unknown_option_values.test"
+        "test/sql/parser/reject_unknown_option_values.test",
+        "test/optimizer/aggregate_reuse.test",
+        "test/optimizer/correlated_aggregate_outer_join.test",
+        "test/optimizer/joins/independent_equality_factors.test",
+        "test/optimizer/joins/join_filter_build_side_parquet.test",
+        "test/optimizer/joins/join_filter_derived_build_side.test",
+        "test/optimizer/joins/mixed_equality_selectivity.test",
+        "test/optimizer/statistics/constant_membership_estimate.test",
+        "test/optimizer/statistics/cte_unique_join_cardinality.test",
+        "test/optimizer/statistics/current_domain_cardinality.test",
+        "test/optimizer/statistics/current_domain_join.test",
+        "test/optimizer/statistics/current_domain_semi_anti.test",
+        "test/optimizer/statistics/finite_filter_cardinality.test",
+        "test/optimizer/statistics/finite_filter_range_cardinality.test",
+        "test/optimizer/statistics/full_join_cardinality.test",
+        "test/optimizer/statistics/grouping_alias_cardinality.test",
+        "test/optimizer/statistics/join_equality_group_cardinality.test",
+        "test/optimizer/statistics/join_grouping_source_cardinality.test",
+        "test/optimizer/statistics/left_join_unmatched_cardinality.test",
+        "test/optimizer/statistics/limited_membership_cardinality.test",
+        "test/optimizer/statistics/multiple_grouping_set_cardinality.test",
+        "test/optimizer/statistics/partial_grouping_alias_cardinality.test",
+        "test/optimizer/statistics/selected_join_statistics.test",
+        "test/optimizer/statistics/shared_grouped_tuple_cardinality.test",
+        "test/optimizer/statistics/union_join_cardinality.test",
+        "test/optimizer/statistics/union_selected_cardinality.test",
+        "test/sql/optimizer/join_order/reuse_membership_statistics.test",
+        "test/sql/optimizer/not_in_null_pruning.test"
       ]
     },
     {
       "reason": "Profiling",
       "paths": [
         "test/sql/pragma/profiling/test_custom_profiling_rows_scanned.test",
-        "test/sql/pragma/profiling/test_custom_profiling_row_group_metrics_local_storage.test"
+        "test/sql/pragma/profiling/test_custom_profiling_row_group_metrics_local_storage.test",
+        "test/sql/pragma/profiling/test_profiling_operator_name.test"
       ]
     },
     {
@@ -283,7 +369,9 @@
         "test/sql/alter/alter_schema_set_schema_options.test",
         "test/sql/create/create_schema_options.test",
         "test/sql/alter/drop_col/test_drop_col_dotted_name.test",
-        "test/sql/parser/parsed_data_statement_roundtrip.test"
+        "test/sql/parser/parsed_data_statement_roundtrip.test",
+        "test/sql/alter/alter_col/test_set_not_null_concurrent_delete.test",
+        "test/sql/catalog/did_you_mean_default_entries.test"
       ]
     },
     {
@@ -291,7 +379,8 @@
       "paths": [
         "test/sql/alter/rename_table/test_rename_table_conflict_storage_name.test",
         "test/sql/alter/alter_table_set_partitioned_by.test",
-        "test/sql/create/create_as_partition_sorted_options.test"
+        "test/sql/create/create_as_partition_sorted_options.test",
+        "test/sql/cte/cte_reference_at_clause.test"
       ]
     },
     {
@@ -311,7 +400,8 @@
         "test/sql/catalog/view/recursive_view_with_dependencies.test",
         "test/sql/catalog/view/test_view_sql_with_dependencies.test",
         "test/sql/catalog/view/test_view_schema_change.test",
-        "test/sql/catalog/test_standard_schema.test"
+        "test/sql/catalog/test_standard_schema.test",
+        "test/sql/catalog/function/drop_function_signature_dependencies.test"
       ]
     },
     {
@@ -345,7 +435,8 @@
       "paths": [
         "test/sql/secrets/create_secret_hffs_autoload.test",
         "test/sql/secrets/create_secret_persistence_no_client_context.test",
-        "test/sql/settings/test_external_access_metadata.test"
+        "test/sql/settings/test_external_access_metadata.test",
+        "test/sql/secrets/secrets_without_external_access.test"
       ]
     },
     {
@@ -373,7 +464,10 @@
         "test/sql/table_function/duckdb_eviction_queues.test",
         "test/sql/storage/temp_directory/test_default_temp_directory.test",
         "test/sql/transactions/test_commit_cleanup_oom.test",
-        "test/sql/transactions/test_commit_cleanup_oom_index_retry.test"
+        "test/sql/transactions/test_commit_cleanup_oom_index_retry.test",
+        "test/sql/aggregate/aggregates/test_approx_quantile.test",
+        "test/sql/storage/partial_blocks/partial_block_tail_memory.test",
+        "test/sql/storage/update/update_out_of_memory_statistics.test"
       ]
     },
     {
@@ -387,7 +481,9 @@
         "test/sql/storage/metadata/partial_column_metadata_reuse_v7.test",
         "test/sql/storage/extended_string_stats.test",
         "test/sql/storage/total_string_length_repeated_insert.test",
-        "test/sql/storage/prefetch/async_native_scan_read_ahead.test"
+        "test/sql/storage/prefetch/async_native_scan_read_ahead.test",
+        "test/sql/parallelism/async_task_synchronous_batch.test",
+        "test/sql/storage/prefetch/scan_affinity_execution_order.test"
       ]
     },
     {
@@ -691,7 +787,9 @@
         "test/sql/storage/compression/string/blob.test",
         "test/sql/storage/compression/string/empty.test",
         "test/sql/storage/compression/rle/rle_bool.test",
-        "test/sql/storage/optimistic_write/optimistic_write_not_trigger_checkpoint.test"
+        "test/sql/storage/optimistic_write/optimistic_write_not_trigger_checkpoint.test",
+        "test/sql/storage/checkpoint_freed_blocks_await_readers.test",
+        "test/sql/storage/checkpoint_freed_metadata_awaits_readers.test"
       ]
     },
     {
@@ -732,7 +830,9 @@
         "test/sql/storage/types/variant/struct_of_variant.test",
         "test/sql/storage/types/variant/test_all_types_single_table.test",
         "test/sql/storage/types/variant/test_all_types.test",
-        "test/sql/storage/types/variant/test_all_types_variant.test"
+        "test/sql/storage/types/variant/test_all_types_variant.test",
+        "test/sql/function/generic/hash_comparison_keys.test",
+        "test/sql/types/variant/variant_wide_decimal.test"
       ]
     },
     {
@@ -765,7 +865,9 @@
         "test/parquet/variant/variant_comparison.test",
         "test/sql/storage/types/variant/variant_shredding_omit_untyped.test",
         "test/parquet/variant/variant_json_copy.test",
-        "test/sql/function/variant/variant_extract_string_shredded.test"
+        "test/sql/function/variant/variant_extract_string_shredded.test",
+        "test/sql/function/variant/variant_structure.test",
+        "test/sql/function/variant/variant_value.test"
       ]
     },
     {
@@ -853,7 +955,27 @@
         "test/sql/sql_export/pushed_column_paths.test",
         "test/sql/optimizer/plan/dense_or_filter_pushdown.test",
         "test/sql/storage/distinct_statistics_sample.test",
-        "test/sql/explain/tree_renderer_branches.test"
+        "test/sql/explain/tree_renderer_branches.test",
+        "test/optimizer/pushdown/composite_join_bloom.test",
+        "test/optimizer/statistics/statistics_additive_duplication.test",
+        "test/sql/join/hash_join/perfect_hash_join_backend.test",
+        "test/sql/join/hash_join/perfect_hash_join_bitmap_budget.test",
+        "test/sql/join/hash_join/perfect_hash_join_boundaries.test",
+        "test/sql/join/hash_join/perfect_hash_join_columnar.test",
+        "test/sql/join/hash_join/perfect_hash_join_compressed.test",
+        "test/sql/join/hash_join/perfect_hash_join_compressed_modes.test",
+        "test/sql/join/hash_join/perfect_hash_join_dictionary_payload.test",
+        "test/sql/join/hash_join/perfect_hash_join_lifecycle.test",
+        "test/sql/join/hash_join/perfect_hash_join_match_tracking.test",
+        "test/sql/join/hash_join/perfect_hash_join_memory.test",
+        "test/sql/join/hash_join/perfect_hash_join_prefetch.test",
+        "test/sql/join/hash_join/perfect_hash_join_right_membership.test",
+        "test/sql/join/hash_join/perfect_hash_join_single.test",
+        "test/sql/optimizer/statistics/list_length_stats_functions.test",
+        "test/sql/optimizer/statistics/timestamp_to_time_ns_stats.test",
+        "test/sql/storage/list_length_stats.test",
+        "test/sql/storage/list_length_stats_checkpoint.test",
+        "test/sql/storage/total_string_length_multi_row_group.test"
       ]
     },
     {
@@ -880,7 +1002,8 @@
         "test/sql/attach/attach_enums.test",
         "test/sql/catalog/sequence/test_sequence_google_fuzz.test",
         "test/sql/attach/attach_hidden.test",
-        "test/sql/settings/test_disabled_file_systems.test"
+        "test/sql/settings/test_disabled_file_systems.test",
+        "test/sql/catalog/nested_schema/nested_schema_limits.test"
       ]
     },
     {
@@ -922,7 +1045,29 @@
         "test/sql/storage/compression/constant/constant_negative_zero.test",
         "test/sql/storage/compression/rle/rle_select_force_fetch_row.test",
         "test/sql/storage/compression/constant/constant_numeric_types.test",
-        "test/sql/storage/reclaim_space/test_reclaim_space_update_large_string.test"
+        "test/sql/storage/reclaim_space/test_reclaim_space_update_large_string.test",
+        "test/optimizer/statistics/scan_selectivity_zonemaps_guards.test",
+        "test/sql/filter/disjunctive_compressed_filter.test",
+        "test/sql/filter/storage_dictionary_filter_cache.test",
+        "test/sql/join/hash_join/hash_join_probe_filter.test",
+        "test/sql/storage/compression/alp/alp_sampling_ratio.test",
+        "test/sql/storage/compression/bitpacking/bitpacking_delta_for_sparse_update.test",
+        "test/sql/storage/compression/compression_null_block.test",
+        "test/sql/storage/compression/constant/constant_nan_sign.test",
+        "test/sql/storage/compression/dict_fsst/dict_fsst_boolean_selection.test",
+        "test/sql/storage/compression/dict_fsst/dict_fsst_sparse_filter.test",
+        "test/sql/storage/compression/dict_fsst/zero_width_lengths.test",
+        "test/sql/storage/compression/rle/rle_null_placeholders.test",
+        "test/sql/storage/compression/rle/struct_rle.test",
+        "test/sql/storage/compression/roaring/roaring_bitset_boundaries.test",
+        "test/sql/storage/compression/roaring/roaring_reused_container_state.test",
+        "test/sql/storage/compression/roaring/roaring_run_boundaries.test",
+        "test/sql/storage/compression/string/inlined_string_comparison.test",
+        "test/sql/storage/update/dictionary_reset_updates.test",
+        "test/sql/storage/update/update_base_rows.test",
+        "test/sql/update/update_string_null_merge_dict_fsst_empty_validity.test",
+        "test/sql/types/geo/geometry_shred_filter.test",
+        "test/sql/storage/types/variant/variant_shredding_depth_limit.test"
       ]
     },
     {
@@ -932,7 +1077,12 @@
         "test/sql/storage/checkpoint/initial_database_autocheckpoint_failure.test",
         "test/sql/transactions/commit_revert_failure.test",
         "test/sql/storage/checkpoint/test_checkpoint_abort_truncate.test",
-        "test/sql/storage/wal/wal_torn_uncommitted_row_group.test"
+        "test/sql/storage/wal/wal_torn_uncommitted_row_group.test",
+        "test/sql/storage/wal/wal_fsync_failure.test",
+        "test/sql/storage/attach/attach_invalidation_commit.test",
+        "test/sql/storage/drop_commit_failure.test",
+        "test/sql/storage/revert_append_after_checkpoint_new_row_group.test",
+        "test/sql/storage/revert_append_nested_list.test"
       ]
     },
     {
@@ -941,7 +1091,8 @@
         "test/sql/storage/types/variant/variant_comparator_stats.test",
         "test/sql/storage/types/variant/variant_shredded_extract_non_object.test",
         "test/sql/types/variant/variant_map_to_variant_filter.test",
-        "test/sql/storage/types/variant/variant_struct_field_subquery.test"
+        "test/sql/storage/types/variant/variant_struct_field_subquery.test",
+        "test/sql/function/list/list_contains_variant.test"
       ]
     },
     {
@@ -969,7 +1120,16 @@
       "paths": [
         "test/sql/storage/compression/chimp/chimp_fetch_row.test",
         "test/sql/function/string/regex_operators_v1_5_view.test",
-        "test/sql/table_function/external_resource_logging.test"
+        "test/sql/table_function/external_resource_logging.test",
+        "test/sql/connect/disconnect_aborted_transaction.test",
+        "test/sql/order/sort_key_exceeds_statistics.test",
+        "test/sql/storage/bc/null_rows_v1_5_or_filter.test",
+        "test/sql/types/enum/enum_corrupt_nested_value.test",
+        "test/sql/table_function/external_resource_callback_recursion.test",
+        "test/sql/json/test_execute_serialized_inner_statement.test",
+        "test/sql/json/test_json_deserialize_invalid_shapes.test",
+        "test/sql/json/test_serialize_empty_alias.test",
+        "test/sql/tpch/dbgen_search_path_shorthand.test"
       ]
     },
     {
@@ -1018,19 +1178,26 @@
     {
       "reason": "DuckLake detects transaction conflicts at COMMIT, these tests expect them at the statement",
       "paths": [
-        "test/sql/alter/alter_col/test_not_null_multi_tran.test"
+        "test/sql/alter/alter_col/test_not_null_multi_tran.test",
+        "test/sql/update/update_unordered_row_ids.test",
+        "test/sql/transactions/alter_by_other_transaction_local_storage.test",
+        "test/sql/transactions/delete_update_conflict.test",
+        "test/sql/transactions/update_marker_mask.test",
+        "test/sql/update/test_update_snapshot_versions.test"
       ]
     },
     {
       "reason": "Asserts DuckDB-native table memory accounting (BASE_TABLE, IN_MEMORY_TABLE) via duckdb_memory().",
       "paths": [
-        "test/sql/storage/adaptive_segment_rollback.test"
+        "test/sql/storage/adaptive_segment_rollback.test",
+        "test/sql/storage/external_file_cache/external_file_cache_metadata_memory.test"
       ]
     },
     {
       "reason": "Asserts DuckDB-native VARIANT shredding statistics and vector types, which differ for VARIANT values stored in Parquet.",
       "paths": [
-        "test/issues/general/test_24298.test"
+        "test/issues/general/test_24298.test",
+        "test/sql/storage/types/variant/variant_shredding_long_field_names.test"
       ]
     },
     {
@@ -1056,6 +1223,56 @@
       "reason": "FIXME: fails on DuckDB itself, timestamps in the lowest hours of the int64 range cannot be converted to strings for statistics (pdet/ducklake_internal#202)",
       "paths": [
         "test/sql/optimizer/monotone_preimage_tz.test"
+      ]
+    },
+    {
+      "reason": "parquet is statically loaded by this config; the test expects parquet to not be loaded.",
+      "paths": [
+        "test/extension/autoloading_parquet_variant_type.test"
+      ]
+    },
+    {
+      "reason": "Expects the sqlite extension to be missing; a build that links sqlite_scanner statically loads it.",
+      "paths": [
+        "test/extension/local_extension_coverage.test"
+      ]
+    },
+    {
+      "reason": "FIXME: fails on DuckDB itself with a Parquet scan, Top-N window elimination returns 0.0 for the -0.0 partition values of a scan without row ids.",
+      "paths": [
+        "test/optimizer/topn_window_elimination_negative_zero.test"
+      ]
+    },
+    {
+      "reason": "DROP MACRO of a single overload and COMMENT ON MACRO are not supported in DuckLake.",
+      "paths": [
+        "test/sql/catalog/function/drop_function_signature.test",
+        "test/sql/catalog/function/drop_function_signature_alter.test",
+        "test/sql/catalog/function/drop_function_signature_concurrent.test"
+      ]
+    },
+    {
+      "reason": "A DuckLake table has a virtual filename column, so the unqualified filename in the test's join with read_parquet is ambiguous.",
+      "paths": [
+        "test/sql/copy/file_rotation_preserve_order.test"
+      ]
+    },
+    {
+      "reason": "DuckLake views are bound when they are first queried, so sql_auto_complete has no column names for a view right after its creation.",
+      "paths": [
+        "test/sql/function/autocomplete/views.test"
+      ]
+    },
+    {
+      "reason": "A write statement that fails at runtime leaves no rows in a DuckLake transaction, which stays usable; the test expects the transaction to be aborted.",
+      "paths": [
+        "test/sql/transactions/test_runtime_error_after_write_invalidation.test"
+      ]
+    },
+    {
+      "reason": "FIXME: fails on DuckDB itself, TRY_CAST to TIMESTAMPTZ of a string whose UTC offset ends in a colon returns the epoch instead of NULL, depending on the bytes behind the string.",
+      "paths": [
+        "test/sql/types/timestamp/timestamp_offset_trailing_colon.test"
       ]
     }
   ]

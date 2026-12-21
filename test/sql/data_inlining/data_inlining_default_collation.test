@@ -1,0 +1,53 @@
+# name: test/sql/data_inlining/data_inlining_default_collation.test
+# description: inlined rows follow the default collation of the session and a sorted flush orders them like an insert
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (
+	DATA_PATH '{DATA_PATH}/data_inlining_default_collation', DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+SET GLOBAL default_collation = 'nocase'
+
+statement ok
+CREATE TABLE ducklake.i (s VARCHAR)
+
+statement ok
+INSERT INTO ducklake.i VALUES ('b'), ('C'), ('a'), ('D')
+
+query I
+SELECT s FROM ducklake.i WHERE s = 'c'
+----
+C
+
+query I
+SELECT s FROM ducklake.i WHERE s COLLATE "binary" < 'a' ORDER BY s
+----
+C
+D
+
+statement ok
+ALTER TABLE ducklake.i SET SORTED BY (s)
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('ducklake', table_name => 'i')
+----
+4
+
+# without the collation the upper case letters would come first
+query I
+SELECT s FROM ducklake.i ORDER BY file_row_number
+----
+a
+b
+C
+D
