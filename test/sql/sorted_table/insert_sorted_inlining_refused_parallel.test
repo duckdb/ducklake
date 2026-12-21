@@ -1,0 +1,36 @@
+# name: test/sql/sorted_table/insert_sorted_inlining_refused_parallel.test
+# description: A parallel sorted insert below the inlining limit keeps its order when a late value cannot be inlined
+# group: [sorted_table]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+# only Postgres refuses to inline a value, nested text with a NUL byte
+require-env DUCKLAKE_CONNECTION postgres:dbname=ducklakedb
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/insert_sorted_inlining_refused_parallel', DATA_INLINING_ROW_LIMIT 1000000)
+
+statement ok
+CREATE TABLE dl.t(k BIGINT, payload VARCHAR[])
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (k)
+
+statement ok
+SET threads = 8
+
+statement ok
+INSERT INTO dl.t SELECT 262143 - i, [CASE WHEN i = 17143 THEN chr(0) ELSE 'x' END] FROM range(262144) r(i)
+
+query II
+SELECT count(*), count(*) FILTER (WHERE k < previous_k)
+FROM (SELECT k, lag(k) OVER (ORDER BY filename, file_row_number) AS previous_k
+      FROM read_parquet('{DATA_PATH}/insert_sorted_inlining_refused_parallel/**/*.parquet', filename = true, file_row_number = true))
+----
+262144	0

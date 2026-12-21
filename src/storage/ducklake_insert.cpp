@@ -1010,8 +1010,8 @@ static void PlanInsertSort(ClientContext &context, PhysicalPlanGenerator &planne
 	}
 
 	auto projection_map = PhysicalJoin::FillProjectionMap(plan, {});
-	auto &order_op = planner.Make<PhysicalOrder>(plan.types, std::move(orders), std::move(projection_map),
-	                                             plan.estimated_cardinality);
+	auto &order_op = planner.Make<DuckLakeInsertSort>(plan.types, std::move(orders), std::move(projection_map),
+	                                                  plan.estimated_cardinality);
 	order_op.children.push_back(plan);
 	pipeline.root = order_op;
 	pipeline.sorted = true;
@@ -1030,7 +1030,9 @@ DuckLakeInsertPipeline DuckLakeInsert::PlanInsertPipeline(ClientContext &context
 		auto &inline_data =
 		    planner.Make<DuckLakeInlineData>(result.root.get(), schema.ParentCatalog(), data_inlining_row_limit);
 		result.inline_data = inline_data.Cast<DuckLakeInlineData>();
-		result.inline_data->preserve_order = result.sorted;
+		if (result.sorted) {
+			result.inline_data->insert_sort = result.root.get().Cast<DuckLakeInsertSort>();
+		}
 		result.root = inline_data;
 		// with sort_on_insert off only the Parquet bound overflow rows are sorted, after inlining
 		if (sort_data && !sort_on_insert) {

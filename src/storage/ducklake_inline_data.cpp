@@ -16,6 +16,20 @@
 
 namespace duckdb {
 
+unique_ptr<GlobalSinkState> DuckLakeInsertSort::GetGlobalSinkState(ClientContext &context) const {
+	row_count = 0;
+	return PhysicalOrder::GetGlobalSinkState(context);
+}
+
+SinkResultType DuckLakeInsertSort::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
+	auto chunk_size = chunk.size();
+	auto result = PhysicalOrder::Sink(context, chunk, input);
+	if (result != SinkResultType::BLOCKED) {
+		row_count += chunk_size;
+	}
+	return result;
+}
+
 DuckLakeInlineData::DuckLakeInlineData(PhysicalPlan &physical_plan, PhysicalOperator &child, Catalog &catalog,
                                        idx_t inline_row_limit)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, child.types, child.estimated_cardinality),
@@ -23,14 +37,18 @@ DuckLakeInlineData::DuckLakeInlineData(PhysicalPlan &physical_plan, PhysicalOper
 	children.push_back(child);
 }
 
+bool DuckLakeInlineData::SortExceedsLimit() const {
+	return insert_sort && insert_sort->GetRowCount() > inline_row_limit;
+}
+
 enum class InlinePhase { INLINING_ROWS, EMITTING_PREVIOUSLY_INLINED_ROWS, PASS_THROUGH_ROWS };
 
 class InlineDataState : public OperatorState {
 public:
-	explicit InlineDataState() {
+	explicit InlineDataState(InlinePhase phase) : phase(phase) {
 	}
 
-	InlinePhase phase = InlinePhase::INLINING_ROWS;
+	InlinePhase phase;
 	unique_ptr<ColumnDataCollection> inlined_data;
 	ColumnDataScanState emit_scan;
 };
@@ -38,6 +56,11 @@ public:
 class InlineDataGlobalState : public GlobalOperatorState {
 public:
 	explicit InlineDataGlobalState(const DuckLakeInlineData &op) : op(op), total_inlined_rows(0) {
+	}
+
+	idx_t MaxThreads(idx_t source_max_threads) override {
+		// sorted rows that are held back for inlining keep their order only on one thread
+		return op.insert_sort && !op.SortExceedsLimit() ? 1 : source_max_threads;
 	}
 
 	InlinePhase AddRows(InlineDataState &state, idx_t new_rows, bool can_inline) {
@@ -77,7 +100,7 @@ public:
 };
 
 unique_ptr<OperatorState> DuckLakeInlineData::GetOperatorState(ExecutionContext &context) const {
-	return make_uniq<InlineDataState>();
+	return make_uniq<InlineDataState>(SortExceedsLimit() ? InlinePhase::PASS_THROUGH_ROWS : InlinePhase::INLINING_ROWS);
 }
 
 unique_ptr<GlobalOperatorState> DuckLakeInlineData::GetGlobalOperatorState(ClientContext &context) const {
