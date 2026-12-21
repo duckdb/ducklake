@@ -1,0 +1,142 @@
+# name: test/sql/branches/branch_rebase_expired_reads_by_time.test
+# description: a rebase of a branch that expired a snapshot of its own copies the record of the expiry without it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+SET VARIABLE t2 = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 2)
+
+# the creation is snapshot 4 of main, dev continues from 3 and expires its snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [5])
+----
+5
+
+statement ok
+DETACH dev
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+4	5
+5	6
+6	7
+7	8
+
+# the row the branch stands under now never held snapshot 6, so its copy of the record of the expiry names none
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 ORDER BY snapshot_id
+----
+5	inserted_into_table:1
+6	inserted_into_table:1
+7	inserted_into_table:1
+8	NULL
+
+# the row the branch stood under keeps the record
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 7
+----
+expired_snapshot:5
+
+# the rebased branch reads by a time before its fork what main read then, and its own rows at its head
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('t2'))
+----
+[1]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10, 11, 12]
+
+statement ok
+DETACH dev
+
+# the rebase is snapshot 5 of main
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+5
+
+# a branch by hand continues from the head of main, its snapshot 8 records the expiry of its snapshot 7
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (3, 'fast', 0, 5)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 3 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 5 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 8, NOW(), schema_version, next_catalog_id, next_file_id, 3 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 5 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, NULL, NULL, NULL, NULL, 3), (7, NULL, NULL, NULL, NULL, 3),
+    (8, 'expired_snapshot:7', NULL, NULL, NULL, 3)
+
+# main has not committed since, the snapshots keep their ids and the copy of the record names none either
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'fast')
+----
+6	6
+7	7
+8	8
+
+query TT
+SELECT (SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 3 AND snapshot_id = 8),
+    (SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 4 AND snapshot_id = 8)
+----
+expired_snapshot:7	NULL
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_name IS NOT NULL
+ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	dev	0	4
+4	fast	0	5
+
+statement ok
+DETACH dl
