@@ -320,12 +320,15 @@ set variable late <variable:late>
 
 set variable late_a <variable:late_a>
 
-query III
-SELECT {late}, parent_branch_snapshot, (SELECT schema_version FROM meta.ducklake_snapshot
-                                        WHERE branch_id = 0 AND snapshot_id = 8)
-FROM ducklake_branches('dl') WHERE branch_name = 'late'
+query II
+SELECT {late}, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'late'
 ----
-3	8	4
+3	8
+
+query I
+SELECT schema_version FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 8
+----
+4
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

@@ -94,7 +94,12 @@ false	7	1	0
 false	8	1	2
 false	9	8	1
 
-query II
-SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dev.t)
+query I
+SELECT count(*) FROM dl.t
 ----
-99	296
+99
+
+query I
+SELECT count(*) FROM dev.t
+----
+296
