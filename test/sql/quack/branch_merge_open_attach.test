@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_merge_open_attach.test
-# description: on Quack a transaction open on an attach of a branch reads the rows of the moment once the branch is merged
+# description: on Quack a statement of a transaction of a branch attach that is open across a merge of the branch is refused
 # group: [quack]
 
 require ducklake
@@ -50,16 +50,16 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2]
 
-# a statement reads the rows that stand when it runs, the branch holds no snapshot of its own any more
-query I con1
+# a statement checks the row of its branch, which the merge ended
+statement error con1
 SELECT list(i ORDER BY i) FROM at_dev.t
 ----
-[1]
+The branch "dev" that DuckLake "at_dev" is attached at was dropped
 
 statement ok con1
-COMMIT
+ROLLBACK
 
-# the next transaction of the attach ends as on a dropped branch
+# the next transaction of the attach ends the same way
 statement error con1
 SELECT list(i ORDER BY i) FROM at_dev.t
 ----
