@@ -72,7 +72,7 @@ onlyif threadid=1
 statement ok
 SELECT sleep_ms(3000)
 
-# by hand the rows a drop of dev takes, in a server session of its own while that listing waits
+# by hand the snapshots and the row of dev go as behind a drop, in a server session of its own while that listing waits
 onlyif threadid=1
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN TRANSACTION;
