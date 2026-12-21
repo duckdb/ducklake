@@ -161,11 +161,15 @@ CALL ducklake_drop_branch('dl', 'a')
 statement ok
 COMMIT
 
-query III
-SELECT (SELECT max(snapshot_id) FROM dl.snapshots()), (SELECT count(*) FROM ducklake_branches('dl')),
-    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+query II
+SELECT (SELECT max(snapshot_id) FROM dl.snapshots()), (SELECT count(*) FROM ducklake_branches('dl'))
 ----
-7	3	5
+7	3
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+5
 
 # a rollback leaves nothing either
 statement ok
@@ -183,11 +187,15 @@ NULL	a	1	4
 statement ok
 ROLLBACK
 
-query III
-SELECT (SELECT max(snapshot_id) FROM dl.snapshots()), (SELECT count(*) FROM ducklake_branches('dl')),
-    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+query II
+SELECT (SELECT max(snapshot_id) FROM dl.snapshots()), (SELECT count(*) FROM ducklake_branches('dl'))
 ----
-7	3	5
+7	3
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+5
 
 # a read only transaction creates no branch
 statement ok
@@ -258,11 +266,15 @@ statement ok
 COMMIT
 
 # the commit wrote a snapshot of main and none of dev, the new branch under dev was dropped again
-query III
-SELECT snapshot_id, changes, (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
-FROM dl.snapshots() ORDER BY snapshot_id DESC LIMIT 1
+query II
+SELECT snapshot_id, changes FROM dl.snapshots() ORDER BY snapshot_id DESC LIMIT 1
 ----
-8	{branches_created=[heir], branches_dropped=[plain]}	5
+8	{branches_created=[heir], branches_dropped=[plain]}
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+5
 
 # by hand heir holds its snapshot 7
 statement ok
