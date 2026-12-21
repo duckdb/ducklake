@@ -1035,14 +1035,26 @@ void DuckLakeRESTCommit::CreateSchema(RESTCreateSchemaRequest &parameters) {
 
 void DuckLakeRESTCommit::CreateTable(RESTCreateTableRequest &parameters) {
 	CheckPlaceholderId(parameters.placeholder_id);
+	// the checks of the parser of CREATE TABLE: a name and at least one column
+	if (parameters.table_name.empty()) {
+		throw InvalidInputException("create_table requires a table_name");
+	}
+	if (parameters.columns.empty()) {
+		throw InvalidInputException("create_table requires at least one column");
+	}
 	auto schema_path = GetSchemaPath(parameters.schema_id);
 	auto &schema = GetSchema(schema_path);
 	auto info = make_uniq<CreateTableInfo>(schema, Identifier(parameters.table_name));
 	vector<Value> initial_defaults;
 	for (auto &column : parameters.columns) {
 		auto logical_index = LogicalIndex(info->columns.LogicalColumnCount());
+		// the column is checked before its initial default is cast to its type
+		auto column_definition = DuckLakeRESTCatalogChanges::ReadColumn(context, column);
+		if (info->columns.ColumnExists(column_definition.Name())) {
+			throw InvalidInputException("create_table defines column \"%s\" twice", column.column_name);
+		}
 		initial_defaults.push_back(DuckLakeRESTCatalogChanges::ReadInitialDefault(context, column));
-		info->columns.AddColumn(DuckLakeRESTCatalogChanges::ReadColumn(context, column));
+		info->columns.AddColumn(std::move(column_definition));
 		if (column.not_null) {
 			info->constraints.push_back(make_uniq<NotNullConstraint>(logical_index));
 		}
@@ -1082,6 +1094,9 @@ void DuckLakeRESTCommit::CreateTable(RESTCreateTableRequest &parameters) {
 
 void DuckLakeRESTCommit::CreateView(RESTCreateViewRequest &parameters) {
 	CheckPlaceholderId(parameters.placeholder_id);
+	if (parameters.view_name.empty()) {
+		throw InvalidInputException("create_view requires a view_name");
+	}
 	auto schema_path = GetSchemaPath(parameters.schema_id);
 	auto &schema = GetSchema(schema_path);
 	if (parameters.dialect != "duckdb") {
@@ -1113,6 +1128,10 @@ void DuckLakeRESTCommit::CreateMacro(RESTCreateMacroRequest &parameters) {
 	auto &schema = GetSchema(schema_path);
 	if (parameters.macro.implementations.empty()) {
 		throw InvalidInputException("create_macro requires an implementation");
+	}
+	// the parser refuses CREATE MACRO without a name, a request does not pass it
+	if (parameters.macro.macro_name.GetIdentifierName().empty()) {
+		throw InvalidInputException("create_macro requires a macro_name");
 	}
 	auto info = CreateMacroInfoFromDucklake(context, parameters.macro, schema.name);
 	auto entry = schema.CreateFunction(catalog.GetCatalogTransaction(context), *info);
@@ -1284,7 +1303,7 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 				file.overwritten_delete_file = existing->second;
 			}
 		}
-		transaction.AddDeletes(table_id, std::move(parameters.delete_files));
+		transaction.AddDeletes(context, table_id, std::move(parameters.delete_files));
 	}
 	if (!parameters.inlined_row_ids.empty()) {
 		AddInlinedDeletes(table, parameters.inlined_row_ids);
@@ -1371,7 +1390,7 @@ void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 		// the commit creates the inlined data table, which the server-side commit of a metadata server cannot
 		transaction.SetRequiresNewInlinedTable(true);
 	}
-	transaction.AppendInlinedData(table.GetTableId(), std::move(new_data));
+	transaction.AppendInlinedData(context, table.GetTableId(), std::move(new_data));
 }
 
 void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
