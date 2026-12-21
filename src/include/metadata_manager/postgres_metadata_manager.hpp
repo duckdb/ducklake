@@ -75,6 +75,10 @@ protected:
 	bool MaterializeStatsCTEs() const override;
 	string CastValueToTarget(const Value &value, const LogicalType &type) override;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
+
+private:
+	//! The raw error of the last query of Execute, empty where it succeeded
+	string executed_error;
 };
 
 } // namespace duckdb

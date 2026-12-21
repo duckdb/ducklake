@@ -373,11 +373,10 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 		}
 	}
 	// another commit created the inlined deletion table of the batch first, the commit sent again finds it
-	auto server_error = message.find("Failed to execute query: ");
-	if (server_error == string::npos) {
+	if (executed_error.empty() || message != executed_error) {
 		return false;
 	}
-	auto deletion_table = message.find(INLINED_DELETION_TABLE_PREFIX, server_error);
+	auto deletion_table = message.find(INLINED_DELETION_TABLE_PREFIX);
 	return deletion_table != string::npos && message.find("already exists", deletion_table) != string::npos;
 }
 
@@ -491,8 +490,10 @@ unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapsh
 	auto catalog_literal = SQLString::ToString(ducklake_catalog.MetadataDatabaseName().GetIdentifierName());
 	// casts of float bounds to text keep their exact value
 	query = "SET LOCAL extra_float_digits = 3;" + query;
-	return transaction.ExecuteRaw(
+	auto result = transaction.ExecuteRaw(
 	    StringUtil::Format("CALL postgres_execute(%s, %s, prepare=FALSE)", catalog_literal, SQLString(query)));
+	executed_error = result->HasError() ? result->GetErrorObject().RawMessage() : string();
+	return result;
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string &query) {
