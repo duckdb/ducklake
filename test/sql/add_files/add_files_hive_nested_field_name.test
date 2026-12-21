@@ -78,3 +78,19 @@ query II
 SELECT s, a FROM ducklake.t4
 ----
 {'a': 7, 'b': 8}	1
+
+# a field of a struct column with the empty name
+statement ok
+COPY (SELECT {'a': 7} AS "", 1 AS a) TO '{DATA_PATH}/add_files_hive_nested_field_name_empty'
+(FORMAT parquet, PARTITION_BY (a))
+
+statement ok
+CREATE TABLE ducklake.t5 ("" STRUCT(a INTEGER), a INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 't5', '{DATA_PATH}/add_files_hive_nested_field_name_empty/**/*.parquet')
+
+query II
+SELECT "", a FROM ducklake.t5
+----
+{'a': 7}	1
