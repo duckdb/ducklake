@@ -25,6 +25,8 @@ struct DuckLakeInlinedData {
 	//! Set when rows were deleted, the table to recompute column_stats with before the commit
 	optional_ptr<DuckLakeTableEntry> outdated_stats_table;
 
+	//! A collection for rows that a transaction keeps, they outlive the connection that writes them
+	static unique_ptr<ColumnDataCollection> CreateCollection(ClientContext &context, vector<LogicalType> types);
 	//! Row count of the inlined collection.
 	idx_t Count() const;
 	bool HasPreservedRowIds() const;

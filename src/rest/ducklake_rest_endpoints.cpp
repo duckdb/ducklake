@@ -1097,11 +1097,6 @@ void DuckLakeRESTCommit::CreateView(RESTCreateViewRequest &parameters) {
 	if (parameters.view_name.empty()) {
 		throw InvalidInputException("create_view requires a view_name");
 	}
-	for (auto &alias : parameters.column_aliases) {
-		if (alias.empty()) {
-			throw InvalidInputException("create_view requires a name for every column alias");
-		}
-	}
 	auto schema_path = GetSchemaPath(parameters.schema_id);
 	auto &schema = GetSchema(schema_path);
 	if (parameters.dialect != "duckdb") {
@@ -1308,7 +1303,7 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 				file.overwritten_delete_file = existing->second;
 			}
 		}
-		transaction.AddDeletes(table_id, std::move(parameters.delete_files));
+		transaction.AddDeletes(context, table_id, std::move(parameters.delete_files));
 	}
 	if (!parameters.inlined_row_ids.empty()) {
 		AddInlinedDeletes(table, parameters.inlined_row_ids);
@@ -1395,7 +1390,7 @@ void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 		// the commit creates the inlined data table, which the server-side commit of a metadata server cannot
 		transaction.SetRequiresNewInlinedTable(true);
 	}
-	transaction.AppendInlinedData(table.GetTableId(), std::move(new_data));
+	transaction.AppendInlinedData(context, table.GetTableId(), std::move(new_data));
 }
 
 void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
