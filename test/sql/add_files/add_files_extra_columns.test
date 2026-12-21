@@ -45,3 +45,29 @@ query II
 FROM ducklake.test
 ----
 84	42
+
+statement ok
+COPY (SELECT 1 AS x) TO '{DATA_PATH}/unrelated.parquet'
+
+# Ignoring both missing and extra columns must not register an empty name map.
+statement error
+CALL ducklake_add_data_files('ducklake', 'test', '{DATA_PATH}/unrelated.parquet', allow_missing => true, ignore_extra_columns => true)
+----
+has no columns that match table
+
+query II
+FROM ducklake.test
+----
+84	42
+
+statement ok
+COPY (SELECT 7 AS i, 8 AS x) TO '{DATA_PATH}/partial_match.parquet'
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'test', '{DATA_PATH}/partial_match.parquet', allow_missing => true, ignore_extra_columns => true)
+
+query II
+FROM ducklake.test ORDER BY i
+----
+7	NULL
+84	42
