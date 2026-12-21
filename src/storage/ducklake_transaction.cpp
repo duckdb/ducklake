@@ -901,18 +901,18 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
       local_catalog_id(DuckLakeConstants::TRANSACTION_LOCAL_ID_START), catalog_version(0) {
 	metadata_manager = DuckLakeMetadataManager::Create(*this);
 	schema_pins = make_uniq<DuckLakeSchemaPinState>();
+	auto client = context.TryGetClientContext();
+	if (client) {
+		starting_context = client->shared_from_this();
+	}
 	// the options of a commit whose outcome could not be read come from the catalog before their first use
-	if (!context.registered_state->Get<DuckLakeInternalConnectionState>(DuckLakeInternalConnectionState::KEY)) {
+	if (!context.GetRegisteredState().Get<DuckLakeInternalConnectionState>(DuckLakeInternalConnectionState::KEY)) {
 		// a transaction of the metadata connection itself would start another one through the reload
 		ReloadPendingConfigOptions(context);
 	}
 	state = make_uniq<DuckLakeTransactionState>(db, ducklake_catalog.IsCommitInfoRequired(), new_name_maps,
 	                                            ducklake_catalog.DataPath(), ducklake_catalog.Separator());
 	start_time = timestamp_tz_t(meta_transaction.start_timestamp);
-	auto client = context.TryGetClientContext();
-	if (client) {
-		starting_context = client->shared_from_this();
-	}
 }
 
 DuckLakeTransaction::~DuckLakeTransaction() {
@@ -1061,7 +1061,7 @@ bool DuckLakeTransaction::TryReloadConfigOptions(const DuckLakeConfigOptionReloa
 	return true;
 }
 
-void DuckLakeTransaction::ReloadPendingConfigOptions(ClientContext &context) {
+void DuckLakeTransaction::ReloadPendingConfigOptions(Context &context) {
 	// a record stays until its reload is applied, so a transaction that starts meanwhile applies it as well
 	auto pending = ducklake_catalog.PendingOptionReloads();
 	if (pending.empty()) {
@@ -2121,10 +2121,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.commit_connection = [&]() {
 		NumberCommitAttempt();
 		string lose_reply;
-		auto client_context = this->context.lock();
-		if (client_context) {
-			client_context->TryGetCurrentSetting("ducklake_debug_lose_commit_reply", lose_reply);
-		}
+		client_context.TryGetCurrentSetting("ducklake_debug_lose_commit_reply", lose_reply);
 		bool lose_before = lose_reply == "before" || lose_reply == "before_unreadable";
 		if (!lose_before) {
 			connection->Commit();
