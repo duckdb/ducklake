@@ -1,0 +1,15 @@
+# name: test/sql/branches/branch_rebase_inlined_rows_concurrent.test
+# description: a rebase is refused at its commit when its branch inlined a row between the call and the commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+set variable verb rebase
+
+include test/template/branch_merge_inlined_rows_concurrent.test_template

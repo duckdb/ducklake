@@ -1,0 +1,14 @@
+# Counts the files of the data path that meta neither names nor has scheduled and the files it names that are missing
+
+statement ok
+CREATE OR REPLACE TEMP TABLE catalog_files AS
+SELECT path FROM meta.ducklake_data_file UNION ALL SELECT path FROM meta.ducklake_delete_file
+UNION ALL SELECT path FROM meta.ducklake_files_scheduled_for_deletion
+
+query II
+WITH named AS (SELECT regexp_extract(path, '[^/\\]+$') AS name FROM catalog_files),
+     stored AS (SELECT regexp_extract(file, '[^/\\]+$') AS name FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+SELECT (SELECT count(*) FROM stored WHERE name NOT IN (SELECT name FROM named)),
+       (SELECT count(*) FROM named WHERE name NOT IN (SELECT name FROM stored))
+----
+0	0

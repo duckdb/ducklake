@@ -1,0 +1,65 @@
+# name: test/sql/branches/branch_rebase_reset_concurrent_read_committed_postgres.test
+# description: under READ COMMITTED what a rebase and a reset of one branch meet when the other lands first
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+# a statement of main reads what is committed, a branch attach writes through a catalog of its own at the default level
+set variable writer_catalog meta_writer
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+include test/template/branch_rebase_reset_concurrent_1.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_rebase_reset_concurrent_2.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_rebase_reset_concurrent_3.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+CALL disable_logging()
+
+# the first attempt of a rebase that lost read the reset and sent no batch, the four that landed sent one each
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+----
+4
+
+statement ok
+DETACH dl
