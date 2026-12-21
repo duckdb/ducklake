@@ -791,6 +791,7 @@
         "test/sql/branches/branch_write_flush_conflict.test",
         "test/sql/branches/branch_write_flush_file_deletions.test",
         "test/sql/branches/branch_write_flush_file_deletions_moved.test",
+        "test/sql/branches/branch_write_rebase_file_into_limited_table.test",
         "test/sql/branches/branch_write_flush_no_match_read_committed_postgres.test",
         "test/sql/branches/branch_write_flush_reset.test",
         "test/sql/branches/branch_write_flush_statements.test",
