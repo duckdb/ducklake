@@ -1,0 +1,43 @@
+# name: test/sql/branches/sqlite_wal_branch_rebase_expiry.test
+# description: on a SQLite catalog in WAL mode a rebase frees the snapshot its branch continued from for an expiry
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, the rebase beside the open expiry here ends with one
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# in WAL mode a statement reads while another transaction is open on the catalog
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
+
+# the attach of the branch writes through the catalog of main
+set variable writer_catalog meta
+
+include test/template/branch_rebase_expiry_1.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_rebase_expiry_2.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH dl
