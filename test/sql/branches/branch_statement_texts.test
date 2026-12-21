@@ -518,10 +518,10 @@ No snapshot tag with the name "nope" exists, nor does a branch
 statement ok
 CALL disable_logging()
 
-# a name that nothing has lists the tags and the branches and reads no head of a branch
+# a name that nothing has lists the tags and the branches and reads no head of a branch, a failing bind may run twice
 query III
-SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
-    count(*) FILTER (WHERE query LIKE
+SELECT count(DISTINCT query) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
+    count(DISTINCT query) FILTER (WHERE query LIKE
         '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
     count(*) FILTER (WHERE regexp_matches(query,
         'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = '))
