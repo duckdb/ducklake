@@ -114,19 +114,29 @@ SELECT list(i ORDER BY i) FROM dev.t
 ----
 [1, 2, 10, 11]
 
-statement ok
-CALL ducklake_drop_branch('dl', 'dev')
+# a tenth runs its write statement before the drop, a delete that matches nothing
+statement ok con_early
+BEGIN
 
-# behind the drop a scan of these transactions reads main at the fork, so a delete of a row dev wrote matches nothing
-query I con_delete
-DELETE FROM dev.t WHERE i = 11
+query I con_early
+DELETE FROM dev.t WHERE i = 99
 ----
 0
 
-query I con_delete
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+# behind the drop a statement of a transaction that read its head lists the branches and is refused
+statement error con_delete
+DELETE FROM dev.t WHERE i = 11
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+# so is a scan behind the refused delete
+statement error con_delete
 SELECT list(i ORDER BY i) FROM dev.t
 ----
-[1, 2]
+The branch "dev" that DuckLake "dev" is attached at was dropped
 
 statement ok
 SET VARIABLE connections = (SELECT count FROM duckdb_connection_count())
@@ -134,8 +144,98 @@ SET VARIABLE connections = (SELECT count FROM duckdb_connection_count())
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# the transaction staged nothing, its commit lists the branches and is refused with the text of the chain check alone
-statement error con_delete
+# the commit of the transaction rolls back
+statement ok con_delete
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# it sent nothing to the catalog
+query II
+FROM sent('dev')
+----
+0	0
+
+# no refused transaction is left, so neither is the metadata connection it held
+query I
+SELECT getvariable('connections') - count FROM duckdb_connection_count()
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement error con_update
+UPDATE dev.t SET i = i + 100 WHERE i = 10
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+statement ok con_update
+COMMIT
+
+statement error con_merge
+MERGE INTO dev.t USING (SELECT 10 AS i) s ON t.i = s.i WHEN MATCHED THEN DELETE
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+statement ok con_merge
+COMMIT
+
+# an insert of the rows dev wrote is refused as well
+statement error con_copy
+INSERT INTO dev.t SELECT i + 100 FROM dev.t WHERE i >= 10
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+statement ok con_copy
+COMMIT
+
+# so is a merge that raises an error for a row dev wrote
+statement error con_check
+MERGE INTO dev.t USING (SELECT 10 AS i) s ON t.i = s.i WHEN MATCHED THEN ERROR
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+statement ok con_check
+COMMIT
+
+# so is a merge whose one arm does nothing
+statement error con_nothing
+MERGE INTO dev.t USING (SELECT 10 AS i) s ON t.i = s.i WHEN MATCHED THEN DO NOTHING
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+statement ok con_nothing
+COMMIT
+
+# so is a call that removes no data file
+statement error con_remove
+CALL ducklake_remove_data_files('dev', 't', []::VARCHAR[])
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+statement ok con_remove
+COMMIT
+
+# a transaction that only read commits
+statement ok con_reader
+COMMIT
+
+# an insert of a row is refused as well and stages no file
+statement error con_insert
+INSERT INTO dev.t VALUES (60)
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+statement ok con_insert
+COMMIT
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the delete that ran before the drop staged nothing, its commit is refused with the text of the chain check alone
+statement error con_early
 COMMIT
 ----
 <REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped\s*
@@ -148,90 +248,6 @@ query II
 FROM sent('dev')
 ----
 1	1
-
-# no refused transaction is left, so neither is the metadata connection it held
-query I
-SELECT getvariable('connections') - count FROM duckdb_connection_count()
-----
-1
-
-statement ok
-CALL truncate_duckdb_logs()
-
-query I con_update
-UPDATE dev.t SET i = i + 100 WHERE i = 10
-----
-0
-
-statement error con_update
-COMMIT
-----
-<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped\s*
-
-query I con_merge
-MERGE INTO dev.t USING (SELECT 10 AS i) s ON t.i = s.i WHEN MATCHED THEN DELETE
-----
-0
-
-statement error con_merge
-COMMIT
-----
-<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped\s*
-
-# an insert of the rows dev wrote finds none of them and writes no row
-query I con_copy
-INSERT INTO dev.t SELECT i + 100 FROM dev.t WHERE i >= 10
-----
-0
-
-statement error con_copy
-COMMIT
-----
-<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped\s*
-
-# a merge that raises an error for a row dev wrote finds none and raises nothing
-query I con_check
-MERGE INTO dev.t USING (SELECT 10 AS i) s ON t.i = s.i WHEN MATCHED THEN ERROR
-----
-0
-
-statement error con_check
-COMMIT
-----
-<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped\s*
-
-# a merge whose one arm does nothing counts as a write statement, its commit is refused as well
-query I con_nothing
-MERGE INTO dev.t USING (SELECT 10 AS i) s ON t.i = s.i WHEN MATCHED THEN DO NOTHING
-----
-0
-
-statement error con_nothing
-COMMIT
-----
-<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped\s*
-
-# a call that removes no data file counts as a write statement too, its commit is refused as well
-statement ok con_remove
-CALL ducklake_remove_data_files('dev', 't', []::VARCHAR[])
-
-statement error con_remove
-COMMIT
-----
-<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped\s*
-
-# a transaction that only read commits
-statement ok con_reader
-COMMIT
-
-# an insert stages a file and the commit loop refuses its commit as it does for every staged change
-statement ok con_insert
-INSERT INTO dev.t VALUES (60)
-
-statement error con_insert
-COMMIT
-----
-<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was dropped\s*
 
 # the next transaction of a refused connection ends at its head read
 statement error con_delete
@@ -286,11 +302,11 @@ CALL ducklake_remove_data_files('late', 't', []::VARCHAR[])
 statement ok
 CALL disable_logging()
 
-# each of the four listed the branches at its head read and once more at its commit
+# each of the four listed the branches at its head read, at its commit and behind each of its file lists
 query I
 SELECT branch_listings FROM sent('late')
 ----
-8
+17
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -302,10 +318,11 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement ok
 EXPLAIN DELETE FROM late.t WHERE i = 99
 
+# its plan reads two file lists and lists them behind each
 query I
 SELECT branch_listings FROM sent('late')
 ----
-2
+4
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -322,7 +339,7 @@ SELECT branch_listings FROM sent('late')
 statement ok
 CALL truncate_duckdb_logs()
 
-# a delete that matches nothing and is rolled back lists the branches at its head read alone, a rollback sends nothing
+# a delete that matches nothing and is rolled back lists them at its head read and behind its three file lists
 statement ok
 BEGIN
 
@@ -337,15 +354,16 @@ SET VARIABLE sent_before_rollback = (SELECT statements FROM sent('late'))
 statement ok
 ROLLBACK
 
+# the rollback sends nothing
 query II
 SELECT statements - getvariable('sent_before_rollback'), branch_listings FROM sent('late')
 ----
-0	1
+0	4
 
 statement ok
 CALL truncate_duckdb_logs()
 
-# a read in autocommit and a transaction that only reads list the branches at their head read alone
+# a read lists the branches at its head read or its bind and behind its file list, in autocommit and in a transaction
 query I
 SELECT list(i ORDER BY i) FROM late.t
 ----
@@ -395,7 +413,7 @@ CALL disable_logging()
 query II
 SELECT (SELECT branch_listings FROM sent('late')), (SELECT branch_listings FROM sent('dl'))
 ----
-2	0
+6	0
 
 # by hand the row of late forks one snapshot earlier, a head read finds its id and the chain is another
 statement ok
@@ -431,15 +449,26 @@ DELETE FROM late.t WHERE i = 99
 ----
 0
 
+# stall forks from main and writes a row of its own
+statement ok
+CALL ducklake_create_branch('dl', 'stall')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS stall (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'stall', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO stall.t VALUES (40)
+
 # a delete in autocommit reads its head, stalls in front of its scan and late is dropped meanwhile
-# the filter on i has the scan of the target list its files when it starts
+# the filter on i has the scan of the target list its files when it starts, behind the drop, where it is refused
 concurrentloop threadid 0 2
 
 onlyif threadid=0
 statement error
 DELETE FROM late.t WHERE i >= 0 AND i IN (SELECT 20 WHERE sleep_ms(5000) IS NULL)
 ----
-<REGEX>:.*Failed to commit: The branch "late" that DuckLake "late" is attached at was dropped\s*
+<REGEX>:Invalid Input Error: The branch "late" that DuckLake "late" is attached at was dropped\s*
 
 onlyif threadid=1
 statement ok
@@ -453,6 +482,50 @@ endloop
 
 statement ok
 DETACH late
+
+# the delete of stall waits in its filter for the drop and the drop for that filter, the log carries both signals
+statement ok
+CALL enable_logging('', storage => 'memory', storage_config => {'buffer_size': 1})
+
+# a delete whose filter names no column of t lists its files in its plan, its commit meets the drop of stall
+concurrentloop threadid 0 2
+
+# a side that sees no signal of the other within a minute fails and names it
+onlyif threadid=0
+statement error
+DELETE FROM stall.t WHERE (WITH RECURSIVE gate(done, i) AS (
+        SELECT write_log('the filter of the delete runs', return_value := false), 0
+        UNION ALL
+        SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'stall is dropped'), i + 1
+        FROM gate WHERE NOT done AND i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(done) THEN false ELSE error('no signal of the drop of stall') END FROM gate)
+----
+<REGEX>:.*Failed to commit: The branch "stall" that DuckLake "stall" is attached at was dropped\s*
+
+onlyif threadid=1
+statement ok
+WITH RECURSIVE gate(done, i) AS (
+        SELECT false, 0
+        UNION ALL
+        SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'the filter of the delete runs'), i + 1
+        FROM gate WHERE NOT done AND i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(done) THEN true ELSE error('no signal of the filter of the delete') END FROM gate
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'stall')
+
+onlyif threadid=1
+statement ok
+SELECT write_log('stall is dropped')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+statement ok
+DETACH stall
 
 # main reads its rows and no branch is left
 query I
@@ -515,6 +588,23 @@ SELECT list(i ORDER BY i) FROM to_own.t
 ----
 [1, 2, 30, 31]
 
+# a second transaction of to_main and of to_fork runs a delete that matches nothing before the calls
+statement ok early_to_main
+BEGIN
+
+query I early_to_main
+DELETE FROM to_main.t WHERE i = 99
+----
+0
+
+statement ok early_to_fork
+BEGIN
+
+query I early_to_fork
+DELETE FROM to_fork.t WHERE i = 99
+----
+0
+
 # main merges to_main, to_fork is reset to its fork and to_own to its first snapshot
 statement ok
 CALL ducklake_merge_branch('dl', 'to_main')
@@ -527,17 +617,18 @@ CALL ducklake_reset_branch('dl', 'to_own', version => getvariable('first_own'))
 
 include test/template/branch_lake_state.test_template
 
-# behind the calls a delete of each transaction matches nothing
-query I con_to_main
+# the merge and the reset to the fork removed the row of their branch, a delete behind them is refused
+statement error con_to_main
 DELETE FROM to_main.t WHERE i = 99
 ----
-0
+The branch "to_main" that DuckLake "to_main" is attached at was dropped
 
-query I con_to_fork
+statement error con_to_fork
 DELETE FROM to_fork.t WHERE i = 99
 ----
-0
+The branch "to_fork" that DuckLake "to_fork" is attached at was reset: detach and attach it again
 
+# the reset to a snapshot of the branch left its row without the name, a delete behind it matches nothing
 query I con_to_own
 DELETE FROM to_own.t WHERE i = 99
 ----
@@ -546,18 +637,14 @@ DELETE FROM to_own.t WHERE i = 99
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# the merge and the reset to the fork removed the row of their branch, each commit is refused
-statement error con_to_main
+# the commit of a refused transaction rolls back
+statement ok con_to_main
 COMMIT
-----
-<REGEX>:.*Failed to commit: The branch "to_main" that DuckLake "to_main" is attached at was dropped\s*
 
-statement error con_to_fork
+statement ok con_to_fork
 COMMIT
-----
-<REGEX>:.*Failed to commit: The branch "to_fork" that DuckLake "to_fork" is attached at was (dropped|reset: detach and attach it again)\s*
 
-# the reset to a snapshot of the branch left its row without the name, its commit is refused as well
+# the commit of the delete that matched nothing is refused
 statement error con_to_own
 COMMIT
 ----
@@ -566,11 +653,38 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# each refused commit sent the branch listing and nothing else
+# a commit that rolled back sent nothing, the refused commit sent the branch listing and nothing else
 query II
 FROM sent('to_main') UNION ALL FROM sent('to_fork') UNION ALL FROM sent('to_own')
 ----
+0	0
+0	0
 1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the deletes that ran before the calls staged nothing, each commit is refused
+statement error early_to_main
+COMMIT
+----
+<REGEX>:.*Failed to commit: The branch "to_main" that DuckLake "to_main" is attached at was dropped\s*
+
+statement error early_to_fork
+COMMIT
+----
+<REGEX>:.*Failed to commit: The branch "to_fork" that DuckLake "to_fork" is attached at was (dropped|reset: detach and attach it again)\s*
+
+statement ok
+CALL disable_logging()
+
+# each refused commit sent the branch listing and nothing else
+query II
+FROM sent('to_main') UNION ALL FROM sent('to_fork')
+----
 1	1
 1	1
 
@@ -634,40 +748,36 @@ CALL ducklake_create_branch('dl', 'again_merge')
 
 include test/template/branch_lake_state.test_template
 
-# behind the calls a delete of each transaction matches nothing
-query I con_again_drop
+# each name stands again under another id, a delete behind the calls is refused
+statement error con_again_drop
 DELETE FROM again_drop.t WHERE i = 99
 ----
-0
+The branch "again_drop" that DuckLake "again_drop" is attached at was reset: detach and attach it again
 
-query I con_again_merge
+statement error con_again_merge
 DELETE FROM again_merge.t WHERE i = 99
 ----
-0
+The branch "again_merge" that DuckLake "again_merge" is attached at was reset: detach and attach it again
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# each name stands again under another id, each commit is refused
-statement error con_again_drop
+# the commit of each rolls back
+statement ok con_again_drop
 COMMIT
-----
-<REGEX>:.*Failed to commit: The branch "again_drop" that DuckLake "again_drop" is attached at was (dropped|reset: detach and attach it again)\s*
 
-statement error con_again_merge
+statement ok con_again_merge
 COMMIT
-----
-<REGEX>:.*Failed to commit: The branch "again_merge" that DuckLake "again_merge" is attached at was (dropped|reset: detach and attach it again)\s*
 
 statement ok
 CALL disable_logging()
 
-# each refused commit sent the branch listing and nothing else
+# neither commit sent a statement
 query II
 FROM sent('again_drop') UNION ALL FROM sent('again_merge')
 ----
-1	1
-1	1
+0	0
+0	0
 
 # the next statement of each connection ends at its head read, which finds the name under another id
 statement error con_again_drop

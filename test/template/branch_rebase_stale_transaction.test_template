@@ -1,0 +1,151 @@
+# A rebase and a merge in a transaction that read main before the branch row was written, on dl and meta with limit 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# the creation is snapshot 3 of main, the branch continues from 2 and commits its snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the branch writes through a metadata catalog of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+DETACH dev
+
+# a transaction reads main at its snapshot 3
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+1
+
+# main commits its snapshot 4 and the branch is rebased onto it as snapshot 5
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+3	5
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	dev	0	4
+
+# the open transaction reads the new branch row beside its snapshot of main, the dry run of its rebase is a conflict
+statement error con1
+SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+Transaction conflict - attempting to rebase branch "dev" - but it continues from snapshot 4 of main and this transaction reads main at snapshot 3
+
+statement ok con1
+ROLLBACK
+
+# a rebase that is no dry run is the same conflict, main commits its snapshot 6 and the second rebase is snapshot 7
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+2
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+5	7
+
+statement error con1
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Transaction conflict - attempting to rebase branch "dev" - but it continues from snapshot 6 of main and this transaction reads main at snapshot 5
+
+statement ok con1
+ROLLBACK
+
+# a branch created behind the read of a transaction continues from a snapshot the transaction does not read either
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+3
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement error con1
+SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'late', dry_run => true)
+----
+Transaction conflict - attempting to rebase branch "late" - but it continues from snapshot 8 of main and this transaction reads main at snapshot 7
+
+statement ok con1
+ROLLBACK
+
+# a new transaction plans the branch above the head of main and rebases it as snapshot 10
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+7	10
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+7	10
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	late	0	8
+5	dev	0	9
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+10
+
+# a merge in a transaction that read main before a rebase is a conflict that names both snapshots
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+4
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+10	12
+
+statement error con1
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Transaction conflict - attempting to merge branch "dev" - but it continues from snapshot 11 of main and this transaction reads main at snapshot 10
+
+statement ok con1
+ROLLBACK

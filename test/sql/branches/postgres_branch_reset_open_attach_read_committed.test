@@ -30,14 +30,20 @@ SET VARIABLE open_dry_run = '[3, 6]'
 
 set variable open_dry_run <variable:open_dry_run>
 
+# a scan lists the branches at its head read and again behind its file list
+statement ok
+SET VARIABLE scan_reads = 3
+
+set variable scan_reads <variable:scan_reads>
+
 include test/template/branch_reset_open_attach_own_snapshot.test_template
 
-# a statement reads what is committed when it runs, the dropped commit is gone and the name reads snapshot 2 of main
-query IIII con1
+# a statement reads what is committed when it runs, the row of the branch id is gone and the statement is refused
+statement error con1
 SELECT (SELECT id FROM at_new.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_new.t),
     (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_new.snapshots()),
     (SELECT list(i ORDER BY i) FROM at_new.t AT (VERSION => 'dev'))
 ----
-5	[1, 2, 3, 4, 30, 40]	[0, 1, 2, 3, 4]	[1, 2, 3, 4]
+The branch "dev" that DuckLake "at_new" is attached at was reset: detach and attach it again
 
 include test/template/branch_reset_open_attach_fork.test_template
