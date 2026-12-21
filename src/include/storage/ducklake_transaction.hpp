@@ -366,10 +366,10 @@ public:
 	                                     set<DataFileIndex> data_files = {});
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
 	//! Marks that the transaction called a flush through an attach at a branch, prepared for a prepared statement
-	void MarkBranchFlush(bool prepared);
+	void MarkBranchFlush(ClientContext &context, bool prepared);
 	bool HoldsBranchFlush();
 	//! Whether a prepared statement of another query bound the flush and no flush ran since
-	bool HoldsPreparedBranchFlush();
+	bool HoldsPreparedBranchFlush(ClientContext &context);
 	//! Refuses what a transaction that flushes on a branch holds beside its flush
 	[[noreturn]] void ThrowBranchFlushNotAlone() const;
 

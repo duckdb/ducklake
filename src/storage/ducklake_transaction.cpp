@@ -2979,11 +2979,11 @@ bool DuckLakeTransaction::InlinedFileDeletionsFlushed(TableIndex table_id) {
 	return state->flushed_inlined_file_deletions.count(table_id) > 0;
 }
 
-void DuckLakeTransaction::MarkBranchFlush(bool prepared) {
+void DuckLakeTransaction::MarkBranchFlush(ClientContext &context, bool prepared) {
 	lock_guard<mutex> guard(flushed_inlined_lock);
 	state->holds_branch_flush = true;
 	// only a prepared flush is bound a second time, by the statement that executes it
-	state->branch_flush_query = prepared ? GetActiveQuery() : MAXIMUM_QUERY_ID;
+	state->branch_flush_query = prepared ? context.transaction.GetActiveQuery() : MAXIMUM_QUERY_ID;
 }
 
 bool DuckLakeTransaction::HoldsBranchFlush() {
@@ -2991,11 +2991,11 @@ bool DuckLakeTransaction::HoldsBranchFlush() {
 	return state->holds_branch_flush;
 }
 
-bool DuckLakeTransaction::HoldsPreparedBranchFlush() {
+bool DuckLakeTransaction::HoldsPreparedBranchFlush(ClientContext &context) {
 	lock_guard<mutex> guard(flushed_inlined_lock);
 	// a flush operator that ran left its inlined table in the list
-	return state->branch_flush_query != MAXIMUM_QUERY_ID && state->branch_flush_query != GetActiveQuery() &&
-	       state->flushed_inlined_tables.empty();
+	return state->branch_flush_query != MAXIMUM_QUERY_ID &&
+	       state->branch_flush_query != context.transaction.GetActiveQuery() && state->flushed_inlined_tables.empty();
 }
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {

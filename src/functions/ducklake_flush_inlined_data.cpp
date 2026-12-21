@@ -481,7 +481,7 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 	bool on_branch = ducklake_catalog.OnBranch();
 	bool prepared = input.binder->GetBindingMode() == BindingMode::PREPARE;
 	// the statement that executes a prepared flush binds it again
-	if (on_branch && !(prepared && transaction.HoldsPreparedBranchFlush()) &&
+	if (on_branch && !(prepared && transaction.HoldsPreparedBranchFlush(context)) &&
 	    (transaction.ChangesMade() || transaction.HoldsBranchFlush())) {
 		transaction.ThrowBranchFlushNotAlone();
 	}
@@ -499,7 +499,7 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 	auto tables_in_scope = DuckLakeBaseMetadataFunction::GetTablesInScope(context, ducklake_catalog, schema, table);
 	if (on_branch) {
 		// set before the first listing and write, a transaction that flushes on a branch holds nothing else
-		transaction.MarkBranchFlush(prepared);
+		transaction.MarkBranchFlush(context, prepared);
 	}
 	for (auto &table_ref : tables_in_scope) {
 		auto &table_entry = table_ref.get();
