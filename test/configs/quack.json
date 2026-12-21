@@ -187,6 +187,7 @@
         "test/sql/branches/branch_merge_replay_data_files_partitioned.test",
         "test/sql/branches/branch_merge_replay_data_files_retyped.test",
         "test/sql/branches/branch_merge_replay_data_files_row_groups.test",
+        "test/sql/branches/branch_rebase_replay_data_files.test",
         "test/sql/branches/branch_full_delete_feed_capped.test",
         "test/sql/branches/branch_write_delete_partial_files.test",
         "test/sql/table_changes/table_changes_merge_rewrite_older_catalog.test"

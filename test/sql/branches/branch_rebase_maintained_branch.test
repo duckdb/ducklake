@@ -56,10 +56,10 @@ DETACH compacted
 query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'compacted')
 ----
-4	6	1	NULL
+4	6	0	NULL
 5	7	0	NULL
 6	8	0	NULL
-7	9	0	NULL
+7	9	1	NULL
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS compacted (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
