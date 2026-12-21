@@ -604,6 +604,7 @@
         "test/sql/branches/branch_write_names.test",
         "test/sql/branches/branchless_skips_guards.test",
         "test/sql/branches/postgres_branch_create_from_branch_beside_expiry_read_committed.test",
+        "test/sql/branches/postgres_branch_create_from_branch_held_listing.test",
         "test/sql/branches/postgres_branch_create_from_branch_read_committed.test",
         "test/sql/branches/postgres_branch_create_from_branch_reset_read_committed.test",
         "test/sql/branches/sqlite_branch_without_id.test",

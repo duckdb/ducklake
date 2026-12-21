@@ -638,3 +638,9 @@ statement error
 CALL ducklake_create_branch('dl', 'x', from_branch => 'dev')
 ----
 A branch with the name "dev" does not exist
+
+# a call its lookups refuse lists again as well and is not told that the version is no snapshot of dev
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'dev', version => 99)
+----
+A branch with the name "dev" does not exist
