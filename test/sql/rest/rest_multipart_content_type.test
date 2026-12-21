@@ -35,6 +35,12 @@ SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/
 ----
 200
 
+# A parameter without a value before the boundary is skipped.
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('mime_body'), content_type := 'multipart/mixed; flag; boundary=part')
+----
+200
+
 # An equals sign in the quoted boundary belongs to its value.
 query I
 SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', replace(getvariable('mime_body'), '--part', '--p=art'), content_type := 'multipart/mixed; boundary="p=art"; x-extra=value')
@@ -48,6 +54,16 @@ SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/
 200
 
 # An empty or unrelated parameter is not the required boundary.
+query IT
+SELECT status, response->'error'->>'type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('mime_body'), content_type := 'multipart/mixed')
+----
+400	Invalid Input
+
+query IT
+SELECT status, response->'error'->>'type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('mime_body'), content_type := 'multipart/mixed; boundary=')
+----
+400	Invalid Input
+
 query IT
 SELECT status, response->'error'->>'type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('mime_body'), content_type := 'multipart/mixed; x-boundary=part')
 ----
