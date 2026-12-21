@@ -98,7 +98,8 @@ idx_t EstimateIdentifierMemory(const vector<Identifier> &names) {
 idx_t EstimateExpressionMemory(const ParsedExpression &expression) {
 	// the largest expression node stands in for all of them
 	idx_t estimate = sizeof(FunctionExpression) + ALLOCATION_OVERHEAD;
-	estimate += expression.GetAlias().GetIdentifierName().size();
+	// an unaliased expression has an unset alias, which has no name to read
+	estimate += expression.GetAlias().size();
 	switch (expression.GetExpressionClass()) {
 	case ExpressionClass::CONSTANT:
 		estimate += expression.Cast<ConstantExpression>().GetLiteral().text.size();
@@ -135,7 +136,7 @@ idx_t EstimateTypeInfoMemory(const LogicalType &type) {
 	case LogicalTypeId::STRUCT: {
 		idx_t estimate = sizeof(StructTypeInfo);
 		for (const auto &child : StructType::GetChildTypes(type)) {
-			estimate += sizeof(child) + child.first.GetIdentifierName().size() + EstimateTypeInfoMemory(child.second);
+			estimate += sizeof(child) + child.first.size() + EstimateTypeInfoMemory(child.second);
 		}
 		return estimate;
 	}
@@ -515,7 +516,7 @@ void DuckLakeCatalog::DropSchema(ClientContext &context, DropInfo &info) {
 	}
 	auto &ducklake_schema = schema->Cast<DuckLakeSchemaEntry>();
 	ducklake_schema.TryDropSchema(transaction, info.cascade);
-	transaction.transaction->Cast<DuckLakeTransaction>().DropEntry(*schema);
+	transaction.transaction->Cast<DuckLakeTransaction>().DropEntry(context, *schema);
 }
 
 void DuckLakeCatalog::ScanSchemas(ClientContext &context, std::function<void(SchemaCatalogEntry &)> callback) {
@@ -571,6 +572,16 @@ string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableI
 
 optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
                                                                           TableIndex table_id, idx_t schema_version) {
+	if (!OnBranch()) {
+		// a table without a version row above the version is the table of the transaction's snapshot
+		auto last_change = GetTableSchemaVersions(transaction, table_id).last_change;
+		if (last_change.IsValid() && last_change.GetIndex() <= schema_version) {
+			auto current = GetEntryById(transaction, transaction.GetSnapshot(), table_id);
+			if (current) {
+				return &current->Cast<DuckLakeTableEntry>();
+			}
+		}
+	}
 	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version);
 	auto entry = GetEntryById(transaction, snapshot, table_id);
 	if (!entry) {
@@ -1026,7 +1037,8 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 		}
 		KeepCallableImplementations(macro);
 		auto &schema_entry = *schema;
-		auto create_macro = CreateMacroInfoFromDucklake(*transaction.context.lock(), macro, schema_entry.name);
+		// the loaded schema is cached for all connections, so the default values are cast on the metadata connection
+		auto create_macro = CreateMacroInfoFromDucklake(*transaction.GetConnection().context, macro, schema_entry.name);
 		unique_ptr<CatalogEntry> macro_catalog_entry;
 		if (create_macro->type == CatalogType::MACRO_ENTRY) {
 			macro_catalog_entry =
@@ -1297,7 +1309,8 @@ optional_ptr<SchemaCatalogEntry> DuckLakeCatalog::LookupSchema(CatalogTransactio
 			entry = duck_transaction.GetTransactionLocalSchema(nullptr, lookup.GetEntryIdentifier());
 		}
 		if (!entry) {
-			auto &schemas = GetSchemaForSnapshot(duck_transaction, duck_transaction.GetSnapshot(at_clause));
+			auto snapshot = duck_transaction.GetSnapshot(at_clause, SnapshotBound::TIME_TRAVEL, transaction.context);
+			auto &schemas = GetSchemaForSnapshot(duck_transaction, snapshot);
 			entry = schemas.GetEntry(lookup.GetEntryName());
 			if (entry && !at_clause && duck_transaction.IsDeleted(*entry)) {
 				entry = nullptr;
@@ -1567,7 +1580,8 @@ void DuckLakeCatalog::VerifyWritable() const {
 }
 
 void DuckLakeCatalog::VerifyCheckpointStep(ClientContext &context) const {
-	auto checkpoint = context.registered_state->Get<DuckLakeCheckpointState>(DuckLakeCheckpointState::KEY);
+	auto checkpoint =
+	    context.GetContext().GetRegisteredState().Get<DuckLakeCheckpointState>(DuckLakeCheckpointState::KEY);
 	if (!checkpoint || RefersToSameObject(checkpoint->catalog, *this)) {
 		return;
 	}
@@ -1681,18 +1695,22 @@ DuckLakeTableSchemaVersions DuckLakeCatalog::GetTableSchemaVersions(DuckLakeTran
 	return schema_versions;
 }
 
-optional_idx DuckLakeCatalog::TryGetSchemaVersionBeginSnapshot(TableIndex table_id, idx_t schema_version) {
+bool DuckLakeCatalog::TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version,
+                                                     DuckLakeSnapshot &result) {
 	lock_guard<mutex> guard(schema_version_snapshot_lock);
-	auto entry = schema_version_begin_snapshots.find(make_pair(table_id.index, schema_version));
-	if (entry == schema_version_begin_snapshots.end()) {
-		return optional_idx();
+	auto entry = schema_version_row_snapshots.find(make_pair(table_id.index, schema_version));
+	if (entry == schema_version_row_snapshots.end()) {
+		return false;
 	}
-	return entry->second;
+	result = DuckLakeSnapshot(entry->second.first, entry->second.second, 0, 0);
+	return true;
 }
 
-void DuckLakeCatalog::CacheSchemaVersionBeginSnapshot(TableIndex table_id, idx_t schema_version, idx_t begin_snapshot) {
+void DuckLakeCatalog::CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version,
+                                                    DuckLakeSnapshot snapshot) {
 	lock_guard<mutex> guard(schema_version_snapshot_lock);
-	schema_version_begin_snapshots[make_pair(table_id.index, schema_version)] = begin_snapshot;
+	schema_version_row_snapshots[make_pair(table_id.index, schema_version)] =
+	    make_pair(snapshot.snapshot_id, snapshot.schema_version);
 }
 
 bool DuckLakeCatalog::ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id) {

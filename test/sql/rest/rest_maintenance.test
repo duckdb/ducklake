@@ -44,7 +44,7 @@ FROM dl.t ORDER BY ALL
 
 # rewrite files with many deletes
 statement ok
-INSERT INTO dl.t SELECT range FROM range(4, 100)
+INSERT INTO dl.t SELECT range FROM range(4, 101)
 
 statement ok
 CALL ducklake_merge_adjacent_files('dl')
@@ -52,8 +52,16 @@ CALL ducklake_merge_adjacent_files('dl')
 statement ok
 DELETE FROM dl.t WHERE i > 10
 
-statement ok
-CALL ducklake_rewrite_data_files('dl', delete_threshold := 0.5)
+# A threshold just above the deleted fraction must leave the file alone.
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('dl', delete_threshold := 0.9000001)
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('dl', delete_threshold := 0.9)
+----
+1
 
 query II
 SELECT count(*), sum(i) FROM dl.t
