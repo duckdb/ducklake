@@ -2,7 +2,7 @@
 # description: Lake with empty and populated sorted tables, a sorted table of 200 overlapping files and an inlined one
 # group: [fixtures]
 
-argument lake sorted_v1
+argument lake sorted_v2
 
 cache_file ${lake}_ready.marker
 
@@ -12,16 +12,20 @@ load
 @attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
 CALL lake.set_option('data_inlining_row_limit', 0);
 CREATE TABLE lake.ins (k BIGINT, v VARCHAR, x DOUBLE);
+CREATE TABLE lake.ins_inl (k BIGINT, v VARCHAR, x DOUBLE);
 CREATE TABLE lake.frag (k BIGINT, v VARCHAR, x DOUBLE);
 CREATE TABLE lake.inl (k BIGINT, v VARCHAR, x DOUBLE);
 CREATE TABLE lake.probe (k BIGINT, v VARCHAR, x DOUBLE);
 ALTER TABLE lake.ins SET SORTED BY (k);
+ALTER TABLE lake.ins_inl SET SORTED BY (k);
 ALTER TABLE lake.frag SET SORTED BY (k);
 ALTER TABLE lake.inl SET SORTED BY (k);
 ALTER TABLE lake.probe SET SORTED BY (k);
 CALL lake.set_option('target_file_size', '4MB', table_name => 'ins');
+CALL lake.set_option('target_file_size', '4MB', table_name => 'ins_inl');
 CALL lake.set_option('target_file_size', '4MB', table_name => 'probe');
 CALL lake.set_option('data_inlining_row_limit', 1000000, table_name => 'inl');
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'ins_inl');
 INSERT INTO lake.probe SELECT (i * 7919) % 5000000, 'v' || i, i * 0.5 FROM range(5000000) t(i);
 BEGIN;
 @for f in range(200)
