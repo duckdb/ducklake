@@ -159,11 +159,15 @@ FROM meta.ducklake_file_visibility WHERE data_file_id = getvariable('referenced_
 statement ok
 CALL ducklake_merge_adjacent_files('dl', 'u')
 
-query II
-SELECT (SELECT COUNT(*) FROM ducklake_list_files('dl', 'u')),
-       (SELECT COUNT(*) FROM meta.ducklake_data_file WHERE data_file_id = getvariable('referenced_file'))
+query I
+SELECT COUNT(*) FROM ducklake_list_files('dl', 'u')
 ----
-1	1
+1
+
+query I
+SELECT COUNT(*) FROM meta.ducklake_data_file WHERE data_file_id = getvariable('referenced_file')
+----
+1
 
 statement ok
 CALL ducklake_drop_branch('dl', 'second')
