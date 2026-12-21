@@ -1,4 +1,5 @@
-# Picks onto a branch on lake and meta, needs {branch_meta}, {stale_attempts}, {view_lands}, lake with inlining 0
+# Picks onto a branch on lake and meta, needs {branch_meta}, {stale_attempts}, {view_lands}, {row_checks}, lake with
+# inlining 0
 
 # the setting is global, a commit of any connection is sent again without a wait
 statement ok
@@ -207,10 +208,17 @@ SELECT (list(pick_read(query) ORDER BY timestamp))[1:5] FROM duckdb_logs_parsed(
 ----
 [head of dev, branch rows, branch rows, commit, picked snapshots]
 
+# where the catalog shows the commits of others the row of the attach is checked once more ahead of the commit
+query I
+SELECT count(*) FROM (SELECT pick_read(query) AS read, timestamp FROM duckdb_logs_parsed('DuckLakeMetadata')
+    ORDER BY timestamp OFFSET 5 LIMIT {row_checks}) WHERE read = 'branch rows'
+----
+{row_checks}
+
 # its commit reads the picked snapshots behind the changes of dev and ahead of the branch rows and the id counter
 query I
 SELECT list(read ORDER BY timestamp) FROM (SELECT pick_read(query) AS read, timestamp
-    FROM duckdb_logs_parsed('DuckLakeMetadata') ORDER BY timestamp OFFSET 5)
+    FROM duckdb_logs_parsed('DuckLakeMetadata') ORDER BY timestamp OFFSET 5 + {row_checks})
 WHERE read IN ('changes of dev', 'picked snapshots', 'branch rows', 'id counter')
 ----
 [changes of dev, picked snapshots, branch rows, id counter]

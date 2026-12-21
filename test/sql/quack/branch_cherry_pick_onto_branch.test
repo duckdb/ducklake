@@ -25,6 +25,9 @@ set variable stale_attempts 0
 # and the first attempt reads the rows of now
 set variable view_lands 0
 
+# a client sees the commits of others, the row of its attach is listed once more ahead of a commit
+set variable row_checks 1
+
 include test/template/branch_cherry_pick_onto_branch.test_template
 
 include test/template/branch_write_invariants.test_template

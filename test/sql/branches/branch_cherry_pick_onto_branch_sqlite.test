@@ -31,6 +31,9 @@ set variable stale_attempts 1
 # the attempt behind it reads the rows of now
 set variable view_lands 0
 
+# a transaction keeps its snapshot and sends no check of the row of its attach ahead of a commit
+set variable row_checks 0
+
 include test/template/branch_cherry_pick_onto_branch.test_template
 
 include test/template/branch_write_invariants.test_template

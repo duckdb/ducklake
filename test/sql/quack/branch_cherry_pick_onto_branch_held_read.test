@@ -229,7 +229,7 @@ endloop
 statement ok
 CALL disable_logging()
 
-# tgt lists the branches behind its head, the call read the snapshot rows again behind its listing and the branches last
+# tgt lists the branches behind its head, the call checked its row behind its listing and read the snapshot rows again
 query T
 SELECT list(read ORDER BY ended) FROM (SELECT ended, CASE
     WHEN query LIKE '%FROM %ducklake_snapshot WHERE (branch_id = 3 AND snapshot_id = 7)%' THEN 'snapshot rows'
@@ -238,7 +238,7 @@ SELECT list(read ORDER BY ended) FROM (SELECT ended, CASE
     WHEN query LIKE '%FROM %ducklake_data_file f JOIN%' THEN 'listing' END AS read FROM logged('tgt'))
 WHERE read IS NOT NULL
 ----
-[branch rows, branch rows, snapshot rows, column rows, listing, snapshot rows, branch rows]
+[branch rows, branch rows, snapshot rows, column rows, listing, branch rows, snapshot rows, branch rows]
 
 # the same call in a new transaction is told that the snapshot was expired
 statement error

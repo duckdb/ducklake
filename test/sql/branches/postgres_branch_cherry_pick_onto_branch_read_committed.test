@@ -33,6 +33,9 @@ set variable stale_attempts 1
 # and behind a drop of its source it reads what its call read and lands it
 set variable view_lands 1
 
+# and sends no check of the row of its attach ahead of a commit
+set variable row_checks 0
+
 include test/template/branch_cherry_pick_onto_branch.test_template
 
 include test/template/branch_write_invariants.test_template
