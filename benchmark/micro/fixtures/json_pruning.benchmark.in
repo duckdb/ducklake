@@ -1,0 +1,25 @@
+# name: benchmark/micro/fixtures/json_pruning.benchmark.in
+# description: Read-only lake with 1024 small files with disjoint values of a column created as JSON
+# group: [fixtures]
+
+cache_file json_pruning_ready.marker
+
+# The values are strings of one length, so their order as JSON text is the order of the ids
+load
+@create json_pruning
+@attach json_pruning AS lake (DATA_PATH '${BENCHMARK_DIR}/json_pruning_data')
+CREATE TABLE lake.j (id BIGINT, c JSON);
+CALL lake.set_option('parquet_row_group_size', 2048, table_name => 'j');
+SET ducklake_target_file_size = '4KB';
+INSERT INTO lake.j SELECT i, to_json(printf('k%07d', i)) FROM range(1024 * 2048) t(i);
+RESET ducklake_target_file_size;
+SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 'j')) < 1000
+THEN error('j must consist of ~1024 small files') END;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+@seal json_pruning
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/json_pruning_ready.marker' (FORMAT CSV);
+@attach json_pruning AS lake (READ_ONLY)
+
+reload
+@attach json_pruning AS lake (READ_ONLY)
