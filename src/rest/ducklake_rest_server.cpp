@@ -786,6 +786,9 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 		throw BinderException("ducklake_rest_serve: files_per_page has to be larger than 0");
 	}
 
+	auto defaults = ToStringMap(defaults_val);
+	auto overrides = ToStringMap(overrides_val);
+
 	auto &registry = DuckLakeRESTServerRegistry::Get();
 	// a server that already listens on this address serves the catalog as well
 	optional_ptr<DuckLakeRESTServer> server;
@@ -832,7 +835,7 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 		server->SetFilesPerPage(files_per_page_val.GetValue<idx_t>());
 	}
 	if (!defaults_val.IsNull() || !overrides_val.IsNull()) {
-		server->SetClientProperties(ToStringMap(defaults_val), ToStringMap(overrides_val));
+		server->SetClientProperties(std::move(defaults), std::move(overrides));
 	}
 	server->AddCatalog(prefix, std::move(db), catalog_name, branch_id, std::move(inlined_data_path));
 	auto listen_uri = server->ListenURI() + "/" + prefix;

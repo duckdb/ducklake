@@ -272,6 +272,21 @@ A DuckLake attached at a branch does not support resetting branches yet: reset a
 
 include test/template/branch_lake_state.test_template
 
+# rebasing a branch, the refusal answers ahead of the check of the name
+statement error
+CALL ducklake_rebase_branch('dev', 'main')
+----
+A DuckLake attached at a branch does not support rebasing branches yet: rebase branches on an attach of main
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_rebase_branch('dev', NULL, dry_run => true)
+----
+A DuckLake attached at a branch does not support rebasing branches yet: rebase branches on an attach of main
+
+include test/template/branch_lake_state.test_template
+
 # also in a transaction that cannot write
 statement ok
 BEGIN TRANSACTION READ ONLY
@@ -386,7 +401,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-44	1
+46	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok

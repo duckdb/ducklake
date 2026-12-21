@@ -63,6 +63,16 @@ DESCRIBE SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
 
 statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+DESCRIBE SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
 CALL ducklake_cherry_pick('dl', 'dev', 1)
 ----
 DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
@@ -108,6 +118,11 @@ DuckLake 1.1 does not support branches
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
+----
+DuckLake 1.1 does not support branches
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
 ----
 DuckLake 1.1 does not support branches
 

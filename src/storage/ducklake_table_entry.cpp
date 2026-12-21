@@ -978,6 +978,73 @@ static bool IsTimestampWithoutTimeZone(const LogicalType &type) {
 	return LogicalType::TypeIsTimestamp(type) && type.id() != LogicalTypeId::TIMESTAMP_TZ;
 }
 
+//! Whether a promotion can turn two different values into one
+static bool PromotionCanMergeValues(const LogicalType &source, const LogicalType &target) {
+	switch (source.id()) {
+	case LogicalTypeId::SQLNULL:
+		// the type NULL has no values
+		return false;
+	default:
+		break;
+	}
+	switch (target.id()) {
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+		// two times without a time zone can be one instant in the time zone of a reader
+		return true;
+	case LogicalTypeId::DECIMAL:
+		// a smaller scale rounds
+		return source.id() == LogicalTypeId::DECIMAL && DecimalType::GetScale(target) < DecimalType::GetScale(source);
+	case LogicalTypeId::FLOAT:
+	case LogicalTypeId::DOUBLE: {
+		bool is_float = target.id() == LogicalTypeId::FLOAT;
+		if (source.id() == LogicalTypeId::FLOAT) {
+			return false;
+		}
+		idx_t mantissa_bits = is_float ? std::numeric_limits<float>::digits : std::numeric_limits<double>::digits;
+		if (source.id() == LogicalTypeId::DECIMAL) {
+			// a decimal whose digits fit in the mantissa keeps its values apart
+			return Hugeint::POWERS_OF_TEN[DecimalType::GetWidth(source)] > (int64_t(1) << mantissa_bits);
+		}
+		// an integer type that is no wider than the mantissa keeps every value
+		return !source.IsIntegral() || GetTypeIdSize(source.InternalType()) * 8 > mantissa_bits;
+	}
+	default:
+		return false;
+	}
+}
+
+//! Finds a promotion below a map key that can make two keys equal
+static bool FindMergingKeyPromotion(const LogicalType &source, const LogicalType &target, bool in_key,
+                                    LogicalType &key_source, LogicalType &key_target) {
+	if (!DuckLakeTypes::IsNested(source) || source.id() != target.id()) {
+		if (!in_key || !TypePromotionIsAllowed(source, target) || !PromotionCanMergeValues(source, target)) {
+			return false;
+		}
+		key_source = source;
+		key_target = target;
+		return true;
+	}
+	identifier_map_t<LogicalType> target_children;
+	for (auto &target_child : LogicalType::GetNamedChildTypes(target)) {
+		target_children.emplace(target_child.first, target_child.second);
+	}
+	auto source_children = LogicalType::GetNamedChildTypes(source);
+	for (idx_t child_idx = 0; child_idx < source_children.size(); child_idx++) {
+		auto entry = target_children.find(source_children[child_idx].first);
+		if (entry == target_children.end()) {
+			continue;
+		}
+		// the first child of a map is its key
+		bool child_in_key = in_key || (source.id() == LogicalTypeId::MAP && child_idx == 0);
+		if (FindMergingKeyPromotion(source_children[child_idx].second, entry->second, child_in_key, key_source,
+		                            key_target)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static bool IsSimpleCast(const ParsedExpression &expr) {
 	if (expr.GetExpressionType() != ExpressionType::OPERATOR_CAST) {
 		return false;
@@ -1132,6 +1199,14 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	auto &field_id = GetFieldId(col.Physical());
 	if (!IsSimpleCast(*info.expression)) {
 		throw NotImplementedException("Column type cannot be modified using an expression");
+	}
+	LogicalType key_source;
+	LogicalType key_target;
+	// the stored keys are cast when they are read, an ALTER does not see them
+	if (FindMergingKeyPromotion(field_id.Type(), info.target_type, false, key_source, key_target)) {
+		throw CatalogException("Cannot change type of column %s from %s to %s - a map key cannot change from %s to "
+		                       "%s, different keys could become equal",
+		                       col.Name(), field_id.Type(), info.target_type, key_source, key_target);
 	}
 	auto change_info = make_uniq<ColumnChangeInfo>();
 	// only a nested target adds fields, they are numbered from a copy that travels to the new entry

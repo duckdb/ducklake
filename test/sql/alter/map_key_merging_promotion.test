@@ -1,0 +1,310 @@
+# name: test/sql/alter/map_key_merging_promotion.test
+# description: A type change that can make two keys of a map equal is refused, the files keep the keys they have
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/map_key_merging_promotion/')
+
+statement ok
+CREATE TABLE ducklake.t (id INTEGER, c MAP(BIGINT, VARCHAR))
+
+statement ok
+INSERT INTO ducklake.t VALUES (1, MAP {16777216: 'a', 16777217: 'b'}), (2, MAP {1: 'x'})
+
+# 16777216 and 16777217 are the same FLOAT
+statement error
+ALTER TABLE ducklake.t ALTER c SET DATA TYPE MAP(FLOAT, VARCHAR)
+----
+<REGEX>:.*Cannot change type of column "c" from MAP\(BIGINT, VARCHAR\) to MAP\(FLOAT, VARCHAR\) - a map key cannot change from BIGINT to FLOAT, different keys could become equal.*
+
+statement error
+ALTER TABLE ducklake.t ALTER c SET DATA TYPE MAP(DOUBLE, VARCHAR)
+----
+<REGEX>:.*a map key cannot change from BIGINT to DOUBLE, different keys could become equal.*
+
+query II
+SELECT id, c FROM ducklake.t ORDER BY id
+----
+1	{16777216=a, 16777217=b}
+2	{1=x}
+
+# a promotion that keeps every key apart is accepted, and then the same rule holds for the new type
+statement ok
+ALTER TABLE ducklake.t ALTER c SET DATA TYPE MAP(HUGEINT, VARCHAR)
+
+statement error
+ALTER TABLE ducklake.t ALTER c SET DATA TYPE MAP(DOUBLE, VARCHAR)
+----
+<REGEX>:.*a map key cannot change from HUGEINT to DOUBLE, different keys could become equal.*
+
+query II
+SELECT id, c FROM ducklake.t ORDER BY id
+----
+1	{16777216=a, 16777217=b}
+2	{1=x}
+
+# every INTEGER is a DOUBLE of its own, not a FLOAT of its own
+statement ok
+CREATE TABLE ducklake.exact (c MAP(INTEGER, VARCHAR), s MAP(SMALLINT, VARCHAR), f MAP(FLOAT, VARCHAR))
+
+statement ok
+INSERT INTO ducklake.exact VALUES (MAP {16777216: 'a', 16777217: 'b'}, MAP {1: 'x', 2: 'y'}, MAP {1.5: 'p', 0.1: 'q'})
+
+statement error
+ALTER TABLE ducklake.exact ALTER c SET DATA TYPE MAP(FLOAT, VARCHAR)
+----
+<REGEX>:.*a map key cannot change from INTEGER to FLOAT, different keys could become equal.*
+
+statement ok
+ALTER TABLE ducklake.exact ALTER c SET DATA TYPE MAP(DOUBLE, VARCHAR)
+
+statement ok
+ALTER TABLE ducklake.exact ALTER s SET DATA TYPE MAP(FLOAT, VARCHAR)
+
+statement ok
+ALTER TABLE ducklake.exact ALTER f SET DATA TYPE MAP(DOUBLE, VARCHAR)
+
+query III
+SELECT c, s, f FROM ducklake.exact
+----
+{16777216.0=a, 16777217.0=b}	{1.0=x, 2.0=y}	{1.5=p, 0.10000000149011612=q}
+
+# the same widths without a sign
+statement ok
+CREATE TABLE ducklake.u (a MAP(UINTEGER, VARCHAR), b MAP(UINTEGER, VARCHAR), c MAP(USMALLINT, VARCHAR))
+
+statement error
+ALTER TABLE ducklake.u ALTER a SET DATA TYPE MAP(FLOAT, VARCHAR)
+----
+<REGEX>:.*a map key cannot change from UINTEGER to FLOAT, different keys could become equal.*
+
+statement ok
+ALTER TABLE ducklake.u ALTER b SET DATA TYPE MAP(DOUBLE, VARCHAR)
+
+statement ok
+ALTER TABLE ducklake.u ALTER c SET DATA TYPE MAP(FLOAT, VARCHAR)
+
+# a decimal that loses a part of its scale, or has more digits than the floating point type keeps
+statement ok
+CREATE TABLE ducklake.d (c MAP(DECIMAL(2,1), VARCHAR), e MAP(DECIMAL(4,1), VARCHAR), f MAP(DECIMAL(7,2), VARCHAR), g MAP(DECIMAL(6,2), VARCHAR), h MAP(DECIMAL(16,2), VARCHAR))
+
+statement ok
+INSERT INTO ducklake.d VALUES (MAP {0.1: 'a', 0.2: 'b'}, MAP {123.4: 'a', 123.5: 'b'}, MAP {12345.67: 'a'}, MAP {1234.56: 'a', 1234.57: 'b'}, MAP {1.5: 'a'})
+
+statement error
+ALTER TABLE ducklake.d ALTER c SET DATA TYPE MAP(DECIMAL(38,0), VARCHAR)
+----
+<REGEX>:.*a map key cannot change from DECIMAL\(2,1\) to DECIMAL\(38,0\), different keys could become equal.*
+
+statement ok
+ALTER TABLE ducklake.d ALTER c SET DATA TYPE MAP(DECIMAL(10,3), VARCHAR)
+
+statement ok
+ALTER TABLE ducklake.d ALTER c SET DATA TYPE MAP(DECIMAL(18,3), VARCHAR)
+
+statement ok
+ALTER TABLE ducklake.d ALTER e SET DATA TYPE MAP(DOUBLE, VARCHAR)
+
+statement ok
+ALTER TABLE ducklake.d ALTER f SET DATA TYPE MAP(FLOAT, VARCHAR)
+
+statement ok
+ALTER TABLE ducklake.d ALTER g SET DATA TYPE MAP(FLOAT, VARCHAR)
+
+statement error
+ALTER TABLE ducklake.d ALTER h SET DATA TYPE MAP(DOUBLE, VARCHAR)
+----
+<REGEX>:.*a map key cannot change from DECIMAL\(16,2\) to DOUBLE, different keys could become equal.*
+
+query IIIII
+SELECT c, e, f, g, h FROM ducklake.d
+----
+{0.100=a, 0.200=b}	{123.4=a, 123.5=b}	{12345.67=a}	{1234.56=a, 1234.57=b}	{1.50=a}
+
+# every DECIMAL of 7 digits is a FLOAT of its own, every DECIMAL of 15 digits is a DOUBLE of its own
+statement ok
+CREATE TABLE ducklake.digits (a MAP(DECIMAL(7,2), VARCHAR), b MAP(DECIMAL(8,2), VARCHAR), c MAP(DECIMAL(15,2), VARCHAR))
+
+statement ok
+INSERT INTO ducklake.digits (a) VALUES (MAP {99999.98: 'a', 99999.99: 'b', 83886.08: 'c', 83886.09: 'd'})
+
+statement ok
+ALTER TABLE ducklake.digits ALTER a SET DATA TYPE MAP(FLOAT, VARCHAR)
+
+statement error
+ALTER TABLE ducklake.digits ALTER b SET DATA TYPE MAP(FLOAT, VARCHAR)
+----
+<REGEX>:.*a map key cannot change from DECIMAL\(8,2\) to FLOAT, different keys could become equal.*
+
+statement ok
+ALTER TABLE ducklake.digits ALTER c SET DATA TYPE MAP(DOUBLE, VARCHAR)
+
+query I
+SELECT a FROM ducklake.digits
+----
+{99999.98=a, 99999.99=b, 83886.08=c, 83886.09=d}
+
+# a field of a struct key and the element of a list key are part of the key
+statement ok
+CREATE TABLE ducklake.n (k MAP(STRUCT(a BIGINT, b VARCHAR), VARCHAR), l MAP(BIGINT[], VARCHAR))
+
+statement ok
+INSERT INTO ducklake.n VALUES (MAP {{'a': 16777216, 'b': 'x'}: 'a', {'a': 16777217, 'b': 'x'}: 'b'}, MAP {[16777216]: 'a', [16777217]: 'b'})
+
+# the fields of the new type are found by name
+statement error
+ALTER TABLE ducklake.n ALTER k SET DATA TYPE MAP(STRUCT(b VARCHAR, a FLOAT), VARCHAR)
+----
+<REGEX>:.*a map key cannot change from BIGINT to FLOAT, different keys could become equal.*
+
+statement error
+ALTER TABLE ducklake.n ALTER l SET DATA TYPE MAP(DOUBLE[], VARCHAR)
+----
+<REGEX>:.*a map key cannot change from BIGINT to DOUBLE, different keys could become equal.*
+
+statement ok
+ALTER TABLE ducklake.n ALTER k SET DATA TYPE MAP(STRUCT(a HUGEINT, b VARCHAR), VARCHAR)
+
+query II
+SELECT k, l FROM ducklake.n
+----
+{{'a': 16777216, 'b': x}=a, {'a': 16777217, 'b': x}=b}	{[16777216]=a, [16777217]=b}
+
+# a map below a struct, a list or the value of another map, and the value of a map that is a key
+statement ok
+CREATE TABLE ducklake.below (s STRUCT(m MAP(BIGINT, VARCHAR)), l MAP(BIGINT, VARCHAR)[], v MAP(VARCHAR, MAP(BIGINT, VARCHAR)), k MAP(MAP(VARCHAR, BIGINT), VARCHAR), r STRUCT(x INTEGER, m MAP(BIGINT, VARCHAR)))
+
+# a field that the new type removes does not end the search
+statement error
+ALTER TABLE ducklake.below ALTER r SET DATA TYPE STRUCT(m MAP(FLOAT, VARCHAR))
+----
+<REGEX>:.*a map key cannot change from BIGINT to FLOAT, different keys could become equal.*
+
+statement error
+ALTER TABLE ducklake.below ALTER k SET DATA TYPE MAP(MAP(VARCHAR, FLOAT), VARCHAR)
+----
+<REGEX>:.*a map key cannot change from BIGINT to FLOAT, different keys could become equal.*
+
+statement error
+ALTER TABLE ducklake.below ALTER s SET DATA TYPE STRUCT(m MAP(FLOAT, VARCHAR))
+----
+<REGEX>:.*a map key cannot change from BIGINT to FLOAT, different keys could become equal.*
+
+statement error
+ALTER TABLE ducklake.below ALTER l SET DATA TYPE MAP(FLOAT, VARCHAR)[]
+----
+<REGEX>:.*a map key cannot change from BIGINT to FLOAT, different keys could become equal.*
+
+statement error
+ALTER TABLE ducklake.below ALTER v SET DATA TYPE MAP(VARCHAR, MAP(FLOAT, VARCHAR))
+----
+<REGEX>:.*a map key cannot change from BIGINT to FLOAT, different keys could become equal.*
+
+# the instant of a time without a time zone depends on the session, two of them can be one instant
+statement ok
+CREATE TABLE ducklake.ts (c MAP(TIMESTAMP, VARCHAR), d MAP(DATE, VARCHAR))
+
+statement ok
+INSERT INTO ducklake.ts VALUES (MAP {TIMESTAMP '2024-03-10 02:30:00': 'a', TIMESTAMP '2024-03-10 03:30:00': 'b'}, MAP {DATE '2024-03-10': 'd'})
+
+statement error
+ALTER TABLE ducklake.ts ALTER c SET DATA TYPE MAP(TIMESTAMPTZ, VARCHAR)
+----
+<REGEX>:.*a map key cannot change from TIMESTAMP to TIMESTAMP WITH TIME ZONE, different keys could become equal.*
+
+statement error
+ALTER TABLE ducklake.ts ALTER d SET DATA TYPE MAP(TIMESTAMPTZ, VARCHAR)
+----
+<REGEX>:.*a map key cannot change from DATE to TIMESTAMP WITH TIME ZONE, different keys could become equal.*
+
+statement ok
+ALTER TABLE ducklake.ts ALTER d SET DATA TYPE MAP(TIMESTAMP, VARCHAR)
+
+query II
+SELECT c, d FROM ducklake.ts
+----
+{'2024-03-10 02:30:00'=a, '2024-03-10 03:30:00'=b}	{'2024-03-10 00:00:00'=d}
+
+# a VARIANT, a GEOMETRY or an instant that becomes JSON is no widening promotion, also as a key
+statement ok
+CREATE TABLE ducklake.j (v MAP(VARIANT, VARCHAR), g MAP(GEOMETRY, VARCHAR), z MAP(TIMESTAMPTZ, VARCHAR))
+
+statement error
+ALTER TABLE ducklake.j ALTER z SET DATA TYPE MAP(JSON, VARCHAR)
+----
+<REGEX>:.*only widening type promotions are allowed.*
+
+statement error
+ALTER TABLE ducklake.j ALTER v SET DATA TYPE MAP(JSON, VARCHAR)
+----
+<REGEX>:.*only widening type promotions are allowed.*
+
+statement error
+ALTER TABLE ducklake.j ALTER g SET DATA TYPE MAP(JSON, VARCHAR)
+----
+<REGEX>:.*only widening type promotions are allowed.*
+
+# the value of a map and a plain column are still promoted, their values can round
+statement ok
+CREATE TABLE ducklake.v (c MAP(VARCHAR, BIGINT), p BIGINT, k MAP(DOUBLE, STRUCT(a INTEGER)), z MAP(TIMESTAMPTZ, INTEGER))
+
+statement ok
+ALTER TABLE ducklake.v ALTER k SET DATA TYPE MAP(DOUBLE, STRUCT(a BIGINT))
+
+statement ok
+ALTER TABLE ducklake.v ALTER z SET DATA TYPE MAP(TIMESTAMPTZ, BIGINT)
+
+statement ok
+INSERT INTO ducklake.v (c, p) VALUES (MAP {'a': 16777216, 'b': 16777217}, 16777217)
+
+statement ok
+ALTER TABLE ducklake.v ALTER c SET DATA TYPE MAP(VARCHAR, FLOAT)
+
+statement ok
+ALTER TABLE ducklake.v ALTER p SET DATA TYPE FLOAT
+
+query II
+SELECT c, p FROM ducklake.v
+----
+{a=16777216.0, b=16777216.0}	16777216.0
+
+# a change that is not a promotion keeps its error
+statement error
+ALTER TABLE ducklake.exact ALTER f SET DATA TYPE MAP(FLOAT, VARCHAR)
+----
+<REGEX>:.*only widening type promotions are allowed.*
+
+statement error
+ALTER TABLE ducklake.below ALTER s SET DATA TYPE INTEGER
+----
+<REGEX>:.*Type evolution is not supported from type STRUCT\(m MAP\(BIGINT, VARCHAR\)\) to type INTEGER.*
+
+# a map key of the type NULL has no values that a promotion could make equal, the type needs a 1.1 catalog
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/map_key_merging_promotion_v11.db' AS v11
+(DATA_PATH '{DATA_PATH}/map_key_merging_promotion_v11/', DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE v11.null_keys(m MAP("NULL", VARCHAR), z MAP("NULL", VARCHAR))
+
+statement ok
+ALTER TABLE v11.null_keys ALTER m TYPE MAP(DOUBLE, VARCHAR)
+
+statement ok
+ALTER TABLE v11.null_keys ALTER z TYPE MAP(TIMESTAMPTZ, VARCHAR)
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE v11.null_keys)
+----
+m	MAP(DOUBLE, VARCHAR)
+z	MAP(TIMESTAMP WITH TIME ZONE, VARCHAR)
