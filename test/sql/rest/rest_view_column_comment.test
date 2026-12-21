@@ -18,6 +18,13 @@ SELECT comment FROM duckdb_columns() WHERE database_name = 'dl' AND table_name =
 ----
 the id
 
+# a column with the empty name
+statement ok
+CREATE VIEW dl.e AS SELECT 1 AS ""
+
+statement ok
+COMMENT ON COLUMN dl.e."" IS 'empty name'
+
 statement ok
 DETACH dl
 
@@ -28,5 +35,10 @@ query I
 SELECT comment FROM duckdb_columns() WHERE database_name = 'dl' AND table_name = 'v'
 ----
 the id
+
+query I
+SELECT comment FROM duckdb_columns() WHERE database_name = 'dl' AND table_name = 'e'
+----
+empty name
 
 include test/template/rest_teardown.test_template
