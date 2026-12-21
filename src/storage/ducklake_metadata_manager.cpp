@@ -5064,6 +5064,7 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 			}
 			auto &column_filter = filter_info->column_filters.at(column_field_index);
 			if (!DuckLakeColumnStats::StatsFromBounds(column_filter.column_type) ||
+			    !DuckLakeColumnStats::BoundsAreTrusted(column_filter.column_type) ||
 			    std::find(runtime_filter_stats_columns.begin(), runtime_filter_stats_columns.end(),
 			              column_field_index) != runtime_filter_stats_columns.end()) {
 				continue;
