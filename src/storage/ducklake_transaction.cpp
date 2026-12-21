@@ -2429,7 +2429,7 @@ void DuckLakeTransaction::CreateBranch(const string &name, const string &from_br
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", from_branch);
 	}
 	auto chain = DuckLakeBranchChain::Resolve(branches, named->branch_id);
-	// the row of the source has to stand under its name among the rows of now
+	// refuses a source whose row is gone or holds another name
 	auto check_source_row = [&](const vector<DuckLakeBranchInfo> &rows) {
 		auto row = DuckLakeBranchChain::FindBranch(rows, named->branch_id);
 		if (!row || !StringUtil::CIEquals(row->name, named->name)) {
