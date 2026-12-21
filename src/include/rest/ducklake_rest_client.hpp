@@ -50,7 +50,8 @@ public:
 	//! Sends an HTTP request, returns the status code, and the body and the content type of the response. The request
 	//! has the accept header, if it is set
 	int32_t SendRaw(const string &method, const string &target, const string &body, string &response,
-	                string &content_type, const string &accept = string());
+	                string &content_type, const string &accept = string(),
+	                const string &request_content_type = "application/json");
 
 	//! The schema version and data version (next file id) of the latest catalog and statistics the client loaded
 	atomic<idx_t> loaded_metadata_version {DConstants::INVALID_INDEX};
