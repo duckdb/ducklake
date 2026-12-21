@@ -1,10 +1,12 @@
 #include "metadata_manager/quack_metadata_manager.hpp"
 #include "common/ducklake_row_helpers.hpp"
+#include "common/ducklake_util.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/settings.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_staged_commit.hpp"
+#include "storage/ducklake_stats.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_transaction_changes.hpp"
 #include "storage/ducklake_transaction_state.hpp"
@@ -71,6 +73,14 @@ string QuackMetadataManager::MetadataExistsQuery() const {
 	       "WHERE table_name = 'ducklake_metadata' AND table_schema = {METADATA_SCHEMA_NAME_LITERAL}";
 }
 
+string QuackMetadataManager::CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) {
+	if (RequiresValueComparison(type)) {
+		return DuckLakeMetadataManager::CastStatsToTarget(stats, type, cast_type);
+	}
+	// the server compares text under its own default collation, the bounds are in byte order
+	return DuckLakeUtil::WithBinaryCollation(stats);
+}
+
 unordered_set<string> QuackMetadataManager::ListInlinedDeletionTables() {
 	// duckdb_tables() builds a row for every table on the server
 	string query = "SELECT table_name FROM duckdb_tables() WHERE database_name = current_database() "
@@ -134,19 +144,19 @@ bool QuackMetadataManager::CanSkipSnapshotFetch(const TransactionChangeInformati
 	return ExecuteRetrialsServerSide() && changes.IsDataOnly();
 }
 
-void QuackMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_transaction,
+void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLakeTransaction &flush_transaction,
                                                   DuckLakeSnapshot transaction_snapshot,
                                                   const TransactionChangeInformation &transaction_changes,
                                                   const DuckLakeRetryConfig &retry_config) {
 	if (!transaction_changes.IsDataOnly() || RequiresClientSideCommit(flush_transaction)) {
-		flush_transaction.RunCommitLoop(transaction_snapshot, transaction_changes, retry_config);
+		flush_transaction.RunCommitLoop(context, transaction_snapshot, transaction_changes, retry_config);
 		return;
 	}
 	string batch;
 	try {
 		transaction.GetCatalog().EnsureCommitInfoProvided(flush_transaction.GetCommitInfo());
 		DuckLakeStagedCommit staged;
-		batch = staged.Build(flush_transaction, transaction_snapshot, retry_config);
+		batch = staged.Build(context, flush_transaction, transaction_snapshot, retry_config);
 	} catch (std::exception &) {
 		// the server never sees this commit, so its files are only removed here
 		try {
@@ -159,10 +169,19 @@ void QuackMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tra
 	if (!result) {
 		throw IOException("Failed to invoke server-side ducklake_commit: empty result");
 	}
-	if (result->HasError() && DuckLakeTransactionState::CommitMayHaveBeenPublished(result->GetErrorObject())) {
-		// LCOV_EXCL_START: the server did not answer, or its checkpoint failed after it committed
-		flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
-		// LCOV_EXCL_STOP
+	if (result->HasError()) {
+		auto &error = result->GetErrorObject();
+		if (DuckLakeTransactionState::CommitMayHaveBeenPublished(error)) {
+			// the server did not answer, or its checkpoint failed after it committed
+			flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
+		} else if (!DuckLakeTransactionState::IsCommitRejection(error)) {
+			// a commit that was sent and that the commit function did not reject may have been published
+			flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
+			// an internal error keeps its type and its text
+			if (error.Type() != ExceptionType::INTERNAL) {
+				result->SetError(ErrorOfCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN, error));
+			}
+		}
 	}
 	result->ThrowIfError("Failed to invoke server-side ducklake_commit: ");
 	// the server answered: the commit is published, also if applying its answer fails

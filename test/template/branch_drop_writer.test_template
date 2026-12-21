@@ -447,6 +447,15 @@ SELECT list(i ORDER BY i) FROM r.t
 statement ok con_reader
 SET VARIABLE reader_snapshot = (SELECT id FROM r.current_snapshot())
 
+# a writer of the branch reads its head in front of the drop as well
+statement ok con_writer
+BEGIN
+
+query I con_writer
+SELECT list(i ORDER BY i) FROM r.t
+----
+[2, 3, 60]
+
 statement ok con_drop
 CALL ducklake_drop_branch('dl', 'r')
 
@@ -459,20 +468,28 @@ SELECT list(i ORDER BY i) FROM r.t
 ----
 [2, 3, 60]
 
-# where reads show concurrent commits it reads the snapshot of main the branch continued from, with no error
+# where reads show concurrent commits its read is refused as its next transaction is
 onlyif catalog=quack
-query I con_reader
+statement error con_reader
 SELECT list(i ORDER BY i) FROM r.t
 ----
-[1, 2, 3]
-
-endloop
+The branch "r" that DuckLake "r" is attached at was dropped
 
 # its snapshot is the head of the dropped branch as before
+skipif catalog=quack
 query T con_reader
 SELECT id = getvariable('reader_snapshot') FROM r.current_snapshot()
 ----
 true
+
+# there a second statement of the transaction is refused as the first
+onlyif catalog=quack
+statement error con_reader
+SELECT id = getvariable('reader_snapshot') FROM r.current_snapshot()
+----
+The branch "r" that DuckLake "r" is attached at was dropped
+
+endloop
 
 statement ok con_reader
 COMMIT
@@ -482,6 +499,34 @@ statement error con_reader
 SELECT list(i ORDER BY i) FROM r.t
 ----
 The branch "r" that DuckLake "r" is attached at was dropped
+
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one snapshot the writer deletes the row the branch wrote and the commit loop refuses it
+skipif catalog=quack
+query I con_writer
+DELETE FROM r.t WHERE i = 60
+----
+1
+
+skipif catalog=quack
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "r" that DuckLake "r" is attached at was dropped.*
+
+# on Quack its delete is refused before it scans, its commit rolls back
+onlyif catalog=quack
+statement error con_writer
+DELETE FROM r.t WHERE i = 60
+----
+The branch "r" that DuckLake "r" is attached at was dropped
+
+onlyif catalog=quack
+statement ok con_writer
+COMMIT
+
+endloop
 
 statement ok
 DETACH r

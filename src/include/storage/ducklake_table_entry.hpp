@@ -202,8 +202,8 @@ public:
 	                                             const Identifier &table_name);
 
 	//! Build a DuckLakePartition from raw partition expressions (allocates a transaction-local id).
-	static unique_ptr<DuckLakePartition> BuildPartitionData(DuckLakeTransaction &transaction, const ColumnList &columns,
-	                                                        DuckLakeFieldData &field_data,
+	static unique_ptr<DuckLakePartition> BuildPartitionData(ClientContext &context, DuckLakeTransaction &transaction,
+	                                                        const ColumnList &columns, DuckLakeFieldData &field_data,
 	                                                        const vector<unique_ptr<ParsedExpression>> &partition_keys);
 	//! Build a DuckLakeSort from a vector of OrderByNode (allocates a transaction-local id).
 	static unique_ptr<DuckLakeSort> BuildSortData(DuckLakeTransaction &transaction, const ColumnList &columns,
@@ -218,7 +218,8 @@ private:
 	unique_ptr<CatalogEntry> AlterEntry(ClientContext &context, DuckLakeTransaction &transaction, AlterTableInfo &info);
 	bool CanUseGlobalStats(DuckLakeTransaction &transaction) const;
 	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, RenameTableInfo &info);
-	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, SetPartitionedByInfo &info);
+	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
+	                                    SetPartitionedByInfo &info);
 	//! Whether a bucket column of the new spec changed its bucket type since the last commit
 	bool BucketTypesChanged(DuckLakeTransaction &transaction, DuckLakeTableEntry &table);
 	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction, SetNotNullInfo &info);
@@ -226,20 +227,25 @@ private:
 	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
 	                                    RenameColumnInfo &info);
 	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction, AddColumnInfo &info);
-	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, RemoveColumnInfo &info);
-	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, ChangeColumnTypeInfo &info);
-	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, AddFieldInfo &info);
-	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, RemoveFieldInfo &info);
-	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, RenameFieldInfo &info);
-	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, SetDefaultInfo &info);
+	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
+	                                    RemoveColumnInfo &info);
+	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
+	                                    ChangeColumnTypeInfo &info);
+	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction, AddFieldInfo &info);
+	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
+	                                    RemoveFieldInfo &info);
+	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
+	                                    RenameFieldInfo &info);
+	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction, SetDefaultInfo &info);
 	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, SetSortedByInfo &info);
 	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
 	                                    SetTableOptionsInfo &info);
 	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
 	                                    ResetTableOptionsInfo &info);
 	//! The entry with the new root field of a column, which starts a new partition spec when bucket hashes change
-	unique_ptr<CatalogEntry> AlterColumnType(DuckLakeTransaction &transaction, CreateTableInfo &info,
-	                                         ColumnDefinition &col, unique_ptr<DuckLakeFieldId> new_root_id,
+	unique_ptr<CatalogEntry> AlterColumnType(ClientContext &context, DuckLakeTransaction &transaction,
+	                                         CreateTableInfo &info, ColumnDefinition &col,
+	                                         unique_ptr<DuckLakeFieldId> new_root_id,
 	                                         unique_ptr<ColumnChangeInfo> change_info,
 	                                         optional_idx next_column_id = optional_idx());
 
