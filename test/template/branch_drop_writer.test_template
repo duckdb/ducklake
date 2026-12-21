@@ -472,20 +472,28 @@ SELECT list(i ORDER BY i) FROM r.t
 ----
 [2, 3, 60]
 
-# where reads show concurrent commits it reads the snapshot of main the branch continued from, with no error
+# where reads show concurrent commits its read is refused as its next transaction is
 onlyif catalog=quack
-query I con_reader
+statement error con_reader
 SELECT list(i ORDER BY i) FROM r.t
 ----
-[1, 2, 3]
-
-endloop
+The branch "r" that DuckLake "r" is attached at was dropped
 
 # its snapshot is the head of the dropped branch as before
+skipif catalog=quack
 query T con_reader
 SELECT id = getvariable('reader_snapshot') FROM r.current_snapshot()
 ----
 true
+
+# there a second statement of the transaction is refused as the first
+onlyif catalog=quack
+statement error con_reader
+SELECT id = getvariable('reader_snapshot') FROM r.current_snapshot()
+----
+The branch "r" that DuckLake "r" is attached at was dropped
+
+endloop
 
 statement ok con_reader
 COMMIT
@@ -511,18 +519,16 @@ COMMIT
 ----
 <REGEX>:.*transaction\.\nThe branch "r" that DuckLake "r" is attached at was dropped.*
 
-# on Quack its delete reads main at the fork and matches nothing, its commit lists the branches and is refused
-onlyif catalog=quack
-query I con_writer
-DELETE FROM r.t WHERE i = 60
-----
-0
-
+# on Quack its delete is refused before it scans, its commit rolls back
 onlyif catalog=quack
 statement error con_writer
-COMMIT
+DELETE FROM r.t WHERE i = 60
 ----
-<REGEX>:.*Failed to commit: The branch "r" that DuckLake "r" is attached at was dropped\s*
+The branch "r" that DuckLake "r" is attached at was dropped
+
+onlyif catalog=quack
+statement ok con_writer
+COMMIT
 
 endloop
 
