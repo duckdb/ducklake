@@ -350,12 +350,6 @@ static bool TryDropDataFile(ClientContext &context, DuckLakeTransaction &transac
 	return true;
 }
 
-class DuckLakeMetadataDeleteGlobalState : public GlobalSourceState {
-public:
-	mutex lock;
-	bool finished = false;
-};
-
 class DuckLakeMetadataDelete : public PhysicalOperator {
 public:
 	DuckLakeMetadataDelete(PhysicalPlan &physical_plan, DuckLakeTableEntry &table,
@@ -372,18 +366,8 @@ public:
 		return true;
 	}
 
-	unique_ptr<GlobalSourceState> GetGlobalSourceState(ClientContext &context) const override {
-		return make_uniq<DuckLakeMetadataDeleteGlobalState>();
-	}
-
 	SourceResultType GetDataInternal(ExecutionContext &context, DataChunk &chunk,
-	                                 OperatorSourceInput &input) const override {
-		auto &state = input.global_state.Cast<DuckLakeMetadataDeleteGlobalState>();
-		lock_guard<mutex> guard(state.lock);
-		if (state.finished) {
-			return SourceResultType::FINISHED;
-		}
-
+	                                 OperatorSourceInput &) const override {
 		auto &transaction = DuckLakeTransaction::Get(context.client, table.catalog);
 		transaction.MarkDeleteAttempted(table.GetTableId());
 		idx_t count = 0;
@@ -399,8 +383,7 @@ public:
 
 		chunk.SetChildCardinality(1);
 		chunk.data[0].SetValue(0, Value::BIGINT(NumericCast<int64_t>(count)));
-		state.finished = true;
-		return SourceResultType::HAVE_MORE_OUTPUT;
+		return SourceResultType::FINISHED;
 	}
 
 	string GetName() const override {
@@ -1040,8 +1023,7 @@ static bool MetadataIdentityHasExactValues(const LogicalType &type) {
 	}
 }
 
-static vector<MetadataPartitionExpression> GetMetadataPartitionExpressions(ClientContext &context,
-                                                                           DuckLakeTableEntry &table) {
+static vector<MetadataPartitionExpression> GetMetadataPartitionExpressions(DuckLakeTableEntry &table) {
 	vector<MetadataPartitionExpression> result;
 	for (auto &field : table.GetPartitionData()->fields) {
 		auto field_id = table.GetFieldId(field.field_id);
@@ -1053,8 +1035,7 @@ static vector<MetadataPartitionExpression> GetMetadataPartitionExpressions(Clien
 			continue;
 		}
 		auto reference = make_uniq<BoundReferenceExpression>(field_id->Type(), field.field_id.index);
-		auto expression = DuckLakePartitionUtils::ApplyPartitionTransform(context, std::move(reference), field);
-		result.push_back({field.partition_key_index, field.field_id, std::move(expression)});
+		result.push_back({field.partition_key_index, field.field_id, std::move(reference)});
 	}
 	return result;
 }
@@ -1182,7 +1163,7 @@ static bool CanUseMetadataDelete(ClientContext &context, DuckLakeTableEntry &tab
 	if (!CollectMetadataDeleteFilters(table, *scan, file_list, filter_expressions, filters)) {
 		return false;
 	}
-	auto partitions = GetMetadataPartitionExpressions(context, table);
+	auto partitions = GetMetadataPartitionExpressions(table);
 	bool has_partition = false;
 	for (auto &filter : filters) {
 		auto expression = filter->Copy();
