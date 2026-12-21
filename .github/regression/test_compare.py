@@ -67,13 +67,13 @@ class ScriptedRunner:
         return list(self.batches.pop(0)), None
 
 
-def compare_batches(old_batches, new_batches):
+def compare_batches(old_batches, new_batches, verbose=True):
     """Compares runners that replay these batches, and returns the result, the output and the order of the runs"""
     order = []
     old = ScriptedRunner("Base", old_batches, order)
     new = ScriptedRunner("PR", new_batches, order)
     with mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
-        result = compare.run_adaptive_benchmark(old, new, "benchmark/example.benchmark", True, True)
+        result = compare.run_adaptive_benchmark(old, new, "benchmark/example.benchmark", True, verbose)
     return result, stdout.getvalue(), order
 
 
@@ -141,7 +141,7 @@ class MeasurementOutcomeTest(unittest.TestCase):
         self.assertEqual(compare.measurement_status(noisy), status)
         self.assertEqual(compare.measurement_status(steady, False, measurement(0.2, 0.204)), status)
         self.assertEqual(compare.measurement_status(steady, False, measurement(0.2, 0.26)), "regression")
-        self.assertNotRegex(status, r"regression$")
+        self.assertNotRegex(compare.noise_guard_status(1.02), r"regression$")
         below_floor = test_runner.benchmark_measurement([0.03] * 5, [0.03, 0.03, 0.0345, 0.0345, 0.0345])
         self.assertEqual(compare.measurement_status(below_floor), compare.BELOW_FLOOR_STATUS)
 
@@ -236,11 +236,22 @@ class AdaptiveBenchmarkTest(FreshBudgetTest):
         self.assertEqual(run.REGRESSED.findall(output), [])
         self.assertAlmostEqual(compare._confirmation_seconds, 30 * 2.15)
 
+    def test_more_pairs_do_not_stop_early(self):
+        # Both builds take twice as long for two batches, which puts the first ten of the extra pairs within noise
+        old_batches = [[1.0] * 5] * 4 + [[2.0] * 5] * 2 + [[1.0] * 5] * 2
+        new_batches = [[1.15] * 5] * 4 + [[2.0] * 5] * 2 + [[1.15] * 5] * 2
+        result, output, _ = compare_batches(old_batches, new_batches)
+        self.assertEqual((result.initial_runs, result.confirmation_runs), (10, 30))
+        self.assertEqual(test_runner.classify_result(result), test_runner.BUCKET_REGRESSION)
+        self.assertIn("confirm: benchmark/example.benchmark: 30 pairs | median change +15.0% | regression\n", output)
+        self.assertEqual(run.REGRESSED.findall(output), ["benchmark/example.benchmark"])
+
     def test_more_pairs_keep_alternating_which_runner_goes_first(self):
-        result, _, order = compare_batches([[0.2] * 5] * 8, [[0.23] * 5] * 8)
+        result, output, order = compare_batches([[0.2] * 5] * 8, [[0.23] * 5] * 8, verbose=False)
         self.assertEqual((result.initial_runs, result.confirmation_runs), (10, 30))
         self.assertEqual(test_runner.classify_result(result), test_runner.BUCKET_REGRESSION)
         self.assertEqual(order, ["Base", "PR", "PR", "Base"] * 4)
+        self.assertEqual(output, "")
 
     def test_a_failure_while_measuring_more_pairs_fails_the_benchmark(self):
         result, output, _ = compare_batches([[1.0] * 5] * 8, [[1.15] * 5] * 5)
@@ -280,6 +291,15 @@ class AdaptiveBenchmarkTest(FreshBudgetTest):
         self.assertRegex(output, r"samples: benchmark/example\.benchmark: 10 pairs \| .* \| regression$")
         self.assertNotIn("confirm:", output)
 
+    def test_a_spent_budget_passes_noise_on_the_initial_pairs(self):
+        compare._confirmation_seconds = compare.CONFIRMATION_BUDGET_SECONDS
+        result, output, _ = compare_batches([[0.2] * 5] * 2, [[0.2, 0.2, 0.26, 0.26, 0.26]] * 2)
+        self.assertEqual((result.initial_runs, result.confirmation_runs), (test_runner.INITIAL_RUNS, 0))
+        self.assertEqual(test_runner.classify_result(result), test_runner.BUCKET_SLOWER)
+        status = "slower (fastest runs +0.0%, below the +5.0% noise guard)"
+        self.assertIn(f"samples: benchmark/example.benchmark: 10 pairs | median change +30.0% | {status}\n", output)
+        self.assertEqual(run.REGRESSED.findall(output), [])
+
     def test_failures_keep_duckdb_handling(self):
         result, _ = compare_benchmark(1.0, new_failure="PR crashed")
         self.assertEqual(result.outcome, test_runner.OUTCOME_FAILURE)
@@ -309,7 +329,7 @@ def fake_runner(path, seconds):
 
 class RegressionJobTest(unittest.TestCase):
     def run_job(self, timings, *arguments):
-        """Runs the job on fake runners with the base and PR timings of each benchmark, and returns its exit code"""
+        """Runs the job on fake runners with these base and PR timings, and returns its exit code and output"""
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
             benchmarks = directory / "micro.csv"
@@ -359,8 +379,9 @@ class RegressionJobTest(unittest.TestCase):
         self.assertIn("confirm: benchmark/slow.benchmark: 30 pairs | median change +12.0% | regression\n", output)
         self.assertEqual(output.count("::error::"), 1)
         self.assertIn("::error::benchmark/slow.benchmark (micro) is at least 10% and 5 ms slower", output)
-        legend = "+5.0% slower than the fastest base run; a regression is measured on 30 confirmation pairs"
-        self.assertIn(legend, output)
+        self.assertIn("+5.0% slower than the fastest base run", output)
+        self.assertIn("the fastest runs are taken over the initial and the confirmation pairs; a regression", output)
+        self.assertIn("a regression is measured on at least 30 confirmation pairs while the budget lasts", output)
 
     def test_fixed_samples_pass_noise_as_well(self):
         timings = {"benchmark/noisy.benchmark": (0.1, [0.1, 0.1, 0.13, 0.13, 0.13])}
@@ -369,6 +390,8 @@ class RegressionJobTest(unittest.TestCase):
         guarded = "slower (fastest runs +0.0%, below the +5.0% noise guard)"
         self.assertIn(f"samples: benchmark/noisy.benchmark: 10 pairs | median change +30.0% | {guarded}\n", output)
         self.assertNotIn("::error::", output)
+        self.assertIn("+5.0% slower than the fastest base run", output)
+        self.assertNotIn("confirmation pairs", output)
 
 
 if __name__ == "__main__":

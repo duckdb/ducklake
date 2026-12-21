@@ -173,15 +173,19 @@ def run_adaptive_benchmark(old_runner, new_runner, benchmark, early_stop, verbos
     return benchmark_result(benchmark, initial_measurement, measurement, initial_count, confirmation_count)
 
 
-def print_benchmark_report(*arguments, **keywords):
+def print_benchmark_report(rows, missing_base_names, common_prefix, samples, *arguments, **keywords):
     """DuckDB's report, followed by the gate of this wrapper, which its legend does not know about"""
-    DUCKDB_PRINT_BENCHMARK_REPORT(*arguments, **keywords)
+    DUCKDB_PRINT_BENCHMARK_REPORT(rows, missing_base_names, common_prefix, samples, *arguments, **keywords)
     floor = round(REGRESSION_FLOOR_SECONDS * 1000)
     print("", flush=True)
     print(test_runner.gray(f"gate: a query regression fails CI at ≥ +10.0% and ≥ +{floor} ms; below the floor reports as slower"), flush=True)
-    guard = f"noise guard: the fastest PR run must also be ≥ {FASTEST_RUN_CHANGE} slower than the fastest base run; "
-    guard += f"a regression is measured on {REGRESSION_CONFIRMATION_RUNS} confirmation pairs while the budget lasts"
+    guard = f"noise guard: the fastest PR run must also be ≥ {FASTEST_RUN_CHANGE} slower than the fastest base run"
     print(test_runner.gray(guard), flush=True)
+    if samples is None:
+        pairs = REGRESSION_CONFIRMATION_RUNS
+        adaptive = "adaptive sampling: the fastest runs are taken over the initial and the confirmation pairs; "
+        adaptive += f"a regression is measured on at least {pairs} confirmation pairs while the budget lasts"
+        print(test_runner.gray(adaptive), flush=True)
 
 
 def apply():
