@@ -645,8 +645,7 @@ void DuckLakeTransactionState::CheckMergedBranchRow(const vector<DuckLakeBranchI
 	auto action = rebase ? "rebase branch" : "merge branch";
 	auto committed = DuckLakeBranchChain::FindBranch(branches, branch.branch_id);
 	if (!committed) {
-		ThrowNameConflict(branch.name, action,
-		                  rebase ? "dropped, merged or rebased it already" : "dropped or merged it already");
+		ThrowNameConflict(branch.name, action, "dropped, merged, rebased or reset it already");
 	}
 	if (!StringUtil::CIEquals(committed->name, branch.name)) {
 		// a reset took the name from the row, which stays for a branch that continues from it

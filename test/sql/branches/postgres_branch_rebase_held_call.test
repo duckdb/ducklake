@@ -86,7 +86,7 @@ onlyif threadid=0
 statement error
 CALL ducklake_rebase_branch('dl', 'dev')
 ----
-attempting to rebase branch with name dev - but another transaction has dropped, merged or rebased it already
+attempting to rebase branch with name dev - but another transaction has dropped, merged, rebased or reset it already
 
 onlyif threadid=0
 statement ok
@@ -160,7 +160,7 @@ onlyif threadid=0
 statement error
 CALL ducklake_rebase_branch('dl', 'far')
 ----
-attempting to rebase branch with name far - but another transaction has dropped, merged or rebased it already
+attempting to rebase branch with name far - but another transaction has dropped, merged, rebased or reset it already
 
 onlyif threadid=0
 statement ok
@@ -235,7 +235,7 @@ onlyif threadid=0
 statement error
 CALL ducklake_rebase_branch('dl', 'mid')
 ----
-attempting to rebase branch with name mid - but another transaction has dropped, merged or rebased it already
+attempting to rebase branch with name mid - but another transaction has dropped, merged, rebased or reset it already
 
 onlyif threadid=0
 statement ok
@@ -371,7 +371,7 @@ onlyif threadid=0
 statement error
 SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'near', dry_run => true)
 ----
-attempting to rebase branch with name near - but another transaction has dropped, merged or rebased it already
+attempting to rebase branch with name near - but another transaction has dropped, merged, rebased or reset it already
 
 onlyif threadid=1
 statement ok
@@ -432,7 +432,7 @@ onlyif threadid=0
 statement error
 SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dry', dry_run => true)
 ----
-attempting to rebase branch with name dry - but another transaction has dropped, merged or rebased it already
+attempting to rebase branch with name dry - but another transaction has dropped, merged, rebased or reset it already
 
 onlyif threadid=1
 statement ok

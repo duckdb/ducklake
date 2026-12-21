@@ -63,14 +63,14 @@ onlyif threadid=0&&level=rr
 statement error
 COMMIT
 ----
-attempting to merge branch with name dev - but another transaction has dropped or merged it already
+attempting to merge branch with name dev - but another transaction has dropped, merged, rebased or reset it already
 
 # a call that reads the rows of the moment misses the snapshot dev continued from and is told the drop
 onlyif threadid=0&&level=rc
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-attempting to merge branch with name dev - but another transaction has dropped or merged it already
+attempting to merge branch with name dev - but another transaction has dropped, merged, rebased or reset it already
 
 onlyif threadid=0&&level=rc
 statement ok
@@ -154,7 +154,7 @@ onlyif threadid=0&&level=rc
 statement error
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'far', dry_run => true)
 ----
-attempting to merge branch with name far - but another transaction has dropped or merged it already
+attempting to merge branch with name far - but another transaction has dropped, merged, rebased or reset it already
 
 onlyif threadid=1
 statement ok
@@ -298,7 +298,7 @@ onlyif threadid=0&&level=rc
 statement error
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'near', dry_run => true)
 ----
-attempting to merge branch with name near - but another transaction has dropped or merged it already
+attempting to merge branch with name near - but another transaction has dropped, merged, rebased or reset it already
 
 onlyif threadid=1
 statement ok

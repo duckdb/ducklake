@@ -108,7 +108,7 @@ SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'beside')
 statement error party
 COMMIT
 ----
-<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name beside - but another transaction has dropped, merged or rebased it already\n
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name beside - but another transaction has dropped, merged, rebased or reset it already\n
 
 # the refused rebase left no snapshot of main, no branch id and no record of a renumbering
 query IIIITT
@@ -187,7 +187,7 @@ SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'beside')
 statement error party
 COMMIT
 ----
-<REGEX>:.*transaction\.\nTransaction conflict - attempting to merge branch with name beside - but another transaction has dropped or merged it already\n
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to merge branch with name beside - but another transaction has dropped, merged, rebased or reset it already\n
 
 query II party
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'beside')
@@ -302,7 +302,7 @@ CALL ducklake_drop_branch('dl', 'beside')
 statement error rebase
 COMMIT
 ----
-<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name beside - but another transaction has dropped, merged or rebased it already\n
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name beside - but another transaction has dropped, merged, rebased or reset it already\n
 
 # a merge of the branch lands behind the call, the commit finds its row gone
 statement ok
@@ -334,7 +334,7 @@ SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'beside')
 statement error rebase
 COMMIT
 ----
-<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name beside - but another transaction has dropped, merged or rebased it already\n
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name beside - but another transaction has dropped, merged, rebased or reset it already\n
 
 # main holds a snapshot per commit that landed and none of a refused one, the two merges brought their rows
 query IT

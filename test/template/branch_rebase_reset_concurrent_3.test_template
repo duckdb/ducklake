@@ -67,7 +67,7 @@ CALL ducklake_reset_branch('dl', 'gone', version => 14)
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name gone - but another transaction has dropped, merged or rebased it already\n
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name gone - but another transaction has dropped, merged, rebased or reset it already\n
 
 query II
 SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')

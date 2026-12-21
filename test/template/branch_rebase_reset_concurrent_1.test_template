@@ -85,7 +85,7 @@ CALL ducklake_reset_branch('dl', 'far', version => 4)
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name far - but another transaction has dropped, merged or rebased it already\n
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name far - but another transaction has dropped, merged, rebased or reset it already\n
 
 # nothing of either rebase landed, the commit of far is gone with its row and the new branch of the name rebases
 query II
