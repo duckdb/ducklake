@@ -960,6 +960,10 @@ static bool TypePromotionIsAllowed(const LogicalType &source, const LogicalType 
 		return false;
 		// LCOV_EXCL_STOP
 	}
+	if (target.IsJSONType()) {
+		// the max rule prefers an aliased type to any other type, so JSON is checked as the VARCHAR it is
+		return source.id() == LogicalTypeId::VARCHAR || TypePromotionIsAllowed(source, LogicalType::VARCHAR);
+	}
 	LogicalType result;
 	if (!LogicalType::DefaultTryGetMaxLogicalTypeUnchecked(source, target, result)) {
 		return false;

@@ -1339,6 +1339,7 @@ DatabaseSize DuckLakeCatalog::GetDatabaseSize(ClientContext &context) {
 	auto &transaction = DuckLakeTransaction::Get(context, *this);
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto table_sizes = metadata_manager.GetTableSizes(transaction.GetSnapshot());
+	transaction.VerifyAttachedBranchRow();
 	for (auto &table_size : table_sizes) {
 		database_size.bytes += table_size.file_size_bytes;
 		database_size.bytes += table_size.delete_file_size_bytes;
@@ -1577,7 +1578,7 @@ void DuckLakeCatalog::VerifyCheckpointStep(ClientContext &context) const {
 	}
 }
 
-void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string &hint) const {
+void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string &hint) {
 	auto message = StringUtil::Format("A DuckLake attached at a branch does not support %s yet", what);
 	if (!hint.empty()) {
 		message += ": " + hint;
@@ -1907,7 +1908,36 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 			                      MetadataDatabaseName(), other_name);
 		}
 	}
+	if (OwnsMetadataDatabase() && MetadataDatabaseName() == name) {
+		// such a DuckLake would read its metadata from itself
+		throw BinderException("Failed to attach database: metadata catalog %s has the name of the DuckLake itself",
+		                      MetadataDatabaseName());
+	}
 	attached_catalogs->catalogs.push_back(*this);
+}
+
+bool DuckLakeCatalog::SharesMetadataCatalog() {
+	if (!attached_catalogs) {
+		return false;
+	}
+	auto &db_manager = DatabaseManager::Get(GetDatabase());
+	// released after the registry lock, a database that loses its last reference unregisters its DuckLake
+	vector<shared_ptr<AttachedDatabase>> lookups;
+	lock_guard<mutex> guard(attached_catalogs->lock);
+	for (auto &entry : attached_catalogs->catalogs) {
+		auto &other = entry.get();
+		if (&other == this || !other.OwnsMetadataDatabase() ||
+		    !(other.MetadataDatabaseName() == MetadataDatabaseName())) {
+			continue;
+		}
+		// a DuckLake whose ATTACH failed stays registered, one under its name has attached its metadata database
+		lookups.emplace_back();
+		lookups.back() = db_manager.GetDatabase(other.GetAttached().GetName());
+		if (lookups.back().get() == &other.GetAttached()) {
+			return true;
+		}
+	}
+	return false;
 }
 
 bool DuckLakeCatalog::UnregisterCatalog() {

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_refused_call.test
-# description: a refused call of a merge lists the branches once more and keeps its text, a call that plans does not
+# description: a refused merge or rebase lists the branches once more and keeps its text, a call that plans does not
 # group: [branches]
 
 require ducklake
@@ -116,6 +116,26 @@ statement ok
 CALL disable_logging()
 
 # a conflict of the plan is told behind a second listing, which shows the row of far as the first did
+query II
+SELECT * FROM merge_reads()
+----
+2	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_rebase_branch('dl', 'far')
+----
+attempting to rebase branch "far" - but its snapshot 6 meets snapshot 7 of main - attempting to insert into table
+
+statement ok
+CALL disable_logging()
+
+# a rebase shares the plan, its conflict is told behind a second listing as well
 query II
 SELECT * FROM merge_reads()
 ----

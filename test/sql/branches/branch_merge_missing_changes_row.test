@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_missing_changes_row.test
-# description: a merge refuses a branch that holds a snapshot without its changes row
+# description: a merge and a rebase refuse a branch that holds a snapshot without its changes row
 # group: [branches]
 
 require ducklake
@@ -73,6 +73,17 @@ statement error
 CALL ducklake_merge_branch('dl', 'own')
 ----
 it holds no changes row for 1 of its 3 snapshots since snapshot 4
+
+# a rebase of the branch is refused as the merge is, in the words of a rebase
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'own', dry_run => true)
+----
+Cannot rebase branch "own", it holds no changes row for 1 of its 3 snapshots since snapshot 4, which it continues from, so what they changed cannot be compared with main
+
+statement error
+CALL ducklake_rebase_branch('dl', 'own')
+----
+Cannot rebase branch "own", it holds no changes row for 1 of its 3 snapshots since snapshot 4
 
 # main keeps its two deletions and holds nothing of the branch
 query I
