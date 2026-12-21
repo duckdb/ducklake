@@ -134,19 +134,19 @@ bool QuackMetadataManager::CanSkipSnapshotFetch(const TransactionChangeInformati
 	return ExecuteRetrialsServerSide() && changes.IsDataOnly();
 }
 
-void QuackMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_transaction,
+void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLakeTransaction &flush_transaction,
                                                   DuckLakeSnapshot transaction_snapshot,
                                                   const TransactionChangeInformation &transaction_changes,
                                                   const DuckLakeRetryConfig &retry_config) {
 	if (!transaction_changes.IsDataOnly() || RequiresClientSideCommit(flush_transaction)) {
-		flush_transaction.RunCommitLoop(transaction_snapshot, transaction_changes, retry_config);
+		flush_transaction.RunCommitLoop(context, transaction_snapshot, transaction_changes, retry_config);
 		return;
 	}
 	string batch;
 	try {
 		transaction.GetCatalog().EnsureCommitInfoProvided(flush_transaction.GetCommitInfo());
 		DuckLakeStagedCommit staged;
-		batch = staged.Build(flush_transaction, transaction_snapshot, retry_config);
+		batch = staged.Build(context, flush_transaction, transaction_snapshot, retry_config);
 	} catch (std::exception &) {
 		// the server never sees this commit, so its files are only removed here
 		try {

@@ -375,7 +375,7 @@ static void FlushBranchInlinedFileDeletions(ClientContext &context, DuckLakeCata
 	if (delete_files.empty()) {
 		return;
 	}
-	transaction.AddDeletes(table_id, std::move(delete_files));
+	transaction.AddDeletes(context, table_id, std::move(delete_files));
 	transaction.MarkInlinedFileDeletionsFlushed(table_id, snapshot.snapshot_id, std::move(flushed_files));
 }
 
@@ -466,7 +466,7 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 	}
 
 	// Register the delete files
-	transaction.AddDeletes(table_id, std::move(delete_files));
+	transaction.AddDeletes(context, table_id, std::move(delete_files));
 	transaction.MarkInlinedFileDeletionsFlushed(table_id, snapshot.snapshot_id);
 }
 
