@@ -31,6 +31,22 @@ CREATE TABLE ducklake.test AS SELECT 'hello'::ENUM('world', 'hello') AS h;
 ----
 unsupported type
 
+# decimal wider than 38 digits
+statement error
+CREATE TABLE ducklake.test(d DECIMAL(39,2));
+----
+unsupported type
+
+statement error
+CREATE TABLE ducklake.test AS SELECT 1::DECIMAL(50,2) AS d;
+----
+unsupported type
+
+statement error
+CREATE TABLE ducklake.test(s STRUCT(d DECIMAL(50,2)));
+----
+unsupported type
+
 # varchar with collation
 statement error
 CREATE TABLE ducklake.test(s VARCHAR COLLATE NOACCENT);
@@ -63,5 +79,18 @@ unsupported type
 
 statement error
 ALTER TABLE ducklake.test ADD COLUMN s.y UNION(i INT, j VARCHAR);
+----
+unsupported type
+
+statement error
+ALTER TABLE ducklake.test ADD COLUMN d DECIMAL(50,2);
+----
+unsupported type
+
+statement ok
+ALTER TABLE ducklake.test ADD COLUMN d DECIMAL(38,2);
+
+statement error
+ALTER TABLE ducklake.test ALTER COLUMN d TYPE DECIMAL(50,2);
 ----
 unsupported type

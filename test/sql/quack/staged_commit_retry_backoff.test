@@ -1,0 +1,49 @@
+# name: test/sql/quack/staged_commit_retry_backoff.test
+# description: staged commit forwards retry_backoff to ducklake_commit without rounding
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+SET ducklake_retry_backoff = 1.23456789
+
+# Check the value at the server before forwarding the commit.
+statement ok
+CALL quack_query_by_name('meta', 'CREATE TEMP MACRO ducklake_commit(metadata_schema, schema_version,
+    max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false) AS TABLE
+SELECT *
+FROM system.main.ducklake_commit(metadata_schema, schema_version,
+    max_retry_count => max_retry_count,
+    retry_wait_ms => retry_wait_ms,
+    retry_backoff => CASE WHEN retry_backoff::DOUBLE = 1.23456789::DOUBLE THEN retry_backoff
+        ELSE error(''retry_backoff was rounded'') END,
+    files_owned_by_client => files_owned_by_client)')
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL quack_query_by_name('meta', 'DROP MACRO TABLE ducklake_commit')
+
+statement ok
+RESET ducklake_retry_backoff
+
+query I
+SELECT count(*) FROM dl.t
+----
+1
