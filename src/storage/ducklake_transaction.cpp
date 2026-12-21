@@ -43,6 +43,29 @@
 
 namespace duckdb {
 
+DuckLakeInternalConnectionState::DuckLakeInternalConnectionState(const shared_ptr<ClientContext> &base_context_p)
+    : base_context(base_context_p) {
+}
+
+unique_ptr<Connection>
+DuckLakeInternalConnectionState::CreateConnection(DatabaseInstance &db, const shared_ptr<ClientContext> &base_context) {
+	auto connection = make_uniq<Connection>(base_context ? Connection::CreateInternal(*base_context)
+	                                                     : Connection::CreateInternal(db));
+	// Follow the immediate caller so its transaction-finalization suppression applies.
+	connection->context->base_context.reset();
+	connection->context->GetContext().GetRegisteredState().GetOrCreate<DuckLakeInternalConnectionState>(KEY,
+	                                                                                                    base_context);
+	return connection;
+}
+
+void DuckLakeInternalConnectionState::QueryBegin(ClientContext &context) {
+	context.base_context = base_context.lock();
+}
+
+void DuckLakeInternalConnectionState::QueryEnd(ClientContext &context) {
+	context.base_context.reset();
+}
+
 bool LocalTableDataChanges::IsEmpty() const {
 	if (!new_data_files.empty()) {
 		return false;
@@ -1021,9 +1044,7 @@ void DuckLakeTransaction::Rollback() {
 }
 
 unique_ptr<Connection> DuckLakeTransaction::NewMetadataConnection() {
-	auto result = make_uniq<Connection>(db);
-	result->context->GetContext().GetRegisteredState().GetOrCreate<DuckLakeInternalConnectionState>(
-	    DuckLakeInternalConnectionState::KEY);
+	auto result = DuckLakeInternalConnectionState::CreateConnection(db, starting_context.lock());
 	DuckLakeUtil::ApplyExtensionSettings(extension_settings, *result->context);
 	if (!metadata_manager->IsRemote()) {
 		DuckLakeUtil::ResetExtensionSettings(*result->context, ducklake_catalog.MetadataProfile().reset_settings);

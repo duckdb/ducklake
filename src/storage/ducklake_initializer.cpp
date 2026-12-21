@@ -131,6 +131,10 @@ void DuckLakeInitializer::Initialize() {
 		} catch (std::exception &ex) {
 			// another attach may have created the same DuckLake at the same time
 			ErrorData error(ex);
+			if (error.Type() == ExceptionType::INTERRUPT) {
+				error.Throw();
+			}
+			context.InterruptCheck();
 			RestartMetadataTransaction(transaction);
 			if (!DuckLakeIsInitialized(transaction)) {
 				error.Throw();
@@ -208,6 +212,10 @@ void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &t
 			return;
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
+			if (error.Type() == ExceptionType::INTERRUPT) {
+				error.Throw();
+			}
+			context.InterruptCheck();
 			// another attach migrating at the same time can make a migration fail with any error
 			if (PermanentLoadError(error) && !migrating) {
 				error.Throw();

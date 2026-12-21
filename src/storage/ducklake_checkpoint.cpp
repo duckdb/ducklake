@@ -7,6 +7,7 @@
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
+#include "storage/ducklake_transaction.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "common/ducklake_util.hpp"
@@ -16,7 +17,8 @@ namespace duckdb {
 void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) {
 	// The maintenance connection does not inherit the caller's transaction.
 	DuckLakeTableFunctionUtil::VerifyTransactionWritable(context, ducklake_catalog);
-	auto conn = make_uniq<Connection>(ducklake_catalog.GetDatabase());
+	auto conn =
+	    DuckLakeInternalConnectionState::CreateConnection(ducklake_catalog.GetDatabase(), context.shared_from_this());
 	// the steps name the catalog, and its name can come to stand for another attach while they run
 	auto &registered_state = conn->context->GetContext().GetRegisteredState();
 	registered_state.GetOrCreate<DuckLakeCheckpointState>(DuckLakeCheckpointState::KEY, ducklake_catalog);

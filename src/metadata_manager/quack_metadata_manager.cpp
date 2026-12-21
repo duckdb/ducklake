@@ -3,7 +3,6 @@
 #include "common/ducklake_util.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/connection.hpp"
-#include "duckdb/main/settings.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_staged_commit.hpp"
 #include "storage/ducklake_stats.hpp"
@@ -38,10 +37,8 @@ unique_ptr<QueryResult> QuackMetadataManager::Query(string &query) {
 unique_ptr<QueryResult> QuackMetadataManager::AttachMetadata(const string &attach_query) {
 	auto query = attach_query;
 	SubstituteCatalogPlaceholders(query);
-	Connection fresh_conn(transaction.GetCatalog().GetDatabase());
-	// the attach error becomes part of the error of the DuckLake attach, which a global SET errors_as_json would nest
-	Settings::Set<ErrorsAsJSONSetting>(*fresh_conn.context, SetScope::SESSION, Value::BOOLEAN(false));
-	auto result = fresh_conn.Query(query);
+	auto fresh_conn = transaction.NewMetadataConnection();
+	auto result = fresh_conn->Query(query);
 
 	for (idx_t attempt = 0; attempt < 5 && result->HasError(); attempt++) {
 		auto raw_message = result->GetErrorObject().RawMessage();
@@ -51,7 +48,7 @@ unique_ptr<QueryResult> QuackMetadataManager::AttachMetadata(const string &attac
 		if (!retryable) {
 			break;
 		}
-		result = fresh_conn.Query(query);
+		result = fresh_conn->Query(query);
 	}
 	return std::move(result);
 }
@@ -107,7 +104,7 @@ void QuackMetadataManager::ProbeServerCapabilities() {
 	// extension is available server-side).
 	string probe = "SELECT 1 FROM duckdb_functions() WHERE function_name = 'ducklake_commit' LIMIT 1";
 	auto result = Query(probe);
-	if (!result || result->HasError()) {
+	if (!result || !MetadataProbeSucceeded(*result)) {
 		// LCOV_EXCL_START
 		return;
 		// LCOV_EXCL_STOP

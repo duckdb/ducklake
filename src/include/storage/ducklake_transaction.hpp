@@ -55,6 +55,14 @@ class DuckLakeTransactionState;
 class DuckLakeInternalConnectionState : public ClientContextState {
 public:
 	static constexpr const char *KEY = "ducklake_internal_connection";
+	explicit DuckLakeInternalConnectionState(const shared_ptr<ClientContext> &base_context);
+	static unique_ptr<Connection> CreateConnection(DatabaseInstance &db, const shared_ptr<ClientContext> &base_context);
+	void QueryBegin(ClientContext &context) override;
+	void QueryEnd(ClientContext &context) override;
+
+private:
+	//! Internal connections must not keep their caller alive between metadata queries.
+	weak_ptr<ClientContext> base_context;
 };
 
 //! Marks the connection that runs the steps of a CHECKPOINT with the catalog it was called on
@@ -241,6 +249,8 @@ public:
 	unique_ptr<QueryResult> ExecuteRawAtHead(string query);
 	//! Execute a statement on the metadata connection, logged with its query text like ExecuteRaw.
 	unique_ptr<QueryResult> ExecuteStatement(unique_ptr<SQLStatement> statement);
+	//! A fresh metadata connection outside the metadata transaction, also used for Quack ATTACH.
+	unique_ptr<Connection> NewMetadataConnection();
 	Connection &GetConnection();
 	//! Releases the metadata transaction until the next metadata access
 	void ReleaseMetadataTransaction();
@@ -497,7 +507,6 @@ private:
 	void VerifyBranchWrites(optional_ptr<bool> check_failed = nullptr) const;
 	//! Lists the branch rows and fails when they no longer give the attached branch its chain, which sets check_failed
 	void VerifyAttachedChain(optional_ptr<bool> check_failed = nullptr);
-	unique_ptr<Connection> NewMetadataConnection();
 	void BeginMetadataTransaction();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
 	void FlushNameMapCacheInvalidations();
