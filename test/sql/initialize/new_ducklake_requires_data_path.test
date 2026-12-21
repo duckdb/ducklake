@@ -2,6 +2,9 @@
 # description: Creating a DuckLake in a catalog that is not a DuckDB database requires a DATA_PATH
 # group: [initialize]
 
+# SQLite catalog paths derived from BASE_TEST_NAME are invalid on Windows.
+require notwindows
+
 require ducklake
 
 require parquet

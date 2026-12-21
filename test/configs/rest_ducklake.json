@@ -26,6 +26,7 @@
       "reason": "Tests the migration of metadata that the test writes to the metadata catalog directly",
       "paths": [
         "test/sql/migration/stale_version_after_migration.test",
+        "test/sql/migration/table_without_version_row_expired_creation.test",
         "test/sql/migration/v01_partitioned.test"
       ]
     },
@@ -150,6 +151,7 @@
         "test/sql/compaction/merge_adjacent_keeps_row_ids.test",
         "test/sql/compaction/merge_adjacent_max_files_partitioned.test",
         "test/sql/compaction/merge_adjacent_older_than.test",
+        "test/sql/data_inlining/data_inlining_default_collation.test",
         "test/sql/data_inlining/data_inlining_epoch_partitions.test",
         "test/sql/data_inlining/data_inlining_flush.test",
         "test/sql/data_inlining/data_inlining_flush_default_order.test",
@@ -234,6 +236,7 @@
         "test/sql/settings/parquet_row_group_size_above_bigint.test",
         "test/sql/stats/rewrite_global_stats_recompute.test",
         "test/sql/stats/recomputed_bounds_default_collation.test",
+        "test/sql/stats/recomputed_bounds_json_rewrite.test",
         "test/sql/stats/retype_in_creating_transaction_bounds.test",
         "test/sql/table_changes/ducklake_table_deletions_flushed_deletion_vector.test",
         "test/sql/table_changes/table_changes_rewrite_data_files.test",
@@ -296,6 +299,7 @@
         "test/sql/data_inlining/inlined_end_sweep_table_groups.test",
         "test/sql/data_inlining/inlined_expire_payload_groups.test_slow",
         "test/sql/data_inlining/inlining_branch_column_v11.test",
+        "test/sql/data_inlining/data_inlining_table_at_unchanged_version.test",
         "test/sql/deletion_inlining/inlined_deletion_table_branch.test",
         "test/sql/add_files/add_file_epoch_partitioned.test",
         "test/sql/add_files/add_file_partitioned.test",
@@ -793,6 +797,7 @@
         "test/sql/metadata/postgres_information_schema_introspection.test",
         "test/sql/metadata/postgres_long_metadata_schema.test",
         "test/sql/metadata/postgres_materialized_stats_ctes.test",
+        "test/sql/metadata/postgres_metadata_no_remote_pushdown.test",
         "test/sql/metadata/postgres_text_protocol.test",
         "test/sql/migration/postgres_concurrent_migration.test",
         "test/sql/migration/postgres_dev1_migration_skips_present_ddl.test",
