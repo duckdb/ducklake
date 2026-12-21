@@ -113,8 +113,8 @@ int32_t DuckLakeRESTClient::Send(const string &method, const string &target, con
 }
 
 int32_t DuckLakeRESTClient::SendRaw(const string &method, const string &target, const string &body, string &response,
-                                    string &content_type, const string &accept) {
-	return Send(method, target, body, false, response, content_type, accept, "application/json");
+                                    string &content_type, const string &accept, const string &request_content_type) {
+	return Send(method, target, body, false, response, content_type, accept, request_content_type);
 }
 
 void DuckLakeRESTClient::SetPathMapping(string client_path, string server_path) {

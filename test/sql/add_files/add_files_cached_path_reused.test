@@ -1,0 +1,98 @@
+# name: test/sql/add_files/add_files_cached_path_reused.test
+# description: The scan of an added file does not return the cached blocks of another file that had its path
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# keeps local files in the external file cache, as remote files are by default
+statement ok
+SET cache_local_files = true
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/add_files_cached_path_reused')
+
+statement ok
+COPY (SELECT * FROM (VALUES (2, 'new'), (3, 'now')) t(id, v)) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, v VARCHAR)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/add_files_cached_path_reused.parquet')
+
+# the path as the lake lists it, which is the key of the cache entry
+statement ok
+SET VARIABLE added_file = (SELECT data_file FROM ducklake_list_files('lake', 't'))
+
+# the path holds another file for a while, which this process reads and caches
+statement ok
+COPY (SELECT * FROM (VALUES (1, 'old'), (4, 'odd')) t(id, v)) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
+
+query IT
+FROM read_parquet(getvariable('added_file')) ORDER BY id
+----
+1	old
+4	odd
+
+statement ok
+COPY (SELECT * FROM (VALUES (2, 'new'), (3, 'now')) t(id, v)) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
+
+query IT
+FROM lake.t ORDER BY id
+----
+2	new
+3	now
+
+# a DELETE by a value of the cached file finds no row of the added file
+statement ok
+COPY (SELECT * FROM (VALUES (1, 'old'), (4, 'odd')) t(id, v)) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
+
+query IT
+FROM read_parquet(getvariable('added_file')) ORDER BY id
+----
+1	old
+4	odd
+
+statement ok
+COPY (SELECT * FROM (VALUES (2, 'new'), (3, 'now')) t(id, v)) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
+
+query I
+DELETE FROM lake.t WHERE contains(v, 'old')
+----
+0
+
+query IT
+FROM lake.t ORDER BY id
+----
+2	new
+3	now
+
+# an UPDATE by a value of the cached file finds no row of the added file
+statement ok
+COPY (SELECT * FROM (VALUES (1, 'old'), (4, 'odd')) t(id, v)) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
+
+query IT
+FROM read_parquet(getvariable('added_file')) ORDER BY id
+----
+1	old
+4	odd
+
+statement ok
+COPY (SELECT * FROM (VALUES (2, 'new'), (3, 'now')) t(id, v)) TO '{DATA_PATH}/add_files_cached_path_reused.parquet'
+
+query I
+UPDATE lake.t SET v = v || '!' WHERE contains(v, 'odd')
+----
+0
+
+query IT
+FROM lake.t ORDER BY id
+----
+2	new
+3	now
