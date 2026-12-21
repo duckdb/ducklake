@@ -1,0 +1,29 @@
+# name: test/sql/branches/branch_rebase_concurrent_attempts.test
+# description: the attempts a commit of main or on a branch makes when a rebase of the branch landed behind its call
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a first attempt with a data file sends its batch, which meets a key the rebase took
+set variable writer_batches 1
+
+set variable insert_batches 2
+
+include test/template/branch_rebase_concurrent_attempts.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+DETACH dl

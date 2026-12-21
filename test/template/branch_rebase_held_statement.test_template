@@ -1,0 +1,217 @@
+# Reads held behind their branch listing across a rebase, needs dl, gate_wait, a listing gate and the attach variables
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# snapshot 3 of main, the fork of every branch of this template, main commits snapshot 4 behind it
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# the file list, the snapshots, the tags, the table sizes and the size of the database, and the snapshots in autocommit
+foreach held files snapshots tags info size auto
+
+statement ok
+CALL ducklake_create_branch('dl', 'held_{held}', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{held} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_{held}')
+
+# the branch commits a file as its snapshot 4 and a tag on it as its snapshot 5
+statement ok
+INSERT INTO held_{held}.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('held_{held}', 'own_{held}')
+
+# the reading attach is the one attach of the branch, the engine asks every attached catalog for its size
+statement ok
+DETACH held_{held}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{held}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'held_{held}')
+
+# the log is on while the statement first runs
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# the transaction reads its head by the statement it runs again
+onlyif threadid=0
+skipif held=auto
+statement ok
+BEGIN
+
+onlyif threadid=0
+onlyif held=files
+query I
+SELECT count(*) FROM ducklake_list_files('held_files_reader', 't')
+----
+2
+
+onlyif threadid=0
+onlyif held=snapshots
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('held_snapshots_reader')
+----
+[0, 1, 2, 3, 4, 5]
+
+onlyif threadid=0
+onlyif held=tags
+query T
+SELECT list(tag_name || ' ' || snapshot_id) FROM ducklake_tags('held_tags_reader')
+----
+[own_tags 4]
+
+onlyif threadid=0
+onlyif held=info
+query I
+SELECT file_count FROM ducklake_table_info('held_info_reader') WHERE table_name = 't'
+----
+2
+
+onlyif threadid=0
+onlyif held=size
+statement ok
+PRAGMA database_size
+
+onlyif threadid=0
+statement ok
+CALL disable_logging()
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS ready) TO '{TEST_DIR}/{BASE_TEST_NAME}_ready_{held}.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_{held}.csv', 1, {wait})
+
+endloop
+
+# the listing at the head of the statement returns the row of the branch, the listing behind its read finds it gone
+onlyif threadid=0
+onlyif held=files
+statement error
+SELECT count(*) FROM ducklake_list_files('held_files_reader', 't')
+----
+The branch "held_files" that DuckLake "held_files_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif held=snapshots
+statement error
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('held_snapshots_reader')
+----
+The branch "held_snapshots" that DuckLake "held_snapshots_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif held=tags
+statement error
+SELECT list(tag_name || ' ' || snapshot_id) FROM ducklake_tags('held_tags_reader')
+----
+The branch "held_tags" that DuckLake "held_tags_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif held=info
+statement error
+SELECT file_count FROM ducklake_table_info('held_info_reader') WHERE table_name = 't'
+----
+The branch "held_info" that DuckLake "held_info_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif held=size
+statement error
+PRAGMA database_size
+----
+The branch "held_size" that DuckLake "held_size_reader" is attached at was reset: detach and attach it again
+
+# in autocommit the listing behind the head read waits
+onlyif threadid=0
+onlyif held=auto
+statement error
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('held_auto_reader')
+----
+The branch "held_auto" that DuckLake "held_auto_reader" is attached at was reset: detach and attach it again
+
+# the engine ends the statement behind the refused one and the commit rolls back
+onlyif threadid=0
+skipif held=auto
+statement error
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif threadid=0
+skipif held=auto
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_ready_{held}.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_{held}.csv'
+
+# the rebase commits once the listing waits
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rebase_branch('dl', 'held_{held}')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# ahead of the rebase the statement made its read and then listed the branches, the last statement it sent
+skipif held=auto
+query T
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
+    ORDER BY timestamp)[-2:] FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'held_{held}_reader'
+----
+[read, branches]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DETACH held_{held}_reader
+
+endloop
+
+# every branch holds its two commits under the id the rebase gave its name and no other
+query TI
+SELECT b.branch_name, count(s.snapshot_id)
+FROM meta.ducklake_branch b LEFT JOIN meta.ducklake_snapshot s USING (branch_id)
+WHERE b.branch_id <> 0 GROUP BY ALL ORDER BY ALL
+----
+held_auto	2
+held_files	2
+held_info	2
+held_size	2
+held_snapshots	2
+held_tags	2

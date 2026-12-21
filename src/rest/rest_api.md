@@ -128,6 +128,10 @@ dropped, merged or reset fails every request under its prefix, with a `400` in p
 reset or created again is another branch. Such a prefix is stopped with `ducklake_rest_stop`, and the other branch is
 served under a prefix of its own: clients that are attached to a prefix keep what they loaded for its branch, so a
 prefix that is served again at another branch answers them for a branch they did not attach.
+A rebase ends its branch as a reset does and the rebased branch is another branch: behind a rebase the head read and a
+scan under the prefix fail as behind a reset, with a `400` in place of an answer, and `snapshots/at` by the name of the
+branch fails with a `501` where no snapshot tag answers for the name; branches are rebased on the DuckLake that the
+server serves.
 
 Branches are created, dropped, merged and reset on the DuckLake that the server serves. A client lists them with
 `ducklake_branches` (`GET /v1/branches`) and reads `main`, a snapshot tag or a branch by its name wherever it

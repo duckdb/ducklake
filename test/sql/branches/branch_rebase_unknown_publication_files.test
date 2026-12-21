@@ -1,0 +1,348 @@
+# name: test/sql/branches/branch_rebase_unknown_publication_files.test
+# description: a rebase whose commit was sent and fails unanswered or as durable is not sent again and keeps its file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the name of the metadata catalog holds a word for which the commit loop retries a failed commit
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'unique_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+# 3 the fork
+statement ok
+INSERT INTO dl.t SELECT * FROM range(10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'unique_meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# 4 and 5 of the branch, the second writes a delete file that holds the deletion before it
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DETACH dev
+
+# main commits its snapshot 5 on another table
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+4	6	1
+5	7	0
+
+# the files of the data path in front of a rebase, and the names of the files that came behind it
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CREATE TEMP MACRO new_files() AS TABLE
+SELECT regexp_extract(file, '[^/\\]+$') AS name FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+WHERE file NOT IN (SELECT file FROM files_before)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the commit skips the WAL for a checkpoint that fails in front of its header, so it is in memory alone
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 0
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_header_non_fatal'
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+its commit was sent and failed without a rejection: Failed to commit: Checkpoint failed for database "unique_meta"
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+# the rebase was sent once
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+----
+1
+
+# the delete file it wrote again stays in the data path
+query II
+SELECT (SELECT count(*) FROM new_files()),
+    (SELECT count(*) FROM files_before
+        WHERE file NOT IN (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	0
+
+# the attach is made again on the metadata as the disk holds it
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'unique_meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the rebase is not in the metadata, main and the branch are as they were
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	3
+
+query III
+SELECT (SELECT max(snapshot_id) FROM unique_meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT count(*) FROM unique_meta.ducklake_snapshot_remap),
+    (SELECT next_file_id FROM unique_meta.ducklake_id_counter)
+----
+5	0	4
+
+# no row of the metadata names the file, it is the one orphan of the lake
+query II
+SELECT count(*), count(*) FILTER (WHERE regexp_extract(path, '[^/\\]+$') IN (SELECT name FROM new_files()))
+FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+1	1
+
+statement ok
+CALL ducklake_delete_orphaned_files('dl', cleanup_all => true)
+
+query I
+SELECT count(*) FROM new_files()
+----
+0
+
+# main commits its snapshot 6 on the other table
+statement ok
+INSERT INTO dl.o VALUES (2)
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+4	7	1
+5	8	0
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the commit is written to the WAL in front of the checkpoint that fails
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 9999999999
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_header_non_fatal'
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Transaction COMMIT succeeded and is durable
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+# the rebase was sent once
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+----
+1
+
+query II
+SELECT (SELECT count(*) FROM new_files()),
+    (SELECT count(*) FROM files_before
+        WHERE file NOT IN (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	0
+
+statement ok
+DETACH dl
+
+# the attach is made again on the metadata as the disk holds it, under the name the templates read it by
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the rebase is in the metadata, the name stands under a new id and continues from 6
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	dev	0	6
+
+# the metadata names the file, the lake has no orphan
+query II
+SELECT (SELECT count(*) FROM new_files()),
+    (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+----
+1	0
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file WHERE regexp_extract(path, '[^/\\]+$') IN (SELECT name FROM new_files())
+----
+1
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH dl
+
+# the next commit fails under the name that holds the word again
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'unique_meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main commits its snapshot 8 on the other table
+statement ok
+INSERT INTO dl.o VALUES (3)
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+7	9	1
+8	10	0
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the commit skips the WAL and lands with the header of a checkpoint that fails behind it
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 0
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_truncate'
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+its commit was sent and failed without a rejection: Failed to commit: Checkpoint failed for database "unique_meta"
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+statement ok
+RESET auto_checkpoint_skip_wal_threshold
+
+statement ok
+CALL disable_logging()
+
+# the rebase was sent once
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+----
+1
+
+query II
+SELECT (SELECT count(*) FROM new_files()),
+    (SELECT count(*) FROM files_before
+        WHERE file NOT IN (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	0
+
+statement ok
+DETACH dl
+
+# the attach is made again on the metadata as the disk holds it, under the name the templates read it by
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the rebase is in the metadata, the name stands under a third id and continues from 8
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	8
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+3	9	2	7	9
+3	9	2	8	10
+
+# the metadata names the file, the lake has no orphan
+query II
+SELECT (SELECT count(*) FROM new_files()),
+    (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+----
+1	0
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file WHERE regexp_extract(path, '[^/\\]+$') IN (SELECT name FROM new_files())
+----
+1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch reads its deletions from the file the last rebase wrote, at each of its commits
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 8)),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 10)), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 3, 4, 5, 6, 7, 8, 9]	[0, 3, 4, 5, 6, 7, 8, 9]
+
+statement ok
+DETACH dev
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH dl
