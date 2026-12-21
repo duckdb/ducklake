@@ -391,7 +391,7 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 	}
 
 	// Register the delete files
-	transaction.AddDeletes(table_id, std::move(delete_files));
+	transaction.AddDeletes(context, table_id, std::move(delete_files));
 	transaction.MarkInlinedFileDeletionsFlushed(table_id, snapshot.snapshot_id);
 }
 
