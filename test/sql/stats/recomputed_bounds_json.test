@@ -19,13 +19,13 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/reco
 foreach tbl deleted updated truncated merged
 
 statement ok
-CREATE TABLE ducklake.${tbl} (id INTEGER, payload JSON)
+CREATE TABLE ducklake.{tbl} (id INTEGER, payload JSON)
 
 statement ok
-INSERT INTO ducklake.${tbl} SELECT i, '"Y"' FROM range(1, 21) g(i)
+INSERT INTO ducklake.{tbl} SELECT i, '"Y"' FROM range(1, 21) g(i)
 
 statement ok
-INSERT INTO ducklake.${tbl} VALUES (21, '"Y"'), (22, '"a"')
+INSERT INTO ducklake.{tbl} VALUES (21, '"Y"'), (22, '"a"')
 
 endloop
 
@@ -76,20 +76,20 @@ SELECT count(*) FROM ducklake.truncated
 foreach tbl deleted updated merged altered
 
 query I
-SELECT payload FROM ducklake.${tbl} WHERE payload > '"Z"'
+SELECT payload FROM ducklake.{tbl} WHERE payload > '"Z"'
 ----
 "a"
 
 query II
-SELECT min(payload), max(payload) FROM ducklake.${tbl}
+SELECT min(payload), max(payload) FROM ducklake.{tbl}
 ----
 "Y"	"a"
 
 statement ok
-DELETE FROM ducklake.${tbl} WHERE payload <= '"Z"'
+DELETE FROM ducklake.{tbl} WHERE payload <= '"Z"'
 
 query II
-SELECT id, payload FROM ducklake.${tbl}
+SELECT id, payload FROM ducklake.{tbl}
 ----
 22	"a"
 
