@@ -94,6 +94,49 @@ set variable began_side <variable:began>
 
 include test/template/branch_rebase_held_since.test_template
 
+# a transaction that resets the branch of its own attach goes on reading the row it drops
+statement ok
+CALL ducklake_create_branch('dl', 'own_reset', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own_reset (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'own_reset')
+
+statement ok
+INSERT INTO own_reset.t VALUES (10)
+
+statement ok
+INSERT INTO own_reset.t VALUES (11)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('own_reset', 'own_reset', version => 4)
+
+# its calls against main answer what the branch holds, the reset is not committed
+query II
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('own_reset', 'main')
+----
+2	2
+
+query II
+SELECT * FROM ducklake_shared_snapshot('own_reset', 'main')
+----
+0	3
+
+# the name of the branch stands for the row the reset creates
+statement error
+SELECT * FROM ducklake_shared_snapshot('own_reset', 'own_reset')
+----
+Branch "own_reset" is created by this transaction and can be compared after its commit
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH own_reset
+
 include test/template/branch_write_invariants.test_template
 
 include test/template/branch_named_files.test_template
