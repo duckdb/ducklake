@@ -485,6 +485,7 @@ public:
 	unique_ptr<QueryResult> QueryAtHead(string query);
 
 protected:
+	static bool MetadataProbeSucceeded(const QueryResult &result);
 	void SubstituteCatalogPlaceholders(string &query) const;
 	void SubstituteCatalogPlaceholders(string &query, const string &metadata_catalog) const;
 	void SubstituteTransactionPlaceholders(DuckLakeSnapshot snapshot, string &query) const;

@@ -1,4 +1,3 @@
-#include "common/ducklake_util.hpp"
 #include "ducklake_extension.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/connection.hpp"
@@ -11,6 +10,7 @@
 #include "storage/ducklake_transaction.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/common/sql_identifier.hpp"
+#include "common/ducklake_util.hpp"
 
 namespace duckdb {
 

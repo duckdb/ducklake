@@ -1127,7 +1127,7 @@ static string ColumnProbeSql(const vector<std::pair<string, string>> &columns) {
 	return "SELECT 1 FROM " + StringUtil::Join(sources, ", ");
 }
 
-static bool MetadataProbeSucceeded(const QueryResult &result) {
+bool DuckLakeMetadataManager::MetadataProbeSucceeded(const QueryResult &result) {
 	if (result.HasError() && result.GetErrorObject().Type() == ExceptionType::INTERRUPT) {
 		// Cancellation says nothing about the catalog layout and must not trigger a migration or fallback.
 		result.ThrowIfError();
@@ -3221,20 +3221,14 @@ DuckLakeMetadata DuckLakeMetadataManager::LoadDuckLake() {
 	auto result = Query(R"(
 SELECT key, value, scope, scope_id FROM {METADATA_CATALOG}.ducklake_metadata
 )");
-	if (result->HasError()) {
-		if (result->GetErrorObject().Type() == ExceptionType::INTERRUPT) {
-			result->ThrowIfError();
-		}
+	if (!MetadataProbeSucceeded(*result)) {
 		// preserve the original error in case the fallback also fails
 		auto original_error = result->GetErrorObject().RawMessage();
 		// we might be loading from a v0.1 database - if so we don't have scope yet
 		result = Query(R"(
 SELECT key, value FROM {METADATA_CATALOG}.ducklake_metadata
 )");
-		if (result->HasError()) {
-			if (result->GetErrorObject().Type() == ExceptionType::INTERRUPT) {
-				result->ThrowIfError();
-			}
+		if (!MetadataProbeSucceeded(*result)) {
 			auto fallback_error = result->GetErrorObject().RawMessage();
 			throw IOException("Failed to load existing DuckLake: %s\nFollowed by: %s", original_error, fallback_error);
 		}

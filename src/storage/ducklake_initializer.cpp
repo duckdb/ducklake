@@ -212,10 +212,10 @@ void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &t
 			return;
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
-			context.InterruptCheck();
 			if (error.Type() == ExceptionType::INTERRUPT) {
 				error.Throw();
 			}
+			context.InterruptCheck();
 			// another attach migrating at the same time can make a migration fail with any error
 			if (PermanentLoadError(error) && !migrating) {
 				error.Throw();
@@ -224,22 +224,14 @@ void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &t
 				first_error = error;
 			}
 		}
-		context.InterruptCheck();
 		if (waited_ms >= MAX_WAIT_MS || attempt >= retry_config.max_retry_count) {
 			first_error.Throw();
 		}
 		auto wait_ms = retry_config.WaitMs(attempt, MAX_WAIT_MS - waited_ms);
 #ifndef DUCKDB_NO_THREADS
-		// SleepMs observes explicit interrupts, but a caller deadline can also expire during the wait.
-		for (idx_t remaining_ms = wait_ms; remaining_ms > 0;) {
-			auto sleep_ms = MinValue<idx_t>(remaining_ms, 50);
-			ThreadUtil::SleepMs(sleep_ms, context.GetContext());
-			context.InterruptCheck();
-			remaining_ms -= sleep_ms;
-		}
+		ThreadUtil::SleepMs(wait_ms, context.GetContext());
 #endif
 		waited_ms += wait_ms;
-		context.InterruptCheck();
 		RestartMetadataTransaction(transaction);
 	}
 }

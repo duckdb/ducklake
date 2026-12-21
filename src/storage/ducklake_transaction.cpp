@@ -1043,12 +1043,8 @@ void DuckLakeTransaction::Rollback() {
 	catalog_migrated = false;
 }
 
-unique_ptr<Connection> DuckLakeTransaction::CreateInternalConnection() const {
-	return DuckLakeInternalConnectionState::CreateConnection(db, starting_context.lock());
-}
-
 unique_ptr<Connection> DuckLakeTransaction::NewMetadataConnection() {
-	auto result = CreateInternalConnection();
+	auto result = DuckLakeInternalConnectionState::CreateConnection(db, starting_context.lock());
 	DuckLakeUtil::ApplyExtensionSettings(extension_settings, *result->context);
 	if (!metadata_manager->IsRemote()) {
 		DuckLakeUtil::ResetExtensionSettings(*result->context, ducklake_catalog.MetadataProfile().reset_settings);
