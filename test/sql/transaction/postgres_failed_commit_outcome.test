@@ -1,0 +1,89 @@
+# name: test/sql/transaction/postgres_failed_commit_outcome.test
+# description: A COMMIT that loses its connection asks Postgres for its outcome, a COMMIT that Postgres fails does not
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS failed_commit_outcome CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/failed_commit_outcome', METADATA_SCHEMA 'failed_commit_outcome', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the deferred trigger ends the backend of the lake while it carries the COMMIT of the next snapshot out
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION failed_commit_outcome.fail_commit() RETURNS trigger AS $$
+BEGIN
+	PERFORM pg_terminate_backend(pg_backend_pid());
+	RETURN NULL;
+END $$ LANGUAGE plpgsql;
+CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON failed_commit_outcome.ducklake_snapshot
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION failed_commit_outcome.fail_commit()', prepare = false)
+
+# the catalog is asked for the file of the commit and does not show it, so the outcome stays unknown
+statement error
+INSERT INTO dl.t VALUES (1)
+----
+whether it carried the commit out is unknown
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/failed_commit_outcome/main/t/*.parquet')
+----
+1
+
+# an error the catalog answers the COMMIT with is not a lost connection, the catalog is not asked
+statement ok
+CALL postgres_execute('pg', 'CREATE OR REPLACE FUNCTION failed_commit_outcome.fail_commit() RETURNS trigger AS $$
+BEGIN
+	RAISE EXCEPTION ''the trigger refuses the commit'';
+END $$ LANGUAGE plpgsql', prepare = false)
+
+statement error
+INSERT INTO dl.t VALUES (2)
+----
+its commit was sent and failed without a rejection
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/failed_commit_outcome/main/t/*.parquet')
+----
+2
+
+statement ok
+CALL postgres_execute('pg', 'DROP TRIGGER fail_commit ON failed_commit_outcome.ducklake_snapshot')
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query I
+SELECT i FROM dl.t
+----
+3
+
+# neither failed commit is in the catalog, so their kept files are orphans
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+2
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA failed_commit_outcome CASCADE')

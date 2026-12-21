@@ -131,6 +131,13 @@ struct DuckLakeNewGlobalStats {
 	optional_idx row_id_base;
 };
 
+//! A file the transaction created itself and the begin snapshot its commit gives it
+struct DuckLakeCreatedFile {
+	TableIndex table_id;
+	string path;
+	idx_t begin_snapshot = 0;
+};
+
 struct LocalTableChanges {
 public:
 	void Clear();
@@ -138,6 +145,8 @@ public:
 	LocalTableChangeIterationHelper Changes() const;
 	void CleanupFiles(DatabaseInstance &db);
 	void CleanupFiles(ClientContext &context, TableIndex table_id);
+	//! The files the transaction created itself, without the files it registered
+	void GetCreatedFiles(const DuckLakeSnapshot &commit_snapshot, vector<DuckLakeCreatedFile> &result) const;
 	//! Forgets the changes of a table, the files stay
 	void Forget(TableIndex table_id);
 	void GetWrittenFiles(vector<string> &result) const;
@@ -267,6 +276,8 @@ public:
 	idx_t GetNewestVisibleSnapshotId();
 	//! Whether the transaction has read its latest snapshot
 	bool HasLatestSnapshot();
+	//! Fails behind a read once the row of the attached branch is gone, allow_missing passes a dropped branch
+	void VerifyAttachedBranchRow(bool allow_missing = false);
 
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
 
@@ -417,7 +428,9 @@ public:
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
 	//! The snapshots a merge of the branch gives main, the commit of the transaction merges unless it is a dry run
 	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, bool dry_run, bool changes_made);
-	//! Whether the transaction changed or is to change anything besides the branches it merges
+	//! The snapshots a rebase of the branch moves above the head of main, the commit rebases unless it is a dry run
+	vector<DuckLakeMergedSnapshot> RebaseBranch(const string &name, bool dry_run, bool changes_made);
+	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases
 	bool ChangesMadeBesidesMerges() const;
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
@@ -472,6 +485,8 @@ public:
 	void ApplyServerSideCommit(idx_t schema_version, optional_idx committed_next_file_id = optional_idx());
 	//! Removes the files that this transaction wrote
 	void CleanupFiles();
+	//! What became of a commit whose COMMIT failed, read from the catalog through the files the transaction wrote
+	DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeCommitState &commit_state);
 	//! Post-commit cleanup of empty inlined-data tables superseded by later schema versions.
 	void DropEmptySupersededInlinedTablesClientSide();
 	//! Uses a fresh transaction to observe committed flushes
@@ -499,6 +514,17 @@ private:
 	void FlushNameMapCacheInvalidations();
 	//! Puts back the config options this transaction replaced in the catalog
 	void UndoConfigOptions();
+	//! Takes the config options this transaction changed as the catalog's values
+	void CommitConfigOptions();
+	//! Takes the options the commit changed from the catalog, for a commit whose outcome is unknown
+	void ReloadConfigOptions(bool catalog_unreadable);
+	//! Takes the option changes of a commit from the catalog into the cache, false when the catalog cannot be read
+	bool TryReloadConfigOptions(const DuckLakeConfigOptionReload &reload, bool catalog_unreadable,
+	                            vector<DuckLakeConfigOption> &unresolved);
+	//! Reloads the option changes of earlier commits whose outcome could not be read
+	void ReloadPendingConfigOptions(Context &context);
+	//! Numbers the options a commit publishes, unless the catalog commits each statement and their writes did
+	void NumberCommitAttempt();
 	//! The SQL that the commit runs for the options this transaction changed
 	string ConfigOptionLockSql() const;
 	//! The last change of the option before the change at the index
@@ -563,8 +589,10 @@ private:
 	//! What the commit attempt expires, what the statements expired for the first attempt
 	DuckLakeExpiry ExpiredSnapshotsForCommit(idx_t attempt, idx_t latest_snapshot_id);
 	bool ChangesMadeBesidesExpiry() const;
-	//! Whether the commit holds a change besides the branches it merges and the snapshots it expires
+	//! Whether the commit holds a change besides the branches it merges or rebases and the snapshots it expires
 	bool CommitChangesMade() const;
+	//! Plans the replay a merge and a rebase share and lists the branch for the commit unless it is a dry run
+	vector<DuckLakeMergedSnapshot> ReplayBranch(const string &name, bool dry_run, bool changes_made, bool rebase);
 	//! Whether this transaction added a name map
 	bool HasNewNameMaps() const;
 
@@ -629,6 +657,8 @@ private:
 	//! Schema cache entries referenced by this transaction's catalog entries. These pins keep transaction-local
 	//! parent references valid even if another transaction invalidates the global object-cache entry.
 	unique_ptr<DuckLakeSchemaPinState> schema_pins;
+	//! The query that checked the attached branch last, a later one checks it again
+	transaction_t branch_checked_query = MAXIMUM_QUERY_ID;
 	//! Per-transaction mutable change state (new/dropped/renamed entries, local file changes, flushed
 	//! inlined tables) and the Commit loop. Owns the data formerly held directly on the transaction.
 	unique_ptr<DuckLakeTransactionState> state;
@@ -647,8 +677,8 @@ private:
 	vector<MappingIndex> pending_name_map_cache_invalidations;
 	//! Previous values of config options set by this transaction, for rollback
 	vector<DuckLakeConfigOptionUndo> config_option_undo;
-	//! Whether a retried commit attempt wrote the options again
-	bool rewrote_config_options = false;
+	//! The number of the attempt that publishes the options of the tables the commit creates
+	idx_t commit_attempt = 0;
 	//! Expiries and cleanups of the transaction can run in parallel statements
 	mutex maintenance_lock;
 	//! Whether the metadata transaction expired snapshots
