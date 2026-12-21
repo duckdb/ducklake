@@ -160,7 +160,8 @@ private:
 	vector<unique_ptr<DuckLakeNameMapEntry>> MapColumns(ParquetFileMetadata &file,
 	                                                    vector<unique_ptr<ParquetColumn>> &parquet_columns,
 	                                                    const vector<unique_ptr<DuckLakeFieldId>> &field_ids,
-	                                                    const string &prefix = string(), bool repeated = false);
+	                                                    const string &prefix = string(), bool repeated = false,
+	                                                    bool nested = false);
 	void CollectLiveFieldIds(const vector<unique_ptr<DuckLakeFieldId>> &field_ids, unordered_set<idx_t> &result);
 	void ValidateParquetFieldIds(const ParquetFileMetadata &file, const vector<unique_ptr<ParquetColumn>> &columns,
 	                             const unordered_set<idx_t> &live_field_ids, bool foreign_field_ids,
@@ -170,7 +171,7 @@ private:
 	                                        const LogicalType &field_type, const Value &value) const;
 	unique_ptr<DuckLakeNameMapEntry> MapHiveColumn(ParquetFileMetadata &file_metadata, const DuckLakeFieldId &field_id,
 	                                               const string &hive_key, const Value &hive_value);
-	bool TryMapHiveColumn(ParquetFileMetadata &file_metadata, const string &prefix, const string &name,
+	bool TryMapHiveColumn(ParquetFileMetadata &file_metadata, bool nested, const string &name,
 	                      const DuckLakeFieldId &field_id, vector<unique_ptr<DuckLakeNameMapEntry>> &column_maps);
 	void DetermineMapping(ParquetFileMetadata &file);
 	void MapPartitionColumns(ParquetFileMetadata &file);
@@ -741,7 +742,7 @@ unique_ptr<DuckLakeNameMapEntry> DuckLakeFileProcessor::MapColumn(ParquetFileMet
 		switch (field_id.Type().id()) {
 		case LogicalTypeId::STRUCT:
 			map_entry->child_entries =
-			    MapColumns(file_metadata, column.child_columns, field_id.Children(), prefix, repeated);
+			    MapColumns(file_metadata, column.child_columns, field_id.Children(), prefix, repeated, true);
 			break;
 		case LogicalTypeId::LIST: {
 			// the element is the repeated child, or its only column, as the reader reads them
@@ -761,7 +762,7 @@ unique_ptr<DuckLakeNameMapEntry> DuckLakeFileProcessor::MapColumn(ParquetFileMet
 				key_value[0]->name = field_children[0]->Name();
 				key_value[1]->name = field_children[1]->Name();
 			}
-			map_entry->child_entries = MapColumns(file_metadata, key_value, field_id.Children(), prefix, true);
+			map_entry->child_entries = MapColumns(file_metadata, key_value, field_id.Children(), prefix, true, true);
 			break;
 		}
 		default:
@@ -820,11 +821,11 @@ unique_ptr<DuckLakeNameMapEntry> DuckLakeFileProcessor::MapHiveColumn(ParquetFil
 	return result;
 }
 
-bool DuckLakeFileProcessor::TryMapHiveColumn(ParquetFileMetadata &file_metadata, const string &prefix,
-                                             const string &name, const DuckLakeFieldId &field_id,
+bool DuckLakeFileProcessor::TryMapHiveColumn(ParquetFileMetadata &file_metadata, bool nested, const string &name,
+                                             const DuckLakeFieldId &field_id,
                                              vector<unique_ptr<DuckLakeNameMapEntry>> &column_maps) {
 	// hive partitions only name top-level columns
-	if (!prefix.empty()) {
+	if (nested) {
 		return false;
 	}
 	auto identity_key = identity_hive_keys.find(field_id.GetFieldIndex().index);
@@ -941,7 +942,7 @@ DuckLakeColumnStats DuckLakeFileProcessor::ConstantColumnStats(const ParquetFile
 
 vector<unique_ptr<DuckLakeNameMapEntry>> DuckLakeFileProcessor::MapColumns(
     ParquetFileMetadata &file_metadata, vector<unique_ptr<ParquetColumn>> &parquet_columns,
-    const vector<unique_ptr<DuckLakeFieldId>> &field_ids, const string &prefix, bool repeated) {
+    const vector<unique_ptr<DuckLakeFieldId>> &field_ids, const string &prefix, bool repeated, bool nested) {
 	// create a top-level map of columns
 	identifier_map_t<const_reference<DuckLakeFieldId>> field_id_map;
 	for (auto &field_id : field_ids) {
@@ -960,7 +961,7 @@ vector<unique_ptr<DuckLakeNameMapEntry>> DuckLakeFileProcessor::MapColumns(
 			                            prefix.empty() ? prefix : prefix + ".", col->name.GetIdentifierName(),
 			                            file_metadata.filepath, table.name);
 		}
-		if (!TryMapHiveColumn(file_metadata, prefix, col->name.GetIdentifierName(), entry->second.get(), column_maps)) {
+		if (!TryMapHiveColumn(file_metadata, nested, col->name.GetIdentifierName(), entry->second.get(), column_maps)) {
 			column_maps.push_back(MapColumn(file_metadata, *col, entry->second.get(), prefix, repeated));
 		}
 		field_id_map.erase(entry);
@@ -968,7 +969,7 @@ vector<unique_ptr<DuckLakeNameMapEntry>> DuckLakeFileProcessor::MapColumns(
 	for (auto &entry : field_id_map) {
 		auto &field_id = entry.second.get();
 		// column does not exist in the file - check hive partitions
-		if (TryMapHiveColumn(file_metadata, prefix, field_id.Name().GetIdentifierName(), field_id, column_maps)) {
+		if (TryMapHiveColumn(file_metadata, nested, field_id.Name().GetIdentifierName(), field_id, column_maps)) {
 			continue;
 		}
 		// column does not exist - check if we are ignoring missing columns
