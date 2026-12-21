@@ -603,11 +603,19 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 	auto key = SchemaCacheKey(snapshot.schema_version);
 	auto cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
 	if (!cached) {
-		auto catalog_set = LoadSchemaForSnapshot(transaction, snapshot);
-		lock_guard<mutex> guard(cache_entries_lock);
-		cached =
-		    cache.GetOrCreate<DuckLakeSchemaCacheEntry>(key, std::move(catalog_set), GetNewUncommittedCatalogVersion());
-		TrackCacheEntry(key, cached);
+		// callers that miss the version while it loads wait for that load instead of loading the version too
+		auto loaded = cache.GetOrCreateObject(key, [&]() -> shared_ptr<ObjectCacheEntry> {
+			auto catalog_set = LoadSchemaForSnapshot(transaction, snapshot);
+			lock_guard<mutex> guard(cache_entries_lock);
+			cached = cache.GetOrCreate<DuckLakeSchemaCacheEntry>(key, std::move(catalog_set),
+			                                                     GetNewUncommittedCatalogVersion());
+			TrackCacheEntry(key, cached);
+			// the entry is put and tracked under one lock here, so the cache gets none to put on its own
+			return nullptr;
+		});
+		if (loaded) {
+			cached = shared_ptr_cast<ObjectCacheEntry, DuckLakeSchemaCacheEntry>(std::move(loaded));
+		}
 	}
 	return transaction.PinSchemaCacheEntry(snapshot.schema_version, std::move(cached));
 }
@@ -1212,6 +1220,33 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 		// a table that is not part of the snapshot, e.g. one created in this transaction, has no stats in it
 		return nullptr;
 	}
+	shared_ptr<DuckLakeTableStatsCacheEntry> requested_entry;
+	if (load_tables) {
+		requested_entry = LoadTableStats(transaction, snapshot, table_id, schema_entry->catalog_set, load_tables);
+	} else {
+		// callers that miss the stats of the snapshot while they load wait for that load and take its entry
+		cache.GetOrCreateObject(
+		    StatsLoadKey(snapshot.next_file_id, snapshot.schema_version), [&]() -> shared_ptr<ObjectCacheEntry> {
+			    requested_entry = cache.Get<DuckLakeTableStatsCacheEntry>(key);
+			    if (!requested_entry || requested_entry->schema_version != snapshot.schema_version) {
+				    requested_entry =
+				        LoadTableStats(transaction, snapshot, table_id, schema_entry->catalog_set, nullptr);
+			    }
+			    // the key of the load holds no entry, so a caller that waited runs this too and finds its table cached
+			    return nullptr;
+		    });
+	}
+	if (!requested_entry || !requested_entry->has_stats) {
+		return nullptr;
+	}
+	auto *raw = requested_entry.get();
+	return shared_ptr<DuckLakeTableStats>(std::move(requested_entry), &raw->stats);
+}
+
+shared_ptr<DuckLakeTableStatsCacheEntry>
+DuckLakeCatalog::LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot, TableIndex table_id,
+                                DuckLakeCatalogSet &catalog_set, optional_ptr<const vector<TableIndex>> load_tables) {
+	auto &table_map = catalog_set.GetTableIdMap();
 	// one query for the whole snapshot or for the given tables, caching the tables without stats as well
 	vector<TableIndex> cache_tables;
 	if (!load_tables) {
@@ -1230,7 +1265,7 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 	}
 	auto global_stats = transaction.GetMetadataManager().GetGlobalTableStats(
 	    snapshot, load_tables ? cache_tables : vector<TableIndex>());
-	auto lake_stats = ConstructStatsMap(global_stats, schema_entry->catalog_set);
+	auto lake_stats = ConstructStatsMap(global_stats, catalog_set);
 
 	shared_ptr<DuckLakeTableStatsCacheEntry> requested_entry;
 	vector<pair<TableIndex, shared_ptr<ObjectCacheEntry>>> cache_entries_to_put;
@@ -1251,11 +1286,7 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 		cache_entries_to_put.emplace_back(current_id, std::move(entry));
 	}
 	PutStatsCacheEntries(snapshot.next_file_id, std::move(cache_entries_to_put));
-	if (!requested_entry || !requested_entry->has_stats) {
-		return nullptr;
-	}
-	auto *raw = requested_entry.get();
-	return shared_ptr<DuckLakeTableStats>(std::move(requested_entry), &raw->stats);
+	return requested_entry;
 }
 
 optional_idx DuckLakeCatalog::GetTableNetRowCount(DuckLakeTransaction &transaction, DuckLakeTableEntry &table) {
@@ -1777,6 +1808,10 @@ void DuckLakeCatalog::ForgetColumnsWithValues(const set<TableIndex> &table_ids) 
 string DuckLakeCatalog::StatsCacheKey(idx_t next_file_id, TableIndex table_id) const {
 	// the instance id alone keeps the keys apart, and the stats do not depend on the name of the DuckLake
 	return StringUtil::Format("ducklake:%s:stats:%llu:table:%llu", instance_id, next_file_id, table_id.index);
+}
+
+string DuckLakeCatalog::StatsLoadKey(idx_t next_file_id, idx_t schema_version) const {
+	return StringUtil::Format("ducklake:%s:stats:%llu:load:%llu", instance_id, next_file_id, schema_version);
 }
 
 string DuckLakeCatalog::RecordCountCacheKey(idx_t snapshot_id) const {

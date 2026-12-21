@@ -1,0 +1,58 @@
+# name: test/sql/catalog/schema_cache_concurrent_load.test
+# description: Readers that miss a schema version at the same time load the catalog and the stats once
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/schema_cache_concurrent_load')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3)
+
+loop round 0 3
+
+# a schema change of another table leaves the new schema version unloaded
+statement ok
+CREATE OR REPLACE TABLE lake.other (i INTEGER)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+concurrentloop reader 0 8
+
+query I
+SELECT count(*) FROM lake.t
+----
+3
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the eight readers loaded the catalog once, a load reads the macros
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_macro%'
+----
+1
+
+# and the stats of the snapshot once
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_table_column_stats%'
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+endloop

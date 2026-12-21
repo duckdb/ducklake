@@ -561,10 +561,16 @@ private:
 	//! Look up (or load) the ObjectCache entry for a given snapshot and pin it for the transaction.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
 	                                                         DuckLakeSnapshot snapshot);
+	//! Loads the stats of the snapshot, or of the given tables, into the object cache and returns those of the table
+	shared_ptr<DuckLakeTableStatsCacheEntry> LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+	                                                        TableIndex table_id, DuckLakeCatalogSet &catalog_set,
+	                                                        optional_ptr<const vector<TableIndex>> load_tables);
 	void LoadNameMaps(DuckLakeTransaction &transaction);
 	//! Requires name_maps_lock
 	void AddNameMapsInternal(vector<DuckLakeColumnMappingInfo> column_mappings);
 	string StatsCacheKey(idx_t next_file_id, TableIndex table_id) const;
+	//! The key that a load of the stats of a whole snapshot runs under, which holds no entry
+	string StatsLoadKey(idx_t next_file_id, idx_t schema_version) const;
 	string RecordCountCacheKey(idx_t snapshot_id) const;
 	string NetRowCountCacheKey(TableIndex table_id) const;
 	string SchemaCacheKey(idx_t schema_version) const;
