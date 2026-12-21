@@ -127,8 +127,9 @@ void PublishRESTInlinedRows(ClientContext &context, const string &directory, con
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto path = DuckLakeUtil::JoinPath(fs, directory, UUID::ToString(UUID::GenerateRandomUUID()) + ".arrows");
 	auto stream = WriteInlinedRows(context, rows);
-	BufferedFileWriter writer(
-	    fs, path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE | FileFlags::FILE_FLAGS_PRIVATE);
+	BufferedFileWriter writer(fs, context.GetContext(), path,
+	                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE |
+	                              FileFlags::FILE_FLAGS_PRIVATE);
 	writer.WriteData(const_data_ptr_cast(stream.data()), stream.size());
 	writer.Close();
 	published.path = std::move(path);
