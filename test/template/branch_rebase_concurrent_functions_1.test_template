@@ -1,0 +1,379 @@
+# Setup on dl and meta with limit 0, commits and branch functions beside a rebase, needs main_reads, {writer_catalog}
+
+# the including file says whether a transaction of main holds one snapshot or reads what is committed
+query T
+SELECT getvariable('main_reads') IN (['snapshot'], ['committed'])
+----
+true
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# what a commit that makes one attempt ends with at the id counter
+statement ok
+SET VARIABLE counter = (SELECT CASE type WHEN 'postgres' THEN 'could not serialize access due to concurrent update'
+    WHEN 'sqlite' THEN 'database is locked' ELSE 'Conflict on update!' END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable counter <variable:counter>
+
+statement ok once
+SET SESSION ducklake_max_retry_count = 0
+
+# the creation is snapshot 5 of main, the branch takes the id 1, continues from 4 and commits its snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'beside')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside')
+
+statement ok
+INSERT INTO beside.t VALUES (50)
+
+statement ok
+DETACH beside
+
+# an insert of main is open across the rebase, which is snapshot 6, and lands behind it as 7
+statement ok party
+BEGIN
+
+statement ok party
+INSERT INTO dl.o VALUES (7)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'beside')
+----
+5	6
+
+statement ok party
+COMMIT
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id IN (0, 1, 2) AND snapshot_id > 4 ORDER BY ALL
+----
+0	5	created_branch:"beside"
+0	6	created_branch:"beside",dropped_branch:"beside"
+0	7	inserted_into_table:2
+1	5	inserted_into_table:1
+1	6	NULL
+2	6	inserted_into_table:1
+
+# a creation of another branch is open across the rebase, it lands behind it and takes the next id
+statement ok party
+BEGIN
+
+statement ok party
+CALL ducklake_create_branch('dl', 'other')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'beside')
+----
+6	8
+
+statement ok party
+COMMIT
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id > 0
+ORDER BY branch_id
+----
+3	beside	0	7
+4	other	0	7
+
+# a second rebase of the branch is open across the rebase, the row it named is gone at its commit
+statement ok party
+BEGIN
+
+query II party
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'beside')
+----
+8	10
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'beside')
+----
+8	10
+
+statement error party
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name beside - but another transaction has dropped, merged or rebased it already\n
+
+# the refused rebase left no snapshot of main, no branch id and no record of a renumbering
+query IIIITT
+SELECT b.branch_id, b.parent_branch_snapshot, r.merge_snapshot_id, r.old_branch_id,
+    list(r.old_snapshot_id ORDER BY r.old_snapshot_id), list(r.new_snapshot_id ORDER BY r.old_snapshot_id)
+FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot_remap r USING (branch_id) WHERE b.branch_name = 'beside'
+GROUP BY ALL
+----
+5	9	10	3	[8]	[10]
+
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes)
+----
+10	5
+
+# a drop of the branch is open across the rebase and is refused, called again it drops the new row
+statement ok party
+BEGIN
+
+statement ok party
+CALL ducklake_drop_branch('dl', 'beside')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'beside')
+----
+10	11
+
+statement error party
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to drop branch with name beside - but another transaction has dropped it already\n
+
+statement ok party
+CALL ducklake_drop_branch('dl', 'beside')
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id IN (0, 5, 6) AND snapshot_id > 9 ORDER BY ALL
+----
+0	10	created_branch:"beside",dropped_branch:"beside"
+0	11	created_branch:"beside",dropped_branch:"beside"
+0	12	dropped_branch:"beside"
+5	10	inserted_into_table:1
+5	11	NULL
+6	11	inserted_into_table:1
+6	12	NULL
+
+# a merge of the branch is open across the rebase and is refused, called again it merges the new row
+statement ok
+CALL ducklake_create_branch('dl', 'beside')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside')
+
+statement ok
+INSERT INTO beside.t VALUES (51)
+
+statement ok
+DETACH beside
+
+statement ok party
+BEGIN
+
+query II party
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'beside')
+----
+13	14
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'beside')
+----
+13	14
+
+statement error party
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to merge branch with name beside - but another transaction has dropped or merged it already\n
+
+query II party
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'beside')
+----
+14	15
+
+query IT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+16	[1, 51]
+
+# a creation of another branch lands behind the call, the commit takes the branch id behind it
+statement ok
+CALL ducklake_create_branch('dl', 'beside')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside')
+
+statement ok
+INSERT INTO beside.t VALUES (52)
+
+statement ok
+DETACH beside
+
+statement ok rebase
+BEGIN
+
+query II rebase
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'beside')
+----
+17	18
+
+statement ok
+CALL ducklake_create_branch('dl', 'third')
+
+statement ok rebase
+COMMIT
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id > 4
+ORDER BY branch_id
+----
+10	third	0	17
+11	beside	0	18
+
+# a branch that shares no table with the rebase inserts behind its call on once, which makes one attempt
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'other')
+
+statement ok once
+BEGIN
+
+query II once
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'beside')
+----
+19	20
+
+statement ok
+INSERT INTO other.o VALUES (70)
+
+statement ok
+DETACH other
+
+foreach reads <variable:main_reads>
+
+# the insert moved the id counter row, which the rebase moves for the file id it takes, with the text of the setup
+onlyif reads=snapshot
+statement error once
+COMMIT
+----
+{counter}
+
+onlyif reads=snapshot
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes)
+----
+19	11
+
+onlyif reads=snapshot
+statement ok
+CALL ducklake_rebase_branch('dl', 'beside')
+
+onlyif reads=committed
+statement ok once
+COMMIT
+
+endloop
+
+query IIIITT
+SELECT b.branch_id, b.parent_branch_snapshot, r.merge_snapshot_id, r.old_branch_id,
+    list(r.old_snapshot_id ORDER BY r.old_snapshot_id), list(r.new_snapshot_id ORDER BY r.old_snapshot_id)
+FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot_remap r USING (branch_id) WHERE b.branch_name = 'beside'
+GROUP BY ALL
+----
+12	19	20	11	[19]	[20]
+
+# a drop of the branch lands behind the call, the commit finds its row gone
+statement ok rebase
+BEGIN
+
+query II rebase
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'beside')
+----
+20	21
+
+statement ok
+CALL ducklake_drop_branch('dl', 'beside')
+
+statement error rebase
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name beside - but another transaction has dropped, merged or rebased it already\n
+
+# a merge of the branch lands behind the call, the commit finds its row gone
+statement ok
+CALL ducklake_create_branch('dl', 'beside')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside')
+
+statement ok
+INSERT INTO beside.t VALUES (53)
+
+statement ok
+DETACH beside
+
+statement ok rebase
+BEGIN
+
+query II rebase
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'beside')
+----
+22	23
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'beside')
+----
+22	23
+
+statement error rebase
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name beside - but another transaction has dropped, merged or rebased it already\n
+
+# main holds a snapshot per commit that landed and none of a refused one, the two merges brought their rows
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 12
+ORDER BY snapshot_id
+----
+13	created_branch:"beside"
+14	created_branch:"beside",dropped_branch:"beside"
+15	inserted_into_table:1
+16	merged_branch:"beside"
+17	created_branch:"beside"
+18	created_branch:"third"
+19	created_branch:"beside",dropped_branch:"beside"
+20	created_branch:"beside",dropped_branch:"beside"
+21	dropped_branch:"beside"
+22	created_branch:"beside"
+23	inserted_into_table:1
+24	merged_branch:"beside"
+
+query IT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+24	[1, 51, 53]
+
+# the listing of main shows a rebase as a creation and a drop of one name
+query IT
+SELECT snapshot_id, changes::VARCHAR FROM ducklake_snapshots('dl') WHERE snapshot_id IN (19, 21, 24)
+ORDER BY snapshot_id
+----
+19	{branches_created=[beside], branches_dropped=[beside]}
+21	{branches_dropped=[beside]}
+24	{branches_merged=[beside]}
+
+# no snapshot, file or remap row names a branch id whose row ended, the ids that ended hold changes rows alone
+query II
+SELECT (SELECT count(*) FROM (SELECT branch_id FROM meta.ducklake_snapshot
+                              UNION ALL SELECT branch_id FROM meta.ducklake_file_visibility
+                              UNION ALL SELECT branch_id FROM meta.ducklake_snapshot_remap) r
+        WHERE r.branch_id NOT IN (SELECT branch_id FROM meta.ducklake_branch)),
+    (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch)
+----
+0	[0, 4, 10]

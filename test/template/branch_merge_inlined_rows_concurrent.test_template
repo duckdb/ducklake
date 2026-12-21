@@ -1,0 +1,84 @@
+# A branch inlines a row by hand behind the call of a merge or rebase, needs {verb}, {DUCKLAKE_CONNECTION}, {DATA_PATH}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the creation is snapshot 3 of main, the branch continues from 2
+statement ok
+CALL ducklake_create_branch('dl', 'own')
+
+query II
+SELECT branch_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_name = 'own'
+----
+1	2
+
+# the call finds no inlined row of the branch and plans a branch without a commit
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_{verb}_branch('dl', 'own')
+----
+0
+
+# the branch commits its snapshot 3 by hand, one inlined row of its own
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 3, NOW(), schema_version, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 2 AND branch_id = 0
+
+statement ok con2
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, 'inlined_insert:1', NULL, NULL, NULL, 1)
+
+statement ok con2
+INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+VALUES (100, 3, 100, 1)
+
+statement ok con2
+COMMIT
+
+# the commit reads the branch again and finds the row
+statement error con1
+COMMIT
+----
+Cannot {verb} branch "own" yet, it holds inlined rows
+
+# the refused commit wrote no snapshot and no changes row, the branch keeps its commit
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 2
+ORDER BY branch_id, snapshot_id
+----
+0	3	created_branch:"own"
+1	3	inlined_insert:1
+
+query III
+SELECT (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'own'),
+    (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+1	3	[1, 2, 3]
+
+# the branch reads the row it inlined
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'own')
+
+query I
+SELECT list(i ORDER BY i) FROM own.t
+----
+[1, 2, 3, 100]
+
+statement ok
+DETACH own
+
+statement ok
+DETACH dl
