@@ -483,24 +483,46 @@ endloop
 statement ok
 DETACH late
 
-# a delete whose filter names no column of t lists its files ahead of its stall, its commit meets the drop of stall
+# the delete of stall waits in its filter for the drop and the drop for that filter, the log carries both signals
+statement ok
+CALL enable_logging('', storage => 'memory', storage_config => {'buffer_size': 1})
+
+# a delete whose filter names no column of t lists its files in its plan, its commit meets the drop of stall
 concurrentloop threadid 0 2
 
+# a side that sees no signal of the other within a minute fails and names it
 onlyif threadid=0
 statement error
-DELETE FROM stall.t WHERE (SELECT count(*) FROM range(1) WHERE sleep_ms(5000) IS NULL) = 99
+DELETE FROM stall.t WHERE (WITH RECURSIVE gate(done, i) AS (
+        SELECT write_log('the filter of the delete runs', return_value := false), 0
+        UNION ALL
+        SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'stall is dropped'), i + 1
+        FROM gate WHERE NOT done AND i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(done) THEN false ELSE error('no signal of the drop of stall') END FROM gate)
 ----
 <REGEX>:.*Failed to commit: The branch "stall" that DuckLake "stall" is attached at was dropped\s*
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(2000)
+WITH RECURSIVE gate(done, i) AS (
+        SELECT false, 0
+        UNION ALL
+        SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'the filter of the delete runs'), i + 1
+        FROM gate WHERE NOT done AND i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(done) THEN true ELSE error('no signal of the filter of the delete') END FROM gate
 
 onlyif threadid=1
 statement ok
 CALL ducklake_drop_branch('dl', 'stall')
 
+onlyif threadid=1
+statement ok
+SELECT write_log('stall is dropped')
+
 endloop
+
+statement ok
+CALL disable_logging()
 
 statement ok
 DETACH stall
