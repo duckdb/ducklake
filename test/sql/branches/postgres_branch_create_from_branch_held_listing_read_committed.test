@@ -74,7 +74,7 @@ statement ok
 
 concurrentloop threadid 0 2
 
-# without the snapshots of dev its chain ends at snapshot 4, the call is not told that snapshot 6 is none of dev
+# without the snapshots of dev its chain ends at snapshot 4, the call is not told that dev holds no snapshot 6
 onlyif threadid=0
 statement error
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 6)
@@ -124,7 +124,7 @@ statement ok
 
 concurrentloop threadid 0 2
 
-# the name stands at snapshot 5 under the id 3, the call is not told that snapshot 8 is none of dev
+# the name stands at snapshot 5 under the id 3, the call is not told that dev holds no snapshot 8
 onlyif threadid=0
 statement error
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 8)
