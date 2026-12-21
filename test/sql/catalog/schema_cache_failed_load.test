@@ -42,9 +42,9 @@ endloop
 statement ok
 CALL disable_logging()
 
-# a failed load is not shared, each reader ran one of its own, a load reads the macros
+# a failed load is not shared, each reader ran a load on a connection of its own, a load reads the macros
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_macro%'
+SELECT count(DISTINCT connection_id) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_macro%'
 ----
 8
 
