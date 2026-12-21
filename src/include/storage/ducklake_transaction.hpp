@@ -17,6 +17,7 @@
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/types/value_map.hpp"
 #include "duckdb/main/client_context_state.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/transaction/transaction.hpp"
 #include "storage/ducklake_catalog_set.hpp"
@@ -214,12 +215,13 @@ class DuckLakeTransaction : public Transaction, public enable_shared_from_this<D
 	friend class DuckLakeInitializer;
 
 public:
-	DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, TransactionManager &manager, ClientContext &context);
+	DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, TransactionManager &manager, Context &context,
+	                    MetaTransaction &meta_transaction);
 	~DuckLakeTransaction() override;
 
 public:
 	virtual void Start();
-	virtual void Commit();
+	virtual void Commit(ClientContext &context);
 	virtual void Rollback();
 
 	//! Returns true if `message` indicates a retryable conflict (PK/unique/conflict/concurrent).
@@ -259,7 +261,8 @@ public:
 	//! The options that the commit gave the tables the transaction created or altered
 	const vector<DuckLakeConfigOption> &GetCommittedTableOptions() const;
 	DuckLakeSnapshot GetSnapshot(optional_ptr<BoundAtClause> at_clause,
-	                             SnapshotBound bound = SnapshotBound::TIME_TRAVEL);
+	                             SnapshotBound bound = SnapshotBound::TIME_TRAVEL,
+	                             optional_ptr<ClientContext> context = nullptr);
 	//! The newest snapshot that the transaction sees, also when the catalog is opened at a fixed snapshot
 	idx_t GetNewestVisibleSnapshotId();
 	//! Whether the transaction has read its latest snapshot
@@ -268,7 +271,7 @@ public:
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
 
 	void CreateEntry(unique_ptr<CatalogEntry> entry);
-	void DropEntry(CatalogEntry &entry);
+	void DropEntry(ClientContext &context, CatalogEntry &entry);
 	bool IsDeleted(CatalogEntry &entry);
 	bool IsRenamed(CatalogEntry &entry);
 	optional_ptr<CatalogEntry> GetLocalEntryById(SchemaIndex schema_id);
@@ -286,12 +289,12 @@ public:
 	                                                    const Identifier &entry_name);
 	void GetWrittenFiles(vector<string> &result) const;
 	vector<DuckLakeDataFile> GetTransactionLocalFiles(TableIndex table_id) const;
-	shared_ptr<DuckLakeInlinedData> GetTransactionLocalInlinedData(TableIndex table_id) const;
-	LocalFileDropResult TryDropTransactionLocalFile(TableIndex table_id, const string &path);
+	shared_ptr<DuckLakeInlinedData> GetTransactionLocalInlinedData(ClientContext &context, TableIndex table_id) const;
+	LocalFileDropResult TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path);
 	bool HasTransactionLocalInserts(TableIndex table_id) const;
 	bool HasTransactionInlinedData(TableIndex table_id) const;
 	void AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files);
-	void AddDeletes(TableIndex table_id, vector<DuckLakeDeleteFile> files);
+	void AddDeletes(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files);
 	bool AddCompaction(TableIndex table_id, DuckLakeCompactionEntry entry);
 	//! Source files of the compactions recorded earlier in this transaction
 	set<DataFileIndex> GetCompactedFiles(TableIndex table_id) const;
@@ -301,15 +304,15 @@ public:
 	//! Queue a name map cache invalidation that should only be applied after this transaction commits.
 	void DeferNameMapCacheInvalidation(MappingIndex mapping_id);
 
-	void AppendInlinedData(TableIndex table_id, unique_ptr<DuckLakeInlinedData> collection);
+	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> collection);
 	void SetRequiresNewInlinedTable(bool requires_new);
 	bool GetRequiresNewInlinedTable() const;
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
-	void DeleteFromLocalInlinedData(DuckLakeTableEntry &table, set<idx_t> new_deletes);
-	void AddColumnToLocalInlinedData(TableIndex table_id, const LogicalType &new_column_type,
+	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
+	void AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id, const LogicalType &new_column_type,
 	                                 FieldIndex new_field_index, const Value &default_value = Value());
-	void RemoveColumnFromLocalInlinedData(TableIndex table_id, LogicalIndex removed_column_index,
-	                                      const DuckLakeFieldId &field_id);
+	void RemoveColumnFromLocalInlinedData(ClientContext &context, TableIndex table_id,
+	                                      LogicalIndex removed_column_index, const DuckLakeFieldId &field_id);
 	optional_ptr<DuckLakeInlinedDataDeletes> GetInlinedDeletes(TableIndex table_id, const Identifier &table_name) const;
 
 	//! Add inlined file deletions (deletions from parquet files stored in metadata)
@@ -317,7 +320,7 @@ public:
 	//! Get all inlined file deletions for commit
 
 	void DropSchema(DuckLakeSchemaEntry &schema);
-	void DropTable(DuckLakeTableEntry &table);
+	void DropTable(ClientContext &context, DuckLakeTableEntry &table);
 	void DropView(DuckLakeViewEntry &view);
 	void DropScalarMacro(DuckLakeScalarMacroEntry &macro);
 	void DropTableMacro(DuckLakeTableMacroEntry &macro);
@@ -432,7 +435,8 @@ public:
 	bool GetLocalDeleteFile(TableIndex table_id, const string &path, DuckLakeDeleteFile &result) const;
 	bool GetLocalDeleteForFile(TableIndex table_id, const string &path, DuckLakeFileData &delete_file,
 	                           optional_idx &begin_snapshot) const;
-	void TransactionLocalDelete(TableIndex table_id, const string &data_path, DuckLakeDeleteFile delete_file);
+	void TransactionLocalDelete(ClientContext &context, TableIndex table_id, const string &data_path,
+	                            DuckLakeDeleteFile delete_file);
 
 	bool HasLocalInlinedFileDeletes(TableIndex table_id) const;
 	void GetLocalInlinedFileDeletesForFile(TableIndex table_id, idx_t file_id, set<idx_t> &result) const;
@@ -461,7 +465,8 @@ public:
 	//! The committed view, or a copy of it with its own binding once this transaction changed the schema
 	DuckLakeViewEntry &GetTransactionView(DuckLakeViewEntry &view);
 
-	void RunCommitLoop(DuckLakeSnapshot transaction_snapshot, const TransactionChangeInformation &transaction_changes,
+	void RunCommitLoop(ClientContext &context, DuckLakeSnapshot transaction_snapshot,
+	                   const TransactionChangeInformation &transaction_changes,
 	                   const DuckLakeRetryConfig &retry_config);
 	//! Applies a commit that the server made, the next file id of the committed snapshot is the key of its stats
 	void ApplyServerSideCommit(idx_t schema_version, optional_idx committed_next_file_id = optional_idx());
@@ -483,7 +488,7 @@ public:
 	                            TransactionChangeInformation &changes);
 
 private:
-	void FlushChanges();
+	void FlushChanges(ClientContext &context);
 	//! Fails where the metadata catalog of an attach at a branch does not support its writes, which sets check_failed
 	void VerifyBranchWrites(optional_ptr<bool> check_failed = nullptr) const;
 	//! Lists the branch rows and fails when they no longer give the attached branch its chain, which sets check_failed
@@ -575,6 +580,12 @@ private:
 	DuckLakeCatalog &ducklake_catalog;
 	DatabaseInstance &db;
 	const Identifier name_at_start;
+	//! Settings of the creating connection that are copied to the metadata connection
+	vector<pair<idx_t, Value>> extension_settings;
+	//! The connection that started the transaction, its metadata queries are logged against it
+	weak_ptr<ClientContext> starting_context;
+	//! The query the starting connection is running, if any
+	transaction_t GetActiveQuery() const;
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
 	mutex connection_lock;
 	bool metadata_transaction_released = false;
