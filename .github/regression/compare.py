@@ -72,10 +72,10 @@ def benchmark_result(benchmark, initial_measurement, measurement, initial_runs, 
     )
 
 
-def run_adaptive_benchmark(old_runner, new_runner, benchmark, early_stop, verbose):
+def run_adaptive_benchmark(old_runner, new_runner, benchmark, early_stop, verbose, batch_size=SAMPLE_BATCH_SIZE):
     """DuckDB's adaptive comparison, deciding on the initial pairs once the confirmation budget is spent"""
     old_initial, new_initial, old_failure, new_failure, batch_index, _ = test_runner.run_paired_samples(
-        old_runner, new_runner, benchmark, test_runner.INITIAL_RUNS, 0
+        old_runner, new_runner, benchmark, test_runner.INITIAL_RUNS, 0, batch_size=batch_size
     )
     initial_count = min(len(old_initial), len(new_initial))
     if old_failure or new_failure:
@@ -100,7 +100,7 @@ def run_adaptive_benchmark(old_runner, new_runner, benchmark, early_stop, verbos
         print(f"initial: {benchmark}: {initial_count} pairs | median change {change} | confirming with {requested} pairs", flush=True)
 
     old_confirmation, new_confirmation, old_failure, new_failure, _, stopped_early = test_runner.run_paired_samples(
-        old_runner, new_runner, benchmark, requested, batch_index, early_stop
+        old_runner, new_runner, benchmark, requested, batch_index, early_stop, batch_size
     )
     confirmation_count = min(len(old_confirmation), len(new_confirmation))
     if old_failure or new_failure:

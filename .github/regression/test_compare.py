@@ -164,13 +164,8 @@ def fake_runner(path, seconds):
 
 
 class RegressionJobTest(unittest.TestCase):
-    def test_only_confirmed_regressions_beyond_the_floor_fail(self):
-        changes = {
-            "benchmark/faster.benchmark": (0.1, 0.8),
-            "benchmark/slower.benchmark": (0.1, 1.05),
-            "benchmark/regressed.benchmark": (0.1, 1.12),
-            "benchmark/below_floor.benchmark": (0.04, 1.12),
-        }
+    def job(self, changes, *arguments):
+        """Runs the job on fake runners for the seconds and change of each benchmark, and returns its code and output"""
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
             benchmarks = directory / "micro.csv"
@@ -179,12 +174,22 @@ class RegressionJobTest(unittest.TestCase):
             new = fake_runner(
                 directory / "new", {benchmark: seconds * change for benchmark, (seconds, change) in changes.items()}
             )
-            arguments = ["--benchmarks", str(benchmarks), "--old", old, "--new", new, "--early-stop"]
+            arguments = ["--benchmarks", str(benchmarks), "--old", old, "--new", new, *arguments]
             render = mock.patch.object(run, "render_root", lambda repository, root, benchmarks, catalog: root.mkdir())
             with render, mock.patch.dict(os.environ, {"CI": "false", "GITHUB_STEP_SUMMARY": ""}):
                 with mock.patch.object(run.sys, "stdout", new_callable=io.StringIO) as stdout:
-                    self.assertEqual(run.main(arguments), 1)
-        output = stdout.getvalue()
+                    code = run.main(arguments)
+        return code, stdout.getvalue()
+
+    def test_only_confirmed_regressions_beyond_the_floor_fail(self):
+        changes = {
+            "benchmark/faster.benchmark": (0.1, 0.8),
+            "benchmark/slower.benchmark": (0.1, 1.05),
+            "benchmark/regressed.benchmark": (0.1, 1.12),
+            "benchmark/below_floor.benchmark": (0.04, 1.12),
+        }
+        code, output = self.job(changes, "--early-stop")
+        self.assertEqual(code, 1)
         self.assertIn("confirm: benchmark/faster.benchmark: 40 pairs | median change -20.0% | faster\n", output)
         self.assertIn("confirm: benchmark/slower.benchmark: 30 pairs | median change +5.0% | slower\n", output)
         self.assertIn("confirm: benchmark/regressed.benchmark: 30 pairs | median change +12.0% | regression\n", output)
@@ -196,6 +201,11 @@ class RegressionJobTest(unittest.TestCase):
         self.assertNotIn("::error::benchmark/below_floor.benchmark", output)
         self.assertNotIn("::error::benchmark/slower.benchmark", output)
         self.assertIn("below the floor reports as slower", output)
+
+    def test_the_batch_size_applies_to_initial_and_confirmation_pairs(self):
+        _, output = self.job({"benchmark/example.benchmark": (0.1, 1.05)}, "--batch-size", "4")
+        self.assertIn("initial: benchmark/example.benchmark: 12 pairs", output)
+        self.assertIn("confirm: benchmark/example.benchmark: 32 pairs", output)
 
 
 if __name__ == "__main__":
