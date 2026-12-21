@@ -266,6 +266,21 @@ def run_one_test(
             start_new_session=os.name == "posix",
         )
         try:
+            proc = subprocess.run(
+                [
+                    str(unittest_bin),
+                    "--test-config",
+                    str(config_path),
+                    "--test-dir",
+                    str(REPO_ROOT),
+                    str(rel),
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as ex:
             stdout, stderr = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             kill_process_group(proc)
