@@ -533,9 +533,12 @@ FROM ducklake_tables_changed_since('dev', 'main')
 statement ok
 DETACH dev
 
-# feat continues from the head of main, its one commit inserts and attempts a delete
+# feat and base continue from snapshot 78, the head of main, the one commit of feat inserts and attempts a delete
 statement ok
 CALL ducklake_create_branch('dl', 'feat')
+
+statement ok
+CALL ducklake_create_branch('dl', 'base', version => 78)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS feat (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -568,13 +571,13 @@ DETACH feat
 statement ok
 CALL ducklake_merge_branch('dl', 'feat')
 
-# the merge copies the commit of feat to main, the side of main counts the copy with its delete attempt
+# the merge copies the commit of feat to main, the side of main against base is the copy with its delete attempt
 query ITTTTTTIIIIIII
 SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
     altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
-FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id IN (1, 9)
+FROM ducklake_tables_changed_since('dl', 'base')
 ----
-1	main	keep	NULL	NULL	false	false	2	2	1	0	0	0	5
+1	main	keep	NULL	NULL	false	false	0	0	1	0	0	0	1
 9	main	idle	NULL	NULL	false	false	0	0	0	0	1	0	1
 
 # dev is reset to its snapshot 33, its delete and its merge of files are left behind, then it commits again
@@ -632,9 +635,9 @@ FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id > 40
 # an expiry of the snapshot ren2 lived in, of the creation of cr2, of the four of late and of the creation of edge
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id)
-FROM ducklake_expire_snapshots('dl', versions => [44, 53, 83, 84, 85, 86, 87])
+FROM ducklake_expire_snapshots('dl', versions => [44, 53, 84, 85, 86, 87, 88])
 ----
-[44, 53, 83, 84, 85, 86, 87]
+[44, 53, 84, 85, 86, 87, 88]
 
 # the steps still count, a table that lives at a kept snapshot keeps its names, late and edge live at none
 query ITTTTTTIIIIIII
