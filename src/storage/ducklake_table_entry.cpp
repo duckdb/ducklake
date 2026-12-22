@@ -327,6 +327,10 @@ unique_ptr<FunctionData> DuckLakeFunctions::BindDuckLakeScan(ClientContext &cont
 TableFunction DuckLakeTableEntry::GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data,
                                                   const EntryLookupInfo &lookup_info) {
 	auto &transaction = DuckLakeTransaction::Get(context, ParentCatalog());
+	if (!lookup_info.GetAtClause()) {
+		// a scan lists the files of its transaction at its bind and the deletes at its start, a pick writes between
+		transaction.BindWithoutPick(context, "a scan of a table of the same DuckLake");
+	}
 	if (!lookup_info.GetAtClause() && transaction.IsRenamed(*this)) {
 		auto local_entry = transaction.GetTransactionLocalEntry(CatalogType::TABLE_ENTRY, GetSchemaId(), name);
 		if (!local_entry || local_entry->Cast<DuckLakeTableEntry>().GetTableId() != GetTableId()) {

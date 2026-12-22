@@ -1,0 +1,350 @@
+# name: test/sql/branches/branch_cherry_pick_beside_merge.test
+# description: a cherry pick and a merge of a branch in one transaction, and a merge of a branch behind a pick from it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b')
+
+# ins and side continue from snapshot 2 of main, whose snapshots 3 and 4 create them
+foreach name ins side
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ins (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ins', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 3 of ins by ann inserts a row, side holds no commit
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('ins', 'ann', 'ten')
+
+statement ok
+INSERT INTO ins.t VALUES (10, 'x')
+
+statement ok
+COMMIT
+
+statement ok
+DETACH ins
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# the head of main, its rows of t, its branches and the files under the data path beyond those of the two inserts
+statement ok
+CREATE MACRO lake_state() AS TABLE SELECT (SELECT id FROM lake.current_snapshot()) AS head,
+    (SELECT list(i ORDER BY rowid) FROM lake.t) AS t_rows,
+    (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('lake')) AS branches,
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files_before') AS new_files
+
+# a transaction that picked a commit holds a change also once it deleted the picked row, a merge behind it is refused
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'ins', 3)
+----
+main	t	1	0	0
+
+statement ok
+DELETE FROM lake.t WHERE i = 10
+
+statement error
+CALL ducklake_merge_branch('lake', 'side')
+----
+Cannot merge branch "side", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# a merge ahead of such a pick is refused at the commit, no snapshot of main takes the author of the picked commit
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('lake', 'side')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'ins', 3)
+----
+main	t	1	0	0
+
+statement ok
+DELETE FROM lake.t WHERE i = 10
+
+statement error
+COMMIT
+----
+Cannot merge branch "side", a branch is merged in a transaction of its own
+
+query ITTI
+FROM lake_state()
+----
+4	[1, 2]	[main, ins, side]	0
+
+# u is table 2 and del continues from snapshot 6 of main, the one commit of del deletes a row of u
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+INSERT INTO lake.u VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('lake', 'del')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS del (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'del', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM del.u WHERE i = 2
+
+statement ok
+DETACH del
+
+# main picks the insert of ins and the delete of del, its snapshots 8 and 9
+query TTIII
+CALL ducklake_cherry_pick('lake', 'ins', 3)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'del', 7)
+----
+main	u	0	0	1
+
+# nothing records a pick, a merge of ins replays the picked commit and main holds its row twice
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'ins', dry_run => true)
+----
+3	10	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'ins')
+----
+3	10	NULL
+
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY rowid
+----
+0	1	a
+1	2	b
+2	10	x
+3	10	x
+
+# the delete of del meets the picked delete of main on its data file, the plan names it and the merge is refused
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'del', dry_run => true)
+----
+7	12	snapshot 9 of main - attempting to delete from file with index "2" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('lake', 'del')
+----
+<REGEX>:.*merge branch "del" - but its snapshot 7 meets snapshot 9 of main - attempting to delete from file with index "2" - but another transaction has deleted from it.*
+
+query II
+SELECT rowid, i FROM lake.u
+----
+0	1
+
+# main holds the two picks, the replayed commit and the merge, the pick of ins and its replayed commit name ann
+query ITTT
+SELECT snapshot_id, changes_made, author, commit_message FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id > 7 ORDER BY snapshot_id
+----
+8	inserted_into_table:1	ann	ten
+9	deleted_from_table:2	NULL	NULL
+10	inserted_into_table:1	ann	ten
+11	merged_branch:"ins"	NULL	NULL
+
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('lake') ORDER BY branch_id
+----
+0	main
+2	side
+3	del
+
+# late continues from snapshot 11 of main, its snapshots 12 to 14 insert a row each
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+loop k 12 15
+
+statement ok
+INSERT INTO late.t VALUES ({k}, 'z')
+
+endloop
+
+statement ok
+DETACH late
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a statement that holds a pick and a merge is refused at its commit, in either order of the two
+statement error
+SELECT p.rows_inserted, m.snapshot
+FROM ducklake_cherry_pick('lake', 'late', 12) p, ducklake_merge_branch('lake', 'late') m
+----
+Failed to commit: Cannot merge branch "late", a branch is merged in a transaction of its own
+
+statement error
+SELECT p.rows_inserted, m.snapshot
+FROM ducklake_merge_branch('lake', 'late') m, ducklake_cherry_pick('lake', 'late', 12) p
+----
+Failed to commit: Cannot merge branch "late", a branch is merged in a transaction of its own
+
+# so is a pick behind a merge in its transaction, at the commit
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('lake', 'late')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'late', 12)
+----
+main	t	1	0	0
+
+statement error
+COMMIT
+----
+Cannot merge branch "late", a branch is merged in a transaction of its own
+
+# and a merge behind a pick in its transaction, when it is called
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'late', 12)
+----
+main	t	1	0	0
+
+statement error
+CALL ducklake_merge_branch('lake', 'late')
+----
+Cannot merge branch "late", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# none of the four left a snapshot, a row or a file, and late stands
+query ITTI
+FROM lake_state()
+----
+12	[1, 2, 10, 10]	[main, side, del, late]	0
+
+# a dry run is a read, the pick beside it in a statement lands in either order of the two
+query TIII
+SELECT p.table_name, p.rows_inserted, m.source_snapshot, m.snapshot
+FROM ducklake_cherry_pick('lake', 'late', 12) p, ducklake_merge_branch('lake', 'late', dry_run => true) m ORDER BY ALL
+----
+t	1	12	13
+t	1	13	14
+t	1	14	15
+
+query TIII
+SELECT p.table_name, p.rows_inserted, m.source_snapshot, m.snapshot
+FROM ducklake_merge_branch('lake', 'late', dry_run => true) m, ducklake_cherry_pick('lake', 'late', 13) p ORDER BY ALL
+----
+t	1	12	14
+t	1	13	15
+t	1	14	16
+
+# and so does a pick between two dry runs in a transaction, both read the plan at its snapshot
+statement ok
+BEGIN
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'late', dry_run => true) ORDER BY ALL
+----
+12	15
+13	16
+14	17
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'late', 14)
+----
+main	t	1	0	0
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'late', dry_run => true) ORDER BY ALL
+----
+12	15
+13	16
+14	17
+
+statement ok
+COMMIT
+
+# the three picks are three snapshots of main with a file each
+query ITTI
+FROM lake_state()
+----
+15	[1, 2, 10, 10, 12, 13, 14]	[main, side, del, late]	3
+
+# upd continues from snapshot 15 of main, its one commit updates a row of t and main picks it as its snapshot 17
+statement ok
+CALL ducklake_create_branch('lake', 'upd')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS upd (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'upd', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE upd.t SET v = 'B' WHERE i = 2
+
+statement ok
+DETACH upd
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'upd', 16)
+----
+main	t	0	1	0
+
+# the update of upd also wrote a row of t, which meets the picked update of main as a delete from that table
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'upd', dry_run => true)
+----
+16	18	snapshot 17 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('lake', 'upd')
+----
+<REGEX>:TransactionContext Error: Transaction conflict - attempting to merge branch "upd" - but its snapshot 16 meets snapshot 17 of main - attempting to insert into table with index "1" - but another transaction has deleted from it\n
+
+query IIT
+SELECT rowid, i, v FROM lake.t WHERE i = 2
+----
+1	2	B
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

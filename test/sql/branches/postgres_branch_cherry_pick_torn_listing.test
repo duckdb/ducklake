@@ -1,0 +1,437 @@
+# name: test/sql/branches/postgres_branch_cherry_pick_torn_listing.test
+# description: beside an attach at READ COMMITTED a cherry pick lands its commit while commits land inside its listings
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+# a commit of the branch lands inside the deletion listing of the new versions
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS pick_torn_e CASCADE')
+
+# main is attached at READ COMMITTED, the attach that picks opens a metadata catalog of its own at the default level
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_e_files',
+    METADATA_SCHEMA 'pick_torn_e', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'pick_torn_e', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT * FROM postgres_query('__ducklake_metadata_rc', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('__ducklake_metadata_dl', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read
+
+set variable schema pick_torn_e
+
+set variable read 9
+
+include test/template/branch_cherry_pick_torn_listing_hold.test_template
+
+include test/template/branch_cherry_pick_torn_listing_lake.test_template
+
+include test/template/branch_cherry_pick_torn_listing.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA pick_torn_e CASCADE')
+
+# inside the deletion listing of the inserted rows
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS pick_torn_g CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_g_files',
+    METADATA_SCHEMA 'pick_torn_g', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'pick_torn_g', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema pick_torn_g
+
+set variable read 13
+
+include test/template/branch_cherry_pick_torn_listing_hold.test_template
+
+include test/template/branch_cherry_pick_torn_listing_lake.test_template
+
+include test/template/branch_cherry_pick_torn_listing.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA pick_torn_g CASCADE')
+
+# four commits of the branch land, one inside each deletion listing
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS pick_torn_four CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_four_files',
+    METADATA_SCHEMA 'pick_torn_four', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'pick_torn_four', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema pick_torn_four
+
+include test/template/branch_cherry_pick_torn_listing_hold.test_template
+
+include test/template/branch_cherry_pick_torn_listing_lake.test_template
+
+# its snapshot 4 updates five rows, their old versions in the delete file and their new versions in a file of its own
+statement ok
+UPDATE dev.t SET a = a + 100 WHERE id BETWEEN 5 AND 9
+
+# the attach at READ COMMITTED is refused the call
+statement error
+CALL ducklake_cherry_pick('rc', 'dev', 4)
+----
+<REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
+
+# the scans 1, 5, 9 and 13 are those of the listings of the check, the delete, the new versions and the inserted rows
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.hold_plan VALUES (1, 1), (5, 2), (9, 3), (13, 4)')
+
+# the scans are counted from here on
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_count'', 1, false)')
+
+concurrentloop threadid 0 2
+
+# no count of a step differs from another where every listing is torn, the call reads them at one snapshot
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('dl', 'dev', 4)
+----
+main	t	0	5	0
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT {schema}.hold_wait(1)')
+
+onlyif threadid=1
+statement ok
+DELETE FROM dev.t WHERE id = 19
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_released'', 1)')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT {schema}.hold_wait(2)')
+
+onlyif threadid=1
+statement ok
+DELETE FROM dev.t WHERE id = 18
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_released'', 2)')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT {schema}.hold_wait(3)')
+
+onlyif threadid=1
+statement ok
+DELETE FROM dev.t WHERE id = 17
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_released'', 3)')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT {schema}.hold_wait(4)')
+
+onlyif threadid=1
+statement ok
+DELETE FROM dev.t WHERE id = 16
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_released'', 4)')
+
+endloop
+
+# the four commits of the branch landed, each while its scan waited
+query II
+SELECT * FROM postgres_query('pg', 'SELECT (SELECT max(snapshot_id) FROM {schema}.ducklake_snapshot
+    WHERE branch_id = 1), (SELECT last_value FROM {schema}.read_count)')
+----
+8	15
+
+# the attach at READ COMMITTED reads the picked commit on main, the five new versions under the row ids of the old
+query IIIII
+SELECT count(*), sum(a), count(DISTINCT rowid), count(*) FILTER (WHERE rowid = id AND a = id + 100),
+    (SELECT id FROM rc.current_snapshot()) FROM rc.t
+----
+20	690	20	5	4
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('rc') WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	{tables_inserted_into=[1], tables_deleted_from=[1]}
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+statement ok
+DETACH rc
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA pick_torn_four CASCADE')
+
+# the picked commit inserted rows and deleted one of them, a commit of the branch lands inside its one listing
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS pick_torn_x CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_x_files',
+    METADATA_SCHEMA 'pick_torn_x', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'pick_torn_x', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema pick_torn_x
+
+include test/template/branch_cherry_pick_torn_listing_hold.test_template
+
+include test/template/branch_cherry_pick_torn_listing_lake.test_template
+
+# its snapshot 4 inserts five rows and deletes one of them, which leaves a delete file of that snapshot on its file
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t SELECT r, r FROM range(100, 105) x(r)
+
+statement ok
+DELETE FROM dev.t WHERE id = 104
+
+statement ok
+COMMIT
+
+query I
+SELECT list(id ORDER BY id) FROM dev.table_changes('t', 4, 4)
+----
+[100, 101, 102, 103]
+
+# the attach at READ COMMITTED is refused the call
+statement error
+CALL ducklake_cherry_pick('rc', 'dev', 4)
+----
+<REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
+
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.hold_plan VALUES (1, 1)')
+
+# the scans are counted from here on
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_count'', 1, false)')
+
+concurrentloop threadid 0 2
+
+# the call plans no check and no delete, its one listing is read at the snapshot of its transaction
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('dl', 'dev', 4)
+----
+main	t	4	0	0
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT {schema}.hold_wait(1)')
+
+# the branch deletes a row of the file the commit wrote, the delete file of the commit is replaced in place
+onlyif threadid=1
+statement ok
+DELETE FROM dev.t WHERE id = 100
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_released'', 1)')
+
+endloop
+
+# the commit of the branch landed while the one scan of the call waited
+query II
+SELECT * FROM postgres_query('pg', 'SELECT (SELECT max(snapshot_id) FROM {schema}.ducklake_snapshot
+    WHERE branch_id = 1), (SELECT last_value FROM {schema}.read_count)')
+----
+5	1
+
+# the attach at READ COMMITTED reads the four rows the commit showed on main and not the fifth
+query IIITI
+SELECT count(*), sum(a), count(DISTINCT rowid), list(id ORDER BY id) FILTER (WHERE id >= 100),
+    (SELECT id FROM rc.current_snapshot()) FROM rc.t
+----
+24	596	24	[100, 101, 102, 103]	4
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+statement ok
+DETACH rc
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA pick_torn_x CASCADE')
+
+# two commits of main through the attach at READ COMMITTED land inside two listings, each on a flushed file of main
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS pick_torn_main CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_main_files',
+    METADATA_SCHEMA 'pick_torn_main', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'pick_torn_main', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema pick_torn_main
+
+include test/template/branch_cherry_pick_torn_listing_hold.test_template
+
+# two data files of main hold rows of several snapshots, inlined inserts that were each flushed
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_SCHEMA '{schema}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE seed.t (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO seed.t SELECT r, r FROM range(5) x(r)
+
+statement ok
+CALL ducklake_flush_inlined_data('seed')
+
+statement ok
+INSERT INTO seed.t SELECT r, r FROM range(5, 10) x(r)
+
+statement ok
+CALL ducklake_flush_inlined_data('seed')
+
+statement ok
+DETACH seed
+
+# the attach at READ COMMITTED writes a third file and one row of each flushed file again, which dates no delete file
+statement ok
+INSERT INTO rc.t SELECT r, r FROM range(10, 20) x(r)
+
+statement ok
+UPDATE rc.t SET a = a WHERE id = 1
+
+statement ok
+UPDATE rc.t SET a = a + 100 WHERE id = 6
+
+statement ok
+CALL ducklake_create_branch('rc', 'dev')
+
+# the branch is written through an attach that keeps the level of its metadata catalog
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_SCHEMA '{schema}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# its snapshot 9 deletes five rows of the third file
+statement ok
+DELETE FROM dev.t WHERE id BETWEEN 10 AND 14
+
+# the attach at READ COMMITTED is refused the call
+statement error
+CALL ducklake_cherry_pick('rc', 'dev', 9)
+----
+<REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
+
+# the scans 2 and 5 read the delete files before the commit for the listings of the check and of the delete
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.hold_plan VALUES (2, 1), (5, 2)')
+
+# the scans are counted from here on
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_count'', 1, false)')
+
+concurrentloop threadid 0 2
+
+# the call reads the delete files of both flushed files at the snapshot of its transaction and removes its five rows
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('dl', 'dev', 9)
+----
+main	t	0	0	5
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT {schema}.hold_wait(1)')
+
+# main deletes a row of the first flushed file, which replaces its delete file in place
+onlyif threadid=1
+statement ok
+DELETE FROM rc.t WHERE id = 0
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_released'', 1)')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT {schema}.hold_wait(2)')
+
+# and a row of the second
+onlyif threadid=1
+statement ok
+DELETE FROM rc.t WHERE id = 5
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.read_released'', 2)')
+
+endloop
+
+# the call read its two listings in 6 scans, its commit read the delete files once for the files main deleted from
+query I
+SELECT * FROM postgres_query('pg', 'SELECT last_value FROM {schema}.read_count')
+----
+7
+
+# main holds the two deletes of the other attach and the pick behind them
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('rc') WHERE snapshot_id > 9 ORDER BY snapshot_id
+----
+10	{tables_deleted_from=[1]}
+11	{tables_deleted_from=[1]}
+12	{tables_deleted_from=[1]}
+
+# the pick removed the five rows of its commit alone, the row main wrote again stands with its value
+query IIIT
+SELECT count(*), sum(a), count(DISTINCT rowid), list(id ORDER BY id) FROM rc.t
+----
+13	225	13	[1, 2, 3, 4, 6, 7, 8, 9, 15, 16, 17, 18, 19]
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+statement ok
+DETACH rc
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA pick_torn_main CASCADE')

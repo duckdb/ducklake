@@ -1,0 +1,413 @@
+# name: test/sql/branches/branch_cherry_pick_failed_call_files.test
+# description: a transaction cannot commit behind a cherry pick of data files that an error ended between two tables
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 in the schema main and s is table 3 in the schema far, each holds one data file of thirty rows
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+CREATE SCHEMA lake.far
+
+statement ok
+CREATE TABLE lake.far.s (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT k, 'a' || k FROM range(30) r(k)
+
+statement ok
+INSERT INTO lake.far.s SELECT k, 's' || k FROM range(30) r(k)
+
+# dev is branch 1 and continues from snapshot 5 of main, its commits write data files and delete files
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# 6 updates a row of t and inserts a row into s, 7 inserts a row into s alone and 8 a row into t alone
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = 'upd' WHERE i = 7
+
+statement ok
+INSERT INTO dev.far.s VALUES (100, 'new')
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dev.far.s VALUES (101, 'alone')
+
+statement ok
+INSERT INTO dev.t VALUES (101, 'alone')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY ALL
+----
+6	inserted_into_table:1,inserted_into_table:3,deleted_from_table:1
+7	inserted_into_table:3
+8	inserted_into_table:1
+
+# while the session opens every file the call for 6 lands whole, and so do the calls for 7 and 8 in one transaction
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	0	1	0
+far	s	1	0	0
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+far	s	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+main	t	1	0	0
+
+statement ok
+COMMIT
+
+# the feed of main for its two commits is the feed of dev for its three, but for the row ids of the inserted rows
+foreach catalog,first lake,7 dev,6
+
+query TIIT
+SELECT change_type, CASE WHEN change_type <> 'insert' THEN rowid END, i, v
+FROM ducklake_table_changes('{catalog}', 'main', 't', {first}, 8) ORDER BY ALL
+----
+insert	NULL	101	alone
+update_postimage	7	7	upd
+update_preimage	7	7	a7
+
+query TIT
+SELECT change_type, i, v FROM ducklake_table_changes('{catalog}', 'far', 's', {first}, 8) ORDER BY ALL
+----
+insert	100	new
+insert	101	alone
+
+endloop
+
+# main writes ten rows of t with the values of the fork, the call for 6 rests on row 7 and the two others on no row
+statement ok
+UPDATE lake.t SET v = 'a' || i WHERE i < 10
+
+# every file under the data path is one that a row of the catalog names, also as scheduled for its removal
+statement ok
+CREATE MACRO file_rows() AS ((SELECT count(*) FROM meta.ducklake_data_file)
+    + (SELECT count(*) FROM meta.ducklake_delete_file)
+    + (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion))
+
+query I
+SELECT count(*) - file_rows() FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+# the rows of t, the file rows and the files of the schema main in front of the calls
+statement ok
+CREATE TABLE rows_before AS SELECT rowid AS row_id, i, v FROM lake.t
+
+statement ok
+CREATE MACRO rows_changed() AS (
+    (SELECT count(*) FROM (SELECT rowid, i, v FROM lake.t EXCEPT SELECT * FROM rows_before))
+    + (SELECT count(*) FROM (SELECT * FROM rows_before EXCEPT SELECT rowid, i, v FROM lake.t)))
+
+statement ok
+SET VARIABLE file_rows_before = file_rows()
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/**'))
+
+statement ok
+CREATE MACRO new_files() AS (
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/**')) - getvariable('files_before'))
+
+# the snapshot of main, its changed rows, its new file rows and its new files, read outside a transaction
+statement ok
+CREATE MACRO main_state() AS TABLE SELECT
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0) AS snapshot,
+    rows_changed() AS changed_rows, file_rows() - getvariable('file_rows_before') AS new_file_rows,
+    new_files() AS new_files
+
+query IIII
+FROM main_state()
+----
+9	0	0	0
+
+# from here the session opens the files of the schema main alone, a read of a file of s ends with a permission error
+statement ok
+SET allowed_directories = ['{DATA_PATH}/{BASE_TEST_NAME}_files/main/']
+
+statement ok
+SET enable_external_access = false
+
+# the steps of t run ahead of the step of s, whose read of a file of s ends the call
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+# under the policy of the engine the error ends the transaction and the commit behind it is a rollback
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+COMMIT
+
+query IIII
+FROM main_state()
+----
+9	0	0	0
+
+# the engine counts a permission error as syntactic, under this policy it leaves the transaction open
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+# the transaction holds what the steps of t wrote, the new version of the row in a data file and a delete file
+query IITI
+SELECT rowid, i, v, new_files() FROM lake.t WHERE i = 7
+----
+7	7	upd	2
+
+# the commit is refused with this message and takes back what the call wrote
+statement error
+COMMIT
+----
+<REGEX>:.*commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back\n
+
+query IIII
+FROM main_state()
+----
+9	0	0	0
+
+# the call for s alone ends in the read of its one step, the transaction holds no change of t and no file of main
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+query II
+SELECT rows_changed(), new_files()
+----
+0	0
+
+# the commit of a transaction that holds this call and nothing else is refused as well
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
+
+query IIII
+FROM main_state()
+----
+9	0	0	0
+
+# the call for t alone lands whole behind the same failed call
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+main	t	1	0	0
+
+query II
+SELECT rows_changed(), new_files()
+----
+1	1
+
+# the commit is refused all the same and takes the call that landed with it
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
+
+query IIII
+FROM main_state()
+----
+9	0	0	0
+
+# the refused commit takes the other statements of its transaction with it
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (500, 'own')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
+
+query IIII
+FROM main_state()
+----
+9	0	0	0
+
+# a call that is explained runs no step and a call that lands is recorded, their transaction commits
+statement ok
+BEGIN
+
+statement ok
+EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 8)
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+main	t	1	0	0
+
+statement ok
+COMMIT
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+# main holds that one pick behind the calls that failed, a row of the catalog names the file it wrote
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 9
+----
+10	inserted_into_table:1
+
+query III
+SELECT snapshot, changed_rows, new_files - new_file_rows FROM main_state()
+----
+10	1	0
+
+# side continues from snapshot 10 of main and holds no commit, its creation is snapshot 11
+statement ok
+CALL ducklake_create_branch('lake', 'side')
+
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+# a merge behind a call that ended in its one step is no change beside one, the commit is refused for the call
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+statement ok
+CALL ducklake_merge_branch('lake', 'side')
+
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
+
+# so is the commit behind a merge and a call that ended behind the steps of t, which wrote two files
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('lake', 'side')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+query I
+SELECT new_files()
+----
+3
+
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
+
+# a merge behind a call that wrote two files before it ended is refused when it is called, as behind any change
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+query I
+SELECT new_files()
+----
+3
+
+statement error
+CALL ducklake_merge_branch('lake', 'side')
+----
+Cannot merge branch "side", a branch is merged in a transaction of its own
+
+# that refusal ends the transaction under this policy as well, the commit behind it is a rollback without an error
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+COMMIT
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+# main holds no merge and no file of the three calls, side stands
+query IIII
+SELECT snapshot, changed_rows, new_files - new_file_rows,
+    (SELECT count(*) FROM ducklake_branches('lake') WHERE branch_name = 'side') FROM main_state()
+----
+11	1	0	1
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake
