@@ -571,7 +571,7 @@ DETACH feat
 statement ok
 CALL ducklake_merge_branch('dl', 'feat')
 
-# the merge copies the commit of feat to main, the side of main against base is the copy with its delete attempt
+# the merge copies the commit of feat to main, main against base answers the copy with its delete attempt
 query ITTTTTTIIIIIII
 SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
     altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
