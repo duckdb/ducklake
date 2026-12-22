@@ -3117,16 +3117,7 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
                                                   const DuckLakeCommitContext &context,
                                                   const DuckLakeInlinedTables &inlined_tables,
                                                   DuckLakeCommitState &commit_state) {
-	auto queries = DuckLakeMetadataManager::BranchInlinedRowsQueries(inlined_tables.payloads, merge.branch.branch_id);
-	auto registered = inlined_tables.branch_payloads.find(merge.branch.branch_id);
-	if (registered != inlined_tables.branch_payloads.end()) {
-		// the tables the branch registered follow the tables of main
-		for (auto &query :
-		     DuckLakeMetadataManager::BranchInlinedRowsQueries(registered->second, merge.branch.branch_id)) {
-			queries.push_back(query);
-		}
-	}
-	for (auto &query : queries) {
+	for (auto &query : DuckLakeMetadataManager::BranchInlinedRowsQueries(inlined_tables, merge.branch.branch_id)) {
 		auto inlined_rows = context.conflict_query_executor(query);
 		inlined_rows->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
 		for (auto &row : *inlined_rows) {

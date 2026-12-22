@@ -799,25 +799,21 @@ void LocalTableChanges::AddDeletes(ClientContext &context, TableIndex table_id, 
 	LocalTableChanges::AddDeletesToMap(context, std::move(files), table_delete_map);
 }
 
-bool LocalTableChanges::HasDatedNewDeletes() const {
+bool LocalTableChanges::HasDeleteFile(const std::function<bool(const DuckLakeDeleteFile &)> &predicate) const {
 	lock_guard<mutex> guard(lock);
 	bool result = false;
 	for (auto &entry : changes) {
-		ForEachDeleteFile(entry.second,
-		                  [&](const DuckLakeDeleteFile &file) { result = result || file.DatesNewDeletes(); });
+		ForEachDeleteFile(entry.second, [&](const DuckLakeDeleteFile &file) { result = result || predicate(file); });
 	}
 	return result;
 }
 
+bool LocalTableChanges::HasDatedNewDeletes() const {
+	return HasDeleteFile([](const DuckLakeDeleteFile &file) { return file.DatesNewDeletes(); });
+}
+
 bool LocalTableChanges::HasRegularDeleteFiles() const {
-	lock_guard<mutex> guard(lock);
-	bool result = false;
-	for (auto &entry : changes) {
-		ForEachDeleteFile(entry.second, [&](const DuckLakeDeleteFile &file) {
-			result = result || file.source == DeleteFileSource::REGULAR;
-		});
-	}
-	return result;
+	return HasDeleteFile([](const DuckLakeDeleteFile &file) { return file.source == DeleteFileSource::REGULAR; });
 }
 
 class SetDeleteCommitSnapshotTask : public BaseExecutorTask {

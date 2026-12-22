@@ -1691,34 +1691,37 @@ string DuckLakeMetadataManager::BranchHeadQuery(idx_t branch_id) {
 	                          branch_id);
 }
 
-vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const vector<Identifier> &payloads, idx_t branch_id) {
+vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const DuckLakeInlinedTables &inlined_tables,
+                                                                 idx_t branch_id) {
 	// every catalog that reaches 2.0 carries the prefixed names of 1.1
 	DuckLakeInlinedColNames col_names(true);
-	vector<string> queries;
-	vector<string> probes;
-	for (auto &table : payloads) {
-		probes.push_back(StringUtil::Format("EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s WHERE %s = %llu)", table,
-		                                    col_names.branch_id, branch_id));
-		// a statement over every table of a large catalog passes the expression depth of SQLite
-		if (probes.size() == 200) {
-			queries.push_back("SELECT " + StringUtil::Join(probes, " OR ") + ";");
-			probes.clear();
-		}
+	// the tables the branch registered follow the tables of main
+	vector<reference<const vector<Identifier>>> table_lists {inlined_tables.payloads};
+	auto registered = inlined_tables.branch_payloads.find(branch_id);
+	if (registered != inlined_tables.branch_payloads.end()) {
+		table_lists.push_back(registered->second);
 	}
-	if (!probes.empty()) {
-		queries.push_back("SELECT " + StringUtil::Join(probes, " OR ") + ";");
+	vector<string> queries;
+	for (auto &payloads : table_lists) {
+		vector<string> probes;
+		for (auto &table : payloads.get()) {
+			probes.push_back(StringUtil::Format("EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s WHERE %s = %llu)", table,
+			                                    col_names.branch_id, branch_id));
+			// a statement over every table of a large catalog passes the expression depth of SQLite
+			if (probes.size() == 200) {
+				queries.push_back("SELECT " + StringUtil::Join(probes, " OR ") + ";");
+				probes.clear();
+			}
+		}
+		if (!probes.empty()) {
+			queries.push_back("SELECT " + StringUtil::Join(probes, " OR ") + ";");
+		}
 	}
 	return queries;
 }
 
 bool DuckLakeMetadataManager::BranchHoldsInlinedRows(idx_t branch_id) {
-	auto inlined_tables = ListInlinedTables({branch_id});
-	auto queries = BranchInlinedRowsQueries(inlined_tables.payloads, branch_id);
-	// the tables the branch registered follow the tables of main
-	for (auto &query : BranchInlinedRowsQueries(inlined_tables.branch_payloads[branch_id], branch_id)) {
-		queries.push_back(query);
-	}
-	for (auto &query : queries) {
+	for (auto &query : BranchInlinedRowsQueries(ListInlinedTables({branch_id}), branch_id)) {
 		auto result = Query(string(query));
 		result->ThrowIfError("Failed to read the inlined rows of a branch from DuckLake: ");
 		for (auto &row : *result) {
@@ -7167,12 +7170,10 @@ string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, Duck
 					continue;
 				}
 				inlined_table_name = row.GetValue<Identifier>(0);
-				if (commit_snapshot.branch_id != 0) {
+				if (transaction.GetCatalog().SupportsRowVisibility()) {
 					// the name of a table of a branch carries the branch and the number of its registration
 					VerifyInlinedTableName(inlined_table_name, entry.table_id, commit_snapshot.branch_id,
 					                       row.GetValue<idx_t>(1));
-				} else if (transaction.GetCatalog().SupportsRowVisibility()) {
-					VerifyInlinedTableName(inlined_table_name, entry.table_id, 0);
 				}
 				insert_inlined_table_name_cache[entry.table_id.index] = inlined_table_name;
 			}
@@ -7543,10 +7544,21 @@ string DuckLakeMetadataManager::InlinedDataTablesQuery() {
 	return "SELECT table_id, table_name FROM {METADATA_CATALOG}.ducklake_inlined_data_tables;";
 }
 
-string DuckLakeMetadataManager::BranchInlinedDataTablesQuery(idx_t branch_id) {
-	return StringUtil::Format("SELECT table_id, table_name, schema_version FROM "
-	                          "{METADATA_CATALOG}.ducklake_branch_inlined_data_tables WHERE branch_id = %llu;",
-	                          branch_id);
+vector<pair<TableIndex, DuckLakeInlinedTableInfo>> DuckLakeMetadataManager::ReadBranchRegistrations(idx_t branch_id) {
+	auto result = Query(StringUtil::Format("SELECT table_id, table_name, schema_version FROM {METADATA_CATALOG}."
+	                                       "ducklake_branch_inlined_data_tables WHERE branch_id = %llu;",
+	                                       branch_id));
+	result->ThrowIfError("Failed to list the inlined data tables of a branch of DuckLake: ");
+	vector<pair<TableIndex, DuckLakeInlinedTableInfo>> registrations;
+	for (auto &row : *result) {
+		// a row without a table id or a schema version takes the invalid index in its place
+		TableIndex table_id;
+		TryReadValue(row, 0, table_id.index);
+		DuckLakeInlinedTableInfo inlined_table {row.GetValue<Identifier>(1), DConstants::INVALID_INDEX, branch_id};
+		TryReadValue(row, 2, inlined_table.schema_version);
+		registrations.emplace_back(table_id, std::move(inlined_table));
+	}
+	return registrations;
 }
 
 DuckLakeInlinedTables DuckLakeMetadataManager::ListInlinedTables(const vector<idx_t> &branch_ids) {
@@ -7565,19 +7577,13 @@ DuckLakeInlinedTables DuckLakeMetadataManager::ListInlinedTables(const vector<id
 	}
 	std::sort(tables.deletion_tables.begin(), tables.deletion_tables.end());
 	for (auto &branch_id : branch_ids) {
-		auto registrations = Query(BranchInlinedDataTablesQuery(branch_id));
-		registrations->ThrowIfError("Failed to list the inlined data tables of a branch of DuckLake: ");
 		auto &branch_payloads = tables.branch_payloads[branch_id];
-		for (auto &row : *registrations) {
-			auto table_name = row.GetValue<Identifier>(1);
-			// a row without a table id or a schema version takes the invalid index in its place
-			TableIndex table_id;
-			TryReadValue(row, 0, table_id.index);
-			idx_t schema_version = DConstants::INVALID_INDEX;
-			TryReadValue(row, 2, schema_version);
+		for (auto &registration : ReadBranchRegistrations(branch_id)) {
+			auto &inlined_table = registration.second;
 			// the batch drops the table by this name, so the name has to carry its row
-			VerifyInlinedTableName(table_name, table_id, branch_id, schema_version);
-			branch_payloads.push_back(std::move(table_name));
+			VerifyInlinedTableName(inlined_table.table_name, registration.first, branch_id,
+			                       inlined_table.schema_version);
+			branch_payloads.push_back(std::move(inlined_table.table_name));
 		}
 		std::sort(branch_payloads.begin(), branch_payloads.end());
 	}
@@ -10750,14 +10756,8 @@ void DuckLakeMetadataManager::DeleteUnreachableInlinedRows() {
 		inlined_tables.push_back({table_id, {row.GetValue<Identifier>(1), DConstants::INVALID_INDEX}});
 	}
 	if (transaction.GetCatalog().OnBranch()) {
-		auto registered = Query(BranchInlinedDataTablesQuery(branch_id));
-		registered->ThrowIfError("Failed to list the inlined data tables of a branch of DuckLake: ");
-		for (auto &row : *registered) {
-			// a registration without a schema version takes the invalid index in its place
-			idx_t schema_version = DConstants::INVALID_INDEX;
-			TryReadValue(row, 2, schema_version);
-			inlined_tables.push_back(
-			    {TableIndex(row.GetValue<idx_t>(0)), {row.GetValue<Identifier>(1), schema_version, branch_id}});
+		for (auto &registration : ReadBranchRegistrations(branch_id)) {
+			inlined_tables.push_back(std::move(registration));
 		}
 	}
 	auto col_names = InlinedColNames();

@@ -735,8 +735,8 @@ public:
 	static unordered_set<string> ReadTableNames(QueryResult &result);
 	//! The statement that reads the registered inlined data tables
 	static string InlinedDataTablesQuery();
-	//! The statement that reads the inlined data tables a branch registered
-	static string BranchInlinedDataTablesQuery(idx_t branch_id);
+	//! The inlined data tables a branch registered with the ids of their tables, as their rows name them
+	vector<pair<TableIndex, DuckLakeInlinedTableInfo>> ReadBranchRegistrations(idx_t branch_id);
 	//! The inlined tables of the catalog and the inlined data tables each of the branches registered, sorted by name
 	DuckLakeInlinedTables ListInlinedTables(const vector<idx_t> &branch_ids);
 	//! The data files and delete files with an event of one of the branches and no event of another branch
@@ -954,8 +954,7 @@ public:
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
 	//! Deletes the versions of inlined rows that no snapshot reads any more, and their ends
 	void DeleteUnreachableInlinedRows();
-	//! Deletes the inlined deletions of unlisted files in the tables an expiry of this transaction took files from
-	//! A branch attach deletes those of its own branch alone
+	//! Deletes the inlined deletions of unlisted files in the tables an expiry took files from, on a branch its own
 	void DeleteExpiredFileDeletions();
 	//! Whether DeleteExpiredFileDeletions has tables to visit
 	bool HasExpiredFileTables() const {
@@ -1069,7 +1068,7 @@ public:
 	//! The statement that reads the newest snapshot a branch holds itself and the highest schema version it recorded
 	static string BranchHeadQuery(idx_t branch_id);
 	//! The statements that tell whether an inlined data table holds a row of the branch, one per group of tables
-	static vector<string> BranchInlinedRowsQueries(const vector<Identifier> &payloads, idx_t branch_id);
+	static vector<string> BranchInlinedRowsQueries(const DuckLakeInlinedTables &inlined_tables, idx_t branch_id);
 	//! Whether an inlined data table of the catalog holds a row of the branch
 	bool BranchHoldsInlinedRows(idx_t branch_id);
 	//! The statement that counts the data files of a table that main reads at its head

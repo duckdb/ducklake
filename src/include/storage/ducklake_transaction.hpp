@@ -196,6 +196,9 @@ public:
 	                            unordered_map<string, vector<DuckLakeDeleteFile>> &delete_file_map);
 
 private:
+	//! Whether the predicate holds for a delete file of the changes
+	bool HasDeleteFile(const std::function<bool(const DuckLakeDeleteFile &)> &predicate) const;
+
 	optional_ptr<LocalTableDataChanges> Find(TableIndex table_id);
 	optional_ptr<const LocalTableDataChanges> Find(TableIndex table_id) const;
 
