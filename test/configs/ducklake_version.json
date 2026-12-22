@@ -615,6 +615,7 @@
         "test/sql/branches/branch_rebase_concurrent_functions_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_concurrent_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_conflicts.test",
+        "test/sql/branches/branch_rebase_create_from_branch.test",
         "test/sql/branches/branch_rebase_delete_file_dates.test",
         "test/sql/branches/branch_rebase_delete_files.test",
         "test/sql/branches/branch_rebase_delete_files_failed.test",
