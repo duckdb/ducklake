@@ -1236,15 +1236,14 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 	shared_ptr<DuckLakeTableStatsCacheEntry> unchanged;
 	vector<TableIndex> changed_tables;
 	// a commit reads the changes of no further snapshot, its own lookups name the tables it needs
-	if (TryGetUnchangedTableStats(transaction, snapshot, table_id, table_map.size(), !load_tables, unchanged,
-	                              changed_tables)) {
-		if (unchanged && changed_tables.empty()) {
-			return CachedTableStats(std::move(unchanged));
-		}
-		if (load_tables) {
-			changed_tables.insert(changed_tables.end(), load_tables->begin(), load_tables->end());
-		}
-	} else if (!load_tables) {
+	bool changes_known = TryGetUnchangedTableStats(transaction, snapshot, table_id, table_map.size(), !load_tables,
+	                                               unchanged, changed_tables);
+	if (unchanged && changed_tables.empty()) {
+		return CachedTableStats(std::move(unchanged));
+	}
+	if (load_tables) {
+		changed_tables = *load_tables;
+	} else if (!changes_known) {
 		// a concurrent lookup may have loaded every table for this snapshot meanwhile
 		cached = cache.Get<DuckLakeTableStatsCacheEntry>(key);
 		if (cached && cached->schema_version == snapshot.schema_version) {
@@ -1254,8 +1253,6 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 		for (auto &table_entry : table_map) {
 			cache_tables.push_back(table_entry.first);
 		}
-	} else {
-		changed_tables = *load_tables;
 	}
 	if (!load_all) {
 		unordered_set<idx_t> seen;
@@ -1277,9 +1274,6 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 	    LoadTableStats(transaction, snapshot, table_id, schema_entry->catalog_set, cache_tables, load_all);
 	if (unchanged) {
 		return CachedTableStats(std::move(unchanged));
-	}
-	if (!requested_entry) {
-		return nullptr;
 	}
 	return CachedTableStats(std::move(requested_entry));
 }
@@ -1335,15 +1329,20 @@ shared_ptr<DuckLakeTableStatsCacheEntry> DuckLakeCatalog::LoadTableStats(DuckLak
 	return requested_entry;
 }
 
+//! With fewer tables one read of every table costs less than the read of the changes and of the changed tables
+static constexpr idx_t MIN_TABLES_TO_KEEP_STATS = 80;
+
 bool DuckLakeCatalog::TryGetUnchangedTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
                                                 TableIndex table_id, idx_t table_count, bool read_changes,
                                                 shared_ptr<DuckLakeTableStatsCacheEntry> &result,
                                                 vector<TableIndex> &load_tables) {
+	if (table_count < MIN_TABLES_TO_KEEP_STATS) {
+		return false;
+	}
 	DuckLakeSnapshot base;
 	bool table_changed;
 	bool changes_read = false;
 	{
-		unique_lock<mutex> read_guard(stats_changes_read_lock, std::defer_lock);
 		unique_lock<mutex> guard(stats_load_lock);
 		while (true) {
 			if (!has_stats_load_snapshot) {
@@ -1360,13 +1359,6 @@ bool DuckLakeCatalog::TryGetUnchangedTableStats(DuckLakeTransaction &transaction
 			}
 			if (!read_changes) {
 				return false;
-			}
-			if (!read_guard.owns_lock()) {
-				// one lookup reads the changes of a snapshot, the others wait for it and judge the state again
-				guard.unlock();
-				read_guard.lock();
-				guard.lock();
-				continue;
 			}
 			// only the commits after the snapshot whose changes are known are read
 			auto changes_snapshot_id = stats_changes_snapshot_id;

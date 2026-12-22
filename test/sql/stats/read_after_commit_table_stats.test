@@ -23,6 +23,20 @@ INSERT INTO lk.t{i} VALUES ({i})
 
 endloop
 
+# a lake with fewer tables reads the stats of every table after a commit
+statement ok
+BEGIN
+
+loop i 0 80
+
+statement ok
+CREATE TABLE lk.f{i}(i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
 # the first read loads the stats of every table
 query I
 SELECT count(*) FROM lk.t4
@@ -106,6 +120,13 @@ loop i 0 4
 
 statement ok con2
 INSERT INTO lk.t{i} VALUES (100)
+
+endloop
+
+loop i 0 80
+
+statement ok con2
+INSERT INTO lk.f{i} VALUES (100)
 
 endloop
 
@@ -215,6 +236,19 @@ statement ok
 ATTACH 'ducklake:{TEST_DIR}/stale_base.db' AS sw (DATA_PATH '{TEST_DIR}/stale_base/', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
+BEGIN
+
+loop i 0 80
+
+statement ok
+CREATE TABLE sw.f{i}(i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
 CREATE TABLE sw.a AS SELECT range::INTEGER AS i FROM range(10)
 
 statement ok
@@ -241,7 +275,7 @@ SELECT count(*) FROM sr.a
 0
 
 statement ok
-CALL ducklake_expire_snapshots('sr', versions => [2])
+CALL ducklake_expire_snapshots('sr', versions => [3])
 
 # the old transaction loads the stats of the deleted rows under the same key
 query I con3
