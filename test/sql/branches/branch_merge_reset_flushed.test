@@ -1,0 +1,106 @@
+# name: test/sql/branches/branch_merge_reset_flushed.test
+# description: a merge refuses a flush or a rewrite a reset kept or the new row holds, and none the reset undid
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+# the old row keeps its commit 3 and undid 4, the new row commits at 4
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+DETACH dev
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id <> 0 AND changes_made IS NOT NULL ORDER BY ALL
+----
+1	3	inserted_into_table:1
+1	4	inserted_into_table:1
+2	4	inserted_into_table:1
+
+# by hand the kept commit is a flush, a compaction or a rewrite of the table
+foreach change flushed_inlined compacted_table rewrite_delete
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = '{change}:1' WHERE branch_id = 1 AND snapshot_id = 3
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+snapshot 3 of the branch flushed inlined data or rewrote data files
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1' WHERE branch_id = 1 AND snapshot_id = 3
+
+# the same for the commit of the new row
+foreach change flushed_inlined compacted_table rewrite_delete
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = '{change}:1' WHERE branch_id = 2 AND snapshot_id = 4
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+snapshot 4 of the branch flushed inlined data or rewrote data files
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1' WHERE branch_id = 2 AND snapshot_id = 4
+
+# the commit the reset undid is no commit of the merge
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'rewrite_delete:1' WHERE branch_id = 1 AND snapshot_id = 4
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+3	5
+4	6
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 12]
