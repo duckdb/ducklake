@@ -711,9 +711,9 @@ SELECT count(*) FROM ducklake_table_insertions_since('own_base_reader', 'main', 
 statement ok own_shared
 BEGIN
 
-# 30 is the id of the branch
+# 30 is the id of the branch, its name is read without regard to case
 query II own_shared
-SELECT * FROM ducklake_shared_snapshot('own_base_reader', 'own_base')
+SELECT * FROM ducklake_shared_snapshot('own_base_reader', 'OWN_BASE')
 ----
 30	5
 
@@ -752,7 +752,7 @@ SELECT count(*) FROM ducklake_table_insertions_since('own_base_reader', 'main', 
 The branch "own_base" that DuckLake "own_base_reader" is attached at was reset: detach and attach it again
 
 statement error own_shared
-SELECT * FROM ducklake_shared_snapshot('own_base_reader', 'own_base')
+SELECT * FROM ducklake_shared_snapshot('own_base_reader', 'OWN_BASE')
 ----
 The branch "own_base" that DuckLake "own_base_reader" is attached at was reset: detach and attach it again
 
