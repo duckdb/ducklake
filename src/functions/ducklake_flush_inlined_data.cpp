@@ -400,7 +400,9 @@ struct FileDeleteInfo {
 	DataFileIndex existing_delete_file_id;
 	DuckLakeFileData existing_delete_file;
 	idx_t existing_delete_begin_snapshot = 0;
-	//! Deletes of the existing delete file and of the one that this transaction wrote, and the size of both
+	//! The delete file with the new deletes of this transaction, if it wrote one
+	optional<DuckLakeDeleteFile> local_delete_file;
+	//! Deletes and size of both delete files
 	idx_t replaced_delete_count = 0;
 	idx_t replaced_file_size = 0;
 };
@@ -438,9 +440,11 @@ static unique_ptr<TableDeleteInfo> GetTableDeletes(ClientContext &context, DuckL
 			file_info.replaced_delete_count = deletion.delete_file_delete_count;
 			file_info.replaced_file_size = deletion.delete_file.file_size_bytes;
 			DuckLakeDeleteFile local_delete;
-			if (transaction.GetLocalDeleteFile(table.GetTableId(), file_info.file_path, local_delete)) {
+			if (transaction.GetLocalDeleteFile(table.GetTableId(), file_info.file_path, local_delete) &&
+			    local_delete.source == DeleteFileSource::REGULAR) {
 				file_info.replaced_delete_count += local_delete.delete_count;
 				file_info.replaced_file_size += local_delete.file_size_bytes;
+				file_info.local_delete_file = std::move(local_delete);
 			}
 		}
 		file_info.max_snapshot = MaxValue(file_info.max_snapshot, begin_snapshot);
@@ -479,11 +483,9 @@ static DuckLakeDeleteFile FlushFileDeletions(ClientContext &context, DuckLakeTra
 	}
 
 	auto source = DeleteFileSource::FLUSH;
-	DuckLakeDeleteFile local_delete;
-	if (transaction.GetLocalDeleteFile(table.GetTableId(), file_info.file_path, local_delete) &&
-	    local_delete.source == DeleteFileSource::REGULAR) {
-		auto local_deletions =
-		    DuckLakeDeleteFilter::ScanDeleteFile(context, DuckLakeMultiFileList::GetDeleteData(local_delete));
+	if (file_info.local_delete_file) {
+		auto local_deletions = DuckLakeDeleteFilter::ScanDeleteFile(
+		    context, DuckLakeMultiFileList::GetDeleteData(*file_info.local_delete_file));
 		// new deletes are dated to the expected commit snapshot
 		MergeDeletesWithSnapshots(local_deletions, snapshot.snapshot_id + 1, deletions);
 		file_info.max_snapshot = MaxValue(file_info.max_snapshot, MaxSnapshotId(deletions));
