@@ -407,6 +407,11 @@ class RegressionJobTest(unittest.TestCase):
         self.assertIn("+5.0% slower than the fastest base run; otherwise the benchmark reports as slower", output)
         self.assertNotIn("confirmation pairs", output)
 
+    def test_the_batch_size_applies_to_initial_and_confirmation_pairs(self):
+        _, output = self.run_job({"benchmark/example.benchmark": (0.1, 0.105)}, "--batch-size", "4")
+        self.assertIn("initial: benchmark/example.benchmark: 12 pairs", output)
+        self.assertIn("confirm: benchmark/example.benchmark: 32 pairs", output)
+
 
 if __name__ == "__main__":
     unittest.main()
