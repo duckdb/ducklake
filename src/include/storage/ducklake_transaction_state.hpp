@@ -283,8 +283,16 @@ public:
 	                                 const set<TableIndex> &renamed_by_others);
 	//! Fails when a snapshot tagged by this transaction is gone, by an expiry, a drop, a reset or a merge of its branch
 	void CheckTaggedSnapshotsExist(const DuckLakeCommitContext &context) const;
+	//! The snapshot of a picked commit, then the snapshot before it in its lineage if it has one, each with its branch
+	static vector<pair<idx_t, idx_t>> PickedSnapshots(const DuckLakePickedCommit &commit);
+	//! Fails with a conflict unless the rows hold the snapshot of a picked commit and the snapshot before it
+	static void CheckPickedSnapshotRows(const DuckLakePickedCommit &commit, const set<pair<idx_t, idx_t>> &existing);
+	//! Fails when a commit picked by this transaction or the snapshot before it lost its snapshot row meanwhile
+	void CheckPickedSnapshotsExist(const DuckLakeCommitContext &context) const;
+	//! Fails with a conflict when the branch row a cherry pick listed is gone or holds another name
+	static void CheckPickedBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakePickedCommit &commit);
 	//! The pairs of branch and snapshot that still exist among the given ones
-	static set<pair<idx_t, idx_t>> ExistingSnapshots(const DuckLakeCommitContext &context,
+	static set<pair<idx_t, idx_t>> ExistingSnapshots(const std::function<unique_ptr<QueryResult>(string)> &executor,
 	                                                 const vector<pair<idx_t, idx_t>> &targets);
 	//! Validates the branch changes against the committed branches, takes new ids, old keys, retired and deleted rows
 	void PrepareBranchChanges(const DuckLakeCommitContext &context, const DuckLakeSnapshot &latest_snapshot);
@@ -528,6 +536,14 @@ public:
 	optional_idx merged_schema_version;
 	//! Whether the commit attempt ended with a refusal of a merge or a rebase, a text that no rule for a retry reads
 	bool merge_refused = false;
+	//! The commits of branches this transaction picked
+	vector<DuckLakePickedCommit> picked_commits;
+	//! The cherry picks whose steps began to run and that this transaction has not recorded
+	idx_t picks_in_flight = 0;
+	//! The query that planned a cherry pick
+	idx_t pick_query = MAXIMUM_QUERY_ID;
+	//! The query that bound each function or scan a cherry pick shares no statement with, by the name of each
+	map<string, idx_t> queries_without_pick;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;
 	//! The snapshot key that the commit attempt takes for every branch it drops or retires, by the id of the branch
