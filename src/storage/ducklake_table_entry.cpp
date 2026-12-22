@@ -992,9 +992,6 @@ static bool PromotionCanMergeValues(const LogicalType &source, const LogicalType
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
 		// two times without a time zone can be one instant in the time zone of a reader
 		return true;
-	case LogicalTypeId::DECIMAL:
-		// a smaller scale rounds
-		return source.id() == LogicalTypeId::DECIMAL && DecimalType::GetScale(target) < DecimalType::GetScale(source);
 	case LogicalTypeId::FLOAT:
 	case LogicalTypeId::DOUBLE: {
 		bool is_float = target.id() == LogicalTypeId::FLOAT;
