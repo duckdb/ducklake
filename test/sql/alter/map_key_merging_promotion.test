@@ -94,17 +94,18 @@ ALTER TABLE ducklake.u ALTER b SET DATA TYPE MAP(DOUBLE, VARCHAR)
 statement ok
 ALTER TABLE ducklake.u ALTER c SET DATA TYPE MAP(FLOAT, VARCHAR)
 
-# a decimal that loses a part of its scale, or has more digits than the floating point type keeps
+# a decimal that has more digits than the floating point type keeps
 statement ok
 CREATE TABLE ducklake.d (c MAP(DECIMAL(2,1), VARCHAR), e MAP(DECIMAL(4,1), VARCHAR), f MAP(DECIMAL(7,2), VARCHAR), g MAP(DECIMAL(6,2), VARCHAR), h MAP(DECIMAL(16,2), VARCHAR))
 
 statement ok
 INSERT INTO ducklake.d VALUES (MAP {0.1: 'a', 0.2: 'b'}, MAP {123.4: 'a', 123.5: 'b'}, MAP {12345.67: 'a'}, MAP {1234.56: 'a', 1234.57: 'b'}, MAP {1.5: 'a'})
 
+# a decimal that loses a part of its scale is no widening promotion
 statement error
 ALTER TABLE ducklake.d ALTER c SET DATA TYPE MAP(DECIMAL(38,0), VARCHAR)
 ----
-<REGEX>:.*a map key cannot change from DECIMAL\(2,1\) to DECIMAL\(38,0\), different keys could become equal.*
+<REGEX>:.*from DECIMAL\(2,1\) to DECIMAL\(38,0\) - only widening type promotions are allowed.*
 
 statement ok
 ALTER TABLE ducklake.d ALTER c SET DATA TYPE MAP(DECIMAL(10,3), VARCHAR)
