@@ -76,41 +76,55 @@ SELECT count(*), sum(i) FROM lake.t AT (VERSION => getvariable('first_deletes'))
 ----
 1584	1279080
 
-# rows that were deleted before they were written, the file of the last partition has none
-statement ok
-CREATE TABLE lake.u (i INTEGER, p INTEGER)
+# tables with rows that were deleted before they were written, the file of the last partition has none
+foreach table u v w
 
 statement ok
-ALTER TABLE lake.u SET PARTITIONED BY (p)
+CREATE TABLE lake.{table} (i INTEGER, p INTEGER)
 
 statement ok
-INSERT INTO lake.u SELECT i, i % 16 FROM range(64) r(i)
+ALTER TABLE lake.{table} SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO lake.{table} SELECT i, i % 16 FROM range(64) r(i)
+
+endloop
 
 statement ok
 SET VARIABLE all_rows = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
 
+foreach table u v w
+
 statement ok
-DELETE FROM lake.u WHERE i < 15
+DELETE FROM lake.{table} WHERE i < 15
+
+endloop
 
 statement ok
 CALL truncate_duckdb_logs()
 
-query III
+query III rowsort
 CALL ducklake_flush_inlined_data('lake')
 ----
 main	u	64
+main	v	64
+main	w	64
 
 query I
 SELECT count(*) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'SYNCHRONOUS_ASYNC' AND task_count = 16
 ----
-1
+3
+
+foreach table u v w
 
 query III
-SELECT count(*), sum(i), (SELECT count(delete_file) FROM ducklake_list_files('lake', 'u')) FROM lake.u
+SELECT count(*), sum(i), (SELECT count(delete_file) FROM ducklake_list_files('lake', '{table}')) FROM lake.{table}
 ----
 49	1911	15
 
 query II
-SELECT count(*), sum(i) FROM lake.u AT (VERSION => getvariable('all_rows'))
+SELECT count(*), sum(i) FROM lake.{table} AT (VERSION => getvariable('all_rows'))
 ----
 64	2016
+
+endloop

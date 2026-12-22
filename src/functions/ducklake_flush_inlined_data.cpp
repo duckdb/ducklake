@@ -86,6 +86,7 @@ SinkResultType DuckLakeFlushData::Sink(ExecutionContext &context, DataChunk &chu
 // Delete File Tasks
 //===--------------------------------------------------------------------===//
 //! Reads and writes delete files side by side, as many at a time as fit in an eighth of the memory limit
+//! Tables whose inlined rows are flushed at the same time have a bound each
 //! Unless Finish succeeds, it removes the files that it wrote
 class DeleteFileTasks {
 	static constexpr idx_t MAX_MEMORY_FRACTION = 8;
@@ -149,7 +150,7 @@ private:
 		written_files.insert(written_files.end(), created_files.begin(), created_files.end());
 	}
 
-	//! A file that cannot be removed is left to an orphan cleanup
+	//! What cannot be removed is left to an orphan cleanup
 	void RemoveFiles(const vector<string> &paths) {
 		try {
 			FileSystem::GetFileSystem(context).RemoveFiles(paths);
