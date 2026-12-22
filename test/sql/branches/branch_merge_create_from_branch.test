@@ -172,3 +172,45 @@ query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 7
 ----
 8	timed	0	11
+
+# side takes its snapshot 15 for the creation of more and is reset to it, its two old rows keep three snapshots
+statement ok
+CALL ducklake_drop_branch('dl', 'sub')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'side')
+
+statement ok
+INSERT INTO at_side.t VALUES (32)
+
+statement ok
+CALL ducklake_create_branch('dl', 'more', from_branch => 'side')
+
+statement ok
+INSERT INTO at_side.t VALUES (33)
+
+statement ok
+DETACH at_side
+
+statement ok
+CALL ducklake_reset_branch('dl', 'side', version => 15)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'more')
+
+# main takes the three snapshots, the copy of the creation lists no change
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'side') ORDER BY source_snapshot
+----
+13	21	{tables_inserted_into=[1]}
+14	22	{tables_inserted_into=[1]}
+15	23	{branches_created=[more]}
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 20 ORDER BY snapshot_id
+----
+21	{tables_inserted_into=[1]}
+22	{tables_inserted_into=[1]}
+23	{}
+24	{branches_merged=[side]}
