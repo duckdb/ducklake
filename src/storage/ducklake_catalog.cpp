@@ -584,6 +584,15 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 		}
 	}
 	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version, registrar);
+	if (registrar != 0) {
+		// a table of a branch whose version row is its last change is the table of the transaction's snapshot
+		auto current_snapshot = transaction.GetSnapshot();
+		auto &metadata_manager = transaction.GetMetadataManager();
+		auto last_change = metadata_manager.GetTableSchemaVersions(table_id, current_snapshot).last_change;
+		if (last_change.IsValid() && last_change.GetIndex() == snapshot.schema_version) {
+			snapshot = current_snapshot;
+		}
+	}
 	auto entry = GetEntryById(transaction, snapshot, table_id);
 	if (!entry) {
 		// LCOV_EXCL_START
