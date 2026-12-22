@@ -403,10 +403,10 @@ string DuckLakeStagedCommit::Build(ClientContext &context, DuckLakeTransaction &
 	// a server that passes on the commit of a client tells the next server whose files these are
 	string files_owned_by_client = transaction.FilesOwnedByClient() ? ", files_owned_by_client => true" : "";
 	batch += StringUtil::Format("SELECT * FROM ducklake_commit(%s, %lld, "
-	                            "max_retry_count => %llu, retry_wait_ms => %llu, retry_backoff => %f%s);",
+	                            "max_retry_count => %llu, retry_wait_ms => %llu, retry_backoff => %s%s);",
 	                            SQLString::ToString(ducklake_catalog.MetadataSchemaName().GetIdentifierName()),
 	                            schema_version_param, retry_config.max_retry_count, retry_config.retry_wait_ms,
-	                            retry_config.retry_backoff, files_owned_by_client);
+	                            Value::DOUBLE(retry_config.retry_backoff).ToSQLString(), files_owned_by_client);
 	return batch;
 }
 

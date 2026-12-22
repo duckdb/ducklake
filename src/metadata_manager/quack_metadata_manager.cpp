@@ -1,10 +1,12 @@
 #include "metadata_manager/quack_metadata_manager.hpp"
 #include "common/ducklake_row_helpers.hpp"
+#include "common/ducklake_util.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/settings.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_staged_commit.hpp"
+#include "storage/ducklake_stats.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_transaction_changes.hpp"
 #include "storage/ducklake_transaction_state.hpp"
@@ -69,6 +71,14 @@ unique_ptr<QueryResult> QuackMetadataManager::ExecuteInTransaction(string &query
 string QuackMetadataManager::MetadataExistsQuery() const {
 	return "SELECT COUNT(*) FROM information_schema.tables "
 	       "WHERE table_name = 'ducklake_metadata' AND table_schema = {METADATA_SCHEMA_NAME_LITERAL}";
+}
+
+string QuackMetadataManager::CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) {
+	if (RequiresValueComparison(type)) {
+		return DuckLakeMetadataManager::CastStatsToTarget(stats, type, cast_type);
+	}
+	// the server compares text under its own default collation, the bounds are in byte order
+	return DuckLakeUtil::WithBinaryCollation(stats);
 }
 
 unordered_set<string> QuackMetadataManager::ListInlinedDeletionTables() {

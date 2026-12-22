@@ -1,0 +1,229 @@
+# name: test/sql/branches/branch_rebase_encrypted.test
+# description: a rebase writes the encrypted delete files of its branch again, each under the key of its predecessor
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, ENCRYPTED)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT * FROM range(10)
+
+# 4 the delete file of main on the data file, the fork
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# 5 of the branch deletes from the data file of main, its delete file holds the deletion of main too
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+# 6 a data file of the branch, 7 and 8 two deletes from it
+statement ok
+INSERT INTO dev.t SELECT * FROM range(100, 105)
+
+statement ok
+DELETE FROM dev.t WHERE i = 100
+
+statement ok
+DELETE FROM dev.t WHERE i = 101
+
+# what the branch reads at each of its commits, with the row ids
+statement ok
+CREATE TEMP TABLE want (v BIGINT, t_rows INTEGER[], t_row_ids BIGINT[])
+
+loop v 5 9
+
+statement ok
+INSERT INTO want SELECT {v}, list(i ORDER BY i), list(rowid ORDER BY i) FROM dev.t AT (VERSION => {v})
+
+endloop
+
+query ITT
+SELECT * FROM want ORDER BY v
+----
+5	[2, 3, 4, 5, 6, 7, 8, 9]	[2, 3, 4, 5, 6, 7, 8, 9]
+6	[2, 3, 4, 5, 6, 7, 8, 9, 100, 101, 102, 103, 104]	[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+7	[2, 3, 4, 5, 6, 7, 8, 9, 101, 102, 103, 104]	[2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14]
+8	[2, 3, 4, 5, 6, 7, 8, 9, 102, 103, 104]	[2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14]
+
+statement ok
+DETACH dev
+
+# main commits its snapshots 6 and 7 on another table
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+statement ok
+INSERT INTO dl.o VALUES (2)
+
+# every delete file carries a key of its own, the two of the branch hold a snapshot id per deletion
+query IIIIII
+SELECT v.branch_id, v.snapshot_id, f.data_file_id, f.delete_count, f.partial_max, f.encryption_key IS NOT NULL
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) ORDER BY ALL
+----
+0	4	0	1	NULL	true
+1	5	0	2	5	true
+1	7	3	2	8	true
+
+query I
+SELECT count(DISTINCT encryption_key) FROM meta.ducklake_delete_file
+----
+3
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT delete_file_id, data_file_id, path, encryption_key
+FROM meta.ducklake_delete_file
+
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+----
+5	8	NULL	1
+6	9	NULL	0
+7	10	NULL	1
+8	11	NULL	0
+
+query IIIIII
+SELECT v.branch_id, v.snapshot_id, f.data_file_id, f.delete_count, f.partial_max, f.encryption_key IS NOT NULL
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) ORDER BY ALL
+----
+0	4	0	1	NULL	true
+2	8	0	2	8	true
+2	10	3	2	11	true
+
+statement ok
+CREATE TEMP TABLE files_behind AS SELECT delete_file_id, data_file_id, path, encryption_key
+FROM meta.ducklake_delete_file
+
+# the file of main is the row it was, each file of the branch is a new file under the key of the file it replaces
+query IIII
+SELECT count(*), count(*) FILTER (WHERE a.delete_file_id = b.delete_file_id AND a.path = b.path),
+    count(*) FILTER (WHERE a.delete_file_id <> b.delete_file_id AND a.path <> b.path),
+    count(*) FILTER (WHERE a.encryption_key = b.encryption_key)
+FROM files_behind a JOIN files_before b ON a.data_file_id = b.data_file_id
+    AND (a.delete_file_id = 1) = (b.delete_file_id = 1)
+----
+3	1	2	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# every commit of the branch reads through the files the rebase wrote what it read, three snapshots up
+loop v 5 9
+
+query I
+SELECT (SELECT (t_rows, t_row_ids) FROM want WHERE v = {v}) =
+    (SELECT (list(i ORDER BY i), list(rowid ORDER BY i)) FROM dev.t AT (VERSION => {v} + 3))
+----
+true
+
+endloop
+
+# every version up to the new fork reads what main reads there
+statement ok
+CREATE TEMP TABLE main_versions (v BIGINT, t_rows INTEGER[], t_row_ids BIGINT[])
+
+loop v 3 8
+
+statement ok
+INSERT INTO main_versions SELECT {v}, list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t AT (VERSION => {v})
+
+query I
+SELECT (SELECT (t_rows, t_row_ids) FROM main_versions WHERE v = {v}) =
+    (SELECT (list(i ORDER BY i), list(rowid ORDER BY i)) FROM dev.t AT (VERSION => {v}))
+----
+true
+
+endloop
+
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM dev.table_changes('t', 4, 11) WHERE change_type = 'delete'
+GROUP BY ALL ORDER BY ALL
+----
+4	[0]
+8	[1]
+10	[100]
+11	[101]
+
+# the branch deletes on through the file the rebase wrote
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[3, 4, 5, 6, 7, 8, 9, 102, 103, 104]
+
+statement ok
+DETACH dev
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+# the merge writes the two files again and folds the delete file of main
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+8	9	NULL	1
+9	10	NULL	0
+10	11	NULL	1
+11	12	NULL	0
+12	13	NULL	0
+
+query IIIIII
+SELECT v.branch_id, v.snapshot_id, f.data_file_id, f.delete_count, f.partial_max, f.encryption_key IS NOT NULL
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) ORDER BY ALL
+----
+0	4	0	3	13	true
+0	11	3	2	12	true
+
+# main reads at each replayed commit what the branch read
+loop v 5 9
+
+query I
+SELECT (SELECT (t_rows, t_row_ids) FROM want WHERE v = {v}) =
+    (SELECT (list(i ORDER BY i), list(rowid ORDER BY i)) FROM dl.t AT (VERSION => {v} + 4))
+----
+true
+
+endloop
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+14	[3, 4, 5, 6, 7, 8, 9, 102, 103, 104]
+
+include test/template/branch_merge_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH dl

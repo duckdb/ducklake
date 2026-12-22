@@ -981,6 +981,7 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 		                            max_files, merge_options, delete_threshold);
 		compactor.GenerateCompactions(cur_table, compactions);
 	}
+	transaction.VerifyAttachedBranchRow();
 	return GenerateCompactionOperator(input, bind_index, compactions);
 }
 

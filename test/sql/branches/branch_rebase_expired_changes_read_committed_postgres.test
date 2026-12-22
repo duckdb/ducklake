@@ -1,0 +1,48 @@
+# name: test/sql/branches/branch_rebase_expired_changes_read_committed_postgres.test
+# description: under READ COMMITTED a rebase is refused where main holds no changes row for a snapshot since the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+# an attach at that level does not write, the attach of a branch has a catalog of its own at the default level
+set variable writer_catalog meta_writer
+
+include test/template/branch_rebase_expired_changes_1.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_rebase_expired_changes_2.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_rebase_expired_changes_3.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_rebase_expired_changes_4.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_rebase_expired_changes_5.test_template
+
+statement ok
+DETACH dl
