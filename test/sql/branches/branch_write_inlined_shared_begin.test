@@ -130,7 +130,7 @@ SELECT y FROM fresh.r
 ----
 7
 
-# an attach of dev pinned below the rename binds the table of dev for r at its version row and reads no row of it
+# an attach of dev pinned below the rename binds the table of dev for r at the fork and reads no row of it
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pin (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', SNAPSHOT_VERSION 5)

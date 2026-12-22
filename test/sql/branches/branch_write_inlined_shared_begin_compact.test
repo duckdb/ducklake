@@ -1,0 +1,105 @@
+# name: test/sql/branches/branch_write_inlined_shared_begin_compact.test
+# description: a compaction of a branch that inlined a row keeps columns whose version row begins with the table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# t renames its column and gets a second one behind its creation
+statement ok
+CREATE TABLE dl.t (x INTEGER)
+
+statement ok
+ALTER TABLE dl.t RENAME COLUMN x TO a
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN b INTEGER
+
+# the version rows get the begin of the table, as an old migration wrote them, here with the first version last
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 1, schema_version = 4 - schema_version WHERE table_id = 1
+
+query III
+SELECT begin_snapshot, schema_version, table_id FROM meta.ducklake_schema_versions ORDER BY ALL
+----
+1	1	1
+1	2	1
+1	3	1
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev writes two data files, then its inlined row raises its schema version above the one of the files
+statement ok
+INSERT INTO dev.t SELECT range, range * 10 FROM range(100, 120)
+
+statement ok
+INSERT INTO dev.t SELECT range, range * 10 FROM range(200, 220)
+
+statement ok
+INSERT INTO dev.t VALUES (9, 90)
+
+query II
+SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id
+----
+4	3
+5	3
+6	4
+
+# a merge of the two files through a later attach keeps both columns
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS merging (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query TTII
+CALL ducklake_merge_adjacent_files('merging')
+----
+main	t	2	1
+
+query III
+SELECT count(*), count(b), sum(b) FROM merging.t
+----
+41	41	63890
+
+# so does a rewrite of the merged file through another attach
+statement ok
+DELETE FROM merging.t WHERE a >= 205
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rewriting (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query TTII
+CALL ducklake_rewrite_data_files('rewriting', 't', delete_threshold => 0)
+----
+main	t	1	1
+
+query III
+SELECT count(*), count(b), sum(b) FROM rewriting.t
+----
+26	26	32090
+
+statement ok
+SET VARIABLE t_files = (SELECT list(data_file) FROM ducklake_list_files('rewriting', 't'))
+
+query TI
+SELECT name, count(*) FROM parquet_schema(getvariable('t_files')) WHERE name IN ('x', 'a', 'b') GROUP BY name
+ORDER BY name
+----
+a	1
+b	1
+
+include test/template/branch_write_invariants.test_template

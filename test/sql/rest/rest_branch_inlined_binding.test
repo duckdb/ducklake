@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_inlined_binding.test
-# description: A REST server binds an inlined data table a served branch registered at the version row of that branch
+# description: A REST server binds an inlined data table a served branch registered by the version rows of that branch
 # group: [rest]
 
 require json
@@ -78,7 +78,7 @@ SELECT list(k ORDER BY k) FROM rest_lake_dev.b
 ----
 [10, 11]
 
-# a client at the branch reads the same rows, the server binds the table of dev at the version row of dev
+# a client at the branch reads the same rows, the server binds the table of dev by the version row of dev
 query I
 SELECT list(k ORDER BY k) FROM dev.b
 ----
