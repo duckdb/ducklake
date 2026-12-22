@@ -77,6 +77,22 @@ DESCRIBE SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ----
 DuckLake REST catalogs do not support branches
 
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 1)
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+DESCRIBE SELECT * FROM ducklake_cherry_pick('dl', 'dev', 1)
+----
+DuckLake REST catalogs do not support branches
+
+# the refusal answers ahead of the checks of the name and of the snapshot
+statement error
+CALL ducklake_cherry_pick('dl', NULL, -1)
+----
+DuckLake REST catalogs do not support branches
+
 query IIII
 FROM ducklake_branches('dl')
 ----
