@@ -692,15 +692,16 @@ FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id = 16
 ----
 16	NULL	tt	NULL	NULL	false	true	0	0	0	0	0	0	1
 
-# by hand, the changes row of snapshot 43 is gone, the table it dropped is listed without a step that names it
+# by hand, the changes rows of a drop and of a creation are gone, the drop has no step and the creation one
 statement ok
-DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 43 AND branch_id = 0
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id IN (43, 53) AND branch_id = 0
 
 query ITTTTTTIIIIIII
 SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
     altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
-FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id = 12
+FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id IN (12, 25)
 ----
 12	main	gone	NULL	NULL	false	true	0	0	0	0	0	0	0
+25	main	cr2	NULL	NULL	true	false	0	0	0	0	0	0	1
 
 include test/template/branch_write_invariants.test_template
