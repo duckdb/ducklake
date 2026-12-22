@@ -67,4 +67,5 @@ jobs:
       env:
         DUCKDB_TPCH_ANSWERS_DIR: ${{ github.workspace }}/duckdb/extension/tpch/dbgen/answers
       run: |
-        build/release/test/unittest --test-config test/configs/no_inline.json
+        python3 duckdb/scripts/ci/run_tests.py build/release/test/unittest \
+          --test-config test/configs/no_inline.json
