@@ -238,6 +238,8 @@
         "test/sql/branches/branch_cherry_pick_encrypted.test",
         "test/sql/branches/branch_cherry_pick_feed_chain.test",
         "test/sql/branches/branch_cherry_pick_flush_view.test",
+        "test/sql/branches/branch_cherry_pick_filter_query.test",
+        "test/sql/branches/branch_cherry_pick_dbgen.test",
         "test/sql/branches/branch_cherry_pick_initial_default.test",
         "test/sql/branches/branch_cherry_pick_inlined_target.test",
         "test/sql/branches/branch_cherry_pick_many_rows.test",

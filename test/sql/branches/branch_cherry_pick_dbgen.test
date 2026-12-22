@@ -1,0 +1,132 @@
+# name: test/sql/branches/branch_cherry_pick_dbgen.test
+# description: a cherry pick shares its statement with dbgen, whose connection describes its tables
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require tpch
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a view over the flush under the name of the first table of dbgen, bound here where its flush finds nothing to write
+statement ok
+CREATE VIEW lake.region_flushed AS SELECT 0::INTEGER AS r_regionkey, table_name AS r_name, schema_name AS r_comment
+    FROM ducklake_flush_inlined_data('lake')
+
+# dbgen keeps the view and makes its other tables, without a row
+statement ok
+CALL dbgen(sf=0, catalog='lake', suffix='_flushed')
+
+# main writes 64 files of three rows in snapshot 4, the commit of dev is made as a commit of main and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE seed.t (id INTEGER)
+
+statement ok
+BEGIN
+
+loop k 0 64
+
+statement ok
+INSERT INTO seed.t VALUES ({k} * 3), ({k} * 3 + 1), ({k} * 3 + 2)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+DETACH seed
+
+# main deletes the second row of every file in snapshot 5, an attach that inlines keeps the 64 deletions inline
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM inlining.t WHERE id % 3 = 1
+
+statement ok
+DETACH inlining
+
+# snapshot 6 of dev deletes the first row of the last file and writes a delete file for it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM seed.t WHERE id = 189
+
+statement ok
+DETACH seed
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 5 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 5 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 5 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1 WHERE snapshot_id > 5 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 5)
+
+# the rows of main and the files of its table, each data file once and the delete files among them
+statement ok
+CREATE MACRO main_rows() AS TABLE SELECT (SELECT id FROM lake.current_snapshot()) AS snapshot, count(*) AS row_count,
+    count(DISTINCT id) AS ids, count(*) FILTER (id % 3 = 1) AS deleted_inline, count(*) FILTER (id = 189) AS picked
+    FROM lake.t
+
+statement ok
+CREATE MACRO main_files() AS TABLE SELECT count(*) AS listed, count(DISTINCT data_file) AS data_files,
+    count(delete_file) AS delete_files FROM ducklake_list_files('lake', 't')
+
+query IIIII
+FROM main_rows()
+----
+5	128	128	0	1
+
+query III
+FROM main_files()
+----
+64	64	0
+
+# dbgen describes its tables on a connection that runs no query, the flush it binds there writes no file beside the pick
+statement ok
+BEGIN
+
+query I
+SELECT p.rows_deleted FROM ducklake_cherry_pick('lake', 'dev', 6) p,
+    (SELECT count(*) FROM dbgen(sf=0, catalog='lake', suffix='_flushed'))
+----
+1
+
+statement ok
+COMMIT
+
+# main holds each row once, without the rows it deleted inline and without the row of the pick
+query IIIII
+FROM main_rows()
+----
+6	127	127	0	0
+
+# each data file is listed once, the one delete file is that of the pick
+query III
+FROM main_files()
+----
+64	64	1
+
+statement ok
+DETACH lake

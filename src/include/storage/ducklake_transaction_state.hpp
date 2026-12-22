@@ -232,6 +232,18 @@ struct DuckLakeConflictChecks {
 	bool branches_read_merged_files = true;
 };
 
+//! A query with the client that runs it, a transaction can hold the queries of several clients
+struct DuckLakeClientQuery {
+	DuckLakeClientQuery() = default;
+	//! The query the client runs now
+	explicit DuckLakeClientQuery(ClientContext &context)
+	    : client(context.shared_from_this()), query(context.transaction.GetActiveQuery()) {
+	}
+
+	weak_ptr<ClientContext> client;
+	idx_t query = MAXIMUM_QUERY_ID;
+};
+
 //! Holds the per-transaction mutable change state (new/dropped/renamed catalog entries, local file
 //! changes, flushed inlined tables) and owns the Commit() loop that flushes them into the metadata
 //! database. Owned by DuckLakeTransaction via a back-reference.
@@ -541,9 +553,9 @@ public:
 	//! The cherry picks whose steps began to run and that this transaction has not recorded
 	idx_t picks_in_flight = 0;
 	//! The query that planned a cherry pick
-	idx_t pick_query = MAXIMUM_QUERY_ID;
-	//! The query that bound each function or scan a cherry pick shares no statement with, by the name of each
-	map<string, idx_t> queries_without_pick;
+	DuckLakeClientQuery pick_query;
+	//! The queries that bound a function or a scan a cherry pick shares no statement with, one a client, by its name
+	map<string, vector<DuckLakeClientQuery>> queries_without_pick;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;
 	//! The snapshot key that the commit attempt takes for every branch it drops or retires, by the id of the branch
