@@ -739,6 +739,43 @@ true	[branches, branches, branches, branches]
 endloop
 
 statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT count(*) FROM ducklake_tables_changed_since('dev', 'main')
+----
+0
+
+query ITI
+SELECT table_id, table_name, snapshots FROM ducklake_tables_changed_since('dev', 'low')
+----
+1	t	1
+
+statement ok
+CALL disable_logging()
+
+foreach catalog <variable:catalog_type>
+
+# the first call has no step and reads no table, the second one reads the schemas and the tables behind its steps
+skipif catalog=quack
+query II
+SELECT steps[:4], steps[5:] FROM logged_table_steps() logged(steps)
+----
+[head, branches, branches, steps]	[head, branches, branches, steps, schemas, tables]
+
+# where reads show concurrent commits each of the two lists the branches once more behind its last read
+onlyif catalog=quack
+query II
+SELECT steps[:5], steps[6:] FROM logged_table_steps() logged(steps)
+----
+[head, branches, branches, steps, branches]	[head, branches, branches, steps, schemas, tables, branches]
+
+endloop
+
+statement ok
 BEGIN
 
 query I
