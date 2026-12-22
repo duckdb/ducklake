@@ -259,7 +259,7 @@ def check_verbatim_files(repository, path, text):
         # A template parameter can stand for any part of the name, so check every file the reference could name
         pattern = os.path.join(repository, PLACEHOLDER.sub("*", reference).lower())
         for file in glob.glob(pattern):
-            if os.path.isfile(file) and b"'ducklake:" in Path(file).read_bytes():
+            if os.path.isfile(file) and re.search(rb"'ducklake:(?!rest:)", Path(file).read_bytes()):
                 name = os.path.relpath(file, repository)
                 raise ValueError(f"{path}: {name} attaches a DuckLake directly; attach it with @attach instead")
 

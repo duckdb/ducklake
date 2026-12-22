@@ -194,6 +194,26 @@ class RenderRootTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "q1.sql attaches a DuckLake directly"):
                     self.render("benchmark/a.benchmark")
 
+    def test_rest_client_sql_files_are_accepted(self):
+        rest_sql = "ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS remote;\n"
+        self.write("benchmark/queries/rest.sql", rest_sql)
+        self.write("benchmark/a.benchmark", "run benchmark/queries/rest.sql\n")
+        self.render("benchmark/a.benchmark")
+        # The SQL file should remain a symlink and its content unchanged
+        rest_sql_path = self.root / "benchmark" / "queries" / "rest.sql"
+        self.assertTrue(rest_sql_path.is_symlink())
+        self.assertEqual(rest_sql_path.read_text(), rest_sql)
+
+    def test_mixed_direct_and_rest_attach_in_sql_file_is_rejected(self):
+        mixed_sql = (
+            "ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS remote;\n"
+            "ATTACH 'ducklake:local.db' AS local_lake;\n"
+        )
+        self.write("benchmark/queries/mixed.sql", mixed_sql)
+        self.write("benchmark/a.benchmark", "run benchmark/queries/mixed.sql\n")
+        with self.assertRaisesRegex(ValueError, "mixed.sql attaches a DuckLake directly"):
+            self.render("benchmark/a.benchmark")
+
     def test_renders_requested_benchmarks_and_their_includes(self):
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory) / "repository"
