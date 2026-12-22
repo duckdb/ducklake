@@ -12,7 +12,7 @@ defaults:
     shell: bash
 
 jobs:
-  ducklake-config-tests:
+  ducklake-catalog-tests:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: DuckDB Tests with DuckLake + (Postgres/SQLite)
     runs-on: ubuntu-24.04
