@@ -701,6 +701,7 @@ struct DuckLakeInlinedFileDeletionEntry {
 	DataFileIndex delete_file_id;
 	DuckLakeFileData delete_file;
 	idx_t delete_file_begin_snapshot = 0;
+	idx_t delete_file_delete_count = 0;
 };
 
 //! End snapshots of deleted inlined row versions, keyed by row id and begin snapshot

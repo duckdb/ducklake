@@ -1,0 +1,116 @@
+# name: test/sql/data_inlining/flush_delete_files_memory_limit.test
+# description: The delete files that a flush writes side by side take at most an eighth of the memory limit
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET threads=4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_delete_files_memory_limit', DATA_INLINING_ROW_LIMIT 100)
+
+# every partition is one data file
+statement ok
+CREATE TABLE lake.t (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO lake.t SELECT i, i % 16 FROM range(1600) r(i)
+
+statement ok
+DELETE FROM lake.t WHERE i < 16
+
+# these files have a delete file with 200000 deletes each
+statement ok
+CREATE TABLE lake.d (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE lake.d SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO lake.d SELECT i, i % 2 FROM range(500000) r(i)
+
+statement ok
+DELETE FROM lake.d WHERE i < 400000
+
+statement ok
+DELETE FROM lake.d WHERE i < 400002
+
+# these files get theirs in the transaction of the flush
+statement ok
+CREATE TABLE lake.l (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE lake.l SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO lake.l SELECT i, i % 2 FROM range(500000) r(i)
+
+statement ok
+DELETE FROM lake.l WHERE i >= 499998
+
+statement ok
+CALL enable_logging('AsyncTaskSchedule')
+
+# 32 MiB hold the upload buffers of four files
+statement ok
+SET memory_limit='256MiB'
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 't')
+
+query II
+SELECT count(*), max(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'SYNCHRONOUS_ASYNC'
+----
+4	4
+
+# with the existing deletes only one file at a time fits
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'd')
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'SYNCHRONOUS_ASYNC' AND task_count > 1
+----
+0
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.l WHERE i < 400000
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'l')
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'SYNCHRONOUS_ASYNC' AND task_count > 1
+----
+0
+
+statement ok
+COMMIT
+
+query IIII
+SELECT count(*), min(i), max(i), (SELECT count(delete_file) FROM ducklake_list_files('lake', 'l')) FROM lake.l
+----
+99998	400000	499997	2
+
+query IIII
+SELECT count(*), min(i), (SELECT count(*) FROM lake.t), (SELECT count(delete_file) FROM ducklake_list_files('lake', 'd')) FROM lake.d
+----
+99998	400002	1584	2
