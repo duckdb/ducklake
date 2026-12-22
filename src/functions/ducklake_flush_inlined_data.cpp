@@ -392,9 +392,6 @@ struct FileDeleteInfo {
 	idx_t existing_delete_begin_snapshot = 0;
 	//! The delete file with the new deletes of this transaction, if it wrote one
 	optional<DuckLakeDeleteFile> local_delete_file;
-	//! Deletes and size of both delete files
-	idx_t replaced_delete_count = 0;
-	idx_t replaced_file_size = 0;
 };
 
 //! The inlined deletions of a table by data file, and the delete files they are flushed to
@@ -427,13 +424,9 @@ static unique_ptr<TableDeleteInfo> GetTableDeletes(ClientContext &context, DuckL
 			file_info.existing_delete_file_id = deletion.delete_file_id;
 			file_info.existing_delete_file = deletion.delete_file;
 			file_info.existing_delete_begin_snapshot = deletion.delete_file_begin_snapshot;
-			file_info.replaced_delete_count = deletion.delete_file_delete_count;
-			file_info.replaced_file_size = deletion.delete_file.file_size_bytes;
 			DuckLakeDeleteFile local_delete;
 			if (transaction.GetLocalDeleteFile(table.GetTableId(), file_info.file_path, local_delete) &&
 			    local_delete.source == DeleteFileSource::REGULAR) {
-				file_info.replaced_delete_count += local_delete.delete_count;
-				file_info.replaced_file_size += local_delete.file_size_bytes;
 				file_info.local_delete_file = std::move(local_delete);
 			}
 		}
@@ -519,8 +512,16 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 		for (auto &entry : table_info.files_to_flush) {
 			auto &file_info = entry.second;
 			auto &delete_file = table_info.delete_files[file_idx++];
-			auto delete_count = file_info.deletions.size() + file_info.replaced_delete_count;
-			tasks.Add(delete_count, file_info.replaced_file_size, [&]() {
+			auto delete_count = file_info.deletions.size();
+			auto replaced_file_size = file_info.existing_delete_file.file_size_bytes;
+			if (file_info.existing_delete_file.row_count.IsValid()) {
+				delete_count += file_info.existing_delete_file.row_count.GetIndex();
+			}
+			if (file_info.local_delete_file) {
+				delete_count += file_info.local_delete_file->delete_count;
+				replaced_file_size += file_info.local_delete_file->file_size_bytes;
+			}
+			tasks.Add(delete_count, replaced_file_size, [&]() {
 				delete_file = FlushFileDeletions(context, transaction, snapshot, table_info, entry.first, file_info,
 				                                 [&](const string &path) { tasks.AddFile(path); });
 			});

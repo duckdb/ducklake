@@ -7766,7 +7766,7 @@ WHERE %s
 			// readers of remote storage such as Azure take the size as given instead of looking it up
 			TryReadValue(row, 11, entry.delete_file.file_size_bytes);
 			entry.delete_file.footer_size = OptIdx(row, 12);
-			TryReadValue(row, 13, entry.delete_file_delete_count);
+			entry.delete_file.row_count = OptIdx(row, 13);
 		}
 		deletions.push_back(std::move(entry));
 	}
