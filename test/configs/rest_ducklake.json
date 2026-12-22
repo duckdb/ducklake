@@ -940,6 +940,7 @@
       "reason": "Attaches a BRANCH of the DuckLake, which the server of this configuration does not serve",
       "paths": [
         "test/sql/branches/branch_add_files.test",
+        "test/sql/branches/branch_add_files_child.test",
         "test/sql/branches/branch_add_files_columns.test",
         "test/sql/branches/branch_add_files_concurrent.test",
         "test/sql/branches/branch_add_files_drop.test",
