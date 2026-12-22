@@ -2,6 +2,7 @@
 coverage of a report with the one of a baseline report"""
 
 import argparse
+import math
 import re
 import subprocess
 import sys
@@ -115,7 +116,8 @@ def compare(report, baseline, changes, threshold):
     else:
         previous = coverage(baseline)
         difference = percentage(*current) - percentage(*previous)
-        regressed = difference < -Fraction(str(threshold))
+        limit = Fraction(str(threshold)) if math.isfinite(threshold) else threshold
+        regressed = difference < -limit
         summary += [
             f"| Baseline | {previous[0]} | {previous[1]} | {float(percentage(*previous)):.2f}% |",
             "",

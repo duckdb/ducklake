@@ -67,6 +67,15 @@ class CompareTest(unittest.TestCase):
         current = {"src/a.cpp": {line: int(line < 999) for line in range(2000)}}
         self.assertTrue(report.compare(current, baseline, {}, 0.1)[2])
 
+    def test_non_finite_thresholds(self):
+        baseline = {"src/a.cpp": {1: 1, 2: 1}}
+        current = {"src/a.cpp": {1: 1, 2: 0}}
+        for threshold, expected in ((float("inf"), False), (float("nan"), False), (float("-inf"), True)):
+            with self.subTest(threshold=threshold):
+                summary, _, regressed = report.compare(current, baseline, {}, threshold)
+                self.assertEqual(regressed, expected)
+                self.assertIn(f"a drop of more than {threshold} fails", summary)
+
     def test_without_a_baseline_nothing_regresses(self):
         summary, _, regressed = report.compare({"src/a.cpp": {1: 0}}, None, {}, 0.1)
         self.assertFalse(regressed)
