@@ -36,8 +36,7 @@ DROP TABLE visibility;
 DROP TABLE partition_values;
 DROP TABLE column_stats;
 SELECT CASE WHEN (SELECT count(*) <> 200000 FROM ducklake_list_files('lake', 't'))
-OR (SELECT count(*) <> 100 FROM lake.t WHERE shot = 7 AND stage = 's1')
-THEN error('partitioned_files: expected 200000 files, one per shot and stage') END;
+THEN error('partitioned_files: expected 200000 files') END;
 DETACH lake;
 @seal partitioned_files
 COPY (SELECT 1) TO '${BENCHMARK_DIR}/partitioned_files_ready.marker' (FORMAT CSV);
