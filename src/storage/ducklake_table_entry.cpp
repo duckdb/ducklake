@@ -327,6 +327,10 @@ unique_ptr<FunctionData> DuckLakeFunctions::BindDuckLakeScan(ClientContext &cont
 TableFunction DuckLakeTableEntry::GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data,
                                                   const EntryLookupInfo &lookup_info) {
 	auto &transaction = DuckLakeTransaction::Get(context, ParentCatalog());
+	if (!lookup_info.GetAtClause()) {
+		// a scan lists the files of its transaction at its bind and the deletes at its start, a pick writes between
+		transaction.BindWithoutPick(context, "a scan of a table of the same DuckLake");
+	}
 	if (!lookup_info.GetAtClause() && transaction.IsRenamed(*this)) {
 		auto local_entry = transaction.GetTransactionLocalEntry(CatalogType::TABLE_ENTRY, GetSchemaId(), name);
 		if (!local_entry || local_entry->Cast<DuckLakeTableEntry>().GetTableId() != GetTableId()) {
@@ -988,9 +992,6 @@ static bool PromotionCanMergeValues(const LogicalType &source, const LogicalType
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
 		// two times without a time zone can be one instant in the time zone of a reader
 		return true;
-	case LogicalTypeId::DECIMAL:
-		// a smaller scale rounds
-		return source.id() == LogicalTypeId::DECIMAL && DecimalType::GetScale(target) < DecimalType::GetScale(source);
 	case LogicalTypeId::FLOAT:
 	case LogicalTypeId::DOUBLE: {
 		bool is_float = target.id() == LogicalTypeId::FLOAT;

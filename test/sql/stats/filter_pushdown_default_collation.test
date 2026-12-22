@@ -29,24 +29,24 @@ INSERT INTO ducklake.t VALUES (4, 'apple'), (5, 'mango'), (6, 'zebra')
 statement ok
 SET GLOBAL default_collation = 'nocase'
 
-# these filters are pushed down as byte ranges
+# filters in byte order are pushed down as byte ranges
 query II
-SELECT id, s FROM ducklake.t WHERE s LIKE 'M%'
+SELECT id, s FROM ducklake.t WHERE s COLLATE "binary" LIKE 'M%'
 ----
 2	MANGO
 
 query II
-SELECT id, s FROM ducklake.t WHERE starts_with(s, 'M')
+SELECT id, s FROM ducklake.t WHERE starts_with(s COLLATE "binary", 'M')
 ----
 2	MANGO
 
 query II
-SELECT id, s FROM ducklake.t WHERE s GLOB 'M*'
+SELECT id, s FROM ducklake.t WHERE s COLLATE "binary" GLOB 'M*'
 ----
 2	MANGO
 
 query II
-SELECT id, s FROM ducklake.t WHERE regexp_matches(s, '^MAN')
+SELECT id, s FROM ducklake.t WHERE regexp_matches(s COLLATE "binary", '^MAN')
 ----
 2	MANGO
 
@@ -63,7 +63,7 @@ SELECT id, s FROM ducklake.t WHERE s ILIKE 'm%' ORDER BY id
 
 # the second file is still pruned by its bounds
 query II
-EXPLAIN ANALYZE SELECT id FROM ducklake.t WHERE s LIKE 'M%'
+EXPLAIN ANALYZE SELECT id FROM ducklake.t WHERE s COLLATE "binary" LIKE 'M%'
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
 
@@ -97,12 +97,18 @@ SELECT id FROM ducklake.t WHERE s = 'mango' ORDER BY id
 2
 5
 
+query I
+SELECT id FROM ducklake.t WHERE s LIKE 'M%' ORDER BY id
+----
+2
+5
+
 # the file list names no collation on these catalogs, the sqlite scanner pushes no such query down
 statement ok
 CALL enable_logging('DuckLakeMetadata')
 
 query I
-SELECT count(*) FROM ducklake.t WHERE s LIKE 'M%'
+SELECT count(*) FROM ducklake.t WHERE s COLLATE "binary" LIKE 'M%'
 ----
 1
 
@@ -118,7 +124,7 @@ SELECT CASE WHEN (SELECT catalog_type FROM ducklake.settings()) IN ('duckdb', 's
 true
 
 query I
-DELETE FROM ducklake.t WHERE s LIKE 'M%'
+DELETE FROM ducklake.t WHERE s COLLATE "binary" LIKE 'M%'
 ----
 1
 
