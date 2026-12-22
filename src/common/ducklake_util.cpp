@@ -245,6 +245,13 @@ void DuckLakeUtil::TryRemoveFiles(FileSystem &fs, const vector<string> &paths) {
 	try {
 		fs.RemoveFiles(paths);
 	} catch (...) {
+		// it stops at a file that cannot be removed
+		for (auto &path : paths) {
+			try {
+				fs.TryRemoveFile(path);
+			} catch (...) {
+			}
+		}
 	}
 }
 
