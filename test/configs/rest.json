@@ -202,6 +202,7 @@
         "test/optimizer/group_by_top_key.test",
         "test/optimizer/group_by_top_key_guards.test",
         "test/optimizer/join_dependent_filter.test",
+        "test/optimizer/joins/commuted_sum_source.test",
         "test/optimizer/joins/greedy_input_join_order.test",
         "test/optimizer/joins/integer_range_selectivity_floor.test",
         "test/optimizer/joins/left_join_reordering/left_join_composite_domain.test",
@@ -213,6 +214,7 @@
         "test/optimizer/partitioned_execution_dml_cte.test",
         "test/optimizer/projection_placement_traversal.test",
         "test/optimizer/pushdown/join_filter_pushdown_compression.test",
+        "test/optimizer/pushdown/left_join_filter_disjunction.test",
         "test/optimizer/pushdown/non_inner_join_subquery_pushdown.test",
         "test/optimizer/pushdown/pushdown_window_partition_filter.test",
         "test/optimizer/statistics/scan_selectivity_zonemaps.test",
@@ -467,7 +469,8 @@
         "test/sql/transactions/test_commit_cleanup_oom_index_retry.test",
         "test/sql/aggregate/aggregates/test_approx_quantile.test",
         "test/sql/storage/partial_blocks/partial_block_tail_memory.test",
-        "test/sql/storage/update/update_out_of_memory_statistics.test"
+        "test/sql/storage/update/update_out_of_memory_statistics.test",
+        "test/sql/storage/checkpoint/in_memory_checkpoint_out_of_memory.test"
       ]
     },
     {
@@ -1267,12 +1270,6 @@
       "reason": "A write statement that fails at runtime leaves no rows in a DuckLake transaction, which stays usable; the test expects the transaction to be aborted.",
       "paths": [
         "test/sql/transactions/test_runtime_error_after_write_invalidation.test"
-      ]
-    },
-    {
-      "reason": "FIXME: fails on DuckDB itself, TRY_CAST to TIMESTAMPTZ of a string whose UTC offset ends in a colon returns the epoch instead of NULL, depending on the bytes behind the string.",
-      "paths": [
-        "test/sql/types/timestamp/timestamp_offset_trailing_colon.test"
       ]
     }
   ]
