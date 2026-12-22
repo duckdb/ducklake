@@ -200,27 +200,26 @@ LocalFileDropResult LocalTableChanges::TryDropTransactionLocalFile(ClientContext
 	}
 	auto &table_changes = *entry;
 	auto &table_files = table_changes.new_data_files;
-	auto &fs = FileSystem::GetFileSystem(context);
 	for (idx_t i = 0; i < table_files.size(); i++) {
 		auto &file = table_files[i];
 		if (file.file_name == path) {
 			if (file.max_partial_file_snapshot.IsValid()) {
 				return LocalFileDropResult::KEEPS_HISTORY;
 			}
-			auto created_by_ducklake = file.created_by_ducklake;
+			vector<string> dropped_files;
 			for (auto &del_file : file.delete_files) {
-				fs.RemoveFile(del_file.file_name);
+				dropped_files.push_back(del_file.file_name);
 			}
-			file.delete_files.clear();
 			// found the file - delete it from the table list and from disk if DuckLake owns it
-			table_files.erase_at(i);
-			if (created_by_ducklake) {
-				fs.RemoveFile(path);
+			if (file.created_by_ducklake) {
+				dropped_files.push_back(path);
 			}
+			table_files.erase_at(i);
 			if (table_changes.IsEmpty()) {
 				// no more files remaining
 				changes.erase(table_id);
 			}
+			DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), dropped_files);
 			return LocalFileDropResult::DROPPED;
 		}
 	}

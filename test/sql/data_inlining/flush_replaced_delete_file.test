@@ -1,5 +1,5 @@
 # name: test/sql/data_inlining/flush_replaced_delete_file.test
-# description: A DELETE and a flush work when a delete file that they replace is already gone
+# description: A DELETE and a flush work when a delete file that they replace or drop is already gone
 # group: [data_inlining]
 
 require ducklake
@@ -78,3 +78,38 @@ query III
 SELECT count(*), sum(i), (SELECT count(*) FROM glob('{DATA_PATH}/flush_replaced_delete_file/**/*-delete.parquet')) FROM lake.t
 ----
 290	84805	1
+
+# a DELETE of the last rows of a file of its transaction drops the file with its delete file
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.s AS SELECT i FROM range(1000) r(i)
+
+statement ok
+DELETE FROM lake.s WHERE i < 500
+
+query II
+SELECT count(*), sum(i) FROM lake.s
+----
+500	374750
+
+statement ok con2
+INSERT INTO other_meta.ducklake_files_scheduled_for_deletion (data_file_id, path, path_is_relative, schedule_start)
+SELECT 0, file, false, now() FROM glob('{DATA_PATH}/flush_replaced_delete_file/main/s/*-delete.parquet')
+
+query I con2
+SELECT count(*) FROM ducklake_cleanup_old_files('other', cleanup_all => true)
+----
+1
+
+statement ok
+DELETE FROM lake.s
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), (SELECT count(*) FROM glob('{DATA_PATH}/flush_replaced_delete_file/main/s/*')) FROM lake.s
+----
+0	0
