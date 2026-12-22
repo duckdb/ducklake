@@ -1489,9 +1489,7 @@ vector<DuckLakeBranchStep> DuckLakeMetadataManager::ReadBranchSteps(QueryResult 
 		DuckLakeBranchStep step;
 		step.snapshot_id = row.GetValue<idx_t>(0);
 		step.has_snapshot = row.GetValue<bool>(8);
-		if (!row.IsNull(3)) {
-			step.changes_made = row.GetValue<string>(3);
-		}
+		TryReadValue(row, 3, step.changes_made);
 		steps.push_back(step);
 	}
 	return steps;
