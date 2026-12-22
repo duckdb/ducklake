@@ -193,6 +193,19 @@ SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_partitioned_compact_non_adjacent
 ----
 2
 
+# the cleanup took no file that a row is read from
+query III
+SELECT rowid, * FROM ducklake.partitioned ORDER BY ALL
+----
+0	1	10
+1	2	100
+2	1	20
+3	2	200
+4	1	30
+5	2	300
+6	1	40
+7	2	400
+
 # verify we have written partition info correctly
 query II
 SELECT partition_id, partition_value

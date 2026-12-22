@@ -124,3 +124,13 @@ query I
 SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_compaction_mix_files/**/*.parquet')
 ----
 3
+
+# the cleanup took no file that a row is read from
+query III
+SELECT rowid, * FROM ducklake.tbl WHERE id < 10 ORDER BY ALL
+----
+0	1	hello
+10001	2	world
+10002	3	and
+20003	3	my
+20004	3	friends

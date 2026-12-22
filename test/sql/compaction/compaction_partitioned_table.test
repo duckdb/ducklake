@@ -122,6 +122,15 @@ SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_partitioned_compact_files/**/*.p
 ----
 2
 
+# the cleanup took no file that a row is read from
+query III
+SELECT rowid, * FROM ducklake.partitioned ORDER BY ALL
+----
+0	1	10
+1	1	20
+2	2	100
+3	2	200
+
 # verify we have written partition info correctly
 query II
 SELECT partition_id, partition_value

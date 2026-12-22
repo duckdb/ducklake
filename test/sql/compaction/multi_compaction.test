@@ -87,3 +87,14 @@ query I
 SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_multi_compaction_files/**/*')
 ----
 1
+
+# the cleanup took no file that a row is read from
+query II
+SELECT rowid, * FROM ducklake.test ORDER BY ALL
+----
+0	1
+1	2
+2	3
+3	4
+4	5
+5	6

@@ -8,6 +8,12 @@ FROM __ducklake_metadata_rest_lake.ducklake_data_file f JOIN __ducklake_metadata
     ON b.data_file_id = f.data_file_id AND b.branch_id = 0 AND b.is_delete = FALSE
 WHERE f.partial_max < b.snapshot_id
 
+# the partition values of each file, a merged file takes the sources of its own partition
+statement ok rest_db:rest_server_con
+CREATE OR REPLACE TEMP TABLE file_partitions AS
+SELECT data_file_id, list(partition_value ORDER BY partition_key_index) AS partition_values
+FROM __ducklake_metadata_rest_lake.ducklake_file_partition_value GROUP BY data_file_id
+
 statement ok rest_db:rest_server_con
 CREATE OR REPLACE TEMP TABLE merged_sources AS
 SELECT e.data_file_id, m.data_file_id AS merged_file_id, b.snapshot_id AS begin_snapshot
@@ -15,7 +21,10 @@ FROM merged_files m JOIN __ducklake_metadata_rest_lake.ducklake_file_visibility 
     ON e.table_id = m.table_id AND e.branch_id = 0 AND e.is_delete = TRUE AND e.snapshot_id = m.merge_snapshot
 JOIN __ducklake_metadata_rest_lake.ducklake_file_visibility b
     ON b.data_file_id = e.data_file_id AND b.branch_id = 0 AND b.is_delete = FALSE
-WHERE e.data_file_id NOT IN (SELECT d.data_file_id FROM __ducklake_metadata_rest_lake.ducklake_delete_file d
+LEFT JOIN file_partitions pm ON pm.data_file_id = m.data_file_id
+LEFT JOIN file_partitions ps ON ps.data_file_id = e.data_file_id
+WHERE pm.partition_values IS NOT DISTINCT FROM ps.partition_values
+    AND e.data_file_id NOT IN (SELECT d.data_file_id FROM __ducklake_metadata_rest_lake.ducklake_delete_file d
     JOIN __ducklake_metadata_rest_lake.ducklake_delete_file_visibility v USING (delete_file_id)
     WHERE v.branch_id = 0)
 

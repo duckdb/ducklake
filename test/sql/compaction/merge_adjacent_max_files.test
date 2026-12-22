@@ -95,7 +95,7 @@ FROM ducklake_merge_adjacent_files('ducklake', 'example', max_compacted_files=>2
 
 # File count should have decreased
 query I
-SELECT sum(file_count) < 20 FROM ducklake_table_info('ducklake')
+SELECT sum(file_count) BETWEEN 1 AND 19 FROM ducklake_table_info('ducklake')
 ----
 true
 
@@ -173,7 +173,7 @@ FROM ducklake_merge_adjacent_files('ducklake', max_compacted_files=>1)
 
 # Both tables got compacted (1 operation each), file count decreased
 query I
-SELECT sum(file_count) < 20 FROM ducklake_table_info('ducklake')
+SELECT sum(file_count) BETWEEN 1 AND 19 FROM ducklake_table_info('ducklake')
 ----
 true
 

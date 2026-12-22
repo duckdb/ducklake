@@ -69,11 +69,33 @@ JOIN file_sizes f USING (data_file_id)
 ----
 4	4
 
+# none of them is a file the catalog still names
+query I
+SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion s JOIN meta.ducklake_data_file f USING (data_file_id)
+----
+0
+
 # which is the size of the file
 query I
 SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion s
 JOIN read_blob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') b ON replace(b.filename, '\', '/') LIKE '%' || s.path
 WHERE b.size = s.file_size_bytes
+----
+4
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10, 11, 12, 13]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1]
+
+# the cleanup takes the four and no file that is read
+query I
+SELECT COUNT(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
 ----
 4
 

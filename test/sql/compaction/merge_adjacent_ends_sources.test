@@ -111,6 +111,22 @@ SELECT (SELECT count(*) FROM meta.ducklake_data_file),
 ----
 3	3
 
+# the three files that stand are the first merged file, the insert behind it and the second merged file
+query I
+SELECT data_file_id FROM meta.ducklake_data_file ORDER BY data_file_id
+----
+3
+4
+5
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_insertions('dl', 'main', 't', 1, 7) ORDER BY ALL
+----
+5	1
+5	2
+5	3
+6	4
+
 # a later snapshot lets the second merge be expired, its sources go with it
 statement ok
 CREATE SCHEMA dl.later

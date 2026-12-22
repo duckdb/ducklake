@@ -46,6 +46,12 @@ SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
 # the merged file in the form of a catalog written before a merge ended its sources
 include test/template/merged_file_first_row_begin.test_template
 
+# every source stands under the merged file of its partition alone
+query II
+SELECT count(*), count(DISTINCT data_file_id) FROM merged_sources
+----
+4	4
+
 query II
 SELECT count(*), list(partial_max ORDER BY data_file_id) FROM meta.ducklake_data_file
 ----

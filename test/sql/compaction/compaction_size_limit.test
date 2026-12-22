@@ -82,3 +82,9 @@ query I
 SELECT COUNT(*) FROM GLOB('{DATA_PATH}/compaction_size_limit/main/test/*')
 ----
 2
+
+# the cleanup took no file that a row is read from
+query I
+select count(*) FROM test;
+----
+300875
