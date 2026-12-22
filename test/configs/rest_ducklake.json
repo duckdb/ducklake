@@ -1215,6 +1215,7 @@
         "test/sql/branches/branch_cherry_pick_concurrent.test",
         "test/sql/branches/branch_cherry_pick_delete_attempted.test",
         "test/sql/branches/branch_cherry_pick_failed_call_files.test",
+        "test/sql/branches/branch_cherry_pick_across_merge.test",
         "test/sql/branches/branch_cherry_pick_from_branch.test",
         "test/sql/branches/branch_cherry_pick_from_branch_files.test",
         "test/sql/branches/branch_cherry_pick_maintained_branch.test",

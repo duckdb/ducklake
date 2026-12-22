@@ -194,6 +194,7 @@
       "reason": "Test issues DELETE against the metadata catalog directly",
       "paths": [
         "test/sql/branches/branch_attach_compacted.test",
+        "test/sql/branches/branch_cherry_pick_segments.test",
         "test/sql/branches/branch_merge_replay_data_files.test",
         "test/sql/branches/branch_merge_replay_data_files_deletes.test",
         "test/sql/branches/branch_merge_replay_data_files_encrypted.test",
