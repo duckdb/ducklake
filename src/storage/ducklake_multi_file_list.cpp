@@ -674,7 +674,7 @@ vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() 
 		file_entry.data_type = DuckLakeDataType::TRANSACTION_LOCAL_INLINED_DATA;
 		result.push_back(std::move(file_entry));
 	}
-	transaction.VerifyAttachedBranchRow();
+	transaction.VerifyReadSnapshot(read_info.snapshot);
 	return result;
 }
 
@@ -879,7 +879,7 @@ const vector<DuckLakeFileListEntry> &DuckLakeMultiFileList::GetFiles() const {
 		default:
 			throw InternalException("Unknown DuckLake scan type");
 		}
-		read_info.GetTransaction()->VerifyAttachedBranchRow();
+		read_info.GetTransaction()->VerifyReadSnapshot(read_info.snapshot, read_info.chain.get());
 		read_file_list = true;
 	}
 	return files;

@@ -9052,6 +9052,38 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	return snapshot;
 }
 
+void DuckLakeMetadataManager::VerifyReadSnapshot(const DuckLakeSnapshot &snapshot,
+                                                 optional_ptr<const DuckLakeBranchChain> read_chain) {
+	if (CommitsEachStatement() || MetadataCatalogIsReadCommitted() ||
+	    transaction.ExpiredSnapshotsInMetadataTransaction()) {
+		VerifySnapshotStands(snapshot, read_chain);
+	}
+}
+
+void DuckLakeMetadataManager::VerifySnapshotStands(const DuckLakeSnapshot &snapshot,
+                                                   optional_ptr<const DuckLakeBranchChain> read_chain) {
+	if (IsRemote()) {
+		// the server of the catalog verifies the snapshot of each request
+		return;
+	}
+	auto result = Query(StringUtil::Format(
+	    "SELECT count(*) > 0 FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id IN (%llu)%s;",
+	    snapshot.snapshot_id, BranchLineageFilter(ReadChain(read_chain))));
+	result->ThrowIfError("Failed to look up the snapshot of a read in DuckLake: ");
+	for (auto &row : *result) {
+		if (row.GetValue<bool>(0)) {
+			return;
+		}
+	}
+	if (transaction.GetCatalog().OnBranch()) {
+		// the read of the head tells first that the attached branch was dropped or reset
+		GetSnapshot();
+	}
+	throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by %s", snapshot.snapshot_id,
+	                            transaction.ExpiredSnapshotsInMetadataTransaction() ? "this transaction"
+	                                                                                : "another connection");
+}
+
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::FindSnapshot(const BoundAtClause &at_clause, SnapshotBound bound,
                                                                    idx_t newest_snapshot_id,
                                                                    const DuckLakeBranchChain &chain) {

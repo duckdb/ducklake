@@ -28,11 +28,12 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 
 	// the committed files are listed as ducklake_list_files does, the transaction-local files are kept separately
 	vector<DuckLakeFileListExtendedEntry> committed_files;
+	auto snapshot = transaction.GetSnapshot();
 	if (!table.IsTransactionLocal()) {
 		auto &metadata_manager = transaction.GetMetadataManager();
-		committed_files = metadata_manager.GetExtendedFilesForTable(table, transaction.GetSnapshot());
+		committed_files = metadata_manager.GetExtendedFilesForTable(table, snapshot);
 	}
-	transaction.VerifyAttachedBranchRow();
+	transaction.VerifyReadSnapshot(snapshot);
 	auto local_files = transaction.GetTransactionLocalFiles(table_id);
 	// paths are matched with the separators of the platform, a registered path keeps the separators it was given
 	auto &fs = FileSystem::GetFileSystem(context);

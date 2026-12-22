@@ -636,6 +636,7 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 			throw InvalidInputException("Aggregates cannot be answered for a scan with filters");
 		}
 		if (AnswerAggregates(request, table, snapshot, parameters.aggregates, result.aggregate_results)) {
+			metadata_manager.VerifySnapshotStands(snapshot);
 			return result;
 		}
 	}
@@ -658,6 +659,8 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 		    return metadata_manager.ReadInlinedData(snapshot, inlined_table_name, columns);
 	    },
 	    parameters.columns, !request.catalog->OnBranch());
+	// the transaction of a client does not keep its snapshot from an expiry on the server
+	metadata_manager.VerifySnapshotStands(snapshot);
 	if (result.published_inlined_data && result.inlined_data) {
 		PublishRESTInlinedRows(*request.connection.context, request.inlined_data_path, *result.inlined_data,
 		                       *result.published_inlined_data);
@@ -735,6 +738,7 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 		    return metadata_manager.ReadInlinedDataInsertions(start_snapshot, snapshot, inlined_table_name, columns);
 	    },
 	    parameters.columns, deletions || !request.catalog->OnBranch());
+	metadata_manager.VerifySnapshotStands(snapshot);
 	return result;
 }
 

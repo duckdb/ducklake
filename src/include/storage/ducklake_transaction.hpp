@@ -268,6 +268,9 @@ public:
 	idx_t GetNewestVisibleSnapshotId();
 	//! Whether the transaction has read its latest snapshot
 	bool HasLatestSnapshot();
+	//! Fails behind a read of the files of a snapshot once the snapshot is gone, as its expiry removes some of them
+	void VerifyReadSnapshot(const DuckLakeSnapshot &read_snapshot,
+	                        optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	//! Fails behind a read once the row of the attached branch is gone, allow_missing passes a dropped branch
 	void VerifyAttachedBranchRow(bool allow_missing = false);
 

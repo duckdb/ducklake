@@ -3203,6 +3203,12 @@ void DuckLakeTransaction::VerifyAttachedBranchRow(bool allow_missing) {
 	}
 }
 
+void DuckLakeTransaction::VerifyReadSnapshot(const DuckLakeSnapshot &read_snapshot,
+                                             optional_ptr<const DuckLakeBranchChain> read_chain) {
+	metadata_manager->VerifyReadSnapshot(read_snapshot, read_chain);
+	VerifyAttachedBranchRow();
+}
+
 void DuckLakeTransaction::SetSnapshot(DuckLakeSnapshot new_snapshot) {
 	lock_guard<mutex> guard(snapshot_lock);
 	snapshot = make_uniq<DuckLakeSnapshot>(new_snapshot);
