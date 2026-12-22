@@ -277,7 +277,7 @@ endloop
 statement ok
 CALL disable_logging()
 
-# behind the event the refused flush listed the files of the table and then the branches, the last statement it sent
+# behind the event the refused flush listed the branches behind its last read, the last statement it sent
 skipif event=own
 query T
 SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
