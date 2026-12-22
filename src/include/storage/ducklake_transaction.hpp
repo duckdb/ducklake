@@ -270,7 +270,7 @@ public:
 	//! Fails behind a read once the row of the attached branch is gone, allow_missing passes a dropped branch
 	void VerifyAttachedBranchRow(bool allow_missing = false);
 	//! The same check on branch rows the caller has listed, without them it lists the branches itself
-	void VerifyAttachedBranchRow(optional_ptr<const vector<DuckLakeBranchInfo>> listed, bool allow_missing = false);
+	void VerifyAttachedBranchRowIn(optional_ptr<const vector<DuckLakeBranchInfo>> listed, bool allow_missing = false);
 
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
 

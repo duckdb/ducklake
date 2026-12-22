@@ -228,7 +228,7 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 		if (StringUtil::CIEquals(name, catalog.AttachedBranchName())) {
 			// the row of that name is the row of the attach until another connection resets the branch
 			vector<DuckLakeBranchInfo> named {*base};
-			transaction.VerifyAttachedBranchRow(named);
+			transaction.VerifyAttachedBranchRowIn(named);
 		}
 		base_id = base->branch_id;
 	}
@@ -236,7 +236,7 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 	auto dropped = transaction.GetDroppedBranches();
 	branches.insert(branches.end(), dropped.begin(), dropped.end());
 	// the row of the attached branch is among them where this transaction resets it
-	transaction.VerifyAttachedBranchRow(branches);
+	transaction.VerifyAttachedBranchRowIn(branches);
 	auto &chain = catalog.AttachedChain();
 	optional_idx shared;
 	if (!DuckLakeBranchChain::SharedSnapshot(chain, DuckLakeBranchChain::Resolve(branches, base_id), shared)) {

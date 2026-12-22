@@ -3025,11 +3025,11 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 }
 
 void DuckLakeTransaction::VerifyAttachedBranchRow(bool allow_missing) {
-	VerifyAttachedBranchRow(nullptr, allow_missing);
+	VerifyAttachedBranchRowIn(nullptr, allow_missing);
 }
 
-void DuckLakeTransaction::VerifyAttachedBranchRow(optional_ptr<const vector<DuckLakeBranchInfo>> listed,
-                                                  bool allow_missing) {
+void DuckLakeTransaction::VerifyAttachedBranchRowIn(optional_ptr<const vector<DuckLakeBranchInfo>> listed,
+                                                    bool allow_missing) {
 	if (!ducklake_catalog.OnBranch() || metadata_manager->IsRemote() || !metadata_manager->ShowsConcurrentCommits()) {
 		return;
 	}
