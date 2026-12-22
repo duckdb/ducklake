@@ -121,6 +121,8 @@ public:
 	static vector<pair<idx_t, Value>> GetExtensionSettings(Context &from);
 	static void ApplyExtensionSettings(const vector<pair<idx_t, Value>> &settings, ClientContext &to);
 	static void CopyExtensionSettings(ClientContext &from, ClientContext &to);
+	//! Turn off registered settings that change the types read, without clearing shared catalog caches.
+	static void SetNativeExtensionTypes(ClientContext &context);
 	//! Reset the given extension settings of a context to their defaults, skipping those that are not registered
 	static void ResetExtensionSettings(ClientContext &context, const vector<string> &names);
 	//! Sets an extension setting of the session, if the extension that defines it is loaded

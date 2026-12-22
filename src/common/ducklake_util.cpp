@@ -616,7 +616,24 @@ vector<string> DuckLakeUtil::InlinedDataToSQL(ClientContext &context, DuckLakeTr
 	return rows;
 }
 
+// These settings change types or values read from metadata and data files.
+static const vector<string> &NativeReadSettings() {
+	static const vector<string> names {"binary_as_string",
+	                                   "pg_use_text_protocol",
+	                                   "pg_query_mode",
+	                                   "pg_use_binary_copy",
+	                                   "pg_array_as_varchar",
+	                                   "pg_numeric_as_varchar",
+	                                   "pg_use_information_schema_introspection"};
+	return names;
+}
+
+void DuckLakeUtil::SetNativeExtensionTypes(ClientContext &context) {
+	ResetExtensionSettings(context, NativeReadSettings());
+}
+
 vector<pair<idx_t, Value>> DuckLakeUtil::GetExtensionSettings(Context &from) {
+	static const case_insensitive_set_t READ_SETTINGS(NativeReadSettings().begin(), NativeReadSettings().end());
 	vector<pair<idx_t, Value>> result;
 	auto &db_config = DBConfig::GetConfig(from.GetDatabase());
 	for (auto &entry : db_config.GetExtensionSettings()) {
@@ -627,14 +644,6 @@ vector<pair<idx_t, Value>> DuckLakeUtil::GetExtensionSettings(Context &from) {
 			// LCOV_EXCL_STOP
 		}
 		auto setting_index = option.setting_index.GetIndex();
-		// these change the types or values read from the metadata and data files
-		static const case_insensitive_set_t READ_SETTINGS {"binary_as_string",
-		                                                   "pg_use_text_protocol",
-		                                                   "pg_query_mode",
-		                                                   "pg_use_binary_copy",
-		                                                   "pg_array_as_varchar",
-		                                                   "pg_numeric_as_varchar",
-		                                                   "pg_use_information_schema_introspection"};
 		if (READ_SETTINGS.count(entry.first.GetIdentifierName())) {
 			result.emplace_back(setting_index, option.default_value);
 			continue;
