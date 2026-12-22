@@ -590,11 +590,12 @@ bool PostgresMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t pa
 	for (auto &key : keys) {
 		path_text += StringUtil::Format("%s(partition_key_index = %d AND %s)", path_text.empty() ? "" : " OR ",
 		                                key.partition_key_index, key.path_text);
+		auto values = StringUtil::Join(key.partition_values, key.partition_values.size(), ", ", SQLString::ToString);
 		matching_files +=
 		    StringUtil::Format("%sSELECT data_file_id, FALSE FROM %s.ducklake_file_partition_value "
 		                       "WHERE table_id = %d AND partition_key_index = %d AND partition_value IN (%s)",
 		                       matching_files.empty() ? "" : "\nINTERSECT\n", metadata_table_prefix, table_id.index,
-		                       key.partition_key_index, key.partition_values);
+		                       key.partition_key_index, values);
 	}
 	// many files of another partition spec end the lookup early, an index on the partition id can serve the comparisons
 	// only a table with imported files has a name mapping

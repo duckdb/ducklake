@@ -46,6 +46,25 @@ true
 statement ok
 CALL truncate_duckdb_logs()
 
+# neither does a longer list, which is a join with a filter of its own
+query I
+SELECT x FROM lake.t WHERE shot IN (7, 17, 27, 37, 47, 57, 1007, 1017) ORDER BY x
+----
+7
+17
+27
+37
+47
+57
+
+query I
+SELECT count(*) = 1 FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE '%postgres_query(%del_path%' AND regexp_matches(message, 'table_id = [0-9]+ AND data_file_id IN \(([0-9]+, ){5}[0-9]+\)') AND message NOT LIKE '%_stats %'
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
 # the statistics of the other columns are read for the listed files
 query I
 SELECT count(*) FROM lake.t WHERE stage = 's1' AND x >= 515

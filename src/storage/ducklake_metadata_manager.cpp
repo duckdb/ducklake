@@ -34,6 +34,7 @@
 #include "duckdb/parser/tableref/column_data_ref.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/sql_identifier.hpp"
+#include "duckdb/planner/filter/constant_filter_combiner.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -5016,12 +5017,9 @@ string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableE
 //! The condition of a partition value that is not spelled as DuckLake spells the values of the type. Older versions
 //! stored the text in the path of an imported file. Empty for a type whose partition values are not compared.
 static string PathTextCondition(const LogicalType &type) {
-	if (type.HasAlias()) {
-		return string();
-	}
-	if (type.id() == LogicalTypeId::VARCHAR) {
+	if (type.id() == LogicalTypeId::VARCHAR && !type.IsJSONType() && StringType::GetCollation(type).empty()) {
 		// a path encodes special characters
-		return StringType::GetCollation(type).empty() ? "STRPOS(partition_value, '%') > 0" : string();
+		return "STRPOS(partition_value, '%') > 0";
 	}
 	if (type.id() == LogicalTypeId::DATE) {
 		return "partition_value NOT SIMILAR TO '[0-9]{4}-[0-9]{2}-[0-9]{2}'";
@@ -5032,39 +5030,59 @@ static string PathTextCondition(const LogicalType &type) {
 	return string();
 }
 
+//! A condition of a column filter. An optional one only has to rule out values, such as the filter of a join
+struct ColumnCondition {
+	reference<const Expression> expr;
+	bool is_optional;
+};
+
+//! Split the filter of a column into its conditions, which all have to hold
+static void CollectColumnConditions(const Expression &expr, bool is_optional, vector<ColumnCondition> &conditions) {
+	auto optional_child = ExpressionFilter::GetOptionalFilterChild(expr);
+	if (optional_child) {
+		CollectColumnConditions(*optional_child, true, conditions);
+	} else if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
+			CollectColumnConditions(*child, is_optional, conditions);
+		}
+	} else {
+		conditions.push_back({expr, is_optional});
+	}
+}
+
 //! DuckDB turns a list of consecutive integers into a range, so a range with few values is a list as well.
-//! Empty for any other filter.
-static vector<Value> ShortRangeValues(const vector<reference<const Expression>> &conditions, const LogicalType &type) {
-	static constexpr idx_t MAX_VALUES = 10000;
+//! Empty for any other filter, which can accept a NULL.
+static vector<Value> ShortRangeValues(const vector<ColumnCondition> &conditions, const LogicalType &type) {
+	static constexpr idx_t MAX_VALUES = 1000;
 	vector<Value> values;
 	if (!type.IsIntegral()) {
 		return values;
 	}
-	auto lower = IntegralValue::Get(Value::MinimumValue(type));
-	auto upper = IntegralValue::Get(Value::MaximumValue(type));
+	optional_ptr<const BoundConstantExpression> lower;
+	optional_ptr<const BoundConstantExpression> upper;
 	for (auto &condition : conditions) {
-		auto optional_child = ExpressionFilter::GetOptionalFilterChild(condition.get());
-		auto &expr = optional_child ? *optional_child : condition.get();
+		auto &expr = condition.expr.get();
 		if (!BoundComparisonExpression::IsComparison(expr)) {
 			continue;
 		}
 		ExpressionType comparison_type;
 		auto constant =
 		    ExpressionFilter::TryGetColumnConstantComparison(expr.Cast<BoundFunctionExpression>(), comparison_type);
-		if (!constant || constant->GetValue().IsNull()) {
-			continue;
-		}
-		auto bound = IntegralValue::Get(constant->GetValue());
-		if (comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO) {
-			lower = MaxValue(lower, bound);
-		} else if (comparison_type == ExpressionType::COMPARE_LESSTHANOREQUALTO) {
-			upper = MinValue(upper, bound);
+		if (constant && ConstantFilterCombiner::IsLowerBound(comparison_type)) {
+			lower = constant;
+		} else if (constant && ConstantFilterCombiner::IsUpperBound(comparison_type)) {
+			upper = constant;
 		}
 	}
-	if (upper - lower >= hugeint_t(MAX_VALUES)) {
+	if (!lower || !upper) {
 		return values;
 	}
-	for (auto value = lower; value <= upper; value += 1) {
+	auto last = IntegralValue::Get(upper->GetValue());
+	auto value = IntegralValue::Get(lower->GetValue());
+	if (last - value >= hugeint_t(MAX_VALUES)) {
+		return values;
+	}
+	for (; value <= last; value += 1) {
 		values.push_back(Value::Numeric(type, value));
 	}
 	return values;
@@ -5076,15 +5094,8 @@ static vector<Value> ShortRangeValues(const vector<reference<const Expression>> 
 static bool CollectIdentityPartitionValues(const ColumnFilterInfo &column_filter, vector<string> &partition_values,
                                            bool &is_settled) {
 	auto &type = column_filter.column_type;
-	auto &expr = *column_filter.table_filter->expr;
-	vector<reference<const Expression>> conditions;
-	if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
-		for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
-			conditions.push_back(*child);
-		}
-	} else {
-		conditions.push_back(expr);
-	}
+	vector<ColumnCondition> conditions;
+	CollectColumnConditions(*column_filter.table_filter->expr, false, conditions);
 	// the condition that lists the values, so they all pass it
 	optional_ptr<const Expression> list;
 	auto convert = [&](const Value &constant, vector<string> &values) {
@@ -5099,17 +5110,15 @@ static bool CollectIdentityPartitionValues(const ColumnFilterInfo &column_filter
 		}
 		auto stats = BaseStatistics::FromConstant(*cast);
 		for (auto &condition : conditions) {
-			if (&condition.get() == list.get()) {
+			if (&condition.expr.get() == list.get()) {
 				continue;
 			}
-			auto result = ExpressionFilter::CheckExpressionStatistics(condition.get(), stats);
+			auto result = ExpressionFilter::CheckExpressionStatistics(condition.expr.get(), stats);
 			if (result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 			    result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
 				return true;
 			}
-			// the filter of a join only has to rule out values
-			if (result != FilterPropagateResult::FILTER_ALWAYS_TRUE &&
-			    !ExpressionFilter::IsRootOptionalExpression(condition.get())) {
+			if (result != FilterPropagateResult::FILTER_ALWAYS_TRUE && !condition.is_optional) {
 				is_settled = false;
 			}
 		}
@@ -5122,7 +5131,7 @@ static bool CollectIdentityPartitionValues(const ColumnFilterInfo &column_filter
 	};
 	for (auto &condition : conditions) {
 		is_settled = true;
-		list = condition.get();
+		list = condition.expr.get();
 		if (CollectEqualityPartitionValues(*list, convert, partition_values) && !partition_values.empty()) {
 			return true;
 		}
@@ -5180,9 +5189,7 @@ PartitionFiles DuckLakeMetadataManager::FindPartitionFiles(DuckLakeTableEntry &t
 		if (!CollectIdentityPartitionValues(column_filter, partition_values, is_settled)) {
 			continue;
 		}
-		keys.push_back({field.partition_key_index,
-		                StringUtil::Join(partition_values, partition_values.size(), ", ", SQLString::ToString),
-		                path_text});
+		keys.push_back({field.partition_key_index, std::move(partition_values), path_text});
 		if (is_settled) {
 			settled_columns.insert(entry->first);
 		}
@@ -5197,12 +5204,20 @@ PartitionFiles DuckLakeMetadataManager::FindPartitionFiles(DuckLakeTableEntry &t
 bool DuckLakeMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t partition_id,
                                                    const vector<PartitionKeyFilter> &keys, DuckLakeSnapshot,
                                                    const string &metadata_table_prefix, PartitionFiles &files) {
+	// DuckDB compares a row with every value of a list inside an OR, a subquery looks it up in a hash table
+	static constexpr idx_t MAX_COMPARED_VALUES = 100;
+	// a server can compare text under another default collation
+	auto partition_value = DuckLakeUtil::WithBinaryCollation("partition_value");
 	string key_filter;
 	string path_text;
 	for (auto &key : keys) {
-		key_filter += StringUtil::Format("%s(partition_key_index = %d AND (partition_value IN (%s) OR %s))",
-		                                 key_filter.empty() ? "" : " OR ", key.partition_key_index,
-		                                 key.partition_values, key.path_text);
+		auto values = StringUtil::Join(key.partition_values, key.partition_values.size(), ", ", SQLString::ToString);
+		if (key.partition_values.size() > MAX_COMPARED_VALUES) {
+			values = "SELECT UNNEST([" + values + "])";
+		}
+		key_filter +=
+		    StringUtil::Format("%s(partition_key_index = %d AND (%s IN (%s) OR %s))", key_filter.empty() ? "" : " OR ",
+		                       key.partition_key_index, partition_value, values, key.path_text);
 		path_text += StringUtil::Format(" WHEN %d THEN %s", key.partition_key_index, key.path_text);
 	}
 	// partition values are only comparable for files written with the current partition spec
@@ -5253,7 +5268,7 @@ bool DuckLakeMetadataManager::OrdersByStats(const vector<DuckLakeFileListOrder> 
 	return false;
 }
 
-//! The join of the file events keeps the scan order of the file table, not the id order the readers expect
+//! The joins with the file events and with the files of a partition do not keep the id order the readers expect
 static void RestoreFileIdOrder(vector<DuckLakeFileListEntry> &files) {
 	auto by_id = [](const DuckLakeFileListEntry &a, const DuckLakeFileListEntry &b) {
 		return a.file_id.index < b.file_id.index;
@@ -5537,7 +5552,7 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 
 		files.push_back(std::move(file_entry));
 	}
-	if (WritesFileVisibilityEvents() && !OrdersByStats(file_order)) {
+	if (!OrdersByStats(file_order)) {
 		RestoreFileIdOrder(files);
 	}
 	return files;

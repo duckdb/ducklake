@@ -107,6 +107,16 @@ SELECT count(*), sum(x) FROM ducklake.t WHERE shot IN (1, 5, 7) AND shot > 4 AND
 ----
 6	3666
 
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.t WHERE shot IN (-1, 1, 3, 5, 7) AND shot > 4 AND stage = 's1'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE shot IN (-1, 1, 3, 5, 7) AND shot > 4 AND stage = 's1'
+----
+6	3666
+
 # DuckDB turns a list of consecutive integers into a range
 query II
 EXPLAIN ANALYZE SELECT * FROM ducklake.t WHERE shot IN (3, 4, 5) AND stage = 's1'
@@ -117,6 +127,16 @@ query II
 SELECT count(*), sum(x) FROM ducklake.t WHERE shot IN (3, 4, 5) AND stage = 's1'
 ----
 9	3699
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.t WHERE shot IN (2, 3, 4, 5) AND shot > 2 AND shot <> 4 AND stage = 's1'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE shot IN (2, 3, 4, 5) AND shot > 2 AND shot <> 4 AND stage = 's1'
+----
+6	2466
 
 # the statistics of other columns still prune the files of the partition
 query II
@@ -231,6 +251,79 @@ SELECT count(*), sum(x) FROM ducklake.t WHERE shot = 7 AND stage = 's1'
 ----
 5	1453
 
+# a filter that accepts NULL is not a list, also when the type has few values
+statement ok
+CREATE TABLE ducklake.n (k TINYINT)
+
+statement ok
+ALTER TABLE ducklake.n SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO ducklake.n VALUES (1), (2), (3), (NULL)
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query I
+SELECT k FROM ducklake.n WHERE k IS DISTINCT FROM 1 ORDER BY k
+----
+2
+3
+NULL
+
+query I
+SELECT k FROM ducklake.n WHERE k = 2 OR k IS NULL ORDER BY k
+----
+2
+NULL
+
+query I
+SELECT k FROM ducklake.n WHERE k >= 2 ORDER BY k
+----
+2
+3
+
+# the rows come in the order of the files
+statement ok
+CREATE TABLE ducklake.o (k INTEGER, s VARCHAR)
+
+statement ok
+ALTER TABLE ducklake.o SET PARTITIONED BY (k, s)
+
+statement ok
+INSERT INTO ducklake.o SELECT i, 's' || j FROM range(10) r(i), range(4) s(j) UNION ALL SELECT 5000, 's0'
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query II
+SELECT * FROM ducklake.o WHERE k BETWEEN 3 AND 6 AND s IN ('s1', 's3')
+----
+3	s1
+3	s3
+4	s1
+4	s3
+5	s1
+5	s3
+6	s1
+6	s3
+
+# a range of hundreds of values
+statement ok
+DELETE FROM ducklake_metadata.ducklake_file_column_stats WHERE column_id <= 2
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.o WHERE k BETWEEN 7 AND 500 AND s = 's1'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 3[^0-9].*
+
+query II
+SELECT * FROM ducklake.o WHERE k BETWEEN 7 AND 500 AND s = 's1'
+----
+7	s1
+8	s1
+9	s1
+
 # strings that a path encodes, an empty string and NULL
 statement ok
 CREATE TABLE ducklake.s (k VARCHAR, i INTEGER)
@@ -340,6 +433,31 @@ query II
 EXPLAIN ANALYZE SELECT * FROM ducklake.b WHERE k IN (0, 2) AND (k = 2 OR i > 100)
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+# equal numbers of another type can have different texts, and a range of thousands of values is not a list
+statement ok
+CREATE TABLE ducklake.f (f DOUBLE, k INTEGER)
+
+statement ok
+ALTER TABLE ducklake.f SET PARTITIONED BY (f, k)
+
+statement ok
+INSERT INTO ducklake.f VALUES (0.0, 1), ('-0.0', 2), (1.5, 3000), (NULL, 6000)
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query I
+SELECT k FROM ducklake.f WHERE f = 0 ORDER BY k
+----
+1
+2
+
+query I
+SELECT k FROM ducklake.f WHERE k BETWEEN 2 AND 5000 ORDER BY k
+----
+2
+3000
 
 # a column with two partition keys, for an imported file older versions stored the value of the last one only
 statement ok

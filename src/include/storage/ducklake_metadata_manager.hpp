@@ -218,8 +218,8 @@ struct FilterPushdownInfo {
 //! The filter on an identity partition column in terms of its partition values
 struct PartitionKeyFilter {
 	idx_t partition_key_index;
-	//! The partition values that match, as a list of SQL literals
-	string partition_values;
+	//! The partition values that match
+	vector<string> partition_values;
 	//! The condition of a partition value that holds the text of a path, which only the column statistics can compare
 	string path_text;
 };
@@ -230,7 +230,7 @@ struct PartitionFiles {
 	string cte;
 	//! The ids of the files as a list or a subquery, empty when the filters leave every file
 	string file_ids;
-	//! The same for the files among them that need column statistics to decide the filters
+	//! The same for the files among them that need column statistics to decide the filters, empty without such files
 	string unsettled_file_ids;
 	//! The columns whose filter is decided for all other files
 	set<idx_t> settled_columns;
