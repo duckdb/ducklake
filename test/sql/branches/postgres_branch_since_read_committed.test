@@ -80,6 +80,13 @@ SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 
 4	1	2	B
 5	3	3	c
 
+query ITTTTTTIIIIIII con1
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev')
+----
+1	main	t	NULL	NULL	false	false	0	0	2	1	0	0	2
+
 query IIIT con1
 SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev')
 ----
@@ -100,6 +107,11 @@ FROM ducklake_shared_snapshot('dl', 'newer')
 
 query I con1
 SELECT count(*) FROM ducklake_snapshots_since('dl', 'newer')
+----
+0
+
+query I con1
+SELECT count(*) FROM ducklake_tables_changed_since('dl', 'newer')
 ----
 0
 
