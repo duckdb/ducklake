@@ -722,6 +722,12 @@ struct DuckLakeRehomedRowEnd {
 //! The ends other branches wrote on the versions of a flushed table, keyed by (row_id, begin_snapshot)
 using DuckLakeRehomedRowEnds = map<pair<int64_t, int64_t>, vector<DuckLakeRehomedRowEnd>>;
 
+//! The ends on the inlined rows of a flush
+struct DuckLakeInlinedRowEnds {
+	DuckLakeDeletedRowVersions deleted_rows;
+	DuckLakeRehomedRowEnds rehomed_rows;
+};
+
 struct DuckLakeFileForCleanup {
 	DataFileIndex id;
 	string path;

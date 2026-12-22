@@ -186,6 +186,18 @@ FROM attach_statements('dev')
 ----
 1	1
 
+# it is read ahead of the rows of its table, an expiry between the two reads deletes dead rows with their ends
+query II
+SELECT min(position) FILTER (WHERE ends AND query LIKE '% WHERE table_id = 1 AND %')
+           < min(position) FILTER (WHERE query LIKE '%FROM %{dev_t} inlined_data LEFT JOIN %'),
+       min(position) FILTER (WHERE ends AND query LIKE '% WHERE table_id = 2 AND %')
+           < min(position) FILTER (WHERE query LIKE '%FROM %{dev_u} inlined_data LEFT JOIN %')
+FROM (SELECT position, query,
+             query LIKE '%SELECT row_id, row_snapshot, branch_id, end_snapshot FROM %' AS ends
+      FROM attach_statements('dev'))
+----
+true	true
+
 # no statement of the call names an inlined data table that main registered
 query I
 SELECT count(*) FROM attach_statements('dev')

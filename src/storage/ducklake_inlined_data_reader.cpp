@@ -205,6 +205,12 @@ bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, Global
 				                                                         table_name, columns_to_read);
 				break;
 			case DuckLakeScanType::SCAN_FOR_FLUSH:
+				if (read_info.flush_row_ends) {
+					// an expiry between the two reads deletes dead rows with their ends, so the ends are read first
+					auto &row_ends = *read_info.flush_row_ends;
+					row_ends.deleted_rows = metadata_manager.GetDeletedInlinedRowVersions(
+					    read_info.table, table_name, read_info.snapshot, row_ends.rehomed_rows);
+				}
 				query_result = metadata_manager.ReadAllInlinedDataForFlush(
 				    read_info.snapshot, table_name, read_info.table, read_info.flush_sort_order_sql, columns_to_read);
 				break;
