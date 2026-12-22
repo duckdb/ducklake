@@ -110,18 +110,19 @@ static void AppendFooter(vector<data_t> &file_data, const string &payload) {
 // matching how Iceberg stores deletion vectors.
 DuckLakePuffinWriteResult DuckLakePuffinWriter::Write(FileSystem &fs, const string &path, const string &data_file_path,
                                                       const vector<BlobInput> &blobs) {
-	auto file_handle = fs.OpenFile(path, FileOpenFlags::FILE_FLAGS_WRITE | FileOpenFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	bool has_footer = blobs.size() != 1;
 	vector<data_t> file_data;
 	DuckLakePuffinWriteResult result;
-	if (blobs.size() == 1) {
-		// bare blob, no footer
-		file_data = DuckLakeDeletionVectorData::ToBlob(*blobs[0].positions);
-		result.delete_count = blobs[0].positions->size();
-		result.footer_size = 0;
-	} else {
+	if (has_footer) {
 		// File structure: Magic Blob1 ... BlobN Footer
 		AppendMagic(file_data);
-		WriteData(*file_handle, file_data, result.file_size_bytes);
+	} else {
+		file_data = DuckLakeDeletionVectorData::ToBlob(*blobs[0].positions);
+		result.delete_count = blobs[0].positions->size();
+	}
+	auto file_handle = fs.OpenFile(path, FileOpenFlags::FILE_FLAGS_WRITE | FileOpenFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	WriteData(*file_handle, file_data, result.file_size_bytes);
+	if (has_footer) {
 		auto blob_infos = WriteBlobs(*file_handle, blobs, result.file_size_bytes);
 		auto payload = WriteFooterPayload(blob_infos, data_file_path);
 		AppendFooter(file_data, payload);
@@ -130,8 +131,8 @@ DuckLakePuffinWriteResult DuckLakePuffinWriter::Write(FileSystem &fs, const stri
 			result.delete_count = MaxValue<idx_t>(result.delete_count, blob.cardinality);
 		}
 		result.footer_size = payload.size() + PUFFIN_FOOTER_STRUCT_SIZE;
+		WriteData(*file_handle, file_data, result.file_size_bytes);
 	}
-	WriteData(*file_handle, file_data, result.file_size_bytes);
 	file_handle->Close();
 	return result;
 }
