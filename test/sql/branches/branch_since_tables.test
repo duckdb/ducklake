@@ -686,4 +686,15 @@ FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id = 16
 ----
 16	NULL	tt	NULL	NULL	false	true	0	0	0	0	0	0	1
 
+# by hand, the changes row of snapshot 43 is gone, the table it dropped is listed without a step that names it
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 43 AND branch_id = 0
+
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id = 12
+----
+12	main	gone	NULL	NULL	false	true	0	0	0	0	0	0	0
+
 include test/template/branch_write_invariants.test_template
