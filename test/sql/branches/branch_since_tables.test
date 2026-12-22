@@ -517,10 +517,15 @@ INSERT INTO dev.m SELECT i FROM range(60, 80) r(i)
 statement ok
 DELETE FROM dev.m WHERE i = 3
 
+# a merge into that only inserts reads the table it writes, its commit counts as a delete attempt too
+statement ok
+MERGE INTO dev.fc AS target USING (SELECT 3 AS i) AS source ON target.i = source.i
+WHEN NOT MATCHED THEN INSERT VALUES (source.i)
+
 statement ok
 CALL ducklake_merge_adjacent_files('dev', 'm')
 
-# the five snapshots of dev, ren is named as the chain of dev reads it, main renamed and dropped it
+# the six snapshots of dev, ren is named as the chain of dev reads it, main renamed and dropped it
 query ITTTTTTIIIIIII
 SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
     altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
@@ -529,6 +534,7 @@ FROM ducklake_tables_changed_since('dev', 'main')
 8	main	m	NULL	NULL	false	false	0	0	2	1	0	1	4
 9	main	idle	NULL	NULL	false	false	0	0	0	0	1	0	1
 13	main	ren	NULL	NULL	false	false	0	0	1	0	0	0	1
+19	main	fc	NULL	NULL	false	false	0	0	1	0	1	0	1
 
 statement ok
 DETACH dev
@@ -580,7 +586,7 @@ FROM ducklake_tables_changed_since('dl', 'base')
 1	main	keep	NULL	NULL	false	false	0	0	1	0	0	0	1
 9	main	idle	NULL	NULL	false	false	0	0	0	0	1	0	1
 
-# dev is reset to its snapshot 33, its delete and its merge of files are left behind, then it commits again
+# dev is reset to its snapshot 33, the three snapshots above it are left behind, then it commits again
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 33)
 
