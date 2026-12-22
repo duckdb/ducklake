@@ -786,7 +786,11 @@ void LocalTableChanges::AddDeletesToMap(ClientContext &context, vector<DuckLakeD
 					if (old_file.overwritten_delete_file.delete_file_id.IsValid()) {
 						file.overwritten_delete_file = old_file.overwritten_delete_file;
 					}
-					fs.RemoveFile(old_file.file_name);
+					try {
+						fs.RemoveFile(old_file.file_name);
+					} catch (...) { // NOLINT
+						            // the new file holds the deletes of the old one, which is left to an orphan cleanup
+					}
 				}
 				existing_entry->second.clear();
 			}
