@@ -1,0 +1,100 @@
+# name: test/sql/branches/branch_expire_delete_file_behind_rebase.test
+# description: an expiry behind a rebase removes a data file the old fork of the branch held, and its delete file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# 4 a delete file on the data file, 5 the creation of dev, which continues from 4 and reads both files
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.o VALUES (10)
+
+statement ok
+DETACH dev
+
+# 6 the data file ends on main, its delete file keeps an open range
+statement ok
+DELETE FROM dl.t
+
+# the rebase is snapshot 7 of main, dev continues from 6 now and reads neither file
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+5	7
+
+query ITI
+SELECT branch_id, branch_name, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id <> 0
+----
+2	dev	6
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [1, 2, 3, 4, 5])
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+2
+
+# the data file of t is gone and its delete file with it, the row, the event and the file
+query I
+SELECT count(*) FROM meta.ducklake_data_file WHERE table_id = 1
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file_visibility
+----
+0
+
+# the file dev wrote stays
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT count(*) FROM dev.t
+----
+0
+
+query I
+SELECT list(i ORDER BY i) FROM dev.o
+----
+[10]

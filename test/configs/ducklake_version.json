@@ -234,6 +234,8 @@
         "test/sql/branches/branch_compacted_fork_rows.test",
         "test/sql/branches/branch_delete_file_choice.test",
         "test/sql/branches/branch_delete_replacement.test",
+        "test/sql/branches/branch_expire_delete_file_behind_rebase.test",
+        "test/sql/branches/branch_expire_delete_file_through_rebased_attach.test",
         "test/sql/branches/branch_expire_delete_file_of_ended_file.test",
         "test/sql/branches/branch_expire_delete_file_through_branch_attach.test",
         "test/sql/branches/branch_expire_dropped_rewrite_marker.test",
