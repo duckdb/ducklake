@@ -313,12 +313,12 @@ statement ok
 DELETE FROM ducklake_metadata.ducklake_file_column_stats WHERE column_id <= 2
 
 query II
-EXPLAIN ANALYZE SELECT * FROM ducklake.o WHERE k BETWEEN 7 AND 500 AND s = 's1'
+EXPLAIN ANALYZE SELECT * FROM ducklake.o WHERE k > 6 AND k < 501 AND s = 's1'
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 3[^0-9].*
 
 query II
-SELECT * FROM ducklake.o WHERE k BETWEEN 7 AND 500 AND s = 's1'
+SELECT * FROM ducklake.o WHERE k > 6 AND k < 501 AND s = 's1'
 ----
 7	s1
 8	s1
@@ -482,25 +482,31 @@ SELECT i FROM ducklake.d WHERE day = DATE '2024-01-05'
 
 # older versions stored the text in the path of an imported file, in any spelling of the value
 statement ok
-COPY (SELECT 7 AS k, 'a/b' AS name, 1 AS i UNION ALL SELECT 8, 'c', 2) TO '{DATA_PATH}/identity_partition_pruning_import' (FORMAT parquet, PARTITION_BY (k, name))
+COPY (SELECT 7 AS k, 'a/b' AS name, DATE '0000-01-01' AS day, UUID '00abcdef-0000-0000-0000-00000000000f' AS id, 1 AS i UNION ALL SELECT 8, 'c', DATE '2024-01-05', UUID 'ffffffff-ffff-ffff-ffff-ffffffffffff', 2) TO '{DATA_PATH}/identity_partition_pruning_import' (FORMAT parquet, PARTITION_BY (k, name, day, id))
 
 statement ok
-CREATE TABLE ducklake.imported (k INTEGER, name VARCHAR, i INTEGER)
+CREATE TABLE ducklake.imported (k INTEGER, name VARCHAR, day DATE, id UUID, i INTEGER)
 
 statement ok
-ALTER TABLE ducklake.imported SET PARTITIONED BY (k, name)
+ALTER TABLE ducklake.imported SET PARTITIONED BY (k, name, day, id)
 
 statement ok
-CALL ducklake_add_data_files('ducklake', 'imported', '{DATA_PATH}/identity_partition_pruning_import/*/*/*.parquet', hive_partitioning => true)
+CALL ducklake_add_data_files('ducklake', 'imported', '{DATA_PATH}/identity_partition_pruning_import/*/*/*/*/*.parquet', hive_partitioning => true)
 
 statement ok
-INSERT INTO ducklake.imported VALUES (7, 'a/b', 3), (7, 'c', 4)
+INSERT INTO ducklake.imported VALUES (7, 'a/b', DATE '2024-01-05', '00abcdef-0000-0000-0000-00000000000f', 3), (7, 'c', DATE '2024-01-05', '7fffffff-0000-0000-0000-000000000000', 4)
 
 statement ok
 UPDATE ducklake_metadata.ducklake_file_partition_value SET partition_value = '00' || partition_value WHERE partition_key_index = 0 AND data_file_id IN (SELECT data_file_id FROM ducklake_metadata.ducklake_data_file WHERE mapping_id IS NOT NULL)
 
 statement ok
 UPDATE ducklake_metadata.ducklake_file_partition_value SET partition_value = 'a%2Fb' WHERE partition_key_index = 1 AND data_file_id IN (SELECT data_file_id FROM ducklake_metadata.ducklake_data_file WHERE mapping_id IS NOT NULL) AND partition_value = 'a/b'
+
+statement ok
+UPDATE ducklake_metadata.ducklake_file_partition_value SET partition_value = '0000-01-01' WHERE partition_key_index = 2 AND partition_value = '0001-01-01 (BC)'
+
+statement ok
+UPDATE ducklake_metadata.ducklake_file_partition_value SET partition_value = upper(partition_value) WHERE partition_key_index = 3 AND data_file_id IN (SELECT data_file_id FROM ducklake_metadata.ducklake_data_file WHERE mapping_id IS NOT NULL)
 
 statement ok
 UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
@@ -522,8 +528,27 @@ SELECT i FROM ducklake.imported WHERE name = 'a/b' ORDER BY i
 1
 3
 
+query I
+SELECT i FROM ducklake.imported WHERE day = DATE '0000-01-01'
+----
+1
+
+query I
+SELECT i FROM ducklake.imported WHERE id = '00ABCDEF-0000-0000-0000-00000000000F' ORDER BY i
+----
+1
+3
+
 # the statistics of an imported file still prune it
 query II
 EXPLAIN ANALYZE SELECT * FROM ducklake.imported WHERE k = 7
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 3[^0-9].*
+
+statement ok
+DELETE FROM ducklake_metadata.ducklake_file_column_stats WHERE column_id = 4
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.imported WHERE id = '00ABCDEF-0000-0000-0000-00000000000F'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*

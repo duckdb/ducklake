@@ -5022,7 +5022,11 @@ static string PathTextCondition(const LogicalType &type) {
 		return "STRPOS(partition_value, '%') > 0";
 	}
 	if (type.id() == LogicalTypeId::DATE) {
-		return "partition_value NOT SIMILAR TO '[0-9]{4}-[0-9]{2}-[0-9]{2}'";
+		// DuckLake spells the year 0000 of a path as 0001 (BC)
+		return "partition_value NOT SIMILAR TO '[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}'";
+	}
+	if (type.id() == LogicalTypeId::UUID) {
+		return "partition_value NOT SIMILAR TO '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'";
 	}
 	if (type.IsIntegral() && GetTypeIdSize(type.InternalType()) <= sizeof(int64_t)) {
 		return "partition_value NOT SIMILAR TO '0|-?[1-9][0-9]*'";
