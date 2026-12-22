@@ -119,6 +119,12 @@ SELECT i, rowid, snapshot_id FROM dl.t ORDER BY rowid
 12	4	9
 4	7	7
 
+# the statistics of the table count the rows of both sides, the next row id stands above the undone ones
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+6	8
+
 # the row without a name under undone went with the merge, the one under kept stays
 query T
 SELECT branch_name FROM ducklake_branches('dl') ORDER BY branch_id

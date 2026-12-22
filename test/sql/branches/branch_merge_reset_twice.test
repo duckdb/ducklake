@@ -101,6 +101,15 @@ SELECT i, rowid, snapshot_id FROM dl.t ORDER BY rowid
 12	5	7
 14	7	8
 
+# the record of the merge names the row of the name for the commits of all three rows
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+0	9	3	3	6
+0	9	3	4	7
+0	9	3	5	8
+
 # the rows the reset left without a name went with the merge
 query I
 SELECT branch_name FROM ducklake_branches('dl')

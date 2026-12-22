@@ -98,6 +98,12 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)), (SELECT list(i O
 ----
 [1, 2, 3, 10]	[1, 2, 3, 10, 11]
 
+# the commit behind the reset stands on main with its own change, not with the merge of files the reset undid
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 7
+----
+inserted_into_table:1
+
 query I
 SELECT branch_name FROM ducklake_branches('dl')
 ----

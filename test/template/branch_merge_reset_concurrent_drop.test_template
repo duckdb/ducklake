@@ -72,6 +72,11 @@ statement ok
 CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
 
 query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet')
+----
+1
+
+query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2, 3]

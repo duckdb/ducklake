@@ -104,3 +104,9 @@ query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
 ----
 [0, 1, 2, 3, 4, 6, 7, 8, 9]
+
+# the record of the expiry names the snapshot it took under the id it would have on main
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 7
+----
+expired_snapshot:5

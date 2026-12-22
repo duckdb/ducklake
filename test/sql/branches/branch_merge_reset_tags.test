@@ -90,6 +90,12 @@ SELECT tag_name, snapshot_id FROM ducklake_tags('dl') ORDER BY tag_name
 k	6
 m	2
 
+# the kept tag reads the rows of the snapshot it names on main
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'k')
+----
+[1, 2, 3, 10]
+
 query III
 SELECT i, rowid, snapshot_id FROM dl.t ORDER BY rowid
 ----

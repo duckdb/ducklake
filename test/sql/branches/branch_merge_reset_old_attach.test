@@ -70,3 +70,17 @@ query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2, 3, 10, 12]
+
+# the refused writes left no file, the file of the undone commit goes with the cleanup
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet')
+----
+4
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet')
+----
+3

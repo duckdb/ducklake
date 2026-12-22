@@ -72,6 +72,12 @@ SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_i
 1	5
 2	4
 
+# the statistics of the table count the row of the kept file
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+4	5
+
 statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())
 

@@ -89,6 +89,14 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)), (SELECT list(i O
 ----
 [1, 2, 3, 10, 20]	[1, 2, 3, 20]
 
+# the tag of the kept commit and the end the named row gave it stand on main at the moved snapshots
+query IIIIIIII
+SELECT t.branch_id, t.begin_snapshot, t.snapshot_branch_id, t.snapshot_id, v.branch_id, v.row_branch_id, v.row_snapshot,
+    v.end_snapshot
+FROM meta.ducklake_snapshot_tag t JOIN meta.ducklake_snapshot_tag_visibility v USING (tag_name) WHERE t.tag_name = 'k'
+----
+0	6	0	5	0	0	6	8
+
 query I
 SELECT count(*) FROM ducklake_tags('dl')
 ----
