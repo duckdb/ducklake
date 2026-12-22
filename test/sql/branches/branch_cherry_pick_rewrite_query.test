@@ -1,0 +1,102 @@
+# name: test/sql/branches/branch_cherry_pick_rewrite_query.test
+# description: the rewrite query of a cherry pick filters both aliases by the chain of its branch, that of main by main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the commit of dev is made as a commit of main through an attach of its own and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE seed.t AS SELECT * FROM (VALUES (0), (1)) v(id)
+
+statement ok
+SET VARIABLE fork_bytes = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 1)
+
+statement ok
+INSERT INTO seed.t VALUES (2)
+
+statement ok
+DETACH seed
+
+foreach rows ducklake_snapshot ducklake_snapshot_changes ducklake_file_visibility
+
+statement ok
+UPDATE meta.{rows} SET branch_id = 1 WHERE snapshot_id > 1 AND branch_id = 0
+
+endloop
+
+# dev continues from snapshot 1 of main, which counts the rows and bytes of its own file again
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 1)
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 2, file_size_bytes = getvariable('fork_bytes') WHERE table_id = 1
+
+# main commits a snapshot 2 of its own
+statement ok
+INSERT INTO lake.t VALUES (5)
+
+# the two lineage filters of a rewrite query, as its text holds them behind the range of snapshot 2
+statement ok
+CREATE MACRO rewrite_lineage(query) AS regexp_extract(query, 'changes\.snapshot_id <= 2 AND ([^\n]*)\n', 1)
+
+statement ok
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+----
+main	t	1	0	0
+
+statement ok
+CALL disable_logging()
+
+# the pick asks for the rewrites of snapshot 2 with the chain of dev for both aliases
+query T
+SELECT DISTINCT rewrite_lineage(query) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%rewrite_delete:%'
+----
+((changes.branch_id = 0 AND changes.snapshot_id <= 1) OR changes.branch_id = 1) AND ((snap.branch_id = 0 AND snap.snapshot_id <= 1) OR snap.branch_id = 1)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the feed of main over its snapshot 2 reads the row main inserted
+query I
+SELECT id FROM ducklake_table_changes('lake', 'main', 't', 2, 2)
+----
+5
+
+statement ok
+CALL disable_logging()
+
+# in the transaction of the pick it asks with the lineage of main for both aliases
+query T
+SELECT DISTINCT rewrite_lineage(query) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%rewrite_delete:%'
+----
+(changes.branch_id = 0) AND (snap.branch_id = 0)
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH lake
