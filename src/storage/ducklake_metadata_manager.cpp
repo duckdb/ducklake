@@ -5125,6 +5125,12 @@ static bool CollectIdentityPartitionValues(const ColumnFilterInfo &column_filter
 		if (type.IsIntegral() && (value == "0" || value == "1")) {
 			// a column that was a BOOLEAN keeps the partition values of its older files
 			values.push_back(value == "1" ? "true" : "false");
+		} else if (type.id() == LogicalTypeId::DATE) {
+			// iceberg_to_ducklake stored the number of days since 1970 before DuckDB 1.5
+			values.push_back(to_string(DateValue::Get(*cast).days));
+		} else if (type.id() == LogicalTypeId::UUID) {
+			// and the bytes of a UUID
+			values.push_back(cast->DefaultCastAs(LogicalType::BLOB).ToString());
 		}
 		values.push_back(std::move(value));
 		return true;

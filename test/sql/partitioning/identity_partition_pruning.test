@@ -594,6 +594,47 @@ SELECT k, i FROM ducklake.y WHERE name = 'n1' AND i = 4
 ----
 0	4
 
+# before DuckDB 1.5 iceberg_to_ducklake stored a date as its days since 1970 and a UUID as its bytes
+statement ok
+CREATE TABLE ducklake.converted (day DATE, id UUID, i INTEGER)
+
+statement ok
+ALTER TABLE ducklake.converted SET PARTITIONED BY (day, id)
+
+statement ok
+INSERT INTO ducklake.converted VALUES (DATE '2024-01-05', '00abcdef-4142-4344-4546-00000000005c', 1), (DATE '1969-12-31', 'ffffffff-ffff-ffff-ffff-ffffffffffff', 2)
+
+statement ok
+UPDATE ducklake_metadata.ducklake_file_partition_value SET partition_value = CASE partition_value WHEN '2024-01-05' THEN '19727' WHEN '1969-12-31' THEN '-1' WHEN '00abcdef-4142-4344-4546-00000000005c' THEN '\x00\xAB\xCD\xEFABCDEF\x00\x00\x00\x00\x00\x5C' ELSE repeat('\xFF', 16) END WHERE table_id = (SELECT table_id FROM ducklake_metadata.ducklake_table WHERE table_name = 'converted')
+
+statement ok
+INSERT INTO ducklake.converted VALUES (DATE '2024-01-05', '00abcdef-4142-4344-4546-00000000005c', 3)
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query I
+SELECT i FROM ducklake.converted WHERE day = DATE '2024-01-05' ORDER BY i
+----
+1
+3
+
+query I
+SELECT i FROM ducklake.converted WHERE day IN (DATE '1969-12-31', DATE '2024-01-06')
+----
+2
+
+query I
+SELECT i FROM ducklake.converted WHERE id = '00abcdef-4142-4344-4546-00000000005c' ORDER BY i
+----
+1
+3
+
+query I
+SELECT i FROM ducklake.converted WHERE id = 'ffffffff-ffff-ffff-ffff-ffffffffffff'
+----
+2
+
 # older versions stored the text in the path of an imported file, in any spelling of the value
 statement ok
 COPY (SELECT 7 AS k, 'a/b' AS name, DATE '0000-01-01' AS day, UUID '00abcdef-0000-0000-0000-00000000000f' AS id, 1 AS i UNION ALL SELECT 8, 'c', DATE '2024-01-05', UUID 'ffffffff-ffff-ffff-ffff-ffffffffffff', 2) TO '{DATA_PATH}/identity_partition_pruning_import' (FORMAT parquet, PARTITION_BY (k, name, day, id))
