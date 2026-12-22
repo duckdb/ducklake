@@ -380,7 +380,7 @@ FROM ducklake_snapshots_since('dl', 'late')
 11	false	1	{snapshots_expired=[5]}	NULL	NULL	NULL	0
 12	false	1	{snapshots_expired=[4]}	NULL	NULL	NULL	0
 
-# a step without its changes counts for no table, the update of snapshot 9 is missing from two counts
+# a step without its changes counts for no table, the update of snapshot 9 is missing from three counts
 query ITTTTTTIIIIIII
 SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
     altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
