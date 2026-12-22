@@ -1,0 +1,84 @@
+# name: test/sql/data_inlining/empty_column_name_inlining.test
+# description: The rows of a table that has a column with an empty name are written to files
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/empty_column_name_inlining', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE ducklake.t("" INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO ducklake.t VALUES (1, 2)
+
+query II
+SELECT "", a FROM ducklake.t
+----
+1	2
+
+query II
+SELECT table_name, file_count FROM ducklake_table_info('ducklake')
+----
+t	1
+
+# the inlined rows of a table stay readable when a column is renamed to the empty name
+statement ok
+CREATE TABLE ducklake.r(i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO ducklake.r VALUES (1, 2)
+
+statement ok
+ALTER TABLE ducklake.r RENAME COLUMN i TO ""
+
+statement ok
+INSERT INTO ducklake.r VALUES (3, 4)
+
+query II
+SELECT "", j FROM ducklake.r ORDER BY j
+----
+1	2
+3	4
+
+# and when a column with the empty name is added
+statement ok
+CREATE TABLE ducklake.c(i INTEGER)
+
+statement ok
+INSERT INTO ducklake.c VALUES (1)
+
+statement ok
+ALTER TABLE ducklake.c ADD COLUMN "" INTEGER
+
+statement ok
+INSERT INTO ducklake.c VALUES (2, 3)
+
+query II
+SELECT i, "" FROM ducklake.c ORDER BY i
+----
+1	NULL
+2	3
+
+statement ok
+UPDATE ducklake.t SET "" = 7
+
+statement ok
+DELETE FROM ducklake.r WHERE "" = 1
+
+query II
+SELECT "", a FROM ducklake.t
+----
+7	2
+
+query II
+SELECT "", j FROM ducklake.r
+----
+3	4

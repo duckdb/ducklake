@@ -1,0 +1,70 @@
+# name: test/sql/quack/server_default_collation.test
+# description: file pruning compares string bounds byte for byte when the Quack server sets a default collation
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	DATA_PATH '{DATA_PATH}/server_default_collation', DATA_INLINING_ROW_LIMIT 0
+)
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_lake', 'SET GLOBAL default_collation = ''nocase''')
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, s VARCHAR)
+
+# the bounds APPLE and banana order differently without case
+statement ok
+INSERT INTO lake.t VALUES (1, 'APPLE'), (2, 'MANGO'), (3, 'banana')
+
+query II
+SELECT id, s FROM lake.t WHERE s LIKE 'M%'
+----
+2	MANGO
+
+query II
+SELECT id, s FROM lake.t WHERE starts_with(s, 'M')
+----
+2	MANGO
+
+statement ok
+CREATE TABLE lake.o (s VARCHAR)
+
+statement ok
+INSERT INTO lake.o VALUES ('Xenops'), ('Yak'), ('Zebra')
+
+statement ok
+INSERT INTO lake.o VALUES ('ant'), ('apple')
+
+statement ok
+PRAGMA threads=1
+
+# the file with the largest bound in byte order is read first and the other one is skipped
+query II
+EXPLAIN ANALYZE SELECT s FROM lake.o ORDER BY s DESC LIMIT 1
+----
+analyzed_plan	<REGEX>:.*optional: Dynamic Filter.*2 rows.*
+
+query I
+DELETE FROM lake.t WHERE s LIKE 'M%'
+----
+1
+
+query I
+SELECT id FROM lake.t ORDER BY id
+----
+1
+3
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_lake', 'RESET GLOBAL default_collation')

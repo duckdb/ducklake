@@ -4,6 +4,7 @@
 #include "common/ducklake_types.hpp"
 
 #include "duckdb/common/type_visitor.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "storage/ducklake_insert.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
@@ -121,7 +122,7 @@ OperatorResultType DuckLakeInlineData::Execute(ExecutionContext &context, DataCh
 	}
 	// we are inlining these rows - append to the local collection
 	if (!state.inlined_data) {
-		state.inlined_data = make_uniq<ColumnDataCollection>(context.client, types);
+		state.inlined_data = DuckLakeInlinedData::CreateCollection(context.client, types);
 	}
 	state.inlined_data->Append(input);
 	return OperatorResultType::NEED_MORE_INPUT;
@@ -479,7 +480,7 @@ OperatorFinalResultType DuckLakeInlineData::OperatorFinalize(Pipeline &pipeline,
 	if (inlined_data.Types().size() > physical_col_count) {
 		// If we have extra columns, we need to extract the physical columns
 		vector<LogicalType> phys_types(inlined_data.Types().begin(), inlined_data.Types().begin() + physical_col_count);
-		auto phys_data = make_uniq<ColumnDataCollection>(context, phys_types);
+		auto phys_data = DuckLakeInlinedData::CreateCollection(context, phys_types);
 		ColumnDataAppendState append_state;
 		phys_data->InitializeAppend(append_state);
 		for (auto &chunk : inlined_data.Chunks()) {
@@ -513,7 +514,7 @@ OperatorFinalResultType DuckLakeInlineData::OperatorFinalize(Pipeline &pipeline,
 	                              catalog.GetTableSchemaVersions(transaction, table.GetTableId()).last_change))) {
 		transaction.SetRequiresNewInlinedTable(true);
 	}
-	transaction.AppendInlinedData(table.GetTableId(), std::move(result));
+	transaction.AppendInlinedData(context, table.GetTableId(), std::move(result));
 	return OperatorFinalResultType::FINISHED;
 }
 
