@@ -437,6 +437,8 @@
         "test/sql/branches/branch_add_files_merge.test",
         "test/sql/branches/branch_add_files_merge_merged.test",
         "test/sql/branches/branch_add_files_partitioned.test",
+        "test/sql/branches/branch_add_files_rebase.test",
+        "test/sql/branches/branch_add_files_rebase_drop.test",
         "test/sql/branches/branch_add_files_refused.test",
         "test/sql/branches/branch_add_files_remove.test",
         "test/sql/branches/branch_add_files_renamed_column.test",
