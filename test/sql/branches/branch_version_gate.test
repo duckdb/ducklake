@@ -163,6 +163,16 @@ FROM ducklake_table_changes_since('dl', NULL, NULL, NULL)
 ----
 DuckLake 1.1 does not support branches
 
+statement error
+SELECT table_id FROM ducklake_tables_changed_since('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+SELECT table_id FROM ducklake_tables_changed_since('dl', NULL)
+----
+DuckLake 1.1 does not support branches
+
 statement ok
 CALL disable_logging()
 
