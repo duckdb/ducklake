@@ -3539,7 +3539,9 @@ DuckLakeSnapshot DuckLakeMetadataManager::GetSnapshotForSchemaVersion(TableIndex
 	UNION ALL)",
 		                                 snapshot.snapshot_id, snapshot.schema_version, condition);
 	}
-	auto fork = chain.SegmentCap(0).GetIndex();
+	// a branch without a parent has no fork, snapshot 0 of main holds no table
+	auto fork_cap = chain.SegmentCap(0);
+	auto fork = fork_cap.IsValid() ? fork_cap.GetIndex() : 0;
 	auto query = StringUtil::Format(R"(
 SELECT snapshot_id, schema_version
 FROM (%s
