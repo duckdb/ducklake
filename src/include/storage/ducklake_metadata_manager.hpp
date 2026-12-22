@@ -1456,6 +1456,8 @@ protected:
 	//! Find the files of the filters on identity partition columns through ducklake_file_partition_value
 	PartitionFiles FindPartitionFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                                  const FilterPushdownInfo &filter_info, const string &metadata_table_prefix);
+	//! The ids of files as a list
+	static string FileIdList(const set<idx_t> &file_ids);
 	//! Select the files that match every key, false to list the files without the partition values
 	virtual bool SelectPartitionFiles(TableIndex table_id, idx_t partition_id, const vector<PartitionKeyFilter> &keys,
 	                                  DuckLakeSnapshot snapshot, const string &metadata_table_prefix,

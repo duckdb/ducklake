@@ -5205,6 +5205,10 @@ PartitionFiles DuckLakeMetadataManager::FindPartitionFiles(DuckLakeTableEntry &t
 	return files;
 }
 
+string DuckLakeMetadataManager::FileIdList(const set<idx_t> &file_ids) {
+	return GenerateIDList(file_ids);
+}
+
 bool DuckLakeMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t partition_id,
                                                    const vector<PartitionKeyFilter> &keys, DuckLakeSnapshot,
                                                    const string &metadata_table_prefix, PartitionFiles &files) {

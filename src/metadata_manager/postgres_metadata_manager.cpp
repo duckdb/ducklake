@@ -570,14 +570,10 @@ bool PostgresMetadataManager::MaterializeStatsCTEs() const {
 	return true;
 }
 
-static string FileIdList(const set<idx_t> &file_ids) {
-	return StringUtil::Join(file_ids, ", ", [](idx_t file_id) { return to_string(file_id); });
-}
-
 bool PostgresMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t partition_id,
                                                    const vector<PartitionKeyFilter> &keys, DuckLakeSnapshot snapshot,
                                                    const string &metadata_table_prefix, PartitionFiles &files) {
-	if (ShowsConcurrentCommits()) {
+	if (MetadataCatalogIsReadCommitted()) {
 		// a compaction that commits before the file list is read replaces the files found here
 		return false;
 	}
@@ -592,7 +588,7 @@ bool PostgresMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t pa
 		                                key.partition_key_index, key.path_text);
 		auto values = StringUtil::Join(key.partition_values, key.partition_values.size(), ", ", SQLString::ToString);
 		matching_files +=
-		    StringUtil::Format("%sSELECT data_file_id, FALSE FROM %s.ducklake_file_partition_value "
+		    StringUtil::Format("%sSELECT data_file_id FROM %s.ducklake_file_partition_value "
 		                       "WHERE table_id = %d AND partition_key_index = %d AND partition_value IN (%s)",
 		                       matching_files.empty() ? "" : "\nINTERSECT\n", metadata_table_prefix, table_id.index,
 		                       key.partition_key_index, values);
@@ -607,7 +603,9 @@ UNION ALL
 SELECT data_file_id, TRUE FROM %s.ducklake_file_partition_value
 WHERE table_id = %d AND (%s) AND EXISTS (SELECT 1 FROM %s.ducklake_column_mapping WHERE table_id = %d)
 UNION ALL
+SELECT data_file_id, FALSE FROM (
 %s
+) matching_files
 ) partition_files LIMIT %d)",
 	                                       metadata_table_prefix, table_id.index, partition_id, partition_id,
 	                                       metadata_table_prefix, table_id.index, path_text, metadata_table_prefix,

@@ -115,3 +115,20 @@ query I
 SELECT count(*) = 1 FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE '%postgres_query(%del_path%' AND message LIKE '%col_2_stats%' AND NOT regexp_matches(message, 'data_file_id IN \([0-9]')
 ----
 true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the attach that opened the metadata catalog decides the level of the others
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG '__ducklake_metadata_lake')
+
+query I
+SELECT x FROM other.t WHERE shot = 7 AND stage = 's0'
+----
+7
+
+query I
+SELECT count(*) = 1 FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE '%postgres_query(%del_path%' AND message LIKE '%col_2_stats%' AND NOT regexp_matches(message, 'data_file_id IN \([0-9]')
+----
+true
