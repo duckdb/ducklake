@@ -957,7 +957,7 @@ SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_tables_{event}.csv', 1, {wai
 
 endloop
 
-# the call lists no table of the gone branch as dropped
+# the second listing of the statement returns the row of the branch, the listing behind the tables finds it gone
 onlyif threadid=0
 onlyif event=rebase
 statement error
