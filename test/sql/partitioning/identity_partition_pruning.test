@@ -459,24 +459,58 @@ SELECT k FROM ducklake.f WHERE k BETWEEN 2 AND 5000 ORDER BY k
 2
 3000
 
-# a column with two partition keys, for an imported file older versions stored the value of the last one only
+# integers at the limits of their type, and a type that is not looked up
 statement ok
-CREATE TABLE ducklake.d (day DATE, i INTEGER)
+CREATE TABLE ducklake.e (u UBIGINT, b BIGINT, h HUGEINT, i INTEGER)
 
 statement ok
-ALTER TABLE ducklake.d SET PARTITIONED BY (day, year(day))
+ALTER TABLE ducklake.e SET PARTITIONED BY (u, b, h)
 
 statement ok
-INSERT INTO ducklake.d VALUES (DATE '2024-01-05', 1), (DATE '2025-01-05', 2)
+INSERT INTO ducklake.e VALUES (18446744073709551615, -9223372036854775808, 170141183460469231731687303715884105727, 1), (0, 9223372036854775807, -5, 2)
 
 statement ok
-DELETE FROM ducklake_metadata.ducklake_file_partition_value WHERE partition_value = '2024-01-05'
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query I
+SELECT i FROM ducklake.e WHERE u = 18446744073709551615 AND b = -9223372036854775808
+----
+1
+
+query I
+SELECT i FROM ducklake.e WHERE u BETWEEN 18446744073709551600 AND 18446744073709551615 AND b BETWEEN -9223372036854775808 AND -9223372036854775800
+----
+1
+
+query I
+SELECT i FROM ducklake.e WHERE b = 9223372036854775807 AND h IN (-5, 170141183460469231731687303715884105727)
+----
+2
+
+# older versions stored both values of an imported file for a column with two keys under the last of them, and a
+# compaction then numbered the values in this order, which also moved the value of the key between them
+statement ok
+CREATE TABLE ducklake.d (day DATE, k INTEGER, i INTEGER)
+
+statement ok
+ALTER TABLE ducklake.d SET PARTITIONED BY (day, k, year(day))
+
+statement ok
+INSERT INTO ducklake.d VALUES (DATE '2024-01-05', 7, 1), (DATE '2025-01-05', 8, 2)
+
+statement ok
+UPDATE ducklake_metadata.ducklake_file_partition_value SET partition_key_index = (partition_key_index + 2) % 3 WHERE table_id = (SELECT table_id FROM ducklake_metadata.ducklake_table WHERE table_name = 'd')
 
 statement ok
 UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
 
 query I
 SELECT i FROM ducklake.d WHERE day = DATE '2024-01-05'
+----
+1
+
+query I
+SELECT i FROM ducklake.d WHERE k = 7
 ----
 1
 

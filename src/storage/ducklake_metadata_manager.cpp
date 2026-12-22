@@ -5158,7 +5158,21 @@ static void EraseFilterColumns(const DuckLakeFilterNode &node, set<idx_t> &colum
 	}
 }
 
-//! With fewer files in the catalog, listing all of them takes no longer than finding the files of a partition
+//! Whether a key is one of several keys of a column or lies between them. Older versions stored all values of an
+//! imported file for such a column under its last key, and a compaction numbers the values of a file in the order of
+//! their keys.
+static bool CanHoldValuesOfOtherKeys(const vector<DuckLakePartitionField> &fields, idx_t key) {
+	for (idx_t first = 0; first <= key; first++) {
+		for (idx_t last = MaxValue<idx_t>(key, first + 1); last < fields.size(); last++) {
+			if (fields[first].field_id == fields[last].field_id) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+//! When the snapshot has fewer file ids, listing all files takes no longer than finding the files of a partition
 static constexpr idx_t MIN_FILES_FOR_PARTITION_LOOKUP = 50000;
 
 PartitionFiles DuckLakeMetadataManager::FindPartitionFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
@@ -5174,18 +5188,15 @@ PartitionFiles DuckLakeMetadataManager::FindPartitionFiles(DuckLakeTableEntry &t
 	auto &fields = partition_data->fields;
 	vector<PartitionKeyFilter> keys;
 	set<idx_t> settled_columns;
-	for (auto &field : fields) {
+	for (idx_t field_idx = 0; field_idx < fields.size(); field_idx++) {
+		auto &field = fields[field_idx];
 		auto entry = filter_info.column_filters.find(field.field_id.index);
 		if (field.transform.type != DuckLakeTransformType::IDENTITY || entry == filter_info.column_filters.end()) {
 			continue;
 		}
-		// older versions stored the values of a column with several keys under the last of its keys only
-		auto column_keys = std::count_if(fields.begin(), fields.end(), [&](const DuckLakePartitionField &other) {
-			return other.field_id == field.field_id;
-		});
 		auto &column_filter = entry->second;
 		auto path_text = PathTextCondition(column_filter.column_type);
-		if (column_keys > 1 || path_text.empty()) {
+		if (path_text.empty() || CanHoldValuesOfOtherKeys(fields, field_idx)) {
 			continue;
 		}
 		vector<string> partition_values;
