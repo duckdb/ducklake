@@ -329,6 +329,7 @@ static void FlushBranchInlinedFileDeletions(ClientContext &context, DuckLakeCata
 	set<DataFileIndex> flushed_files;
 	// the reads of a scan of the branch, the deletions before the files and without local changes
 	auto files = transaction.GetMetadataManager().GetFilesForTable(table, snapshot, nullptr, false);
+	transaction.VerifyAttachedBranchRow();
 	for (auto &file_entry : files) {
 		auto &moved_deletions = file_entry.own_inlined_deletions;
 		if (moved_deletions.empty()) {
@@ -521,6 +522,7 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 		}
 		FlushInlinedFileDeletions(context, ducklake_catalog, transaction, table_entry);
 	}
+	transaction.VerifyAttachedBranchRow();
 	if (flushes.empty()) {
 		// nothing to write - generate empty result
 		auto return_types = DuckLakeLogicalFlush::GetResultTypes();
