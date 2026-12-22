@@ -585,12 +585,15 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 	}
 	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version, registrar);
 	if (registrar != 0) {
-		// a table of a branch whose version row is its last change is the table of the transaction's snapshot
+		// a table of a branch whose version row is its last change is the table of a snapshot at or above the fork
 		auto current_snapshot = transaction.GetSnapshot();
-		auto &metadata_manager = transaction.GetMetadataManager();
-		auto last_change = metadata_manager.GetTableSchemaVersions(table_id, current_snapshot).last_change;
-		if (last_change.IsValid() && last_change.GetIndex() == snapshot.schema_version) {
-			snapshot = current_snapshot;
+		auto fork = AttachedChain().SegmentCap(0);
+		if (fork.IsValid() && current_snapshot.snapshot_id >= fork.GetIndex()) {
+			auto &metadata_manager = transaction.GetMetadataManager();
+			auto last_change = metadata_manager.GetTableSchemaVersions(table_id, current_snapshot).last_change;
+			if (last_change.IsValid() && last_change.GetIndex() == snapshot.schema_version) {
+				snapshot = current_snapshot;
+			}
 		}
 	}
 	auto entry = GetEntryById(transaction, snapshot, table_id);
