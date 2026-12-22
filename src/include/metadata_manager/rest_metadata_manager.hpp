@@ -61,8 +61,8 @@ public:
 	unique_ptr<DuckLakeSnapshot> GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound, idx_t newest_snapshot_id,
 	                                         optional_ptr<ClientContext> context = nullptr) override;
 	DuckLakeCatalogInfo GetCatalogForSnapshot(DuckLakeSnapshot snapshot) override;
-	vector<DuckLakeGlobalStatsInfo> GetGlobalTableStats(DuckLakeSnapshot snapshot,
-	                                                    const vector<TableIndex> &table_ids = {}) override;
+	DuckLakeGlobalStats GetGlobalTableStats(DuckLakeSnapshot snapshot,
+	                                        const vector<TableIndex> &table_ids = {}) override;
 	map<TableIndex, idx_t> GetTableRecordCounts(DuckLakeSnapshot snapshot) override;
 	vector<DuckLakeFileListEntry>
 	GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,

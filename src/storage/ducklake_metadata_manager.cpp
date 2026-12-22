@@ -4159,24 +4159,36 @@ string DuckLakeMetadataManager::ReadRowCountersSql(const vector<TableIndex> &tab
 	return TableStatsQuery("table_id, next_row_id", false, table_ids);
 }
 
-string DuckLakeMetadataManager::GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids) {
+string DuckLakeMetadataManager::GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids,
+                                                      bool include_snapshot_id, const string &head_predicate) {
 	string select_list =
 	    "table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, "
 	    "max_value, extra_stats";
 	if (include_exactness) {
 		select_list += ", min_is_exact, max_is_exact";
 	}
+	if (include_snapshot_id) {
+		auto head_filter = head_predicate.empty() ? string() : " WHERE " + head_predicate;
+		select_list += StringUtil::Format(
+		    ", (SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot%s) AS latest_snapshot_id",
+		    head_filter);
+	}
 	return TableStatsQuery(select_list, true, table_ids);
 }
 
-vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::ParseGlobalTableStats(QueryResult &result) {
+DuckLakeGlobalStats DuckLakeMetadataManager::ParseGlobalTableStats(QueryResult &result) {
 	result.ThrowIfError("Failed to get global stats information from DuckLake: ");
-	vector<DuckLakeGlobalStatsInfo> global_stats;
-	bool has_exactness = ResultHasColumn(result, "min_is_exact");
+	DuckLakeGlobalStats stats;
+	const auto has_exactness = ResultHasColumn(result, "min_is_exact");
+	const auto &names = result.GetNames();
+	const auto has_snapshot = names.back() == "latest_snapshot_id";
 	for (auto &row : result) {
-		TransformGlobalStatsRow(row, global_stats, 0, has_exactness);
+		if (has_snapshot && !stats.snapshot_id.IsValid()) {
+			stats.snapshot_id = row.GetValue<idx_t>(names.size() - 1);
+		}
+		TransformGlobalStatsRow(row, stats.tables, 0, has_exactness);
 	}
-	return global_stats;
+	return stats;
 }
 
 void DuckLakeMetadataManager::FillMissingTableSizes(vector<DuckLakeGlobalStatsInfo> &stats,
@@ -4210,13 +4222,20 @@ GROUP BY table_id;)",
 	}
 }
 
-vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(DuckLakeSnapshot snapshot,
-                                                                             const vector<TableIndex> &table_ids) {
-	auto result = Query(snapshot, GlobalTableStatsQuery(transaction.GetCatalog().SupportsV1_1Metadata(), table_ids));
-	auto global_stats = ParseGlobalTableStats(*result);
+string DuckLakeMetadataManager::GetGlobalTableStatsQuery(const vector<TableIndex> &table_ids) const {
+	// the snapshot id of the stats is the head GetLatestSnapshotQuery reads
+	auto &catalog = transaction.GetCatalog();
+	auto head_predicate = catalog.SupportsBranching() ? catalog.AttachedChain().Predicate("") : string();
+	return GlobalTableStatsQuery(catalog.SupportsV1_1Metadata(), table_ids, true, head_predicate);
+}
+
+DuckLakeGlobalStats DuckLakeMetadataManager::GetGlobalTableStats(DuckLakeSnapshot snapshot,
+                                                                 const vector<TableIndex> &table_ids) {
+	auto result = Query(snapshot, GetGlobalTableStatsQuery(table_ids));
+	auto stats = ParseGlobalTableStats(*result);
 	FillMissingTableSizes(
-	    global_stats, [&](string query) { return Query(snapshot, query); }, DataFiles());
-	return global_stats;
+	    stats.tables, [&](string query) { return Query(snapshot, query); }, DataFiles());
+	return stats;
 }
 
 map<TableIndex, idx_t> DuckLakeMetadataManager::GetTableRecordCounts(DuckLakeSnapshot snapshot) {
@@ -10896,11 +10915,11 @@ WHERE NOT EXISTS (
 		result->ThrowIfError("Failed to delete from ducklake_name_mapping in DuckLake: ");
 	}
 
-	unordered_set<idx_t> expired_next_file_ids;
+	unordered_set<idx_t> expired_snapshot_ids;
 	for (auto &snapshot : snapshots) {
-		expired_next_file_ids.insert(snapshot.next_file_id);
+		expired_snapshot_ids.insert(snapshot.id);
 	}
-	catalog.InvalidateTableStatsCaches(expired_next_file_ids);
+	catalog.InvalidateTableStatsCaches(expired_snapshot_ids);
 	ClearCache();
 }
 

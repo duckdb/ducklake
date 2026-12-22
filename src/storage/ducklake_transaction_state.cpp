@@ -2718,7 +2718,9 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 	//    current_stats.column_stats.
 	for (auto &col : columns) {
 		if (new_stats.column_stats.find(col.field_index) == new_stats.column_stats.end()) {
-			new_stats.column_stats.insert(make_pair(col.field_index, DuckLakeColumnStats(col.column_type)));
+			// A missing column can read a default. An empty geometry summary would rule out every coordinate.
+			auto stats = DuckLakeColumnStats::FromGlobalStats(col.column_type, {}, new_stats.record_count > 0);
+			new_stats.column_stats.emplace(col.field_index, std::move(stats));
 		}
 	}
 
@@ -3001,7 +3003,6 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 	auto head_snapshot = commit_state.commit_snapshot;
 	head_snapshot.snapshot_id = merge.head;
 	string result;
-	set<TableIndex> changed_tables;
 	for (auto &table_id : table_ids) {
 		map<FieldIndex, LogicalType> type_by_field;
 		auto columns = context.query_metadata_with_snapshot(
@@ -3047,7 +3048,6 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		if (updates_stats) {
 			InitializeGlobalStats(table_id, *current_stats, new_globals);
 		}
-		changed_tables.insert(table_id);
 		auto &new_stats = new_globals.stats;
 		// the merge numbers no row, the counter of the stats row stays as every branch left it
 		new_globals.stats_row_exists = row_counter != row_counters.end();
@@ -3105,7 +3105,6 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		// the live files decide the size once the batch moved the events of the branch
 		refreshed_table_sizes.insert(table_id);
 	}
-	merged_stats_tables = std::move(changed_tables);
 	return result;
 }
 
@@ -4074,7 +4073,6 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	committed_table_options.clear();
 	added_field_stats.clear();
 	refreshed_table_sizes.clear();
-	merged_stats_tables.clear();
 	refreshed_record_counts.clear();
 	auto &commit_snapshot = commit_state.commit_snapshot;
 
@@ -4332,7 +4330,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			                                            attempt_dropped_file_stats, recomputed_stats);
 		}
 		if (recomputed_stats && !commit_state.took_file_id) {
-			// cached stats are keyed by the next file id, which a commit without new files keeps
+			// Older clients key cached stats by the next file id, which a commit without new files keeps.
 			commit_state.TakeFileId();
 		}
 	}
@@ -4399,7 +4397,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 				}
 			}
 			if (compaction_rewrite_delete_changes.new_files.empty()) {
-				// cached stats are keyed by the next file id, which a rewrite without new files keeps
+				// Keep older clients' next-file-id stats caches from reusing bounds after a zero-output rewrite.
 				commit_state.TakeFileId();
 			}
 		}
@@ -4923,15 +4921,16 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				// a branch without a parent has no fork to name
 				throw InvalidInputException("No snapshot found in DuckLake");
 			}
+			// a counter another commit moved is a conflict of the alter, which no retry resolves
+			CheckColumnCounters(context);
+			can_retry = true;
+			context.set_attempt_snapshot(commit_snapshot);
 			commit_snapshot.snapshot_id++;
 			commit_snapshot.branch_id = context.commit_chain.BranchId();
 			if (SchemaChangesMade()) {
 				// we changed the schema - need to get a new schema version
 				commit_snapshot.schema_version++;
 			}
-			// a counter another commit moved is a conflict of the alter, which no retry resolves
-			CheckColumnCounters(context);
-			can_retry = true;
 			if (i > 0) {
 				// the rollback of the failed attempt also undid what the transaction wrote before its commit
 				context.rewrite_before_retry();
@@ -5121,16 +5120,6 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 	context.set_committed_snapshot_id(commit_snapshot.snapshot_id, commit_snapshot.next_catalog_id,
 	                                  commit_snapshot.next_file_id);
 	context.set_table_options(committed_table_options);
-	for (auto &entry : dropped_file_stats) {
-		context.invalidate_table_stats_cache(commit_snapshot.next_file_id, entry.first);
-	}
-	for (auto &table_id : merged_stats_tables) {
-		context.invalidate_table_stats_cache(commit_snapshot.next_file_id, table_id);
-	}
-	// a compaction without new files keeps the next file id of the cached stats
-	for (auto &table_id : local_changes.GetCompactedTables()) {
-		context.invalidate_table_stats_cache(commit_snapshot.next_file_id, table_id);
-	}
 	if (flushed_inlined && !context.skip_drop_empty_inlined) {
 		try {
 			DropEmptySupersededInlinedTables(context);

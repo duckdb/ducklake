@@ -392,7 +392,8 @@ SELECT count(*), count(DISTINCT answer) FROM wire WHERE step LIKE 'config%'
 ----
 9	1
 
-# the answers, each with the versions of the lakes that gave it
+# The historical snapshot cannot use statistics from the newer head in any format.
+# Group answers by the versions that returned them.
 query III rest_db:rest_server_con
 SELECT step, list(version ORDER BY version DESC) AS versions, answer FROM wire WHERE answer IS NOT NULL
 GROUP BY step, answer ORDER BY min(position), versions DESC
@@ -416,8 +417,7 @@ head with catalog and statistics	[1.0]	200 {"snapshot":{"snapshot_id":8,"schema_
 head beside its versions	[2.0-dev1, 1.1, 1.0]	200 {"snapshot":{"snapshot_id":8,"schema_version":2,"next_catalog_id":3,"next_file_id":5}}
 head beside an older data version	[2.0-dev1, 1.1]	200 {"snapshot":{"snapshot_id":8,"schema_version":2,"next_catalog_id":3,"next_file_id":5},"stats":[{"table_id":1,"initialized":true,"record_count":9,"next_row_id":9,"file_size_bytes":SIZE,"column_stats":[{"column_id":1,"contains_null":false,"min_value":"1","max_value":"21","min_is_exact":true,"max_is_exact":true},{"column_id":2,"contains_null":true,"min_value":"a","max_value":"z","min_is_exact":true,"max_is_exact":true}]}]}
 head beside an older data version	[1.0]	200 {"snapshot":{"snapshot_id":8,"schema_version":2,"next_catalog_id":3,"next_file_id":5},"stats":[{"table_id":1,"initialized":true,"record_count":9,"next_row_id":9,"file_size_bytes":SIZE,"column_stats":[{"column_id":1,"contains_null":false,"min_value":"1","max_value":"21","min_is_exact":false,"max_is_exact":false},{"column_id":2,"contains_null":true,"min_value":"a","max_value":"z","min_is_exact":false,"max_is_exact":false}]}]}
-snapshot of a version	[2.0-dev1, 1.1]	200 {"snapshot":{"snapshot_id":4,"schema_version":2,"next_catalog_id":3,"next_file_id":2},"stats":[{"table_id":1,"initialized":true,"record_count":9,"next_row_id":9,"file_size_bytes":SIZE,"column_stats":[{"column_id":1,"contains_null":false,"min_value":"1","max_value":"21","min_is_exact":true,"max_is_exact":true},{"column_id":2,"contains_null":true,"min_value":"a","max_value":"z","min_is_exact":true,"max_is_exact":true}]}]}
-snapshot of a version	[1.0]	200 {"snapshot":{"snapshot_id":4,"schema_version":2,"next_catalog_id":3,"next_file_id":2},"stats":[{"table_id":1,"initialized":true,"record_count":9,"next_row_id":9,"file_size_bytes":SIZE,"column_stats":[{"column_id":1,"contains_null":false,"min_value":"1","max_value":"21","min_is_exact":false,"max_is_exact":false},{"column_id":2,"contains_null":true,"min_value":"a","max_value":"z","min_is_exact":false,"max_is_exact":false}]}]}
+snapshot of a version	[2.0-dev1, 1.1, 1.0]	200 {"snapshot":{"snapshot_id":4,"schema_version":2,"next_catalog_id":3,"next_file_id":2},"stats":[]}
 snapshots	[2.0-dev1, 1.1, 1.0]	200 {"snapshots":[{"snapshot_id":0,"snapshot_time":"TIME","schema_version":0,"next_file_id":0,"changes_made":"created_schema:\"main\""},{"snapshot_id":1,"snapshot_time":"TIME","schema_version":1,"next_file_id":0,"changes_made":"created_table:\"main\".\"t\""},{"snapshot_id":2,"snapshot_time":"TIME","schema_version":1,"next_file_id":1,"changes_made":"inlined_insert:1"},{"snapshot_id":3,"snapshot_time":"TIME","schema_version":2,"next_file_id":1,"changes_made":"created_table:\"main\".\"u\""},{"snapshot_id":4,"snapshot_time":"TIME","schema_version":2,"next_file_id":2,"changes_made":"inserted_into_table:1"},{"snapshot_id":5,"snapshot_time":"TIME","schema_version":2,"next_file_id":3,"changes_made":"deleted_from_table:1"},{"snapshot_id":6,"snapshot_time":"TIME","schema_version":2,"next_file_id":4,"changes_made":"deleted_from_table:1"},{"snapshot_id":7,"snapshot_time":"TIME","schema_version":2,"next_file_id":5,"changes_made":"inserted_into_table:1"},{"snapshot_id":8,"snapshot_time":"TIME","schema_version":2,"next_file_id":5,"changes_made":"inlined_delete:1"}]}
 branches	[2.0-dev1]	200 {"branches":[{"branch_id":0,"branch_name":"main"}]}
 branches	[1.1, 1.0]	200 {"branches":[]}
@@ -462,20 +462,20 @@ create a table	5	af174442383c2c6cbf9650c541d77d05	4	272c17774ba5beb527ddbb40f43a
 compact	9	daa5e7dd8bb9219565284e1ce19893e7	8	c7478555817c71e1b55826292ac250ec	8	17ffe2caee5680d3df807520e75d368c
 metadata	1	9f27d40693b3daf39d4ac939a5c97b5b	1	9f27d40693b3daf39d4ac939a5c97b5b	1	9f27d40693b3daf39d4ac939a5c97b5b
 insert a file	5	9e67eb455e3f800f71afcbf94a1c1a4a	3	7eb1ff33d03cbfcd90f151fb530494ea	3	5785fd06392661d366a0319d3ac4f400
-aggregates from statistics	4	2fc05a1783661772a2c8f2f292806b83	4	997ed0f34cb67bc14a82f04fd0edf318	4	41c8d1defbb3fcd4a29c78aed97aaf1d
+aggregates from statistics	4	eaa7a71ba9a357c44712b285db20aa7a	4	7f90f6829a84e2c9cde54d6e7cfa9b03	4	0dde72546963745dd32c7f90edebc4ae
 delete a row of the file	5	c5a367e0226026d4f8d68640bd265633	4	7439b5ab1f603f410b6317abda5dc0bc	4	86cf1cd9ec3f085bfed6911a76576b48
 delete a second row of the file	5	4bc302fcae77bbe11baff4d1fa4a5351	4	361b0f1bbf559150d499cb3525a0c969	4	d3a252b680cd59972e35419de4f72c2a
 insert a file by a group commit	5	41a80c65aed78b0b6718192128792a49	3	419f3a9076487460aa6f355e255437e2	3	7f78f677e22d135600669c08f5824217
 delete an inlined row	4	d6baf1ba2579d5ecd47b06cdd97eb952	4	deb4a7eba583a66d218bcfdfa69a1c1b	4	c7c7747ab06f4aaebc4fe9c0840a3a74
-head with catalog and statistics	9	e05ea90661917401d47375d4051ae5f4	9	b6688351d6b3d158fb8c21afc2ff139b	9	2f9a95e563bc668bdcb22197cb6731ec
+head with catalog and statistics	9	c8233709fc5f1470224ef407cbe9fe27	9	fc6f697d54ef86be514327f0b5c6d795	9	f87ec0467da82082e2229d5d1f384423
 head beside its versions	1	7ec651dbd20093f51c9f95fbb3517281	1	028ea954e3161e52355c8e8f2b742875	1	028ea954e3161e52355c8e8f2b742875
-head beside an older data version	2	a2ba07ed37238cab411dd45759bfe67b	2	9e1c703c5b44412d353acee6db327245	2	0a0f91f8ac73c598602ddad02ea6293e
-snapshot of a version	2	59b865733b379d8cbc38faf46cc0f7a3	2	284e26c1c8985bd14dc34a7e1c1e82bc	2	f6c620e3349e99a62160f944eb4ca6bb
+head beside an older data version	2	2b6dab51d96cec810fde9973e3388200	2	4bcccb05857c3c2fa07a686e632211fa	2	146df111c62f80885792e05d9e7b44a1
+snapshot of a version	2	6c74c6c9418eac5f037db7cd85fccc95	2	282096d81aa715b6d8784c877393fd79	2	7e762ce7832acbad768399635c8b54b1
 snapshots	1	c8ea5680446d6ec4646da3b5029dbcaa	1	7ad86770a9b6d9cb43df5a0dd6db59b2	1	7ad86770a9b6d9cb43df5a0dd6db59b2
 branches	1	f52f18263eb7ad86d2787b027264767f	0	d41d8cd98f00b204e9800998ecf8427e	0	d41d8cd98f00b204e9800998ecf8427e
 scan	5	3ac95df4c3d698bb26770ed4c2565703	5	f61d98ea8acdd2a5a66ebe65ba7f5930	5	f09788ad288ae419fec8d055647b376e
 extended scan	3	286ba727db0950e92e9b78de0cb5e4d9	3	9135536ecd5994ca1f4de656b8c74c73	3	1cc214dd85fa7e5df32b14620e740811
-aggregates	7	abbddd224cac9744a9d17b846b193bd0	7	b7d377e14c03b7c1aab0b7500a5dccfd	7	6adc76b54e8c7e8577b591dccee3cae6
+aggregates	7	16761d19db96e28b3943fda1bb77412f	7	a3865415a55c2ad5bfe825a93413ce56	7	2d6c36f7ce7eaf319a3b70dfab5f15ab
 insertions	5	8dbc25cab0e193c5ead03530f9a8f34a	5	f792dcff1e7106a109d0f8c4956575c7	5	3655243a0556b7c1388786ca77a530cc
 deletions	5	4d8e81b09a80579be1f559b7df6054f0	5	495e581118fd49cefd590dc84003be32	5	3e339464c259c09de5ea60f40bf6bd5d
 files of the scan	4	94b18bf3529856a5db8125ddb5cedded	4	ea2f1875f3abcad73e6792c21a84d458	4	d8049a329a0d1b647a4c7c082a527577
@@ -487,7 +487,7 @@ inlined rows of the insertions	5	8dbc25cab0e193c5ead03530f9a8f34a	5	f792dcff1e71
 files of the deletions	5	4d8e81b09a80579be1f559b7df6054f0	5	495e581118fd49cefd590dc84003be32	5	3e339464c259c09de5ea60f40bf6bd5d
 inlined rows of the deletions	5	4d8e81b09a80579be1f559b7df6054f0	5	495e581118fd49cefd590dc84003be32	5	3e339464c259c09de5ea60f40bf6bd5d
 a client attaches	1	9f27d40693b3daf39d4ac939a5c97b5b	1	9f27d40693b3daf39d4ac939a5c97b5b	1	9f27d40693b3daf39d4ac939a5c97b5b
-a client reads the table	13	1bf9b2ed8f450a5badeb464b4aabab7f	13	b8bdefb286b24b4af46b4bc311442195	13	5be07070ecb1f42f95e3cacae0ed50ae
+a client reads the table	13	2e19475b15763015a9d3ec923f975c86	13	c54608c09bc9dc823fdd713bc0b37573	13	c04cdc15ede555d21d553396d197e18b
 a client counts the rows	4	8c051e6f4701f9616c97a7956047d1ed	4	a687b0edb2db4a194969c15f8ff89537	4	ac3899c7580cb8c4f4b7829bf85b386d
 a client reads the changes	19	3b65443f9436cdb61808ee7dbc5b78dc	19	ed693cf8c2936a330035aba42a0bd68d	19	99abd8f41eb8947062119c1f9983e7ef
 a client inserts	7	5f0202c509e4cea972c50807b2f1da2c	5	5d1c6d5d19fcdd6d8f72d8368b792f54	5	ea1e284fcb69fe864d86490a91953149

@@ -267,6 +267,12 @@ public:
 	idx_t GetNewestVisibleSnapshotId();
 	//! Whether the transaction has read its latest snapshot
 	bool HasLatestSnapshot();
+	bool StatsSnapshotIsStale(idx_t snapshot_id) const {
+		return stale_stats_snapshot == snapshot_id;
+	}
+	void MarkStatsSnapshotStale(idx_t snapshot_id) {
+		stale_stats_snapshot = snapshot_id;
+	}
 	//! Fails behind a read once the row of the attached branch is gone, allow_missing passes a dropped branch
 	void VerifyAttachedBranchRow(bool allow_missing = false);
 
@@ -472,8 +478,8 @@ public:
 	void RunCommitLoop(ClientContext &context, DuckLakeSnapshot transaction_snapshot,
 	                   const TransactionChangeInformation &transaction_changes,
 	                   const DuckLakeRetryConfig &retry_config);
-	//! Applies a commit that the server made, the next file id of the committed snapshot is the key of its stats
-	void ApplyServerSideCommit(idx_t schema_version, optional_idx committed_next_file_id = optional_idx());
+	// Table statistics are keyed by snapshot id.
+	void ApplyServerSideCommit(idx_t schema_version);
 	//! Removes the files that this transaction wrote
 	void CleanupFiles();
 	//! Post-commit cleanup of empty inlined-data tables superseded by later schema versions.
@@ -627,6 +633,8 @@ private:
 	//! catalog is opened at a fixed snapshot
 	mutex snapshot_lock;
 	unique_ptr<DuckLakeSnapshot> snapshot;
+	//! Reader-only memo: mutable global stats have already advanced past this snapshot.
+	atomic<idx_t> stale_stats_snapshot {DConstants::INVALID_INDEX};
 	//! The snapshot written by the commit of this transaction
 	DuckLakeSnapshot committed_snapshot;
 	idx_t local_catalog_id;
