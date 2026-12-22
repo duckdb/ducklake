@@ -62,7 +62,6 @@ void CountSteps(SideTables &tables, const vector<DuckLakeBranchStep> &steps) {
 	}
 }
 
-//! Of two version rows the newer one
 void TakeNewer(optional_ptr<const DuckLakeTableVersion> &kept, const DuckLakeTableVersion &version) {
 	if (!kept || version.begin_snapshot > kept->begin_snapshot) {
 		kept = version;
@@ -106,7 +105,7 @@ vector<Value> TableRow(TableIndex table_id, const SideTableChanges &table,
                        const map<SchemaIndex, string> &schema_keys) {
 	// a table the head no longer holds is named by its newest version row
 	auto named = table.head ? table.head : table.last;
-	// the names of the shared snapshot are told where they are other names
+	// the previous names are set where the schema or the name is another at the shared snapshot
 	bool moved = named && table.shared &&
 	             (named->schema_id != table.shared->schema_id || named->table_name != table.shared->table_name);
 	Value no_name(LogicalType::VARCHAR);
