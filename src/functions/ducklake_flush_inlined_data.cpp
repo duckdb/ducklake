@@ -71,6 +71,12 @@ SourceResultType DuckLakeFlushData::GetDataInternal(ExecutionContext &context, D
 // Sink
 //===--------------------------------------------------------------------===//
 unique_ptr<GlobalSinkState> DuckLakeFlushData::GetGlobalSinkState(ClientContext &context) const {
+	auto &catalog = table.ParentCatalog().Cast<DuckLakeCatalog>();
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	if (catalog.OnBranch() && transaction.InlinedTableFlushed(inlined_table.table_name)) {
+		// a recursive CTE runs the operator once per iteration, a second run would move the rows again
+		transaction.ThrowBranchFlushNotAlone();
+	}
 	return make_uniq<DuckLakeInsertGlobalState>(table);
 }
 
