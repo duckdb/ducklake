@@ -143,6 +143,17 @@ CALL ducklake_reset_branch('dl', 'dev', version => 5, expected_snapshot => 6)
 ----
 Branch "dev" is at snapshot 7, not the expected snapshot 6
 
+# k2 commits a file as its snapshot 7
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_k2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'k2')
+
+statement ok
+INSERT INTO at_k2.t VALUES (37)
+
+statement ok
+DETACH at_k2
+
 # a reset of k2 to snapshot 5 of dev takes the next snapshot of dev, as the creation of k2 did
 statement ok
 CALL ducklake_reset_branch('dl', 'k2', version => 5)
@@ -151,6 +162,12 @@ query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 5
 ----
 7	k2	4	5
+
+# the commit of that reset deletes the row k2 held and schedules its file, the resets of dev above scheduled none
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
 
 query II
 SELECT snapshot_id, changes FROM dl.snapshots() ORDER BY snapshot_id DESC LIMIT 1
@@ -183,6 +200,12 @@ query I
 SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1
 ----
 0
+
+# it schedules the three files of that row beside the file of k2
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+4
 
 # k3 continues from snapshot 8 of dev, a transaction resets it to snapshot 6 of dev and creates x under dev
 statement ok
