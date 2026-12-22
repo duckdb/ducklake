@@ -1,0 +1,36 @@
+# name: test/sql/comments/comment_on_view_column_default_collation.test
+# description: a comment on a view column keeps the comment of another column under a global default collation
+# group: [comments]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (
+	DATA_PATH '{DATA_PATH}/comment_on_view_column_default_collation', DUCKLAKE_VERSION '1.1'
+)
+
+# two column names that differ only in the case of a letter outside ASCII
+statement ok
+CREATE VIEW ducklake.v AS SELECT 1 AS "ö", 2 AS "Ö"
+
+statement ok
+COMMENT ON COLUMN ducklake.v."ö" IS 'small'
+
+statement ok
+SET GLOBAL default_collation = 'nocase'
+
+statement ok
+COMMENT ON COLUMN ducklake.v."Ö" IS 'big'
+
+query TT
+SELECT column_name, comment FROM duckdb_columns()
+WHERE database_name = 'ducklake' AND table_name = 'v' ORDER BY column_index
+----
+ö	small
+Ö	big

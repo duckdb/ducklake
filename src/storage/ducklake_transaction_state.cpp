@@ -2472,8 +2472,12 @@ bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
 			string nan_expr =
 			    is_float ? StringUtil::Format("COALESCE(BOOL_OR(isnan(%s)), false)", col_expr) : string("false");
 			// text bounds are in binary order, whatever the default collation of the session that runs the query
-			auto bound_expr =
-			    source_type.id() == LogicalTypeId::VARCHAR ? DuckLakeUtil::WithBinaryCollation(col_expr) : col_expr;
+			auto bound_expr = col_expr;
+			if (source_type.id() == LogicalTypeId::VARCHAR) {
+				// COLLATE takes VARCHAR itself, a type over it like JSON is cast first
+				bound_expr =
+				    DuckLakeUtil::WithBinaryCollation(source_type.HasAlias() ? col_expr + "::VARCHAR" : col_expr);
+			}
 			select_list += StringUtil::Format(", MIN(%s)::VARCHAR, MAX(%s)::VARCHAR, COUNT(%s), %s", bound_expr,
 			                                  bound_expr, col_expr, nan_expr);
 		}
