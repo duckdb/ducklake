@@ -1,0 +1,17 @@
+# name: test/sql/branches/branch_cherry_pick_two_attaches.test
+# description: a flush on one attach beside a cherry pick on another attach of the catalog is two transactions
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_cherry_pick_two_attaches.test_template
