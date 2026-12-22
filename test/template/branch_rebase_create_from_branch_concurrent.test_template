@@ -1,0 +1,214 @@
+# A rebase beside a creation from its branch, the commits in both orders
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con1
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1, continues from snapshot 2 of main and commits its snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+DETACH at_dev
+
+# a creation under dev lands while a rebase of dev is open, the rebase ends
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+3	4
+
+# kid has the id 2 and continues from snapshot 3 of dev, its creation is snapshot 4 of main and of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+attempting to rebase branch with name dev - but another transaction has created a branch that continues from it
+
+statement ok
+CALL disable_logging()
+
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one snapshot the first attempt lost to the snapshot of the creation, the second listed kid
+skipif catalog=quack
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+endloop
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	kid	1	3
+
+# kid is dropped, snapshot 5 of main
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+# a creation from dev is open while dev is rebased, the creation ends
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+# dev has the id 3 and continues from snapshot 5 of main, the rebase is snapshot 6 of main
+query I
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'dev')
+----
+2
+
+statement error con1
+COMMIT
+----
+attempting to create branch with name kid - but another transaction has removed the branch it continues from
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	5
+
+# a transaction that read main ahead of a creation under dev rebases dev behind it
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+1
+
+# kid has the id 4 and continues from snapshot 7 of dev, its creation is snapshot 7 of main and 8 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one snapshot the call plans the rebase without kid, the commit ends
+skipif catalog=quack
+query I con1
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'dev')
+----
+2
+
+skipif catalog=quack
+statement error con1
+COMMIT
+----
+attempting to rebase branch with name dev - but another transaction has created a branch that continues from it
+
+# a Quack catalog shows the creation to the call
+onlyif catalog=quack
+statement error con1
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev" yet, branch "kid" continues from it
+
+onlyif catalog=quack
+statement ok con1
+ROLLBACK
+
+endloop
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	5
+4	kid	3	7
+
+# kid is dropped, snapshot 8 of main, a transaction that read main ahead of a rebase of dev creates from dev behind it
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+1
+
+# dev has the id 5 and continues from snapshot 8 of main, the rebase is snapshot 9 of main
+query I
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'dev')
+----
+3
+
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one snapshot the call reads dev as the transaction first read the branches, the commit ends
+skipif catalog=quack
+statement ok con1
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+skipif catalog=quack
+statement error con1
+COMMIT
+----
+attempting to create branch with name kid - but another transaction has removed the branch it continues from
+
+skipif catalog=quack
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+5	dev	0	8
+
+# a Quack catalog shows the rebase to the call, kid continues from the row the rebase gave dev
+onlyif catalog=quack
+statement ok con1
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+onlyif catalog=quack
+statement ok con1
+COMMIT
+
+onlyif catalog=quack
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+5	dev	0	8
+6	kid	5	11
+
+endloop
