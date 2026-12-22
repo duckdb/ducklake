@@ -796,6 +796,7 @@
         "test/sql/branches/postgres_branch_flush_held_statement_read_committed.test",
         "test/sql/branches/branch_write_flush_reset.test",
         "test/sql/branches/branch_write_flush_statements.test",
+        "test/sql/branches/branch_write_flush_recursive_member.test",
         "test/sql/branches/branch_write_flush_second_connection.test",
         "test/sql/branches/branch_write_inlined_checkpoint_flush.test",
         "test/sql/branches/branch_write_inlined_conflict.test",
