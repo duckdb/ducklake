@@ -10,8 +10,15 @@ require parquet
 
 test-env DATA_PATH {TEST_DIR}
 
+# the delete files are written one after another, so that the cleanups run while the flush writes
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/orphan_cleanup_during_flush.db' AS lake (DATA_PATH '{DATA_PATH}/orphan_cleanup_during_flush', DATA_INLINING_ROW_LIMIT 500)
+SET threads=1
+
+statement ok
+SET async_threads=0
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/orphan_cleanup_during_flush.db' AS lake (DATA_PATH '{DATA_PATH}/orphan_cleanup_during_flush', DATA_INLINING_ROW_LIMIT 10000)
 
 # every partition is one data file
 statement ok
@@ -21,10 +28,10 @@ statement ok
 ALTER TABLE lake.t SET PARTITIONED BY (p)
 
 statement ok
-INSERT INTO lake.t SELECT i, i % 500 FROM range(1000) r(i)
+INSERT INTO lake.t SELECT i, i % 100 FROM range(20000) r(i)
 
 statement ok
-DELETE FROM lake.t WHERE i < 500
+DELETE FROM lake.t WHERE i < 10000
 
 concurrentloop threadid 0 2
 
@@ -32,7 +39,7 @@ onlyif threadid=0
 statement ok
 CALL ducklake_flush_inlined_data('lake')
 
-loop cleanup 0 5
+loop cleanup 0 10
 
 onlyif threadid=1
 statement ok
@@ -45,4 +52,4 @@ endloop
 query II
 SELECT count(*), min(i) FROM lake.t
 ----
-500	500
+10000	10000
