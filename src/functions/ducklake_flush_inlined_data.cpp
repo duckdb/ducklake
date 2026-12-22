@@ -87,7 +87,7 @@ SinkResultType DuckLakeFlushData::Sink(ExecutionContext &context, DataChunk &chu
 // Delete File Tasks
 //===--------------------------------------------------------------------===//
 //! Reads and writes delete files side by side, as many at a time as fit in an eighth of the memory limit
-//! Tables whose inlined rows are flushed at the same time have a bound each
+//! Flushes of inlined rows that run at the same time have a bound each
 //! Unless Finish succeeds, it removes the files that the tasks created
 class DeleteFileTasks {
 	static constexpr idx_t MAX_MEMORY_FRACTION = 8;
@@ -102,7 +102,16 @@ public:
 	      max_bytes(BufferManager::GetBufferManager(context).GetMaxMemory() / MAX_MEMORY_FRACTION) {
 	}
 	~DeleteFileTasks() {
-		DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), created_files);
+		try {
+			tasks.clear();
+			for (auto &entry : created_files) {
+				tasks.push_back(make_uniq<CallbackAsyncTask>(
+				    [&]() { DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), entry.second); }));
+			}
+			RunBatch();
+		} catch (...) {
+			// an orphan cleanup finds the files that are left
+		}
 	}
 
 	//! Adds a task that writes a delete file, the delete files that it replaces are read into memory
@@ -117,11 +126,9 @@ public:
 
 	//! A task passes on the path of its delete file ahead of the creation
 	void AddFile(const string &path) {
-		// a path without access fails here, in the list it would keep the other files from being removed
-		FileSystem::GetFileSystem(context).VerifyCanAccessFile(path);
 		transaction.AddPendingFile(path);
 		lock_guard<mutex> guard(lock);
-		created_files.push_back(path);
+		created_files[StringUtil::GetFilePath(path)].push_back(path);
 	}
 
 	//! Writes the last files, the caller owns all of them from here on
@@ -149,7 +156,8 @@ private:
 	vector<unique_ptr<AsyncTask>> tasks;
 	//! Guards the files that the running tasks add
 	mutex lock;
-	vector<string> created_files;
+	//! By directory, so that a table without access does not keep the files of another one from being removed
+	unordered_map<string, vector<string>> created_files;
 };
 
 //===--------------------------------------------------------------------===//
