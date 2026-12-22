@@ -746,40 +746,41 @@ SELECT count(*) FROM own_base_reader.t AT (VERSION => 'own_base')
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# the name stands under the row that continues from the attached one, a call that names it is refused
-statement error own_steps
+# the name stands for the row of the attach while that row stands, each call answers what its transaction read
+query II own_steps
 SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('own_base_reader', 'own_base')
 ----
-The branch "own_base" that DuckLake "own_base_reader" is attached at was reset: detach and attach it again
+0	0
 
-statement error own_rows
+query I own_rows
 SELECT count(*) FROM ducklake_table_insertions_since('own_base_reader', 'main', 't', 'own_base')
 ----
-The branch "own_base" that DuckLake "own_base_reader" is attached at was reset: detach and attach it again
+0
 
-statement error own_shared
+query II own_shared
 SELECT * FROM ducklake_shared_snapshot('own_base_reader', 'OWN_BASE')
 ----
-The branch "own_base" that DuckLake "own_base_reader" is attached at was reset: detach and attach it again
+30	5
 
 statement ok
 CALL disable_logging()
 
-# each call listed for the check of its statement and for its side and read nothing behind them
+# each call listed for its statement and for its side, a since call read its steps and listed behind each read
 query T
-SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
-    ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'own_base_reader'
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches'
+    WHEN query LIKE '%FULL JOIN%' THEN 'steps' ELSE 'read' END ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'own_base_reader'
 ----
-[branches, branches, branches, branches, branches, branches]
+[branches, branches, steps, branches, branches, branches, steps, branches, read, branches, branches, branches]
 
 statement ok
 CALL truncate_duckdb_logs()
 
-# the engine ends each transaction behind its refused call and its commit rolls back
-statement error own_steps
+# each transaction goes on and commits
+query I own_steps
 SELECT 42
 ----
-Current transaction is aborted (please ROLLBACK)
+42
 
 statement ok own_steps
 COMMIT

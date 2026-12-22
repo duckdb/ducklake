@@ -216,7 +216,11 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 	auto head = transaction.GetNewestVisibleSnapshotId();
 	auto branches = transaction.GetBranches();
 	idx_t base_id = 0;
-	if (!StringUtil::CIEquals(name, "main")) {
+	if (catalog.OnBranch() && StringUtil::CIEquals(name, catalog.AttachedBranchName()) &&
+	    DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId())) {
+		// the name of the attach names its row while the row of its id stands
+		base_id = catalog.AttachedBranchId();
+	} else if (!StringUtil::CIEquals(name, "main")) {
 		auto base = DuckLakeBranchChain::FindBranch(branches, name);
 		if (!base) {
 			throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
@@ -224,11 +228,6 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 		if (base->branch_id == DConstants::INVALID_INDEX) {
 			throw InvalidInputException(
 			    "Branch \"%s\" is created by this transaction and can be compared after its commit", name);
-		}
-		if (StringUtil::CIEquals(name, catalog.AttachedBranchName())) {
-			// the row of that name is the row of the attach until another connection resets the branch
-			vector<DuckLakeBranchInfo> named {*base};
-			transaction.VerifyAttachedBranchRowIn(named);
 		}
 		base_id = base->branch_id;
 	}
