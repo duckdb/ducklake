@@ -99,11 +99,17 @@ SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_
 15	16	NULL	0
 
 # the vector stands on main as the file it was, the parquet file is written again and dated at the merged commit
-query ITITIIII
-SELECT f.table_id, f.format, f.delete_count, f.footer_size = 0, f.partial_max, e.branch_id, e.snapshot_id,
-       (SELECT count(*) FROM files_before b WHERE b.delete_file_id = f.delete_file_id AND b.path = f.path)
+statement ok
+CREATE OR REPLACE TEMP TABLE files_after AS
+SELECT f.delete_file_id, f.path, f.table_id, f.format, f.delete_count, f.footer_size, f.partial_max, e.branch_id,
+       e.snapshot_id
 FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility e USING (delete_file_id)
-WHERE NOT e.is_delete ORDER BY ALL
+WHERE NOT e.is_delete
+
+query ITITIIII
+SELECT table_id, format, delete_count, footer_size = 0, partial_max, branch_id, snapshot_id,
+       (SELECT count(*) FROM files_before b WHERE b.delete_file_id = a.delete_file_id AND b.path = a.path)
+FROM files_after a ORDER BY ALL
 ----
 1	parquet	1	false	15	0	15	0
 2	puffin	1	true	NULL	0	14	1
@@ -197,11 +203,17 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 3	dev	0	18
 
 # each event stands one snapshot up under the new id of the branch, the vectors are the files they were
-query ITITIIII
-SELECT f.table_id, f.format, f.delete_count, f.footer_size = 0, f.partial_max, e.branch_id, e.snapshot_id,
-       (SELECT count(*) FROM files_before b WHERE b.delete_file_id = f.delete_file_id AND b.path = f.path)
+statement ok
+CREATE OR REPLACE TEMP TABLE files_after AS
+SELECT f.delete_file_id, f.path, f.table_id, f.format, f.delete_count, f.footer_size, f.partial_max, e.branch_id,
+       e.snapshot_id
 FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility e USING (delete_file_id)
-WHERE NOT e.is_delete AND f.table_id > 2 ORDER BY ALL
+WHERE NOT e.is_delete
+
+query ITITIIII
+SELECT table_id, format, delete_count, footer_size = 0, partial_max, branch_id, snapshot_id,
+       (SELECT count(*) FROM files_before b WHERE b.delete_file_id = a.delete_file_id AND b.path = a.path)
+FROM files_after a WHERE table_id > 2 ORDER BY ALL
 ----
 3	parquet	1	false	20	3	20	0
 4	puffin	1	true	NULL	3	19	1
@@ -306,11 +318,17 @@ SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_
 24	25	NULL	0
 
 # the vector of one snapshot stands on main as the file it was, the two other files are written again and dated there
-query ITITIIII
-SELECT f.table_id, f.format, f.delete_count, f.footer_size = 0, f.partial_max, e.branch_id, e.snapshot_id,
-       (SELECT count(*) FROM files_before b WHERE b.delete_file_id = f.delete_file_id AND b.path = f.path)
+statement ok
+CREATE OR REPLACE TEMP TABLE files_after AS
+SELECT f.delete_file_id, f.path, f.table_id, f.format, f.delete_count, f.footer_size, f.partial_max, e.branch_id,
+       e.snapshot_id
 FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility e USING (delete_file_id)
-WHERE NOT e.is_delete AND f.table_id > 2 ORDER BY ALL
+WHERE NOT e.is_delete
+
+query ITITIIII
+SELECT table_id, format, delete_count, footer_size = 0, partial_max, branch_id, snapshot_id,
+       (SELECT count(*) FROM files_before b WHERE b.delete_file_id = a.delete_file_id AND b.path = a.path)
+FROM files_after a WHERE table_id > 2 ORDER BY ALL
 ----
 3	parquet	1	false	21	0	21	0
 4	puffin	2	false	24	0	20	0
