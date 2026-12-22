@@ -69,3 +69,8 @@ SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('t', 3, 3) ORDE
 ----
 3	2	insert	10
 3	3	insert	11
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]

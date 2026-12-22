@@ -117,6 +117,12 @@ SELECT i, j, rowid FROM dev.t ORDER BY rowid
 11	y	3
 30	m	8
 
+# the later add of the branch is its snapshot 4
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('t', 4, 4)
+----
+4	8	insert	30
+
 query III
 SELECT i, j, rowid FROM dl.t ORDER BY rowid
 ----
@@ -172,6 +178,12 @@ SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/add
        (SELECT count(*) FROM meta.ducklake_data_file WHERE path LIKE '%added_d%')
 ----
 1	0
+
+# the failed commit took no row id and left no name map
+query II
+SELECT (SELECT next_row_id FROM meta.ducklake_table_stats), (SELECT count(*) FROM meta.ducklake_column_mapping)
+----
+9	2
 
 query II
 SELECT count(DISTINCT mapping_id), count(*)
