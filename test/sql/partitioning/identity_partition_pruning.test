@@ -251,6 +251,17 @@ SELECT count(*), sum(x) FROM ducklake.t WHERE shot = 7 AND stage = 's1'
 ----
 5	1453
 
+# an older version of the table has the partition spec of its time
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.t AT (VERSION => 3) WHERE shot = 7 AND stage = 's1'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t AT (VERSION => 3) WHERE shot = 7 AND stage = 's1'
+----
+3	2133
+
 # a filter that accepts NULL is not a list, also when the type has few values
 statement ok
 CREATE TABLE ducklake.n (k TINYINT)
@@ -323,6 +334,27 @@ SELECT * FROM ducklake.o WHERE k > 6 AND k < 501 AND s = 's1'
 7	s1
 8	s1
 9	s1
+
+# a merged file has the partition values of its files
+statement ok
+INSERT INTO ducklake.o VALUES (8, 's1'), (8, 's2')
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'o')
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.o WHERE k = 8 AND s = 's1'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query II
+SELECT * FROM ducklake.o WHERE k = 8 AND s = 's1'
+----
+8	s1
+8	s1
 
 # strings that a path encodes, an empty string and NULL
 statement ok
@@ -524,6 +556,37 @@ query I
 SELECT i FROM ducklake.d WHERE k = 7
 ----
 1
+
+# the keys before and after them hold only their own values, also next to a bucket
+statement ok
+CREATE TABLE ducklake.y (k INTEGER, day DATE, name VARCHAR, i INTEGER)
+
+statement ok
+ALTER TABLE ducklake.y SET PARTITIONED BY (k, year(day), month(day), name, bucket(4, i))
+
+statement ok
+INSERT INTO ducklake.y SELECT i % 2, DATE '2024-01-05' + i::INTEGER * 20, 'n' || (i % 3), i FROM range(8) r(i)
+
+statement ok
+DELETE FROM ducklake_metadata.ducklake_file_column_stats WHERE table_id = (SELECT table_id FROM ducklake_metadata.ducklake_table WHERE table_name = 'y')
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.y WHERE k = 1 AND name = 'n1'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.y WHERE name = 'n1' AND i = 4
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query II
+SELECT k, i FROM ducklake.y WHERE name = 'n1' AND i = 4
+----
+0	4
 
 # older versions stored the text in the path of an imported file, in any spelling of the value
 statement ok
