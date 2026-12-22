@@ -5227,6 +5227,9 @@ bool DuckLakeMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t pa
 	static constexpr idx_t MAX_COMPARED_VALUES = 100;
 	// a server can compare text under another default collation
 	auto partition_value = DuckLakeUtil::WithBinaryCollation("partition_value");
+	// only a table with imported files has a name mapping
+	auto has_imports = StringUtil::Format("EXISTS (SELECT 1 FROM %s.ducklake_column_mapping WHERE table_id = %d)",
+	                                      metadata_table_prefix, table_id.index);
 	string key_filter;
 	string path_text;
 	for (auto &key : keys) {
@@ -5234,9 +5237,9 @@ bool DuckLakeMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t pa
 		if (key.partition_values.size() > MAX_COMPARED_VALUES) {
 			values = "SELECT UNNEST([" + values + "])";
 		}
-		key_filter +=
-		    StringUtil::Format("%s(partition_key_index = %d AND (%s IN (%s) OR %s))", key_filter.empty() ? "" : " OR ",
-		                       key.partition_key_index, partition_value, values, key.path_text);
+		key_filter += StringUtil::Format("%s(partition_key_index = %d AND (%s IN (%s) OR (%s AND %s)))",
+		                                 key_filter.empty() ? "" : " OR ", key.partition_key_index, partition_value,
+		                                 values, key.path_text, has_imports);
 		path_text += StringUtil::Format(" WHEN %d THEN %s", key.partition_key_index, key.path_text);
 	}
 	// partition values are only comparable for files written with the current partition spec

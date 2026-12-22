@@ -345,11 +345,11 @@ SELECT i FROM ducklake.s WHERE k = 'a/b'
 ----
 1
 
-# a value with a percent sign can be the text of a path, so the statistics decide
+# without imported files no value is the text of a path, also when it has a percent sign
 query II
 EXPLAIN ANALYZE SELECT * FROM ducklake.s WHERE k = 'a/b'
 ----
-analyzed_plan	<REGEX>:.*Total Files Read: [12][^0-9].*
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
 
 query I
 SELECT i FROM ducklake.s WHERE k IN ('a%2Fb', 'it''s', '', '{SNAPSHOT_ID}') ORDER BY i
