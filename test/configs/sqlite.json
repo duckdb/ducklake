@@ -317,6 +317,7 @@
         "test/sql/branches/branch_write_main_maintenance_frame.test",
         "test/sql/branches/branch_merge_reset_concurrent.test",
         "test/sql/branches/branch_merge_reset_concurrent_commit.test",
+        "test/sql/branches/branch_merge_reset_concurrent_attempts.test",
         "test/sql/branches/branch_merge_reset_concurrent_side.test",
         "test/sql/branches/branch_merge_reset_concurrent_branch.test",
         "test/sql/branches/branch_merge_reset_concurrent_drop.test",

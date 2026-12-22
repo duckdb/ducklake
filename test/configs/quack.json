@@ -423,6 +423,7 @@
       "reason": "Quack shows concurrent commits, a merge or a rebase refuses in its first attempt where the test counts a second",
       "paths": [
         "test/sql/branches/branch_merge_concurrent_attempts.test",
+        "test/sql/branches/branch_merge_reset_concurrent_attempts.test",
         "test/sql/branches/branch_merge_fork_above_main.test",
         "test/sql/branches/branch_merge_refusal_retry_words.test",
         "test/sql/branches/branch_rebase_concurrent_attempts.test",
