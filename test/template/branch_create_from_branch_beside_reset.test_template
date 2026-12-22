@@ -108,6 +108,17 @@ DETACH at_dev
 statement ok
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
+# a writer of kid reads its head 6 in a transaction that stays open across the reset of dev
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_meta}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO at_kid.t VALUES (37)
+
 # a transaction resets kid to snapshot 5 of dev and creates d under dev, a reset of dev lands while it is open
 statement ok con1
 BEGIN
@@ -126,6 +137,18 @@ statement error con1
 COMMIT
 ----
 <REGEX>:.*create branch with name d - but another transaction has removed the branch it continues from.*
+
+# the reset of dev left the chain of kid as the attach read it, the commit of the writer lands as snapshot 7 of kid
+statement ok con2
+COMMIT
+
+query II
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t)
+----
+7	[2, 13, 14, 25, 26, 37]
+
+statement ok
+DETACH at_kid
 
 # nothing of a commit that ended is left, each reset that landed left the row of dev for a branch that continues from it
 query IIII
