@@ -5,6 +5,7 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "common/ducklake_util.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_schema_entry.hpp"
@@ -104,11 +105,11 @@ public:
 	      max_bytes(BufferManager::GetBufferManager(context).GetMaxMemory() / MAX_MEMORY_FRACTION) {
 	}
 	~DeleteFileTasks() {
-		RemoveFiles(written_files);
+		DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), written_files);
 	}
 
 	//! The delete files that the file replaces are read into memory
-	void Add(idx_t delete_count, idx_t replaced_file_size, write_file_t write_file) {
+	void Add(idx_t delete_count, idx_t replaced_file_size, const write_file_t &write_file) {
 		auto file_bytes = BYTES_PER_FILE + delete_count * BYTES_PER_DELETE + replaced_file_size;
 		if (batch_bytes + file_bytes > max_bytes) {
 			RunBatch();
@@ -143,19 +144,11 @@ private:
 			});
 		} catch (...) {
 			// on its own, since a path without access would stop the removal of the other files
-			RemoveFiles(created_files);
+			DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), created_files);
 			throw;
 		}
 		lock_guard<mutex> guard(lock);
 		written_files.insert(written_files.end(), created_files.begin(), created_files.end());
-	}
-
-	//! What cannot be removed is left to an orphan cleanup
-	void RemoveFiles(const vector<string> &paths) {
-		try {
-			FileSystem::GetFileSystem(context).RemoveFiles(paths);
-		} catch (...) { // NOLINT
-		}
 	}
 
 private:

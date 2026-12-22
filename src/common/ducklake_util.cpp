@@ -241,6 +241,13 @@ void DuckLakeUtil::EnsureDirectoryExists(FileSystem &fs, const string &data_path
 	}
 }
 
+void DuckLakeUtil::TryRemoveFiles(FileSystem &fs, const vector<string> &paths) {
+	try {
+		fs.RemoveFiles(paths);
+	} catch (...) {
+	}
+}
+
 bool DuckLakeUtil::IsRemotePath(const string &path) {
 	// the file systems take their scheme in any case, e.g. S3A://, which FileSystem::IsRemoteFile does not
 	return FileSystem::IsRemoteFile(StringUtil::Lower(path));
