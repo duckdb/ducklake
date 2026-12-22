@@ -63,6 +63,12 @@
         "test/sql/retry/commit_batch_error_conflict_words.test",
         "test/sql/branches/column_id_counter_hand_commit_read_sqlite.test",
         "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_feed_chain_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_two_attaches_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_concurrent_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_sqlite_journal.test",
+        "test/sql/branches/branch_cherry_pick_beside_source_sqlite.test",
         "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test",
         "test/sql/retry/retry_conflict_read_branch_events_sqlite.test",
@@ -119,6 +125,10 @@
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
         "test/sql/branches/postgres_branch_name_reset_read_committed.test",
         "test/sql/branches/postgres_branch_read_committed.test",
+        "test/sql/branches/postgres_branch_rebase_held_listing.test",
+        "test/sql/branches/postgres_branch_rebase_held_read.test",
+        "test/sql/branches/postgres_branch_rebase_held_read_read_committed.test",
+        "test/sql/branches/postgres_branch_rebase_held_statement_read_committed.test",
         "test/sql/branches/postgres_branch_since_read_committed.test",
         "test/sql/branches/postgres_branch_reset_held_listing.test",
         "test/sql/branches/postgres_branch_reset_open_attach_read_committed.test",
@@ -134,6 +144,13 @@
         "test/sql/retry/branch_drop_batch_order_postgres.test",
         "test/sql/branches/column_id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/id_counter_hand_commit_read_postgres.test",
+        "test/sql/branches/postgres_branch_cherry_pick_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_feed_chain_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_concurrent_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_beside_source_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_held_read.test",
+        "test/sql/branches/postgres_branch_cherry_pick_refusal_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_torn_listing.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
         "test/sql/concurrent/id_counter_concurrent_postgres.test",
         "test/sql/branches/branch_create_beside_merge_read_committed_postgres.test",
@@ -145,6 +162,17 @@
         "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
         "test/sql/data_inlining/postgres_inlined_end_stays_beside_version.test",
         "test/sql/data_inlining/postgres_inlined_end_waits_for_late_payload.test",
+        "test/sql/branches/branch_rebase_concurrent_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_concurrent_functions_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_delete_files_retried_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_expired_changes_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_expiry_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_open_attach_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_orphan_cleanup_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_reset_concurrent_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_reset_held_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_stale_transaction_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_transaction_at_fork_read_committed_postgres.test",
         "test/sql/branches/branch_write_read_committed_rule_postgres.test"
       ]
     },
@@ -261,11 +289,13 @@
         "test/sql/general/metadata_parameters.test",
         "test/sql/remove_orphans/metadata_in_data_path.test",
         "test/sql/branches/branch_merge_unknown_publication_files.test",
+        "test/sql/branches/branch_rebase_unknown_publication_files.test",
         "test/sql/transaction/commit_unknown_publication_fatal_error.test",
         "test/sql/transaction/commit_unknown_publication_files.test",
         "test/sql/transaction/commit_unknown_publication_conflict_words.test",
         "test/sql/transaction/commit_unknown_publication_initial_database.test",
         "test/sql/branches/branch_write_unknown_publication_files.test",
+        "test/sql/branches/branch_cherry_pick_unknown_publication.test",
         "test/sql/remove_orphans/orphan_cleanup_head_error.test"
       ]
     },
@@ -280,6 +310,12 @@
       "reason": "A Quack client stages the commit of the statement and the server commits it without the debug setting, so the statement succeeds.",
       "paths": [
         "test/sql/transaction/commit_unknown_publication_internal_error.test"
+      ]
+    },
+    {
+      "reason": "A catalog that commits each statement publishes a rebase with its commit batch, so the internal error the test raises behind the batch leaves the rebase in the metadata, test/sql/quack/branch_rebase_unknown_publication_internal_error.test covers the catalog.",
+      "paths": [
+        "test/sql/branches/branch_rebase_unknown_publication_internal_error.test"
       ]
     },
     {
@@ -398,11 +434,13 @@
       ]
     },
     {
-      "reason": "Quack shows concurrent commits, a merge refuses in its first attempt where the test counts a second",
+      "reason": "Quack shows concurrent commits, a merge or a rebase refuses in its first attempt where the test counts a second",
       "paths": [
         "test/sql/branches/branch_merge_concurrent_attempts.test",
         "test/sql/branches/branch_merge_fork_above_main.test",
-        "test/sql/branches/branch_merge_refusal_retry_words.test"
+        "test/sql/branches/branch_merge_refusal_retry_words.test",
+        "test/sql/branches/branch_rebase_concurrent_attempts.test",
+        "test/sql/branches/branch_rebase_refusal_retry_words.test"
       ]
     },
     {
@@ -412,7 +450,7 @@
       ]
     },
     {
-      "reason": "Quack shows concurrent commits, a transaction open across a reset lists the dry run of an expiry by the rows behind the reset and reads on without the commits a reset to the fork dropped, test/sql/quack/branch_reset_open_attach.test covers the catalog",
+      "reason": "Quack shows concurrent commits, a transaction open across a reset lists the dry run of an expiry by the rows behind the reset and its next statement is refused behind a reset to the fork, test/sql/quack/branch_reset_open_attach.test covers the catalog",
       "paths": [
         "test/sql/branches/branch_reset_open_attach.test"
       ]
@@ -443,6 +481,25 @@
       ]
     },
     {
+      "reason": "A call of a Quack client reads what is committed when it runs, so the one attempt of a rebase plans above a commit that landed behind its call and a statement of an open transaction of a branch attach is refused behind it, test/sql/quack/branch_rebase_concurrent.test and test/sql/quack/branch_rebase_concurrent_functions.test cover the catalog",
+      "paths": [
+        "test/sql/branches/branch_rebase_concurrent.test",
+        "test/sql/branches/branch_rebase_concurrent_functions.test"
+      ]
+    },
+    {
+      "reason": "A call of a Quack client reads what is committed when it runs, so the one attempt of a rebase plans above a commit that landed behind its call and no attempt of it fails, test/sql/quack/branch_rebase_delete_files_retried.test covers the catalog and test/sql/branches/branch_rebase_delete_files_failed.test the files of failed attempts",
+      "paths": [
+        "test/sql/branches/branch_rebase_delete_files_retried.test"
+      ]
+    },
+    {
+      "reason": "A statement of a Quack client reads what is committed when it runs, so a statement of a transaction of a branch attach that is open across a rebase is refused, a read and a write alike, test/sql/quack/branch_rebase_open_attach.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_rebase_open_attach.test"
+      ]
+    },
+    {
       "reason": "Connections that write through the metadata catalog of one quack attach share its server session, so commits written by hand in threads supersede each other, test/sql/quack/id_counter_concurrent.test and test/sql/quack/column_id_counter_concurrent.test send each of them through a session of its own",
       "paths": [
         "test/sql/concurrent/column_id_counter_concurrent.test",
@@ -457,10 +514,41 @@
       ]
     },
     {
+      "reason": "The calls of one statement on two attaches of a quack catalog run their metadata queries at once, one of them ends with INTERRUPT Error: superseded by a new query",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_two_attaches.test"
+      ]
+    },
+    {
+      "reason": "A call of a Quack client reads what is committed when it runs, so no attempt of a pick reads the rows of its call behind another commit and a pick ends in its first attempt behind a snapshot row that was removed alone, test/sql/quack/branch_cherry_pick.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_concurrent.test"
+      ]
+    },
+    {
+      "reason": "Closes the external access of the session, which a Quack client needs to reach its server, test/sql/quack/branch_cherry_pick_failed_call_flush.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_failed_call_files.test"
+      ]
+    },
+    {
+      "reason": "Closes the external access of the session, which a Quack client needs to reach its server",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_orphan_cleanup.test"
+      ]
+    },
+    {
       "reason": "A quack catalog commits each statement, so a migration leaves no step open for a cleanup in its transaction to wait on",
       "paths": [
         "test/sql/remove_orphans/orphan_cleanup_repair_in_transaction.test",
         "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow"
+      ]
+    },
+    {
+      "reason": "The commit batch of a quack catalog is sent through quack_query_by_name, so the client log holds one literal between BEGIN TRANSACTION and COMMIT, each statement one position later with its strings quoted twice, and test/sql/branches/branch_rebase_statements.test attaches its two lakes at {DUCKLAKE_CONNECTION}_merged and {DUCKLAKE_CONNECTION}_rebased, which names no second catalog on Quack",
+      "paths": [
+        "test/sql/branches/branch_merge_batch_pinned.test",
+        "test/sql/branches/branch_rebase_statements.test"
       ]
     }
   ]

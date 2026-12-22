@@ -1,0 +1,113 @@
+# name: test/sql/rest/rest_branch_reset_listing.test
+# description: A REST client lists the row a reset retired with an empty name and the new row under the name
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT 42 AS i
+
+# Dev continues from the snapshot of the table, its creation is snapshot 2 of main
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'Dev', version => 1)
+
+# Dev holds the snapshots 2 and 3 of its own, written by hand
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) SELECT 2, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE snapshot_id = 1 AND branch_id = 0
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) SELECT 3, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE snapshot_id = 1 AND branch_id = 0
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes VALUES (2, NULL, NULL, NULL, NULL, 1),
+    (3, NULL, NULL, NULL, NULL, 1)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+# a client cannot reset, the branch keeps its row
+statement error
+CALL ducklake_reset_branch('client', 'Dev', version => 2)
+----
+DuckLake REST catalogs do not support branches
+
+query IIII
+FROM ducklake_branches('client')
+----
+0	main	NULL	NULL
+1	Dev	0	1
+
+# behind a reset of the server to snapshot 2 of Dev the client lists what the server lists
+statement ok rest_db:rest_server_con
+CALL ducklake_reset_branch('rest_lake', 'Dev', version => 2)
+
+query IIII rest_db:rest_server_con
+FROM ducklake_branches('rest_lake')
+----
+0	main	NULL	NULL
+1	(empty)	0	1
+2	Dev	1	2
+
+query IIII
+FROM ducklake_branches('client')
+----
+0	main	NULL	NULL
+1	(empty)	0	1
+2	Dev	1	2
+
+# the name of the retired row is empty on the client and not NULL
+query II
+SELECT branch_name = '', branch_name IS NULL FROM ducklake_branches('client') WHERE branch_id = 1
+----
+true	false
+
+# the request answers the retired row with an empty name and the new row under the name
+query III
+SELECT status, json_array_length(response->'$.branches'), response->'$.branches[1]'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/branches', '')
+----
+200	3	{"branch_id":1,"branch_name":"","parent_id":0,"parent_branch_snapshot":1}
+
+query II
+SELECT status, response->'$.branches[2]'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/branches', '')
+----
+200	{"branch_id":2,"branch_name":"Dev","parent_id":1,"parent_branch_snapshot":2}
+
+# the name reads on the client as on the server
+statement error rest_db:rest_server_con
+SELECT i FROM rest_lake.t AT (VERSION => 'Dev')
+----
+Reading branch "Dev" requires attaching it with the BRANCH option
+
+statement error
+SELECT i FROM client.t AT (VERSION => 'Dev')
+----
+Reading branch "Dev" requires attaching it with the BRANCH option
+
+# behind a reset of the server below the fork of Dev the client lists the new row alone
+statement ok rest_db:rest_server_con
+CALL ducklake_reset_branch('rest_lake', 'Dev', version => 1)
+
+query IIII
+FROM ducklake_branches('client')
+----
+0	main	NULL	NULL
+3	Dev	0	1
+
+# the name of a branch without a snapshot of its own reads the snapshot it continues from
+query I
+SELECT i FROM client.t AT (VERSION => 'Dev')
+----
+42
+
+statement ok
+DETACH client
+
+include test/template/rest_teardown.test_template

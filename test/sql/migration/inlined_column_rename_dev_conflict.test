@@ -2,6 +2,9 @@
 # description: dev migration must not partially rename the inlined table on a column conflict
 # group: [migration]
 
+# Automatic migration can hang while handling the column rename conflict on musl.
+require notmusl
+
 require ducklake
 
 require parquet

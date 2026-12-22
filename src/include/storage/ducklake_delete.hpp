@@ -81,7 +81,7 @@ struct DuckLakeDeleteFileWriter {
 	//! Rewrite the file if its new deletes are not dated to the commit snapshot
 	static void SetCommitSnapshot(ClientContext &context, DuckLakeTransaction &transaction,
 	                              DuckLakeDeleteFile &delete_file, idx_t commit_snapshot);
-	//! Write a committed delete file again for a merge, with its snapshots above the fork moved
+	//! Write a committed delete file again with its snapshots above the fork moved
 	static DuckLakeDeleteFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
 	                                        const DuckLakeMergedDeleteFile &delete_file, idx_t fork, idx_t offset,
 	                                        const std::function<void(const string &)> &on_create);
@@ -217,7 +217,8 @@ private:
 	                              const DuckLakeScannedDeletes &scanned_deletes, const set<idx_t> &sorted_deletes,
 	                              DuckLakeDeleteFile &delete_file) const;
 	//! Try to drop a file if all rows are deleted. Returns true if the file was dropped.
-	bool TryDropFullyDeletedFile(DuckLakeTransaction &transaction, const DuckLakeDeleteFile &delete_file,
+	bool TryDropFullyDeletedFile(ClientContext &context, DuckLakeTransaction &transaction,
+	                             const DuckLakeDeleteFile &delete_file,
 	                             const DuckLakeFileListExtendedEntry &data_file_info, idx_t delete_count) const;
 };
 
