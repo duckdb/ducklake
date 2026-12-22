@@ -78,8 +78,7 @@ SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
 8
 
-# the branch reads the sources with what it wrote, snapshot 5 it continues from holds every row, its feed holds
-# its three commits
+# the branch reads the sources with its own rows, snapshot 5 holds every row, its feed its three commits
 query I
 SELECT list(i ORDER BY i) FROM dev_a.a
 ----

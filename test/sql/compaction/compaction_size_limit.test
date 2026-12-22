@@ -70,7 +70,6 @@ select count(*) FROM test;
 statement ok
 CREATE SCHEMA ducklake.later
 
-# an expiry of the snapshots below the merges lets the clean-up delete their sources
 statement ok
 CALL ducklake_expire_snapshots('ducklake', older_than => now());
 

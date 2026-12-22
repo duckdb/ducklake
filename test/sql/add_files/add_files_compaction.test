@@ -161,7 +161,6 @@ SELECT rowid, * FROM ducklake_table_insertions('ducklake', 'main', 'test', 0, ge
 statement ok
 CREATE SCHEMA ducklake.later
 
-# an expiry of the snapshots below the merge queues the sources
 statement ok
 CALL ducklake_expire_snapshots('ducklake', older_than => now())
 

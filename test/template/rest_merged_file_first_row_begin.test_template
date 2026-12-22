@@ -1,5 +1,4 @@
-# Needs the server of rest_setup.test_template. Gives the merged files of main the form of a catalog written
-# before a merge ended its sources, as merged_file_first_row_begin.test_template does for a lake of the test.
+# Needs the server of rest_setup.test_template. As merged_file_first_row_begin.test_template, on its lake.
 
 statement ok rest_db:rest_server_con
 CREATE OR REPLACE TEMP TABLE merged_files AS
