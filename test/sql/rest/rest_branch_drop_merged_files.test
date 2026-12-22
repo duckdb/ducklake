@@ -34,10 +34,11 @@ SELECT list(i ORDER BY i) FROM rest_lake_dev.t
 
 # the branch holds its two sources, ended at the merge, and the merged file
 query III rest_db:rest_server_con
-SELECT count(*), count(*) FILTER (is_delete), count(DISTINCT data_file_id)
+SELECT count(DISTINCT data_file_id), list(snapshot_id ORDER BY snapshot_id, is_delete),
+    list(is_delete::BOOLEAN ORDER BY snapshot_id, is_delete)
 FROM __ducklake_metadata_rest_lake.ducklake_file_visibility WHERE branch_id = 1
 ----
-5	2	3
+3	[2, 3, 4, 4, 4]	[false, false, false, true, true]
 
 statement ok rest_db:rest_server_con
 DETACH rest_lake_dev

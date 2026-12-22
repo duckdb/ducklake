@@ -223,6 +223,29 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1]
 
+# a cleanup takes the four scheduled files and none a branch reads
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+4
+
+query I
+SELECT list(i ORDER BY i) FROM dev.u
+----
+[22]
+
+query I
+SELECT list(i ORDER BY i) FROM child.t
+----
+[1, 10, 11]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1]
+
 include test/template/branch_named_files.test_template
 
 include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

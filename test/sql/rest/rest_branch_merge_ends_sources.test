@@ -142,6 +142,35 @@ FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/cha
 ----
 3	3	NULL	NULL	2
 
+# an expiry of the merge and of the snapshot below it releases the one source no branch reads
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', versions => [3, 4])
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_cleanup_old_files('rest_lake', cleanup_all => true)
+----
+1
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM rest_lake_dev.t
+----
+[2, 3]
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM rest_lake_late.t
+----
+[1, 2, 3, 4, 5]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM late.t
+----
+[1, 2, 3, 4, 5]
+
 statement ok
 DETACH late
 

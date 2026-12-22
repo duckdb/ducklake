@@ -73,6 +73,14 @@ SELECT count(*) FROM meta.ducklake_delete_file
 ----
 1
 
+# a cleanup takes the two sources the older merge scheduled, the files of the rewrite stay
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+2
+
+include test/template/branch_stored_files.test_template
+
 query IIII
 SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 't', 2, 6) ORDER BY ALL
 ----

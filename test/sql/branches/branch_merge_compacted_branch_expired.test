@@ -166,3 +166,5 @@ query II
 SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
 ----
 [1, 2, 10, 12]	[0, 1, 2, 4]
+
+include test/template/branch_stored_files.test_template

@@ -101,3 +101,24 @@ SELECT i FROM dl.t ORDER BY i
 include test/template/branch_named_files.test_template
 
 include test/template/branch_write_invariants.test_template
+
+# behind the drop of dev an expiry releases the two sources it read, a cleanup takes them with its file
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+3
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet')),
+    (SELECT list(i ORDER BY i) FROM dl.t)
+----
+1	[1, 2, 3, 4]

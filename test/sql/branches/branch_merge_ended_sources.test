@@ -135,3 +135,26 @@ query I
 SELECT list(i ORDER BY i) FROM dev.t
 ----
 [2, 10]
+
+# behind the drop of the first branch an expiry releases every file a merge ended
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CREATE SCHEMA dl.later
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+6
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 20, 30]

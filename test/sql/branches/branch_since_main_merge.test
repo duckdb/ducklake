@@ -51,6 +51,12 @@ SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_fil
 ----
 t	1	1
 
+# the sources of the merge and of the rewrite stay beside the two files written
+query I
+SELECT count(*) FROM meta.ducklake_data_file
+----
+5
+
 # the merged file begins at its merge, its rows keep their snapshots and row ids
 query IITI
 SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes_since('lake', 'main', 't', 'dev') ORDER BY ALL

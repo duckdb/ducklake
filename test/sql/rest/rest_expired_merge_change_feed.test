@@ -57,4 +57,27 @@ SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('dl', 'mai
 4	1	update_preimage	2
 5	2	insert	3
 
+# the two sources go with their snapshots, the merged file is the insert of its rows
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', versions => [2, 3])
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_cleanup_old_files('rest_lake', cleanup_all => true)
+----
+2
+
+query IIII rest_db:rest_server_con
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('rest_lake', 'main', 't', 1, 5) ORDER BY ALL
+----
+4	0	insert	1
+4	1	insert	2
+5	2	insert	3
+
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 't', 1, 5) ORDER BY ALL
+----
+4	0	insert	1
+4	1	insert	2
+5	2	insert	3
+
 include test/template/rest_teardown.test_template

@@ -32,6 +32,12 @@ SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
 ----
 3	1
 
+# nothing is scheduled while the snapshot of the merge stands
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
 statement ok
 INSERT INTO dl.t VALUES (4)
 
