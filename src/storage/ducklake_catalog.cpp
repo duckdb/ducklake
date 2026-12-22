@@ -1245,6 +1245,11 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 			changed_tables.insert(changed_tables.end(), load_tables->begin(), load_tables->end());
 		}
 	} else if (!load_tables) {
+		// a concurrent lookup may have loaded every table for this snapshot meanwhile
+		cached = cache.Get<DuckLakeTableStatsCacheEntry>(key);
+		if (cached && cached->schema_version == snapshot.schema_version) {
+			return CachedTableStats(std::move(cached));
+		}
 		load_all = true;
 		for (auto &table_entry : table_map) {
 			cache_tables.push_back(table_entry.first);
