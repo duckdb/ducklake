@@ -216,20 +216,21 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 	auto head = transaction.GetNewestVisibleSnapshotId();
 	auto branches = transaction.GetBranches();
 	idx_t base_id = 0;
-	if (catalog.OnBranch() && StringUtil::CIEquals(name, catalog.AttachedBranchName()) &&
-	    DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId())) {
-		// the name of the attach names its row while the row of its id stands
-		base_id = catalog.AttachedBranchId();
-	} else if (!StringUtil::CIEquals(name, "main")) {
+	if (!StringUtil::CIEquals(name, "main")) {
 		auto base = DuckLakeBranchChain::FindBranch(branches, name);
-		if (!base) {
-			throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
-		}
-		if (base->branch_id == DConstants::INVALID_INDEX) {
+		if (base && base->branch_id == DConstants::INVALID_INDEX) {
 			throw InvalidInputException(
 			    "Branch \"%s\" is created by this transaction and can be compared after its commit", name);
 		}
-		base_id = base->branch_id;
+		if (catalog.OnBranch() && StringUtil::CIEquals(name, catalog.AttachedBranchName()) &&
+		    DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId())) {
+			// the name of the attach names its row while the row of its id stands
+			base_id = catalog.AttachedBranchId();
+		} else if (!base) {
+			throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
+		} else {
+			base_id = base->branch_id;
+		}
 	}
 	// the base can continue from a branch this transaction resets, which the listing leaves out
 	auto dropped = transaction.GetDroppedBranches();

@@ -134,6 +134,37 @@ Branch "own_reset" is created by this transaction and can be compared after its 
 statement ok
 ROLLBACK
 
+# a transaction of the attach reads its head by a call that names its branch
+statement ok stale
+BEGIN
+
+query II stale
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('own_reset', 'own_reset')
+----
+0	0
+
+# another connection resets the branch, then the transaction resets the name through its stale attach
+statement ok
+CALL ducklake_reset_branch('dl', 'own_reset', version => 4)
+
+statement ok stale
+CALL ducklake_reset_branch('own_reset', 'own_reset', version => 3)
+
+# an AT clause that names the branch reads the row the transaction creates
+query I stale
+SELECT count(*) FROM own_reset.t AT (VERSION => 'own_reset')
+----
+3
+
+# the call is refused the name of a row its transaction creates, though the row of the attach stands
+statement error stale
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('own_reset', 'own_reset')
+----
+Branch "own_reset" is created by this transaction and can be compared after its commit
+
+statement ok stale
+ROLLBACK
+
 statement ok
 DETACH own_reset
 
