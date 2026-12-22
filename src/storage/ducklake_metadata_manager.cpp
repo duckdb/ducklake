@@ -5034,29 +5034,23 @@ static string PathTextCondition(const LogicalType &type) {
 	return string();
 }
 
-//! A condition of a column filter. An optional one only has to rule out values, such as the filter of a join
-struct ColumnCondition {
-	reference<const Expression> expr;
-	bool is_optional;
-};
-
 //! Split the filter of a column into its conditions, which all have to hold
-static void CollectColumnConditions(const Expression &expr, bool is_optional, vector<ColumnCondition> &conditions) {
+static void CollectColumnConditions(const Expression &expr, vector<reference<const Expression>> &conditions) {
 	auto optional_child = ExpressionFilter::GetOptionalFilterChild(expr);
 	if (optional_child) {
-		CollectColumnConditions(*optional_child, true, conditions);
+		CollectColumnConditions(*optional_child, conditions);
 	} else if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
 		for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
-			CollectColumnConditions(*child, is_optional, conditions);
+			CollectColumnConditions(*child, conditions);
 		}
 	} else {
-		conditions.push_back({expr, is_optional});
+		conditions.push_back(expr);
 	}
 }
 
 //! DuckDB turns a list of consecutive integers into a range, so a range with few values is a list as well.
 //! Empty for any other filter, which can accept a NULL.
-static vector<Value> ShortRangeValues(const vector<ColumnCondition> &conditions, const LogicalType &type) {
+static vector<Value> ShortRangeValues(const vector<reference<const Expression>> &conditions, const LogicalType &type) {
 	static constexpr idx_t MAX_VALUES = 1000;
 	vector<Value> values;
 	if (!type.IsIntegral()) {
@@ -5064,14 +5058,13 @@ static vector<Value> ShortRangeValues(const vector<ColumnCondition> &conditions,
 	}
 	optional_ptr<const BoundConstantExpression> lower;
 	optional_ptr<const BoundConstantExpression> upper;
-	for (auto &condition : conditions) {
-		auto &expr = condition.expr.get();
-		if (!BoundComparisonExpression::IsComparison(expr)) {
+	for (const Expression &condition : conditions) {
+		if (!BoundComparisonExpression::IsComparison(condition)) {
 			continue;
 		}
 		ExpressionType comparison_type;
-		auto constant =
-		    ExpressionFilter::TryGetColumnConstantComparison(expr.Cast<BoundFunctionExpression>(), comparison_type);
+		auto constant = ExpressionFilter::TryGetColumnConstantComparison(condition.Cast<BoundFunctionExpression>(),
+		                                                                 comparison_type);
 		if (constant && ConstantFilterCombiner::IsLowerBound(comparison_type)) {
 			lower = constant;
 		} else if (constant && ConstantFilterCombiner::IsUpperBound(comparison_type)) {
@@ -5093,13 +5086,13 @@ static vector<Value> ShortRangeValues(const vector<ColumnCondition> &conditions,
 }
 
 //! Append the partition values of the files that can pass the filter on an identity partition column, false when the
-//! filter does not limit them to a list. A file has one value of the column, so is_settled tells whether the value
-//! decides the whole filter.
+//! filter does not limit them to a list. is_settled tells that the statistics of the column rule out no more files, as
+//! a file has only one value of it.
 static bool CollectIdentityPartitionValues(const ColumnFilterInfo &column_filter, vector<string> &partition_values,
                                            bool &is_settled) {
 	auto &type = column_filter.column_type;
-	vector<ColumnCondition> conditions;
-	CollectColumnConditions(*column_filter.table_filter->expr, false, conditions);
+	vector<reference<const Expression>> conditions;
+	CollectColumnConditions(*column_filter.table_filter->expr, conditions);
 	// the condition that lists the values, so they all pass it
 	optional_ptr<const Expression> list;
 	auto convert = [&](const Value &constant, vector<string> &values) {
@@ -5113,16 +5106,19 @@ static bool CollectIdentityPartitionValues(const ColumnFilterInfo &column_filter
 			return false;
 		}
 		auto stats = BaseStatistics::FromConstant(*cast);
-		for (auto &condition : conditions) {
-			if (&condition.expr.get() == list.get()) {
+		for (const Expression &condition : conditions) {
+			if (&condition == list.get()) {
 				continue;
 			}
-			auto result = ExpressionFilter::CheckExpressionStatistics(condition.expr.get(), stats);
+			auto result = ExpressionFilter::CheckExpressionStatistics(condition, stats);
 			if (result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 			    result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
 				return true;
 			}
-			if (result != FilterPropagateResult::FILTER_ALWAYS_TRUE && !condition.is_optional) {
+			// the statistics are checked with a client context, so they decide more functions than the value does here,
+			// but no more of DuckDB's own filter functions, such as the bloom filter of a join
+			if (result != FilterPropagateResult::FILTER_ALWAYS_TRUE &&
+			    !ExpressionFilter::ContainsInternalTableFilterFunction(condition)) {
 				is_settled = false;
 			}
 		}
@@ -5133,9 +5129,9 @@ static bool CollectIdentityPartitionValues(const ColumnFilterInfo &column_filter
 		values.push_back(std::move(value));
 		return true;
 	};
-	for (auto &condition : conditions) {
+	for (const Expression &condition : conditions) {
 		is_settled = true;
-		list = condition.expr.get();
+		list = condition;
 		if (CollectEqualityPartitionValues(*list, convert, partition_values) && !partition_values.empty()) {
 			return true;
 		}

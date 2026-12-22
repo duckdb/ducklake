@@ -434,6 +434,17 @@ EXPLAIN ANALYZE SELECT * FROM ducklake.b WHERE k IN (0, 2) AND (k = 2 OR i > 100
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
 
+# also when the filter is only a hint for the scan
+query II
+EXPLAIN ANALYZE SELECT sum(i) FILTER (WHERE k % 4 = 2), sum(i) FILTER (WHERE k % 4 = 3) FROM ducklake.b WHERE k IN (0, 2)
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query II
+SELECT sum(i) FILTER (WHERE k % 4 = 2), sum(i) FILTER (WHERE k % 4 = 3) FROM ducklake.b WHERE k IN (0, 2)
+----
+5	NULL
+
 # equal numbers of another type can have different texts, and a range of thousands of values is not a list
 statement ok
 CREATE TABLE ducklake.f (f DOUBLE, k INTEGER)
