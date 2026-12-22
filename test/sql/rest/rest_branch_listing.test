@@ -108,12 +108,12 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (BRANC
 query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/branches', '')
 ----
-501	Serving a branch of a DuckLake through REST is not supported yet
+501	DuckLake "rest_lake" was attached again at another branch than the one it is served at: attach it as it was served, or serve the other branch under a prefix of its own
 
 statement error
 FROM ducklake_branches('client')
 ----
-Serving a branch of a DuckLake through REST is not supported yet
+DuckLake "rest_lake" was attached again at another branch than the one it is served at: attach it as it was served, or serve the other branch under a prefix of its own
 
 statement ok rest_db:rest_server_con
 DETACH rest_lake

@@ -603,21 +603,22 @@ string DuckLakeUtil::InlinedStorageExpression(DuckLakeMetadataManager &metadata_
 	return expression;
 }
 
-vector<string> DuckLakeUtil::InlinedDataToSQL(DuckLakeTransaction &transaction, ColumnDataCollection &data) {
+vector<string> DuckLakeUtil::InlinedDataToSQL(ClientContext &context, DuckLakeTransaction &transaction,
+                                              ColumnDataCollection &data) {
 	auto &metadata_manager = transaction.GetMetadataManager();
-	auto context = transaction.context.lock();
 	vector<string> rows;
 	rows.reserve(data.Count());
 	for (auto &chunk : data.Chunks()) {
 		for (idx_t r = 0; r < chunk.size(); r++) {
-			rows.push_back(ChunkRowToSQL(metadata_manager, *context, chunk, r));
+			rows.push_back(ChunkRowToSQL(metadata_manager, context, chunk, r));
 		}
 	}
 	return rows;
 }
 
-void DuckLakeUtil::CopyExtensionSettings(ClientContext &from, ClientContext &to) {
-	auto &db_config = DBConfig::GetConfig(from);
+vector<pair<idx_t, Value>> DuckLakeUtil::GetExtensionSettings(Context &from) {
+	vector<pair<idx_t, Value>> result;
+	auto &db_config = DBConfig::GetConfig(from.GetDatabase());
 	for (auto &entry : db_config.GetExtensionSettings()) {
 		auto &option = entry.second;
 		if (!option.setting_index.IsValid()) {
@@ -627,20 +628,36 @@ void DuckLakeUtil::CopyExtensionSettings(ClientContext &from, ClientContext &to)
 		}
 		auto setting_index = option.setting_index.GetIndex();
 		// these change the types or values read from the metadata and data files
-		static const case_insensitive_set_t READ_SETTINGS {"binary_as_string",    "pg_use_text_protocol",
-		                                                   "pg_query_mode",       "pg_use_binary_copy",
-		                                                   "pg_array_as_varchar", "pg_numeric_as_varchar"};
+		static const case_insensitive_set_t READ_SETTINGS {"binary_as_string",
+		                                                   "pg_use_text_protocol",
+		                                                   "pg_query_mode",
+		                                                   "pg_use_binary_copy",
+		                                                   "pg_array_as_varchar",
+		                                                   "pg_numeric_as_varchar",
+		                                                   "pg_use_information_schema_introspection"};
 		if (READ_SETTINGS.count(entry.first.GetIdentifierName())) {
-			ClientConfig::GetConfig(to).user_settings.SetUserSetting(setting_index, option.default_value);
+			result.emplace_back(setting_index, option.default_value);
 			continue;
 		}
-		if (!ClientConfig::GetConfig(from).user_settings.IsSet(setting_index)) {
+		auto client_config = from.TryGetClientConfig();
+		if (!client_config || !client_config->user_settings.IsSet(setting_index)) {
 			continue;
 		}
 		Value value;
 		from.TryGetCurrentUserSetting(setting_index, value);
-		ClientConfig::GetConfig(to).user_settings.SetUserSetting(setting_index, std::move(value));
+		result.emplace_back(setting_index, std::move(value));
 	}
+	return result;
+}
+
+void DuckLakeUtil::ApplyExtensionSettings(const vector<pair<idx_t, Value>> &settings, ClientContext &to) {
+	for (auto &entry : settings) {
+		ClientConfig::GetConfig(to).user_settings.SetUserSetting(entry.first, entry.second);
+	}
+}
+
+void DuckLakeUtil::CopyExtensionSettings(ClientContext &from, ClientContext &to) {
+	ApplyExtensionSettings(GetExtensionSettings(from.GetContext()), to);
 }
 
 void DuckLakeUtil::ResetExtensionSettings(ClientContext &context, const vector<string> &names) {
@@ -732,7 +749,7 @@ static string ParseDeleteThreshold(ClientContext &, const string &, const Value 
 	if (!(threshold >= 0 && threshold <= 1)) {
 		throw BinderException("The rewrite_delete_threshold must be between 0 and 1");
 	}
-	return to_string(threshold);
+	return Value::DOUBLE(threshold).ToString();
 }
 
 static string ParseInterval(ClientContext &, const string &option, const Value &val) {

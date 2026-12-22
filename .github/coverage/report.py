@@ -19,8 +19,9 @@ def render(arguments):
     sys.path.insert(0, str(REPOSITORY / "duckdb" / "scripts" / "ci"))
     import run_tests
 
-    unittest = arguments.build_dir / "test" / "unittest"
-    result = run_tests.generate_coverage_report(REPOSITORY, str(unittest), arguments.profiles, arguments.output)
+    # The tests run in the DuckDB shell, test/unittest is a script that starts it
+    shell = arguments.build_dir / "duckdb"
+    result = run_tests.generate_coverage_report(REPOSITORY, str(shell), arguments.profiles, arguments.output)
     if result != 0:
         return result
     # The check compares the same lines as the HTML report, so it applies the lcovrc and the genhtml filters too

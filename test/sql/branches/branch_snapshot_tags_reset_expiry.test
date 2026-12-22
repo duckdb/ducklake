@@ -1,0 +1,341 @@
+# name: test/sql/branches/branch_snapshot_tags_reset_expiry.test
+# description: what the tags of a reset branch keep of main, and a tag that a reset brings back without its snapshot
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# ta names snapshot 1 of main and tb snapshot 2, dev continues from snapshot 5, main drops both tags at 7 and 8
+statement ok
+CALL ducklake_create_tag('dl', 'ta', version => 1)
+
+statement ok
+CALL ducklake_create_tag('dl', 'tb', version => 2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_drop_tag('dl', 'ta')
+
+statement ok
+CALL ducklake_drop_tag('dl', 'tb')
+
+# the snapshots of main that an expiry of the versions 1, 2 and 7 would remove
+statement ok
+SET VARIABLE expirable = $q$SELECT list(snapshot_id ORDER BY snapshot_id)
+FROM ducklake_expire_snapshots('dl', dry_run => true, versions => [1, 2, 7])$q$
+
+set variable expirable <variable:expirable>
+
+# dev reads both tags, they keep the snapshots 1 and 2
+query I
+{expirable}
+----
+[7]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev holds the snapshots 6 to 8, it ends ta at 7, which releases snapshot 1, and tags its snapshot 7 at 8
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_drop_tag('dev', 'ta')
+
+statement ok
+CALL ducklake_create_tag('dev', 'own')
+
+query I
+{expirable}
+----
+[1, 7]
+
+statement ok
+DETACH dev
+
+# main resets dev to its snapshot 6, below its end of ta, so the name reads ta again and snapshot 1 is kept again
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+query I
+{expirable}
+----
+[7]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT tag_name, snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+ta	1
+tb	2
+
+# the new row ends both tags, no attach lists either
+statement ok
+CALL ducklake_drop_tag('dev', 'ta')
+
+statement ok
+CALL ducklake_drop_tag('dev', 'tb')
+
+query II
+SELECT (SELECT count(*) FROM ducklake_tags('dev')), (SELECT count(*) FROM ducklake_tags('dl'))
+----
+0	0
+
+# the row without a name ended ta alone, it reads tb on at its old head and keeps snapshot 2
+query I
+{expirable}
+----
+[1, 7]
+
+query IIIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+WHERE branch_id <> 0 ORDER BY branch_id, tag_name
+----
+1	ta	0	4	7
+2	ta	0	4	7
+2	tb	0	5	8
+
+# own names snapshot 7 of the row without a name and keeps nothing of main
+query IIIII
+SELECT tag_name, snapshot_id, snapshot_branch_id, begin_snapshot, branch_id FROM meta.ducklake_snapshot_tag
+WHERE branch_id <> 0
+----
+own	7	1	8	1
+
+# the expiry removes the snapshots 1 and 7 of main and no snapshot of a branch
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [1, 2, 7])
+----
+[1, 7]
+
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+       (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+----
+[0, 2, 3, 4, 5, 6, 8, 9, 10]	[6, 7, 8]
+
+statement ok
+DETACH dev
+
+# the drop of the name removes both rows, snapshot 2 is free
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', dry_run => true, versions => [2])
+----
+[2]
+
+# early names snapshot 12 of main, eve continues from snapshot 13
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+CALL ducklake_create_tag('dl', 'early', version => 12)
+
+statement ok
+CALL ducklake_create_branch('dl', 'eve')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS eve (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'eve', DATA_INLINING_ROW_LIMIT 0)
+
+# eve holds the snapshots 14 to 16 and ends the tag at 15
+statement ok
+INSERT INTO eve.t VALUES (40)
+
+statement ok
+CALL ducklake_drop_tag('eve', 'early')
+
+statement ok
+INSERT INTO eve.t VALUES (41)
+
+# main drops the tag, no lineage reads it and the expiry removes the snapshot it named
+statement ok
+CALL ducklake_drop_tag('dl', 'early')
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [12])
+----
+[12]
+
+statement ok
+DETACH eve
+
+# main resets eve to its snapshot 14, below its end of the tag
+statement ok
+CALL ducklake_reset_branch('dl', 'eve', version => 14)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	NULL	0	13
+4	eve	3	14
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS eve (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'eve', DATA_INLINING_ROW_LIMIT 0)
+
+# the name lists the tag again, the snapshot it names is gone and a read by it ends
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('eve')
+----
+early	12	true
+
+statement error
+SELECT list(i ORDER BY i) FROM eve.t AT (VERSION => 'early')
+----
+No snapshot found at version early
+
+# the name is taken, the new row moves the tag once it holds a snapshot of its own
+statement error
+CALL ducklake_create_tag('eve', 'early')
+----
+A snapshot tag with the name "early" already exists
+
+statement ok
+INSERT INTO eve.t VALUES (42)
+
+statement ok
+CALL ducklake_replace_tag('eve', 'early')
+
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('eve')
+----
+early	15	false
+
+query I
+SELECT list(i ORDER BY i) FROM eve.t AT (VERSION => 'early')
+----
+[1, 2, 3, 40, 42]
+
+# late names snapshot 18 of main, fay continues from snapshot 19
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+CALL ducklake_create_tag('dl', 'late', version => 18)
+
+statement ok
+CALL ducklake_create_branch('dl', 'fay')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fay (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'fay', DATA_INLINING_ROW_LIMIT 0)
+
+# fay holds the snapshots 20 to 22 and moves the tag to its snapshot 20 at 21
+statement ok
+INSERT INTO fay.t VALUES (50)
+
+statement ok
+CALL ducklake_replace_tag('fay', 'late')
+
+statement ok
+INSERT INTO fay.t VALUES (51)
+
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('fay')
+----
+late	20	false
+
+# eve commits two rows and holds a snapshot 18 of its own, the id of the snapshot of main the expiry takes
+statement ok
+INSERT INTO eve.t VALUES (43)
+
+statement ok
+INSERT INTO eve.t VALUES (44)
+
+# main drops the tag, no lineage reads the row of main any more and the expiry removes the snapshot it named
+statement ok
+CALL ducklake_drop_tag('dl', 'late')
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [18])
+----
+[18]
+
+statement ok
+DETACH fay
+
+# main resets fay to its snapshot 20, below its move of the tag
+statement ok
+CALL ducklake_reset_branch('dl', 'fay', version => 20)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fay (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'fay', DATA_INLINING_ROW_LIMIT 0)
+
+# the name lists the row of main again, the snapshot it names is gone and a read by it ends
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('fay')
+----
+late	18	true
+
+statement error
+SELECT list(i ORDER BY i) FROM fay.t AT (VERSION => 'late')
+----
+No snapshot found at version late
+
+# the one snapshot 18 that stands is the one of eve
+query I
+SELECT branch_id FROM meta.ducklake_snapshot WHERE snapshot_id = 18
+----
+4
+
+# a drop of the tag is the first commit of the new row, the name lists no tag and is free
+statement ok
+CALL ducklake_drop_tag('fay', 'late')
+
+query I
+SELECT count(*) FROM ducklake_tags('fay')
+----
+0
+
+statement ok
+CALL ducklake_create_tag('fay', 'late')
+
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('fay')
+----
+late	21	false
+
+query I
+SELECT list(i ORDER BY i) FROM fay.t AT (VERSION => 'late')
+----
+[1, 2, 3, 4, 50]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH fay
+
+statement ok
+DETACH eve
+
+statement ok
+DETACH dl

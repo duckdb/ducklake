@@ -1,0 +1,44 @@
+# name: test/sql/branches/sqlite_wal_branch_rebase_concurrent_functions.test
+# description: on a SQLite catalog in WAL mode a rebase beside commits of main and branch functions, in both orders
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, the commits here that make one attempt end with one
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# in WAL mode a commit runs while another transaction is open on the catalog
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
+
+# a transaction of main keeps the snapshot of its first read
+statement ok
+SET VARIABLE main_reads = ['snapshot']
+
+set variable writer_catalog meta
+
+include test/template/branch_rebase_concurrent_functions_1.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_rebase_concurrent_functions_2.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_merge_named_files.test_template
+
+statement ok
+DETACH dl

@@ -19,11 +19,11 @@ ATTACH 'ducklake:rest:{rest_server}' AS c
 statement ok
 SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'c')
 
-# a client attaches at no branch but main, the statement fails as the attach does and the client stays
+# the prefix of main returns no branch, the statement fails as the attach does and the client stays
 statement error
 ATTACH OR REPLACE 'ducklake:rest:{rest_server}' AS c (BRANCH 'dev')
 ----
-BRANCH attaches through a REST catalog are not supported yet
+The DuckLake REST server does not serve branch "dev" under "rest_lake": a branch is served under a prefix of its own
 
 query II
 SELECT database_oid = getvariable('oid'), (SELECT list(i ORDER BY i) FROM c.t)
@@ -90,7 +90,7 @@ FROM duckdb_databases() WHERE database_name = 'rest_lake'
 true	[42]
 
 query II
-SELECT status, response::VARCHAR LIKE '%Serving a branch of a DuckLake through REST is not supported yet%'
+SELECT status, response::VARCHAR LIKE '%was attached again at another branch than the one it is served at%'
     FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '')
 ----
 501	true
@@ -98,7 +98,7 @@ SELECT status, response::VARCHAR LIKE '%Serving a branch of a DuckLake through R
 statement error
 SELECT list(i ORDER BY i) FROM c.t
 ----
-Serving a branch of a DuckLake through REST is not supported yet
+DuckLake "rest_lake" was attached again at another branch than the one it is served at
 
 # attached anew at main it is served again, the client reads and commits
 statement ok rest_db:rest_server_con

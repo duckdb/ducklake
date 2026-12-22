@@ -1,0 +1,112 @@
+# name: test/sql/add_files/add_files_cached_path_reused_compaction.test
+# description: A merge or rewrite of an added file does not write the cached blocks of another file that had its path
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# keeps local files in the external file cache, as remote files are by default
+statement ok
+SET cache_local_files = true
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/add_files_cached_path_reused_compaction',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+COPY (SELECT 2 AS id, 'new' AS v) TO '{DATA_PATH}/add_files_cached_path_reused_merged.parquet'
+
+statement ok
+CREATE TABLE lake.merged (id INTEGER, v VARCHAR)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'merged', '{DATA_PATH}/add_files_cached_path_reused_merged.parquet')
+
+# the path as the lake lists it, which is the key of the cache entry
+statement ok
+SET VARIABLE merged_file = (SELECT data_file FROM ducklake_list_files('lake', 'merged'))
+
+statement ok
+INSERT INTO lake.merged VALUES (3, 'ins')
+
+# the path holds another file for a while, which this process reads and caches
+statement ok
+COPY (SELECT 1 AS id, 'old' AS v) TO '{DATA_PATH}/add_files_cached_path_reused_merged.parquet'
+
+query IT
+FROM read_parquet(getvariable('merged_file'))
+----
+1	old
+
+statement ok
+COPY (SELECT 2 AS id, 'new' AS v) TO '{DATA_PATH}/add_files_cached_path_reused_merged.parquet'
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('lake', 'merged')
+----
+2	1
+
+# the merged file holds the row of the added file
+query IT
+FROM lake.merged ORDER BY id
+----
+2	new
+3	ins
+
+query I
+SELECT data_file = getvariable('merged_file') FROM ducklake_list_files('lake', 'merged')
+----
+false
+
+statement ok
+COPY (SELECT unnest([2, 3, 4]) AS id, 'new' AS v) TO '{DATA_PATH}/add_files_cached_path_reused_rewritten.parquet'
+
+statement ok
+CREATE TABLE lake.rewritten (id INTEGER, v VARCHAR)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'rewritten', '{DATA_PATH}/add_files_cached_path_reused_rewritten.parquet')
+
+statement ok
+SET VARIABLE rewritten_file = (SELECT data_file FROM ducklake_list_files('lake', 'rewritten'))
+
+query I
+DELETE FROM lake.rewritten WHERE id = 3
+----
+1
+
+# the path holds another file for a while, which this process reads and caches
+statement ok
+COPY (SELECT unnest([1, 5, 6]) AS id, 'old' AS v) TO '{DATA_PATH}/add_files_cached_path_reused_rewritten.parquet'
+
+query IT
+FROM read_parquet(getvariable('rewritten_file')) ORDER BY id
+----
+1	old
+5	old
+6	old
+
+statement ok
+COPY (SELECT unnest([2, 3, 4]) AS id, 'new' AS v) TO '{DATA_PATH}/add_files_cached_path_reused_rewritten.parquet'
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('lake', 'rewritten', delete_threshold => 0)
+----
+1	1
+
+# the rewritten file holds the rows of the added file that were not deleted
+query IT
+FROM lake.rewritten ORDER BY id
+----
+2	new
+4	new
+
+query I
+SELECT data_file = getvariable('rewritten_file') FROM ducklake_list_files('lake', 'rewritten')
+----
+false

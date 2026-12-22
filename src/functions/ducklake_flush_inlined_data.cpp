@@ -391,7 +391,7 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 	}
 
 	// Register the delete files
-	transaction.AddDeletes(table_id, std::move(delete_files));
+	transaction.AddDeletes(context, table_id, std::move(delete_files));
 	transaction.MarkInlinedFileDeletionsFlushed(table_id, snapshot.snapshot_id);
 }
 
@@ -401,7 +401,7 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, TableFunctionBindInput &input,
                                                         TableIndex bind_index, vector<Identifier> &return_names) {
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	ducklake_catalog.VerifyWritable();
+	DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, ducklake_catalog);
 	if (ducklake_catalog.OnBranch()) {
 		ducklake_catalog.ThrowUnsupportedOnBranch("flushing inlined data");
 	}

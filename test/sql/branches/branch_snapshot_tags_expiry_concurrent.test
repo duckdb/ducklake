@@ -1,0 +1,103 @@
+# name: test/sql/branches/branch_snapshot_tags_expiry_concurrent.test
+# description: a tag change of a branch beside an expiry of that branch from a second connection
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_snapshot_tags_expiry_concurrent.test_template
+
+# the other order is left out of the template, an open expiry holds the write lock of a SQLite catalog
+statement ok con2
+SET SESSION ducklake_retry_wait_ms = 0
+
+# an expiry of the snapshots 9 and 10 of dev is open while a tag on 10 commits at 17, the commit at 18 keeps 10
+statement ok con1
+BEGIN
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [9, 10]) ORDER BY snapshot_id
+----
+9
+10
+
+statement ok con2
+CALL ducklake_create_tag('dev', 'contended', version => 10)
+
+statement ok con1
+COMMIT
+
+# an expiry that finds nothing left at its commit writes no snapshot, kept names 11 at 19
+statement ok con1
+BEGIN
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [11])
+----
+11
+
+statement ok con2
+CALL ducklake_create_tag('dev', 'kept', version => 11)
+
+statement ok con1
+COMMIT
+
+# the transaction of an expiry reads before a tag on 12 commits at 20, its commit sees the tag and takes nothing
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM dev.t
+----
+7
+
+statement ok con1
+CALL ducklake_create_tag('dev', 'keep', version => 12)
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [12])
+----
+12
+
+statement ok con2
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 16
+ORDER BY snapshot_id
+----
+17	created_tag:"contended"
+18	expired_snapshot:9
+19	created_tag:"kept"
+20	created_tag:"keep"
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+[3, 6, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+contended	10	17
+held	6	13
+keep	12	20
+kept	11	19
+
+# every snapshot of every lineage has its changes row
+query I
+SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE c.snapshot_id IS NULL
+----
+0
+
+include test/template/branch_write_invariants.test_template

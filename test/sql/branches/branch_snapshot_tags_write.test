@@ -1,0 +1,1481 @@
+# name: test/sql/branches/branch_snapshot_tags_write.test
+# description: a branch attach creates, moves and drops snapshot tags that name its own snapshots, in its own view
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+# four tags of main in front of the fork, old alone names the snapshot 2
+statement ok
+CALL ducklake_create_tag('dl', 'old', version => 2)
+
+statement ok
+CALL ducklake_create_tag('dl', 'moved', version => 3)
+
+statement ok
+CALL ducklake_create_tag('dl', 'kept', version => 4)
+
+statement ok
+CALL ducklake_create_tag('dl', 'first', version => 4)
+
+# dev forks from main at its head, the snapshot 8
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# past the fork main creates a tag at its snapshot 10 and drops old at 11
+statement ok
+CALL ducklake_create_tag('dl', 'late', version => 3)
+
+statement ok
+CALL ducklake_drop_tag('dl', 'old')
+
+# the statements an attach logged in their order, quotes undoubled and the capped segments of its chain as a token
+statement ok
+CREATE MACRO attach_statements(attach, fork) AS TABLE
+SELECT row_number() OVER (ORDER BY timestamp) AS position,
+       regexp_replace(regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g'),
+    '\(([a-z_]+\.)?"?_?[a-z_]*branch_id"? = 0 AND ([a-z_]+\.)?"?[a-z_]*snapshot[a-z_]*"? <= ' || fork || '\)',
+    'CAPPED', 'g') AS query
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach
+
+# the statements of the commits of dev that are logged below, under the name the test gives each commit
+statement ok
+CREATE TEMP TABLE logged (commit_name VARCHAR, position BIGINT, query VARCHAR)
+
+# the statements of the batch of such a commit that name a table of the catalog, in their order
+statement ok
+CREATE MACRO batch_statements(name) AS TABLE
+SELECT commit_name, row_number() OVER (PARTITION BY commit_name ORDER BY place) AS position, statement
+FROM (SELECT commit_name, trim(unnest(string_split(query, ';'))) AS statement,
+             generate_subscripts(string_split(query, ';'), 1) AS place
+      FROM logged WHERE commit_name LIKE name AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+WHERE statement LIKE '%ducklake_%'
+
+# the tag rows of a branch on a snapshot of another branch, its tag rows and ends dated at its fork, the ends of no row
+statement ok
+SET VARIABLE stray_tag_rows = $q$SELECT
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
+        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
+       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
+          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
+        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
+                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))$q$
+
+set variable stray_tag_rows <variable:stray_tag_rows>
+
+# the state of the lake is recorded here and after every statement dev is refused
+include test/template/branch_lake_state.test_template
+
+# a tag written on a branch names a snapshot of that branch, dev has none before its first commit
+statement error
+CALL ducklake_create_tag('dev', 'start')
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_replace_tag('dev', 'moved')
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+include test/template/branch_lake_state.test_template
+
+# a change of the expiry time is a new row of the branch that keeps the inherited snapshot
+statement error
+CALL ducklake_set_tag_expiry('dev', 'kept', NULL)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+4	1
+
+statement ok
+DELETE FROM lake_state
+
+include test/template/branch_lake_state.test_template
+
+# the drop of an inherited tag names no snapshot, it is the first commit of dev
+statement ok
+CALL ducklake_drop_tag('dev', 'first')
+
+include test/template/branch_write_invariants.test_template
+
+# no tag row of a branch names a snapshot of another branch or is dated at its fork, no end is without its row
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+# the tag is ended for dev alone, main stands above that commit and lists it
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+kept	4	7
+moved	3	6
+old	2	5
+
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+       (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 1 AND changes_made = 'dropped_tag:"first"')
+----
+11	9
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') ORDER BY tag_name
+----
+first	4	8
+kept	4	7
+late	3	10
+moved	3	6
+
+# a tag without a version names the snapshot the transaction reads, behind the first commit that is one of dev
+statement ok
+CALL ducklake_create_tag('dev', 'start')
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+include test/template/branch_lake_state.test_template
+
+# the two commits of dev moved its own rows alone, no row of main, no counter, no stats row and no file
+query II
+SELECT count(DISTINCT branch_1), count(DISTINCT (main, id_counter, row_counters, table_stats, files)) FROM lake_state
+----
+2	1
+
+statement ok
+DELETE FROM lake_state
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dev') WHERE tag_name = 'start'
+----
+start	9	10	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'start')
+----
+[1, 2, 3]
+
+# a data commit of dev, a tag without a version behind it names its snapshot
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+CALL ducklake_create_tag('dev', 'row')
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(DISTINCT branch_1), count(DISTINCT (main, id_counter, row_counters, table_stats, files)) FROM lake_state
+----
+2	1
+
+statement ok
+DELETE FROM lake_state
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dev') WHERE tag_name = 'row'
+----
+row	11	12	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'row')
+----
+[1, 2, 3, 10]
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_lake_state.test_template
+
+# a tag with a version of dev, the commit is logged
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_tag('dev', 'pick', version => 11)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO logged SELECT 'create', position, query FROM attach_statements('dev', 8)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+# the attempt reads the changes of dev above its snapshot, the tagged snapshot by its pair and the branch rows
+query IIII
+SELECT count(*), count(*) FILTER (WHERE position = 1 AND query LIKE '%c.snapshot_id > 13 AND c.branch_id = 1 %'),
+       count(*) FILTER (WHERE position = 2 AND query LIKE
+           '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = 1 AND snapshot_id = 11)%'),
+       count(*) FILTER (WHERE position = 3 AND query LIKE
+           '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM %ducklake_branch;%')
+FROM logged WHERE commit_name = 'create'
+----
+4	1	1	1
+
+# the batch is the snapshot row of branch 1, the birth of the tag with the branch of its snapshot and the changes row
+query IIII
+SELECT count(*),
+       count(*) FILTER (WHERE position = 1 AND statement LIKE 'INSERT INTO %ducklake_snapshot (snapshot_id, ' ||
+           'snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (14, %, 1, 2, 5, 1)'),
+       count(*) FILTER (WHERE position = 2 AND statement LIKE 'INSERT INTO %ducklake_snapshot_tag (tag_name, ' ||
+           'snapshot_id, snapshot_branch_id, begin_snapshot, expires_at, branch_id) VALUES (''pick'', 11, 1, 14, ' ||
+           'NULL, 1)'),
+       count(*) FILTER (WHERE position = 3 AND statement LIKE 'INSERT INTO %ducklake_snapshot_changes (snapshot_id, ' ||
+           'changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (14, ''created_tag:"pick"'', ' ||
+           'NULL, NULL, NULL, 1)%')
+FROM batch_statements('create')
+----
+3	1	1	1
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dev') WHERE tag_name = 'pick'
+----
+pick	11	14	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'pick')
+----
+[1, 2, 3, 10]
+
+# the tag moves to another snapshot of dev
+statement ok
+CALL ducklake_replace_tag('dev', 'pick', version => 13)
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dev') WHERE tag_name = 'pick'
+----
+pick	13	15	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'pick')
+----
+[1, 2, 3, 10, 11]
+
+# the snapshot it named reads on by its id
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 11)
+----
+[1, 2, 3, 10]
+
+# a move names the snapshot the tag is expected at
+statement error
+CALL ducklake_replace_tag('dev', 'pick', version => 9, expected_snapshot => 11)
+----
+The snapshot tag "pick" names snapshot 13, not the expected snapshot 11
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_replace_tag('dev', 'pick', version => 9, expected_snapshot => 13)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO logged SELECT 'replace', position, query FROM attach_statements('dev', 8)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+# the batch ends the row of dev by its birth through the chain of dev, then bears the new row, the changes hold both
+query IIIII
+SELECT count(*),
+       count(*) FILTER (WHERE position = 1 AND statement LIKE
+           'INSERT INTO %ducklake_snapshot (%) VALUES (16, %, 1, 2, 5, 1)'),
+       count(*) FILTER (WHERE position = 2 AND statement LIKE 'INSERT INTO %ducklake_snapshot_tag_visibility ' ||
+           '(branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot) SELECT 1, %'
+           AND statement LIKE '% = ''pick'' AND t.branch_id = 1 AND t.begin_snapshot = 15 AND ' ||
+               '(CAPPED OR t.branch_id = 1) AND %'
+           AND statement LIKE '% AND (CAPPED OR vis.branch_id = 1) AND %'),
+       count(*) FILTER (WHERE position = 3 AND statement LIKE 'INSERT INTO %ducklake_snapshot_tag (tag_name, ' ||
+           'snapshot_id, snapshot_branch_id, begin_snapshot, expires_at, branch_id) VALUES (''pick'', 9, 1, 16, ' ||
+           'NULL, 1)'),
+       count(*) FILTER (WHERE position = 4 AND statement LIKE 'INSERT INTO %ducklake_snapshot_changes (%) VALUES ' ||
+           '(16, ''created_tag:"pick",dropped_tag:"pick"'', NULL, NULL, NULL, 1)%')
+FROM batch_statements('replace')
+----
+4	1	1	1	1
+
+# the attempt reads what the creation read, with the new snapshot of the tag
+query IIII
+SELECT count(*), count(*) FILTER (WHERE position = 1 AND query LIKE '%c.snapshot_id > 15 AND c.branch_id = 1 %'),
+       count(*) FILTER (WHERE position = 2 AND query LIKE
+           '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = 1 AND snapshot_id = 9)%'),
+       count(*) FILTER (WHERE position = 3 AND query LIKE
+           '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM %ducklake_branch;%')
+FROM logged WHERE commit_name = 'replace'
+----
+4	1	1	1
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dev') WHERE tag_name = 'pick'
+----
+pick	9	16	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'pick')
+----
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 13)
+----
+[1, 2, 3, 10, 11]
+
+# an expiry time ahead of the clock, and none again
+statement ok
+CALL ducklake_set_tag_expiry('dev', 'pick', TIMESTAMPTZ '2100-01-01 00:00:00+00')
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at = TIMESTAMPTZ '2100-01-01 00:00:00+00'
+FROM ducklake_tags('dev') WHERE tag_name = 'pick'
+----
+pick	9	17	true
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'pick')
+----
+[1, 2, 3]
+
+statement ok
+CALL ducklake_set_tag_expiry('dev', 'pick', NULL)
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dev') WHERE tag_name = 'pick'
+----
+pick	9	18	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'pick')
+----
+[1, 2, 3]
+
+statement ok
+CALL ducklake_drop_tag('dev', 'pick')
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+include test/template/branch_lake_state.test_template
+
+# the six tag commits of dev moved its own rows alone
+query II
+SELECT count(DISTINCT branch_1), count(DISTINCT (main, id_counter, row_counters, table_stats, files)) FROM lake_state
+----
+2	1
+
+statement ok
+DELETE FROM lake_state
+
+# the name is gone, the snapshot it named reads on by its id
+statement error
+SELECT * FROM dev.t AT (VERSION => 'pick')
+----
+No snapshot tag with the name "pick" exists, nor does a branch
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 9)
+----
+[1, 2, 3]
+
+# dev stands above the snapshots at which main created late and dropped old
+query III
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 0 AND changes_made = 'created_tag:"late"'),
+       (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 0 AND changes_made = 'dropped_tag:"old"')
+----
+19	10	11
+
+# it lists the inherited tags as they stood at its fork beside its own
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dev') ORDER BY tag_name
+----
+kept	4	7	NULL
+moved	3	6	NULL
+old	2	5	NULL
+row	11	12	NULL
+start	9	10	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'old')
+----
+[1]
+
+statement error
+SELECT * FROM dev.t AT (VERSION => 'late')
+----
+No snapshot tag with the name "late" exists, nor does a branch
+
+# main commits up to the head of dev
+loop i 0 8
+
+statement ok
+INSERT INTO dl.t VALUES (100 + {i})
+
+endloop
+
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 1 AND contains(changes_made, '_tag:'))
+----
+19	19
+
+# it lists its own tags alone, a name of dev is unknown to it
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dl') ORDER BY tag_name
+----
+first	4	8	NULL
+kept	4	7	NULL
+late	3	10	NULL
+moved	3	6	NULL
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'start')
+----
+No snapshot tag with the name "start" exists, nor does a branch
+
+# with commits of its own dev is still refused a tag row that names an inherited snapshot, the fork or one below it
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_create_tag('dev', 'pick', version => 8)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_create_tag('dev', 'pick', version => 3)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_replace_tag('dev', 'row', version => 8)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_replace_tag('dev', 'moved', version => 4)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_set_tag_expiry('dev', 'kept', TIMESTAMPTZ '2100-01-01 00:00:00+00')
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+6	1
+
+statement ok
+DELETE FROM lake_state
+
+# the tags the refused calls named read as before
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dev')
+WHERE tag_name IN ('kept', 'moved', 'row') ORDER BY tag_name
+----
+kept	4	7	NULL
+moved	3	6	NULL
+row	11	12	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'row')
+----
+[1, 2, 3, 10]
+
+include test/template/branch_lake_state.test_template
+
+# an inherited tag moves to a snapshot of dev
+statement ok
+CALL ducklake_replace_tag('dev', 'moved', version => 13)
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(DISTINCT branch_1), count(DISTINCT (main, id_counter, row_counters, table_stats, files)) FROM lake_state
+----
+2	1
+
+statement ok
+DELETE FROM lake_state
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dev') WHERE tag_name = 'moved'
+----
+moved	13	20	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'moved')
+----
+[1, 2, 3, 10, 11]
+
+# main commits up to that commit of dev and reads the tag where it was
+statement ok
+INSERT INTO dl.t VALUES (108)
+
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+       (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 1 AND changes_made = 'created_tag:"moved",dropped_tag:"moved"')
+----
+20	20
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dl') WHERE tag_name = 'moved'
+----
+moved	3	6	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'moved')
+----
+[1, 2]
+
+# main dropped old past the fork, the view of dev alone keeps the snapshot 2 of main
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2], dry_run => true)
+----
+
+include test/template/branch_lake_state.test_template
+
+# dev drops the inherited tag, the commit is logged
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_tag('dev', 'old')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO logged SELECT 'drop', position, query FROM attach_statements('dev', 8)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(DISTINCT branch_1), count(DISTINCT (main, id_counter, row_counters, table_stats, files)) FROM lake_state
+----
+2	1
+
+statement ok
+DELETE FROM lake_state
+
+# the batch is one end and no birth, the end names the row main bore at its snapshot 5 through the chain of dev
+query IIII
+SELECT count(*),
+       count(*) FILTER (WHERE position = 2 AND statement LIKE 'INSERT INTO %ducklake_snapshot_tag_visibility ' ||
+           '(branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot) SELECT 1, %'
+           AND statement LIKE '% = ''old'' AND t.branch_id = 0 AND t.begin_snapshot = 5 AND ' ||
+               '(CAPPED OR t.branch_id = 1) AND %'
+           AND statement LIKE '% AND (CAPPED OR vis.branch_id = 1) AND %'),
+       count(*) FILTER (WHERE regexp_matches(statement, 'INSERT INTO \S*ducklake_snapshot_tag \(')),
+       count(*) FILTER (WHERE position = 3 AND statement LIKE 'INSERT INTO %ducklake_snapshot_changes (%) VALUES ' ||
+           '(21, ''dropped_tag:"old"'', NULL, NULL, NULL, 1)%')
+FROM batch_statements('drop')
+----
+3	1	0	1
+
+# the attempt reads the changes of dev and the branch rows, a drop names no snapshot to look up
+query IIII
+SELECT count(*), count(*) FILTER (WHERE position = 1 AND query LIKE '%c.snapshot_id > 20 AND c.branch_id = 1 %'),
+       count(*) FILTER (WHERE position = 2 AND query LIKE
+           '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM %ducklake_branch;%'),
+       count(*) FILTER (WHERE query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %')
+FROM logged WHERE commit_name = 'drop'
+----
+3	1	1	0
+
+# in the three logged commits the only inserts of a snapshot and of its changes are those of branch 1
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(statement, 'INSERT INTO \S*ducklake_snapshot(_changes)? \(')),
+       count(*) FILTER (WHERE regexp_matches(statement, 'INSERT INTO \S*ducklake_snapshot \(.*, 1\)$')),
+       count(*) FILTER (WHERE regexp_matches(statement, 'INSERT INTO \S*ducklake_snapshot_changes \(.*, 1\)'))
+FROM batch_statements('%')
+----
+6	3	3
+
+# a tag commit takes no id, its batch names no counter and no stats table and its attempt reads no counter
+query II
+SELECT (SELECT count(*) FROM batch_statements('%') WHERE statement LIKE '%ducklake_id_counter%'
+        OR statement LIKE '%ducklake_column_id_counter%' OR statement LIKE '%ducklake_table_stats%'),
+       (SELECT count(*) FROM logged WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM%'
+        OR query LIKE '%SELECT table_id, next_column_id FROM%' OR query LIKE '%SELECT table_id, next_row_id%')
+----
+0	0
+
+# the end of the inherited tag names its row by the birth on main, no other text of the three commits names branch 0
+query II
+SELECT count(*) FILTER (WHERE query LIKE '% AND t.branch_id = 0 AND t.begin_snapshot = 5 AND %'),
+       count(*) FILTER (WHERE replace(query, ' AND t.branch_id = 0 AND t.begin_snapshot = 5 AND ', '')
+                              LIKE '%branch_id = 0%')
+FROM logged
+----
+1	0
+
+# they update and delete nothing, write none of four tables that every lineage shares and create or drop no table
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(query, '\b(UPDATE|DELETE)\b')),
+       count(*) FILTER (WHERE regexp_matches(query, '(INSERT INTO|UPDATE|DELETE FROM) \S*ducklake_' ||
+           '(inlined_data_tables|table_column_stats|table_stats|metadata)\b')),
+       count(*) FILTER (WHERE regexp_matches(query, '\b(CREATE|DROP) TABLE\b'))
+FROM logged
+----
+0	0	0
+
+foreach catalog <variable:catalog_type>
+
+# through Quack the client commits a tag change of a branch, one call from the begin to the commit of the batch
+onlyif catalog=quack
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, '^CALL \S*quack_query_by_name\(''meta'', ''BEGIN TRANSACTION; ' ||
+           'INSERT INTO \S*ducklake_snapshot \(.* COMMIT;''\)$')),
+       count(*) FILTER (WHERE query LIKE '%ducklake_commit(%')
+FROM logged
+----
+3	0
+
+# the batch of a Postgres catalog stands behind the setting of the float digits
+onlyif catalog=postgres
+query I
+SELECT count(*) FROM logged
+WHERE regexp_matches(query, '^CALL postgres_execute\(''meta'', ''SET LOCAL extra_float_digits = 3;INSERT INTO ' ||
+          '\S*ducklake_snapshot \(')
+----
+3
+
+endloop
+
+# no chain reads the tag any more, the snapshot is free and the expiry of main removes it
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2], dry_run => true)
+----
+2
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE snapshot_id = 2
+----
+0
+
+# dev reads its table and its tags as before
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 10, 11]
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dev') ORDER BY tag_name
+----
+kept	4	7	NULL
+moved	13	20	NULL
+row	11	12	NULL
+start	9	10	NULL
+
+# main holds a snapshot 12 of its own that nothing keeps, dev tags its snapshot 12
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [12], dry_run => true)
+----
+12
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+CALL ducklake_create_tag('dev', 'shared', version => 12)
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(DISTINCT branch_1), count(DISTINCT (main, id_counter, row_counters, table_stats, files)) FROM lake_state
+----
+2	1
+
+statement ok
+DELETE FROM lake_state
+
+# the tag keeps nothing of main, the expiry of main removes its snapshot 12 and leaves that of dev
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [12], dry_run => true)
+----
+12
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [12])
+----
+1
+
+query I
+SELECT branch_id FROM meta.ducklake_snapshot WHERE snapshot_id = 12
+----
+1
+
+# the tag lists with the time of the snapshot of dev and reads its rows
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, snapshot_time IS NOT NULL FROM ducklake_tags('dev')
+WHERE tag_name = 'shared'
+----
+shared	12	22	true
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'shared')
+----
+[1, 2, 3, 10]
+
+include test/template/branch_lake_state.test_template
+
+# a tag of dev whose time passes
+statement ok
+CALL ducklake_create_tag('dev', 'soon', expires_at => now()::TIMESTAMP + INTERVAL 2 SECOND)
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(DISTINCT branch_1), count(DISTINCT (main, id_counter, row_counters, table_stats, files)) FROM lake_state
+----
+2	1
+
+statement ok
+DELETE FROM lake_state
+
+sleep 2100 milliseconds
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at < now() FROM ducklake_tags('dev') WHERE tag_name = 'soon'
+----
+soon	22	23	true
+
+# an expiry of main lands and writes no end for the tag whose time has passed
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [9])
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE tag_name = 'soon'
+----
+0
+
+# the tag stays listed and its name reads until dev drops it or an expiry of dev ends it
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at < now() FROM ducklake_tags('dev') WHERE tag_name = 'soon'
+----
+soon	22	23	true
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'soon')
+----
+[1, 2, 3, 10, 11]
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+CALL ducklake_drop_tag('dev', 'soon')
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(DISTINCT branch_1), count(DISTINCT (main, id_counter, row_counters, table_stats, files)) FROM lake_state
+----
+2	1
+
+statement ok
+DELETE FROM lake_state
+
+statement error
+SELECT * FROM dev.t AT (VERSION => 'soon')
+----
+No snapshot tag with the name "soon" exists, nor does a branch
+
+# main commits until it stands above the head of dev, then creates a name
+loop i 0 2
+
+statement ok
+INSERT INTO dl.t VALUES (110 + {i})
+
+endloop
+
+statement ok
+CALL ducklake_create_tag('dl', 'both')
+
+query II
+SELECT (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 0 AND changes_made = 'created_tag:"both"'),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+----
+26	24
+
+include test/template/branch_lake_state.test_template
+
+# the name is free on dev, its commit reads the changes of dev alone
+statement ok
+CALL ducklake_create_tag('dev', 'both')
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(DISTINCT branch_1), count(DISTINCT (main, id_counter, row_counters, table_stats, files)) FROM lake_state
+----
+2	1
+
+statement ok
+DELETE FROM lake_state
+
+# dev commits on until it stands at the snapshot at which main created the name
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+include test/template/branch_write_invariants.test_template
+
+query IIII
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 0 AND changes_made = 'created_tag:"both"'),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+       (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 1 AND changes_made = 'created_tag:"both"')
+----
+26	26	26	25
+
+# each lineage lists its own row of the name and reads its own snapshot under it
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dev') WHERE tag_name = 'both'
+----
+both	24	25	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'both')
+----
+[1, 2, 3, 10, 11]
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dl') WHERE tag_name = 'both'
+----
+both	25	26	NULL
+
+query II
+SELECT count(*), max(i) FROM dl.t AT (VERSION => 'both')
+----
+14	111
+
+# a name that lives in the view of dev is taken, that of an inherited tag and of a tag of dev alike
+statement error
+CALL ducklake_create_tag('dev', 'kept')
+----
+A snapshot tag with the name "kept" already exists
+
+statement error
+CALL ducklake_create_tag('dev', 'both')
+----
+A snapshot tag with the name "both" already exists
+
+# kid forks from dev at its head 26, a child of a branch is a branch row by hand
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 26)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_lake_state.test_template
+
+# past that fork dev creates a tag and drops the inherited tag kept
+statement ok
+CALL ducklake_create_tag('dev', 'after')
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+statement ok
+CALL ducklake_drop_tag('dev', 'kept')
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(DISTINCT branch_1), count(DISTINCT (main, id_counter, row_counters, table_stats, files)) FROM lake_state
+----
+2	1
+
+statement ok
+DELETE FROM lake_state
+
+# the tag is ended for dev alone, it no longer lists it
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dev') ORDER BY tag_name
+----
+after	26	27	NULL
+both	24	25	NULL
+moved	13	20	NULL
+row	11	12	NULL
+shared	12	22	NULL
+start	9	10	NULL
+
+statement error
+SELECT * FROM dev.t AT (VERSION => 'kept')
+----
+No snapshot tag with the name "kept" exists, nor does a branch
+
+# main commits up to that commit of dev and keeps the tag
+loop i 0 2
+
+statement ok
+INSERT INTO dl.t VALUES (120 + {i})
+
+endloop
+
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+       (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 1 AND changes_made = 'dropped_tag:"kept"')
+----
+28	28
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dl') ORDER BY tag_name
+----
+both	25	26	NULL
+first	4	8	NULL
+kept	4	7	NULL
+late	3	10	NULL
+moved	3	6	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'kept')
+----
+[1, 2, 3]
+
+# kid commits twice, its head stands above its fork and at the two commits of dev past it
+loop i 0 2
+
+statement ok
+INSERT INTO kid.t VALUES (20 + {i})
+
+include test/template/branch_write_invariants.test_template
+
+endloop
+
+query III
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 2),
+       (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 1 AND changes_made = 'created_tag:"after"'),
+       (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 1 AND changes_made = 'dropped_tag:"kept"')
+----
+28	27	28
+
+# kid lists what dev listed at the fork, the tag dev dropped since among it and not the one dev created since
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('kid') ORDER BY tag_name
+----
+both	24	25	NULL
+kept	4	7	NULL
+moved	13	20	NULL
+row	11	12	NULL
+shared	12	22	NULL
+start	9	10	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 'kept')
+----
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 'moved')
+----
+[1, 2, 3, 10, 11]
+
+statement error
+SELECT * FROM kid.t AT (VERSION => 'after')
+----
+No snapshot tag with the name "after" exists, nor does a branch
+
+include test/template/branch_lake_state.test_template
+
+# a tag of kid names a snapshot of kid, its row carries the branch 2 as its branch and as that of its snapshot
+statement ok
+CALL ducklake_create_tag('kid', 'leaf')
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+query IIIII
+SELECT tag_name, snapshot_id, snapshot_branch_id, begin_snapshot, branch_id FROM meta.ducklake_snapshot_tag
+WHERE branch_id = 2
+----
+leaf	28	2	29	2
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 'leaf')
+----
+[1, 2, 3, 10, 11, 12, 20, 21]
+
+include test/template/branch_lake_state.test_template
+
+# kid is refused a tag row that names a snapshot of dev or of main
+statement error
+CALL ducklake_create_tag('kid', 'twig', version => 26)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_create_tag('kid', 'twig', version => 4)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_replace_tag('kid', 'leaf', version => 13)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_replace_tag('kid', 'start', version => 3)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+include test/template/branch_lake_state.test_template
+
+# the commit of kid moved no row of main or of dev and no counter, the refused calls moved nothing
+query IIII
+SELECT count(*), count(DISTINCT (meta, files)),
+       count(DISTINCT (branch_1, main, id_counter, row_counters, table_stats, files)),
+       (SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 5))
+FROM lake_state
+----
+6	2	1	1
+
+statement ok
+DELETE FROM lake_state
+
+# kid drops a tag of dev that it reads
+statement ok
+CALL ducklake_drop_tag('kid', 'start')
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('kid') ORDER BY tag_name
+----
+both	24	25	NULL
+kept	4	7	NULL
+leaf	28	29	NULL
+moved	13	20	NULL
+row	11	12	NULL
+shared	12	22	NULL
+
+# dev commits up to that commit of kid and keeps the tag
+loop i 0 2
+
+statement ok
+INSERT INTO dev.t VALUES (13 + {i})
+
+include test/template/branch_write_invariants.test_template
+
+endloop
+
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 2 AND changes_made = 'dropped_tag:"start"')
+----
+30	30
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dev') ORDER BY tag_name
+----
+after	26	27	NULL
+both	24	25	NULL
+moved	13	20	NULL
+row	11	12	NULL
+shared	12	22	NULL
+start	9	10	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'start')
+----
+[1, 2, 3]
+
+# the rows of dev and of kid as written, each with the branch of its snapshot, each end with the birth of its row
+query IIIIIIIII
+SELECT t.tag_name, t.snapshot_id, t.snapshot_branch_id, t.branch_id, t.begin_snapshot, e.branch_id, e.row_branch_id,
+       e.row_snapshot, e.end_snapshot
+FROM meta.ducklake_snapshot_tag t
+LEFT JOIN meta.ducklake_snapshot_tag_visibility e
+    ON e.tag_name = t.tag_name AND e.row_branch_id = t.branch_id AND e.row_snapshot = t.begin_snapshot
+WHERE t.branch_id <> 0 OR e.branch_id <> 0
+ORDER BY t.begin_snapshot, t.tag_name, e.end_snapshot
+----
+old	2	0	0	5	1	0	5	21
+moved	3	0	0	6	1	0	6	20
+kept	4	0	0	7	1	0	7	28
+first	4	0	0	8	1	0	8	9
+start	9	1	1	10	2	1	10	30
+row	11	1	1	12	NULL	NULL	NULL	NULL
+pick	11	1	1	14	1	1	14	15
+pick	13	1	1	15	1	1	15	16
+pick	9	1	1	16	1	1	16	17
+pick	9	1	1	17	1	1	17	18
+pick	9	1	1	18	1	1	18	19
+moved	13	1	1	20	NULL	NULL	NULL	NULL
+shared	12	1	1	22	NULL	NULL	NULL	NULL
+soon	22	1	1	23	1	1	23	24
+both	24	1	1	25	NULL	NULL	NULL	NULL
+after	26	1	1	27	NULL	NULL	NULL	NULL
+leaf	28	2	2	29	NULL	NULL	NULL	NULL
+
+# every snapshot has its changes row, from the fork of dev on a tag commit keeps the schema version and the counters
+query IIIIIT
+SELECT s.branch_id, s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id, c.changes_made
+FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE s.branch_id <> 0 OR s.snapshot_id = 8 OR c.snapshot_id IS NULL
+ORDER BY s.branch_id, s.snapshot_id
+----
+0	8	1	2	3	created_tag:"first"
+1	9	1	2	3	dropped_tag:"first"
+1	10	1	2	3	created_tag:"start"
+1	11	1	2	4	inserted_into_table:1
+1	12	1	2	4	created_tag:"row"
+1	13	1	2	5	inserted_into_table:1
+1	14	1	2	5	created_tag:"pick"
+1	15	1	2	5	created_tag:"pick",dropped_tag:"pick"
+1	16	1	2	5	created_tag:"pick",dropped_tag:"pick"
+1	17	1	2	5	created_tag:"pick",dropped_tag:"pick"
+1	18	1	2	5	created_tag:"pick",dropped_tag:"pick"
+1	19	1	2	5	dropped_tag:"pick"
+1	20	1	2	5	created_tag:"moved",dropped_tag:"moved"
+1	21	1	2	5	dropped_tag:"old"
+1	22	1	2	5	created_tag:"shared"
+1	23	1	2	5	created_tag:"soon"
+1	24	1	2	5	dropped_tag:"soon"
+1	25	1	2	5	created_tag:"both"
+1	26	1	2	17	inserted_into_table:1
+1	27	1	2	17	created_tag:"after"
+1	28	1	2	17	dropped_tag:"kept"
+1	29	1	2	22	inserted_into_table:1
+1	30	1	2	23	inserted_into_table:1
+2	27	1	2	20	inserted_into_table:1
+2	28	1	2	21	inserted_into_table:1
+2	29	1	2	21	created_tag:"leaf"
+2	30	1	2	21	dropped_tag:"start"
+
+# a branch that tagged its own snapshot and dropped an inherited tag is dropped, tmp forks from main at its head 28
+statement ok
+CALL ducklake_create_branch('dl', 'tmp')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tmp (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'tmp', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO tmp.t VALUES (30)
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+CALL ducklake_create_tag('tmp', 'mark')
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+statement ok
+CALL ducklake_drop_tag('tmp', 'first')
+
+include test/template/branch_write_invariants.test_template
+
+query III
+{stray_tag_rows}
+----
+0	0	0
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('tmp') ORDER BY tag_name
+----
+both	25	26	NULL
+kept	4	7	NULL
+late	3	10	NULL
+mark	29	30	NULL
+moved	3	6	NULL
+
+# the tag row of the branch names its snapshot, its end names a row of main
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id = 3 AND snapshot_branch_id = 3),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE branch_id = 3 AND row_branch_id = 0)
+----
+1	1
+
+# every snapshot of tmp has its changes row, no snapshot of another lineage is without one
+query IIIIIT
+SELECT s.branch_id, s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id, c.changes_made
+FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE s.branch_id = 3 OR c.snapshot_id IS NULL
+ORDER BY s.branch_id, s.snapshot_id
+----
+3	29	1	2	24	inserted_into_table:1
+3	30	1	2	24	created_tag:"mark"
+3	31	1	2	24	dropped_tag:"first"
+
+statement ok
+DETACH tmp
+
+statement ok
+CALL ducklake_drop_branch('dl', 'tmp')
+
+# no tag row and no end carries the dropped branch or names a snapshot of it
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id = 3 OR snapshot_branch_id = 3),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE branch_id = 3 OR row_branch_id = 3)
+----
+0	0
+
+# main, dev and kid list their tags as before the drop
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dl') ORDER BY tag_name
+----
+both	25	26	NULL
+first	4	8	NULL
+kept	4	7	NULL
+late	3	10	NULL
+moved	3	6	NULL
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('dev') ORDER BY tag_name
+----
+after	26	27	NULL
+both	24	25	NULL
+moved	13	20	NULL
+row	11	12	NULL
+shared	12	22	NULL
+start	9	10	NULL
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at FROM ducklake_tags('kid') ORDER BY tag_name
+----
+both	24	25	NULL
+kept	4	7	NULL
+leaf	28	29	NULL
+moved	13	20	NULL
+row	11	12	NULL
+shared	12	22	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'after')
+----
+[1, 2, 3, 10, 11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 'row')
+----
+[1, 2, 3, 10]
+
+# behind the drop no snapshot of any lineage is without its changes row
+query I
+SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE c.snapshot_id IS NULL
+----
+0
+
+include test/template/branch_write_invariants.test_template

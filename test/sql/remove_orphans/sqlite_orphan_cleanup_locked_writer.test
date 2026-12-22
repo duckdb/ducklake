@@ -12,13 +12,10 @@ require sqlite_scanner
 set ignore_error_messages
 
 statement ok
-ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_orphan_cleanup_locked_writer.db' AS dl (DATA_PATH '{TEST_DIR}/sqlite_orphan_cleanup_locked_writer', META_JOURNAL_MODE 'delete', META_BUSY_TIMEOUT 100, DATA_INLINING_ROW_LIMIT 1000000)
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_orphan_cleanup_locked_writer.db' AS dl (DATA_PATH '{TEST_DIR}/sqlite_orphan_cleanup_locked_writer', META_JOURNAL_MODE 'delete', META_BUSY_TIMEOUT 100, DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 CREATE TABLE dl.f (i INTEGER)
-
-statement ok
-CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'f')
 
 statement ok
 INSERT INTO dl.f VALUES (1)
@@ -26,12 +23,22 @@ INSERT INTO dl.f VALUES (1)
 statement ok
 CREATE TABLE dl.t (i BIGINT, s VARCHAR)
 
-# the rows are inlined, a hundred bytes each
+# a hundred rows of a hundred strings each
 statement ok
-INSERT INTO dl.t SELECT range, repeat('x', 100) FROM range(100000)
+CREATE TABLE dl.w AS
+SELECT * FROM (PIVOT (
+	SELECT i // 100 AS p, 'c' || (i % 100) AS k, repeat('x', 256) AS v FROM range(10000) r(i)
+) ON k USING first(v) GROUP BY p)
 
 statement ok
-DELETE FROM dl.t
+ALTER TABLE dl.w SET PARTITIONED BY (p)
+
+# a file per row, with the bounds of its strings in the catalog
+statement ok
+INSERT INTO dl.w SELECT * FROM dl.w
+
+statement ok
+DROP TABLE dl.w
 
 statement ok
 INSERT INTO dl.t VALUES (1, 'kept')
@@ -39,7 +46,7 @@ INSERT INTO dl.t VALUES (1, 'kept')
 statement ok con1
 BEGIN
 
-# the expiry deletes more inlined rows than the page cache of SQLite holds
+# the expiry deletes the statistics of the dropped files, more than the page cache of SQLite holds
 query I con1
 SELECT COUNT(*) > 0 FROM ducklake_expire_snapshots('dl', older_than => now())
 ----

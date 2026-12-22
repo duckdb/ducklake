@@ -204,11 +204,11 @@ unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot() {
 }
 
 unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
-                                                              idx_t newest_snapshot_id) {
+                                                              idx_t newest_snapshot_id,
+                                                              optional_ptr<ClientContext> context) {
 	auto value = at_clause.GetValue();
 	if (at_clause.Unit() == "timestamp") {
-		auto context = transaction.context.lock();
-		value = value.CastAs(*context, LogicalType::TIMESTAMP_TZ);
+		value = value.CastAs(context ? *context : *transaction.GetConnection().context, LogicalType::TIMESTAMP_TZ);
 	}
 	RESTGetSnapshotAtRequest request;
 	request.unit = StringUtil::Lower(at_clause.Unit().GetIdentifierName());
@@ -433,13 +433,13 @@ RESTMetadataManager::GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLak
 }
 
 unique_ptr<QueryResult> RESTMetadataManager::ToQueryResult(RESTRowSet rows) {
-	auto context = transaction.context.lock();
+	auto &context = *transaction.GetConnection().context;
 	vector<Identifier> names;
 	for (auto &column : rows.columns) {
 		names.emplace_back(column.name);
 	}
 	return make_uniq<QueryResult>(StatementType::SELECT_STATEMENT, StatementProperties(), std::move(names),
-	                              std::move(rows.rows.owned_rows), context->GetClientProperties());
+	                              std::move(rows.rows.owned_rows), context.GetClientProperties());
 }
 
 shared_ptr<RESTInlinedRowsResponse> RESTMetadataManager::FetchInlinedRows(const RESTInlinedRowsKey &key,
@@ -493,7 +493,7 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadCachedInlinedRows(RESTInlinedRo
 	lock_guard<mutex> read_guard(rows_ptr->read_lock);
 	auto &rows = rows_ptr->rows;
 	// the columns to read are column names, optionally cast to the type to read them as
-	auto context = transaction.context.lock();
+	auto &context = *transaction.GetConnection().context;
 	vector<idx_t> column_indexes;
 	vector<LogicalType> types;
 	for (auto &column : columns_to_read) {
@@ -505,7 +505,7 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadCachedInlinedRows(RESTInlinedRo
 		optional<LogicalType> cast_type;
 		if (column_ref->GetExpressionClass() == ExpressionClass::CAST) {
 			auto &cast = column_ref->Cast<CastExpression>();
-			cast_type = TransformStringToLogicalType(cast.TargetType().ToString(), *context);
+			cast_type = TransformStringToLogicalType(cast.TargetType().ToString(), context);
 			column_ref = cast.Child();
 		}
 		if (column_ref->GetExpressionClass() != ExpressionClass::COLUMN_REF ||
@@ -673,7 +673,7 @@ vector<DuckLakeSnapshotInfo> RESTMetadataManager::GetAllSnapshots(const DuckLake
 
 // LCOV_EXCL_START
 // the bind of the expiry refuses REST catalogs
-void RESTMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots) {
+void RESTMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) {
 	ThrowMaintenanceOnServer("expiring snapshots");
 }
 // LCOV_EXCL_STOP
@@ -686,7 +686,7 @@ vector<DuckLakeBranchInfo> RESTMetadataManager::LoadBranches() {
 	return GetClient().ListBranches(RESTListBranchesRequest()).branches;
 }
 
-vector<DuckLakeFileForCleanup> RESTMetadataManager::GetOldFilesForCleanup(const string &older_than) {
+vector<DuckLakeFileForCleanup> RESTMetadataManager::GetOldFilesForCleanup(ClientContext &, const string &) {
 	ThrowMaintenanceOnServer("cleaning up files");
 }
 
@@ -949,7 +949,7 @@ static bool IsSkippedAdd(CatalogEntry &entry, const AlterInfo &info) {
 	return false;
 }
 
-void RESTMetadataManager::OnAlterEntry(CatalogEntry &entry, const AlterInfo &info) {
+void RESTMetadataManager::OnAlterEntry(ClientContext &context, CatalogEntry &entry, const AlterInfo &info) {
 	if (IsSkippedAdd(entry, info)) {
 		return;
 	}
@@ -964,8 +964,7 @@ void RESTMetadataManager::OnAlterEntry(CatalogEntry &entry, const AlterInfo &inf
 	} else {
 		request.entry_id = ToRequestId(entry.Cast<DuckLakeViewEntry>().GetViewId().index);
 	}
-	auto context = transaction.context.lock();
-	request.alter = DuckLakeRESTCatalogChanges::WriteAlter(*context, info);
+	request.alter = DuckLakeRESTCatalogChanges::WriteAlter(context, info);
 }
 
 void RESTMetadataManager::OnDropEntry(CatalogEntry &entry) {
@@ -1007,12 +1006,15 @@ void RESTMetadataManager::OnEntryChanged(CatalogEntry &entry) {
 		return;
 	}
 	auto &table = entry.Cast<DuckLakeTableEntry>();
+	auto &last_request = *catalog_requests.back();
+	if (last_request.type == RESTAlterRequest::TYPE) {
+		last_request.Cast<RESTAlterRequest>().next_column_id = transaction.NumberedFrom(table);
+	}
 	auto partition_data = table.GetPartitionData();
 	if (!partition_data || !DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id)) {
 		return;
 	}
 	// files written for the new partitioning refer to it by this id
-	auto &last_request = *catalog_requests.back();
 	if (last_request.type == RESTCreateTableRequest::TYPE) {
 		last_request.Cast<RESTCreateTableRequest>().partition_id = partition_data->partition_id;
 	} else if (last_request.type == RESTAlterRequest::TYPE) {
@@ -1134,7 +1136,7 @@ vector<RESTDroppedFile> RESTMetadataManager::GetDroppedFiles(TableIndex table_id
 	return entry->second;
 }
 
-void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_transaction,
+void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLakeTransaction &flush_transaction,
                                                  DuckLakeSnapshot transaction_snapshot,
                                                  const TransactionChangeInformation &transaction_changes,
                                                  const DuckLakeRetryConfig &retry_config) {
@@ -1142,10 +1144,30 @@ void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tran
 	auto &requests = request.requests;
 	// deletes go first, as the catalog changes of the transaction can depend on them (e.g. SET NOT NULL)
 	AddDeletes(transaction_changes, requests);
+	auto &dropped_tables = transaction_changes.dropped_tables;
 	for (auto &catalog_request : catalog_requests) {
+		if (catalog_request->type == RESTAlterRequest::TYPE) {
+			auto &alter = catalog_request->Cast<RESTAlterRequest>();
+			if (alter.entry_id >= 0 &&
+			    dropped_tables.find(TableIndex(NumericCast<idx_t>(alter.entry_id))) != dropped_tables.end()) {
+				// the alters of a table that the transaction drops name no number
+				alter.next_column_id = optional_idx();
+			}
+		}
 		requests.push_back(std::move(catalog_request));
 	}
 	catalog_requests.clear();
+	// drops go ahead of the creations, a new branch can take the name of a dropped one
+	for (auto &branch : flush_transaction.GetDroppedBranches()) {
+		auto &drop_branch = AddRequest<RESTDropBranchRequest>(requests);
+		drop_branch.branch_name = branch.name;
+		drop_branch.branch_id = branch.branch_id;
+	}
+	for (auto &branch : flush_transaction.GetNewBranches()) {
+		auto &create_branch = AddRequest<RESTCreateBranchRequest>(requests);
+		create_branch.branch_name = branch.name;
+		create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
+	}
 	// inserts go last, they are in the format of the tables at the end of the transaction
 	AddInserts(transaction_changes, requests);
 	if (transaction_snapshot.snapshot_id != DConstants::INVALID_INDEX) {
@@ -1158,10 +1180,7 @@ void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tran
 	request.retry->retry_backoff = retry_config.retry_backoff;
 	// a group commit lets the server publish the transaction in a snapshot that it shares with other transactions
 	bool group_commit = false;
-	auto context = transaction.context.lock();
-	if (context) {
-		context->TryGetCurrentSetting("ducklake_rest_group_commit", group_commit);
-	}
+	context.TryGetCurrentSetting("ducklake_rest_group_commit", group_commit);
 	RESTCommitTransactionResponse response;
 	try {
 		response = group_commit ? GetClient().GroupCommitTransaction(request) : GetClient().CommitTransaction(request);

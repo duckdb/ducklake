@@ -1,0 +1,243 @@
+# name: test/sql/quack/rest_over_quack_unknown_publication.test
+# description: a REST server on a Quack lake answers a staged commit that failed without a rejection as unknown
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require json
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS direct (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('direct'))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# a table macro in the session of the metadata catalog calls the commit function and raises an error over its answer
+statement ok
+CALL quack_query_by_name('meta', 'CREATE TEMP MACRO ducklake_commit(metadata_schema, schema_version,
+    max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false) AS TABLE
+SELECT error(''the answer of the commit is lost'')
+FROM system.main.ducklake_commit(metadata_schema, schema_version, max_retry_count => max_retry_count,
+    retry_wait_ms => retry_wait_ms, retry_backoff => retry_backoff, files_owned_by_client => files_owned_by_client)')
+
+# the commit of the REST client landed in the lake and its answer is lost
+statement error
+INSERT INTO dl.t VALUES (2)
+----
+the answer of the commit is lost
+
+# the client kept its file
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/**')
+----
+2
+
+# the lake names the kept file, the cleanup on the served lake lists no orphan
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('direct', cleanup_all => true, dry_run => true)
+----
+0
+
+# the table scans through the Quack attach and through the REST attach and holds the row once
+foreach lake direct dl
+
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+[1, 2]	true
+
+endloop
+
+statement ok
+SET VARIABLE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 't')
+
+loop i 0 2
+
+statement ok
+COPY (SELECT (10 + {i})::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_member_{i}.parquet'
+    (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+endloop
+
+# a commit of each file
+statement ok
+CREATE TABLE bodies AS SELECT regexp_extract(filename, '_member_([0-9]+)\.parquet$', 1)::INTEGER AS member,
+    json_object('requests', [json_object('insert_files', json_object('table_id', getvariable('table_id'),
+    'files', [json_object('path', filename, 'record_count', 1, 'file_size_bytes', size)]))]) AS body
+FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_member_*.parquet')
+
+statement ok
+CREATE TABLE outcomes(status INTEGER, error_type VARCHAR, message VARCHAR)
+
+set variable rest_server <variable:rest_uri>
+
+statement ok
+SET VARIABLE snapshots = (SELECT count(*) FROM meta.ducklake_snapshot)
+
+# two group commits that share a snapshot, the REST server holds them back until both wait
+statement ok
+SET ducklake_debug_rest_commit_hold = 2
+
+concurrentloop i 0 2
+
+statement ok
+SET VARIABLE body = (SELECT body FROM bodies WHERE member = {i})
+
+statement ok
+INSERT INTO outcomes SELECT status, response->>'$.error.type', response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/group-commit', getvariable('body'))
+
+endloop
+
+statement ok
+SET ducklake_debug_rest_commit_hold = 0
+
+# both commits get the IO error of the group with the sentence once, they did not run again one by one
+query ITI
+SELECT status, error_type, len(string_split(message, 'It is unknown whether the transaction was committed')) - 1
+FROM outcomes
+----
+500	IO	1
+500	IO	1
+
+# the group landed and no row of it stands twice
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM direct.t
+----
+[1, 2, 10, 11]	true
+
+# the group landed as one snapshot
+query I
+SELECT count(*) - getvariable('snapshots') FROM meta.ducklake_snapshot
+----
+1
+
+statement ok
+CALL quack_query_by_name('meta', 'DROP MACRO TABLE ducklake_commit')
+
+# a schema of the server holds a catalog version that the commit function does not know
+statement ok
+CALL quack_query_by_name('meta', 'CREATE SCHEMA newer; CREATE TABLE newer.ducklake_metadata AS
+SELECT ''version'' AS key, ''9.9'' AS value')
+
+# a table macro with the name of the commit function calls it for that schema
+statement ok
+CALL quack_query_by_name('meta', 'CREATE TEMP MACRO ducklake_commit(metadata_schema, schema_version,
+    max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false) AS TABLE
+SELECT * FROM system.main.ducklake_commit(''newer'', schema_version, max_retry_count => max_retry_count,
+    retry_wait_ms => retry_wait_ms, retry_backoff => retry_backoff, files_owned_by_client => files_owned_by_client)')
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/**'))
+
+# the commit function rejects the commit of the REST client in front of its commit loop
+statement error
+INSERT INTO dl.t VALUES (3)
+----
+Unsupported ducklake_version '9.9'
+
+# the client removed its file
+query I
+SELECT count(*) - getvariable('files') FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+statement ok
+DELETE FROM outcomes
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the same two group commits, the REST server holds them back until both wait
+statement ok
+SET ducklake_debug_rest_commit_hold = 2
+
+concurrentloop i 0 2
+
+statement ok
+SET VARIABLE body = (SELECT body FROM bodies WHERE member = {i})
+
+statement ok
+INSERT INTO outcomes SELECT status, response->>'$.error.type', response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/group-commit', getvariable('body'))
+
+endloop
+
+statement ok
+SET ducklake_debug_rest_commit_hold = 0
+
+statement ok
+CALL disable_logging()
+
+# both commits get a transaction error without the sentence of an unknown publication
+query ITI
+SELECT status, error_type, len(string_split(message, 'It is unknown whether the transaction was committed')) - 1
+FROM outcomes
+----
+409	TransactionContext	0
+409	TransactionContext	0
+
+# the REST server sent the commit of the group and then each of its commits alone
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_commit(%'
+----
+3
+
+statement ok
+CALL quack_query_by_name('meta', 'DROP MACRO TABLE ducklake_commit; DROP SCHEMA newer CASCADE')
+
+# nothing of the rejected commits is in the lake
+foreach lake direct dl
+
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+[1, 2, 10, 11]	true
+
+endloop
+
+# a table macro with the name of the commit function reads a file that does not exist, an IO error in DuckDB
+statement ok
+CALL quack_query_by_name('meta', 'CREATE TEMP MACRO ducklake_commit(metadata_schema, schema_version,
+    max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false) AS TABLE
+SELECT * FROM read_csv(''{TEST_DIR}/{BASE_TEST_NAME}_no_'' || metadata_schema || ''.csv'')')
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/**'))
+
+# the REST server answers the IO error of the request with the sentence of an unknown publication
+statement error
+INSERT INTO dl.t VALUES (4)
+----
+Failed to commit: It is unknown whether the transaction was committed, its commit was sent and failed without a rejection: Failed to commit: Failed to invoke server-side ducklake_commit: No files found that match the pattern
+
+statement ok
+CALL quack_query_by_name('meta', 'DROP MACRO TABLE ducklake_commit')
+
+# the client kept its file
+query I
+SELECT count(*) - getvariable('files') FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/**')
+----
+1
+
+# no row of the lake names the kept file, it is the one orphan the cleanup on the served lake lists
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('direct', cleanup_all => true, dry_run => true)
+----
+1

@@ -1350,6 +1350,8 @@ def generate_header(spec):
     lines.append("\tstring content_type;")
     lines.append("\t//! The context for the conversions of the body")
     lines.append("\toptional_ptr<ClientContext> context;")
+    lines.append("\t//! Whether the tables files, insertions and deletions have the columns of a catalog at a branch")
+    lines.append("\tbool branch_columns = false;")
     lines.append("};")
     lines.append("")
     lines.append("//! Conversion of the structures of the REST API to and from JSON")

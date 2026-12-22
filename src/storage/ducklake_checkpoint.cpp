@@ -2,6 +2,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/settings.hpp"
+#include "functions/ducklake_table_functions.hpp"
 #include "storage/ducklake_transaction_manager.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_schema_entry.hpp"
@@ -13,10 +14,12 @@
 namespace duckdb {
 
 void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) {
+	// The maintenance connection does not inherit the caller's transaction.
+	DuckLakeTableFunctionUtil::VerifyTransactionWritable(context, ducklake_catalog);
 	auto conn = make_uniq<Connection>(ducklake_catalog.GetDatabase());
 	// the steps name the catalog, and its name can come to stand for another attach while they run
-	conn->context->registered_state->GetOrCreate<DuckLakeCheckpointState>(DuckLakeCheckpointState::KEY,
-	                                                                      ducklake_catalog);
+	auto &registered_state = conn->context->GetContext().GetRegisteredState();
+	registered_state.GetOrCreate<DuckLakeCheckpointState>(DuckLakeCheckpointState::KEY, ducklake_catalog);
 	DuckLakeUtil::CopyExtensionSettings(context, *conn->context);
 	// the errors of the steps become part of the CHECKPOINT error, which a global SET errors_as_json would nest
 	Settings::Set<ErrorsAsJSONSetting>(*conn->context, SetScope::SESSION, Value::BOOLEAN(false));
