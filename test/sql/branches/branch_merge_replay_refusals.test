@@ -119,7 +119,7 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = 'flushed_inlined:1' WHE
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-Cannot merge branch "dev" yet, main has committed since snapshot 2, which the branch continues from, and snapshot 4 of the branch flushed inlined data
+<REGEX>:.*Cannot merge branch "dev" yet, main has committed since snapshot 2, which the branch continues from, and snapshot 4 of the branch flushed inlined data\s*
 
 # as does one that lists the compaction of an older version, whose files no rule of the merge covers
 statement ok
