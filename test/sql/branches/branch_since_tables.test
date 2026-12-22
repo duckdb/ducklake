@@ -692,7 +692,7 @@ FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id = 16
 ----
 16	NULL	tt	NULL	NULL	false	true	0	0	0	0	0	0	1
 
-# by hand, the changes rows of a drop and of a creation are gone, the drop has no step and the creation one
+# by hand, the changes rows of a drop and of a creation are gone, the creation alone still counts its snapshot
 statement ok
 DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id IN (43, 53) AND branch_id = 0
 
