@@ -767,9 +767,10 @@ void DuckLakeTransactionState::CheckMergedDeleteFileTables(const DuckLakeBranchM
 		if (file.table_id.index == file.data_file_table_id.index) {
 			continue;
 		}
-		throw InvalidInputException("Cannot merge branch \"%s\", its delete file %s is registered for table %d "
+		throw InvalidInputException("Cannot %s branch \"%s\", its delete file %s is registered for table %d "
 		                            "and its data file for table %d",
-		                            merge.branch.name, file.path, file.table_id.index, file.data_file_table_id.index);
+		                            merge.Verb(), merge.branch.name, file.path, file.table_id.index,
+		                            file.data_file_table_id.index);
 	}
 }
 

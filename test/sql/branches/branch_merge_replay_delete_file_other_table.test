@@ -116,6 +116,17 @@ CALL ducklake_merge_branch('dl', 'hand')
 ----
 <REGEX>:.*Cannot merge branch "hand", its delete file \S+ is registered for table 2 and its data file for table 1.*
 
+# a rebase reads the same delete files and is refused in its own words
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'hand', dry_run => true)
+----
+<REGEX>:.*Cannot rebase branch "hand", its delete file \S+ is registered for table 2 and its data file for table 1.*
+
+statement error
+CALL ducklake_rebase_branch('dl', 'hand')
+----
+<REGEX>:.*Cannot rebase branch "hand", its delete file \S+ is registered for table 2 and its data file for table 1.*
+
 # the refusals wrote no file and left main and the branch as they were
 query I
 SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
