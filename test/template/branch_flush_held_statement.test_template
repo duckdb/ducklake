@@ -120,7 +120,7 @@ DELETE FROM w.n WHERE i = 51
 statement ok
 DETACH w
 
-# main leaves n out of flushes for the last branch, the bind of its flush reads no inlined table and no file
+# main leaves n out of flushes for the last branch, the bind of its flush reads no file list
 onlyif event=out
 statement ok
 CALL dl.set_option('auto_compact', false, table_name => 'n')

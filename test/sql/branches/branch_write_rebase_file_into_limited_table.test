@@ -56,7 +56,7 @@ SELECT list(i ORDER BY i), count(*), count(DISTINCT r) FROM dev_rows
 ----
 [40, 41, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60]	13	13
 
-# the plan moves the commit of the branch behind the rebase, snapshot 5 of main
+# the rebase is snapshot 5 of main, its plan moves the commit of the branch from 3 to 5
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ----
