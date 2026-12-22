@@ -132,7 +132,8 @@ unique_ptr<FunctionData> DuckLakeTablesChangedSinceBind(ClientContext &context, 
                                                         vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
 	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1]);
-	auto &metadata_manager = DuckLakeTransaction::Get(context, catalog).GetMetadataManager();
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	auto &metadata_manager = transaction.GetMetadataManager();
 	auto steps = DuckLakeMetadataManager::ReadBranchSteps(*metadata_manager.QueryBranchSteps(side));
 	auto result = make_uniq<MetadataBindData>();
 	names.emplace_back("table_id");
@@ -151,6 +152,7 @@ unique_ptr<FunctionData> DuckLakeTablesChangedSinceBind(ClientContext &context, 
 		return_types.emplace_back(LogicalType::BIGINT);
 	}
 	if (steps.empty()) {
+		transaction.VerifyAttachedBranchRow();
 		return std::move(result);
 	}
 	SideTables tables;
@@ -158,6 +160,7 @@ unique_ptr<FunctionData> DuckLakeTablesChangedSinceBind(ClientContext &context, 
 	// the schemas are read ahead of the tables, an expiry between the two then leaves no table without its schema
 	auto schema_keys = metadata_manager.LoadSchemaKeys();
 	auto versions = metadata_manager.LoadTableVersions(side);
+	transaction.VerifyAttachedBranchRow();
 	AddVersions(tables, versions, side.after_snapshot);
 	for (auto &entry : tables) {
 		auto &table = entry.second;
