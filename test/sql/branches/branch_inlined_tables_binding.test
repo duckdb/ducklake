@@ -176,7 +176,8 @@ skipif catalog=quack
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog = 'dev' AND regexp_replace(query, '\s+', ' ', 'g') LIKE '%ducklake_schema_versions WHERE table_id = 1 ' ||
-    'AND schema_version <= 3 AND ((branch_id = 0 AND begin_snapshot <= {fork}) OR branch_id = {dev}) ORDER BY %'
+    'AND schema_version <= 3 AND ((branch_id = 0 AND begin_snapshot <= {fork}) OR branch_id = {dev}) ' ||
+    'AND (branch_id <> 0 OR %'
 ----
 1
 
@@ -185,7 +186,8 @@ onlyif catalog=quack
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog = 'dev' AND regexp_replace(query, '\s+', ' ', 'g') LIKE '%ducklake_schema_versions WHERE table_id = 1 ' ||
-    'AND schema_version <= 3 AND ((branch_id = 0 AND begin_snapshot <= {fork}) OR branch_id = {dev}) ORDER BY %'
+    'AND schema_version <= 3 AND ((branch_id = 0 AND begin_snapshot <= {fork}) OR branch_id = {dev}) ' ||
+    'AND (branch_id <> 0 OR %'
 ----
 2
 

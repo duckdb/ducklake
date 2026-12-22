@@ -620,6 +620,20 @@ static string ChainConjunct(const DuckLakeBranchChain &chain, const string &pref
 	return chain.Segments().size() > 1 ? "(" + predicate + ")" : predicate;
 }
 
+//! The version rows in the view of the chain, of main up to the schema version of the fork, whatever begin they carry
+static string VersionRowsInLineage(const DuckLakeBranchChain &chain, const string &prefix) {
+	auto in_lineage = ChainConjunct(chain, prefix, "begin_snapshot");
+	auto fork = chain.SegmentCap(0);
+	if (!fork.IsValid()) {
+		return in_lineage;
+	}
+	auto column_prefix = prefix.empty() ? string() : prefix + ".";
+	auto schema_version = column_prefix + "schema_version";
+	return StringUtil::Format("%s AND (%sbranch_id <> 0 OR %s <= COALESCE((SELECT schema_version FROM "
+	                          "{METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = %llu), %s))",
+	                          in_lineage, column_prefix, schema_version, fork.GetIndex(), schema_version);
+}
+
 //! The rows of the prefix in the view of the chain, at or before the read snapshot when one is given
 static string ChainView(const DuckLakeBranchChain &chain, const string &prefix, const string &snapshot_column,
                         const string &read_snapshot, const string &branch_column = "branch_id") {
@@ -3481,17 +3495,51 @@ DuckLakeSnapshot DuckLakeMetadataManager::GetSnapshotForSchemaVersion(TableIndex
 	if (!catalog.OnBranch()) {
 		return GetSchemaVersionRowSnapshot(table_id, schema_version);
 	}
-	// a payload of main binds at the latest version row of main at or below its version, one of a branch in the chain
+	auto &chain = catalog.AttachedChain();
+	auto lineage_filter = SchemaVersionsLineageFilter("");
+	// the number of a table of main names a version of main, a change of the branch can carry the same number
 	string version_owner = registrar == 0 ? " AND branch_id = 0" : "";
+	// a snapshot has the table of the version when it reads the table and no change of it lies between the two
+	auto has_version = [&](idx_t snapshot_id, const string &changes) {
+		auto alive = RowVisibility(chain, "tbl", RowKind("table"), to_string(snapshot_id));
+		return StringUtil::Format(R"((
+		SELECT MAX(CASE WHEN %s THEN schema_version END) =
+			MAX(CASE WHEN schema_version <= %d%s THEN schema_version END)
+		FROM {METADATA_CATALOG}.ducklake_schema_versions
+		WHERE table_id = %d%s
+	) AND EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_table tbl WHERE tbl.table_id = %d AND %s))",
+		                          changes, schema_version, version_owner, table_id.index, lineage_filter,
+		                          table_id.index, alive);
+	};
+	string at_snapshot;
+	if (registrar != 0 || catalog.CatalogSnapshot()) {
+		// the transaction keeps its snapshot in memory, an expiry can delete the row of it but never that of the fork
+		auto snapshot = transaction.GetSnapshot();
+		auto condition = has_version(snapshot.snapshot_id, "schema_version <= " + to_string(snapshot.schema_version));
+		at_snapshot = StringUtil::Format(R"(
+	SELECT %d AS snapshot_id, %d AS schema_version, 0 AS precedence
+	WHERE %s
+	UNION ALL)",
+		                                 snapshot.snapshot_id, snapshot.schema_version, condition);
+	}
+	auto fork = chain.SegmentCap(0).GetIndex();
 	auto query = StringUtil::Format(R"(
-SELECT begin_snapshot, schema_version
-FROM {METADATA_CATALOG}.ducklake_schema_versions
-WHERE table_id = %d AND schema_version <= %d%s%s
-ORDER BY schema_version DESC
+SELECT snapshot_id, schema_version
+FROM (%s
+	SELECT snapshot_id, schema_version, 1 AS precedence
+	FROM {METADATA_CATALOG}.ducklake_snapshot
+	WHERE branch_id = 0 AND snapshot_id = %d AND %s
+	UNION ALL
+	SELECT begin_snapshot, schema_version, 2
+	FROM {METADATA_CATALOG}.ducklake_schema_versions
+	WHERE table_id = %d AND schema_version <= %d%s%s
+) versions
+ORDER BY precedence, schema_version DESC
 LIMIT 1)",
-	                                table_id.index, schema_version, version_owner, SchemaVersionsLineageFilter(""));
+	                                at_snapshot, fork, has_version(fork, "branch_id = 0"), table_id.index,
+	                                schema_version, version_owner, lineage_filter);
 	auto result = Query(query);
-	result->ThrowIfError("Failed to get the version row of main of a schema version from DuckLake: ");
+	result->ThrowIfError("Failed to get the version row of a schema version from DuckLake: ");
 	for (auto &row : *result) {
 		return DuckLakeSnapshot(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1), 0, 0);
 	}
@@ -3680,7 +3728,7 @@ string DuckLakeMetadataManager::InlinedTableRegistrations(bool row_visibility, c
 	FROM {METADATA_CATALOG}.ducklake_branch_inlined_data_tables r
 	WHERE %s%s
 ))",
-	                          chain.Predicate("sv", "begin_snapshot"), table_filter, branch_table_filter,
+	                          VersionRowsInLineage(chain, "sv"), table_filter, branch_table_filter,
 	                          ChainConjunct(chain, "r", "begin_snapshot"));
 }
 
@@ -9112,7 +9160,7 @@ string DuckLakeMetadataManager::SchemaVersionsLineageFilter(const string &prefix
 	if (!catalog.SupportsBranching()) {
 		return string();
 	}
-	return " AND " + ChainConjunct(catalog.AttachedChain(), prefix, "begin_snapshot");
+	return " AND " + VersionRowsInLineage(catalog.AttachedChain(), prefix);
 }
 
 string DuckLakeMetadataManager::GetLatestSnapshotQuery() const {

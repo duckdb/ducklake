@@ -573,7 +573,7 @@ public:
 	//! The snapshot that created the table, with the schema version of that snapshot, or with the schema version that
 	//! was asked for if the snapshot was expired
 	DuckLakeSnapshot GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version);
-	//! The snapshot that loads a table at a schema version, on a branch by the version rows of main or of the chain
+	//! The snapshot that loads a table at a schema version, on a branch its own, that of the fork or of a version row
 	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version, idx_t registrar = 0);
 	virtual DuckLakeTableSchemaVersions GetTableSchemaVersions(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! The net row count of the data files that were committed before the snapshot's next file id
@@ -924,7 +924,7 @@ public:
 	string BranchLineageFilter(const string &prefix = "") const;
 	//! The same for the predicate of a given chain
 	string BranchLineageFilter(const DuckLakeBranchChain &chain) const;
-	//! The chain predicate over the begin snapshots of the schema version rows, preceded by AND, empty before 2.0
+	//! The filter of the schema version rows in the lineage, preceded by AND, empty before 2.0
 	string SchemaVersionsLineageFilter(const string &prefix) const;
 	//! The live snapshot tags, with the times of their snapshots if requested
 	virtual vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(bool with_snapshot_time = true);

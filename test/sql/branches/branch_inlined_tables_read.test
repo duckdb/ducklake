@@ -315,9 +315,9 @@ SELECT count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT idt.table_name FROM (
            'r.table_id = 2 AND ((r.branch_id = 0 AND r.begin_snapshot <= {dev_fork}) OR r.branch_id = {dev}) ) idt ' ||
            'WHERE idt.table_id = 2%'),
        count(*) FILTER (WHERE query LIKE '%ducklake_schema_versions WHERE table_id = 2 AND schema_version <= 2 AND ' ||
-           'branch_id = 0 AND ((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev}) ORDER BY %'),
+           'branch_id = 0 AND ((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev}) AND (branch%'),
        count(*) FILTER (WHERE query LIKE '%ducklake_schema_versions WHERE table_id = 2 AND schema_version <= 3 AND ' ||
-           '((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev}) ORDER BY schema_version DESC%'),
+           '((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev}) AND (branch_id <> 0 OR %'),
        count(*) FILTER (WHERE query LIKE '%FROM %"ducklake_inlined_data_2_2" inlined_data WHERE %'),
        count(*) FILTER (WHERE query LIKE '%FROM %"{dev_table}" inlined_data WHERE %')
 FROM statements('dev')

@@ -584,21 +584,6 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 		}
 	}
 	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version, registrar);
-	if (registrar != 0) {
-		// a table of a branch whose version row is its last change is the table of a snapshot at or above the fork
-		auto candidate = transaction.GetSnapshot();
-		auto fork = AttachedChain().SegmentCap(0);
-		if (fork.IsValid() && candidate.snapshot_id < fork.GetIndex()) {
-			// a transaction pinned below the fork binds the table of the fork
-			BoundAtClause fork_clause("version", Value::BIGINT(NumericCast<int64_t>(fork.GetIndex())));
-			candidate = transaction.GetSnapshot(&fork_clause);
-		}
-		auto &metadata_manager = transaction.GetMetadataManager();
-		auto last_change = metadata_manager.GetTableSchemaVersions(table_id, candidate).last_change;
-		if (last_change.IsValid() && last_change.GetIndex() == snapshot.schema_version) {
-			snapshot = candidate;
-		}
-	}
 	auto entry = GetEntryById(transaction, snapshot, table_id);
 	if (!entry) {
 		// LCOV_EXCL_START
