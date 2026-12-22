@@ -63,7 +63,8 @@
         "test/sql/deletion_inlining/inlined_file_deletes_concurrent_branch_column.test",
         "test/sql/alter/column_id_statements.test",
         "test/sql/branches/branchless_ddl_texts.test",
-        "test/sql/branches/branchless_flush_texts.test"
+        "test/sql/branches/branchless_flush_texts.test",
+        "test/sql/catalog/schema_cache_concurrent_load.test"
       ]
     },
     {
@@ -692,7 +693,8 @@
         "test/sql/branches/branch_expire_dropped_rewrite_marker.test",
         "test/sql/branches/branch_expire_rewrite_marker.test",
         "test/sql/branches/branch_expire_rewrite_snapshot.test",
-        "test/sql/branches/branch_feed_expired_rewrite_snapshot.test"
+        "test/sql/branches/branch_feed_expired_rewrite_snapshot.test",
+        "test/sql/catalog/schema_cache_failed_load.test"
       ]
     },
     {
