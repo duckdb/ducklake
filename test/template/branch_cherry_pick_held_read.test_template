@@ -299,7 +299,7 @@ SET VARIABLE file_rows = (SELECT * FROM postgres_query('pg', 'SELECT (SELECT cou
     + (SELECT count(*) FROM {schema}.ducklake_files_scheduled_for_deletion)'))
 
 query I
-SELECT count(*) - getvariable('file_rows') FROM glob('{files}/**')
+SELECT count(*) - getvariable('file_rows') FROM glob('{DATA_PATH}/{files}/**')
 ----
 0
 
