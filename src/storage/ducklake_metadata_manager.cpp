@@ -3530,9 +3530,10 @@ DuckLakeSnapshot DuckLakeMetadataManager::GetSnapshotForSchemaVersion(TableIndex
 	};
 	string at_snapshot;
 	if (registrar != 0 || catalog.CatalogSnapshot()) {
-		// the transaction keeps its snapshot in memory, an expiry can delete the row of it but never that of the fork
+		// a branch without a parent has no fork, and a pin can stand below a change that the fork holds
 		auto snapshot = transaction.GetSnapshot();
 		auto condition = has_version(snapshot.snapshot_id, "schema_version <= " + to_string(snapshot.schema_version));
+		// an expiry can delete the row of this snapshot beside the transaction
 		at_snapshot = StringUtil::Format(R"(
 	SELECT %d AS snapshot_id, %d AS schema_version, 0 AS precedence
 	WHERE %s

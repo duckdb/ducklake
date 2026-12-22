@@ -30,6 +30,16 @@ SELECT idt.schema_version, sv.schema_version FROM meta.ducklake_inlined_data_tab
 ----
 2	1
 
+# s is table 2 and gets its column b behind its creation at 3, both version rows begin with the creation
+statement ok
+CREATE TABLE dl.s (a INTEGER)
+
+statement ok
+ALTER TABLE dl.s ADD COLUMN b INTEGER
+
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 3 WHERE table_id = 2
+
 # island is a root, a row by hand without a parent that holds the catalog rows of main under its id
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (4, 'island', NULL, NULL)
@@ -86,15 +96,37 @@ SELECT sum(i) FROM island.t
 ----
 85
 
-query I
-SELECT rows_flushed FROM ducklake_flush_inlined_data('island')
+# a later attach reads a row of s with the added column, and the flush keeps it
+statement ok
+INSERT INTO island.s VALUES (1, 10)
+
+statement ok
+DETACH island
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS island (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'island', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT a, b FROM island.s
 ----
-1
+1	10
+
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('island') ORDER BY ALL
+----
+s	1
+t	1
 
 query I
 SELECT sum(i) FROM island.t
 ----
 85
+
+query II
+SELECT a, b FROM island.s
+----
+1	10
 
 query I
 FROM dl.t
