@@ -140,11 +140,42 @@ SELECT count(*), count(DISTINCT rowid), sum(i) FROM dev.t
 ----
 22	22	2096
 
-# the three refused statements left the metadata catalog, the data path and the tables of dev as they were
+# a delete lists its rows ahead of the flush of its filter query and is refused where it commits, inlined rows first
+statement error
+DELETE FROM dev.t WHERE i IN (SELECT a + 1 FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_large.parquet',
+    'filter_query': 'SELECT 0::BIGINT, rows_flushed::BIGINT, NULL::BIT FROM ducklake_flush_inlined_data(''dev'')'}]))
+----
+Failed to commit: A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+include test/template/branch_lake_state.test_template
+
+# then rows of the data file through an attach that writes a delete file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev0 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+DELETE FROM dev0.t WHERE i IN (SELECT a + 101
+    FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_large.parquet', 'filter_query':
+    'SELECT 0::BIGINT, rows_flushed::BIGINT, NULL::BIT FROM ducklake_flush_inlined_data(''dev0'')'}]))
+----
+Failed to commit: A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+DETACH dev0
+
+include test/template/branch_lake_state.test_template
+
+query III
+SELECT count(*), count(DISTINCT rowid), sum(i) FROM dev.t
+----
+22	22	2096
+
+# the five refused statements left the metadata catalog, the data path and the tables of dev as they were
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-4	1
+6	1
 
 query II
 SELECT (SELECT count(*) FROM meta."{dev_t}"), (SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1)

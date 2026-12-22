@@ -333,7 +333,21 @@ statement ok
 UPDATE meta.ducklake_branch_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_3_1'
 WHERE branch_id = 1 AND table_name = 'ducklake_inlined_data_1_3_2'
 
-# the three refused drops changed nothing, main holds no snapshot more
+# a registration of dev without a table and a schema version names neither
+statement ok
+UPDATE meta.ducklake_branch_inlined_data_tables SET table_id = NULL, schema_version = NULL
+WHERE table_name = 'ducklake_inlined_data_1_3_1'
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+Corrupt DuckLake - inlined data table ducklake_inlined_data_1_3_1 is registered by branch 1 for table 18446744073709551615 and schema version 18446744073709551615, which its name does not carry
+
+statement ok
+UPDATE meta.ducklake_branch_inlined_data_tables SET table_id = 1, schema_version = 3
+WHERE table_name = 'ducklake_inlined_data_1_3_1'
+
+# the four refused drops changed nothing, main holds no snapshot more
 statement ok
 SET VARIABLE stage = 'refused'
 
