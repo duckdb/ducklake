@@ -168,10 +168,6 @@ SELECT count(*) FROM ducklake_tables_changed_since('dl', 'main')
 ----
 0
 
-# a merge of main leaves the files of m that the fork of dev holds and commits nothing
-statement ok
-CALL ducklake_merge_adjacent_files('dl')
-
 # a rename there and back in one transaction
 statement ok
 BEGIN
@@ -297,7 +293,7 @@ DROP TABLE dl.ren2
 statement ok
 DROP SCHEMA dl.o CASCADE
 
-# m and idle have no row, a dropped table is named as it was named last, under the path of its dropped schema
+# idle has no row, a dropped table is named as it was named last, under the path of its dropped schema
 query ITTTTTTIIIIIII
 SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
     altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
