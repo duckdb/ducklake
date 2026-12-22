@@ -31,6 +31,9 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
+statement ok
+SET VARIABLE main_bytes = (SELECT file_size_bytes FROM meta.ducklake_table_stats)
+
 # the table is checked as on main
 statement error
 CALL ducklake_add_data_files('dev', NULL, '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
@@ -80,10 +83,10 @@ SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
 inserted_into_table:1
 
 # the statistics of the table stay those of main, the row ids of the branch are taken
-query II
-SELECT record_count, next_row_id FROM meta.ducklake_table_stats
+query III
+SELECT record_count, next_row_id, file_size_bytes = getvariable('main_bytes') FROM meta.ducklake_table_stats
 ----
-2	5
+2	5	true
 
 query II
 SELECT min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY column_id

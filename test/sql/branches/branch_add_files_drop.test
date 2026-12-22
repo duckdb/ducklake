@@ -35,11 +35,27 @@ statement ok
 CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
 
 # the file lies under the data path and is no orphan of main or of the branch
-query II
-SELECT (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)),
-       (SELECT count(*) FROM ducklake_delete_orphaned_files('dev', cleanup_all => true, dry_run => true))
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
 ----
-0	0
+0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dev', cleanup_all => true, dry_run => true)
+----
+0
+
+query IIII
+SELECT i, j, rowid, snapshot_id FROM dev.t WHERE rowid >= 2 ORDER BY rowid
+----
+10	x	2	3
+11	y	3	3
+12	z	4	3
+
+query II
+SELECT count(*), count(mapping_id) FROM meta.ducklake_data_file WHERE row_id_start = 2
+----
+1	1
 
 statement ok
 DETACH dev
@@ -47,9 +63,14 @@ DETACH dev
 statement ok
 CALL ducklake_drop_branch('dl', 'dev')
 
-# the cleanup of main behind the drop removes the row, the event and the file, the name map stays
+# the drop removes the row and the event and schedules the file, the cleanup takes the file, the name map stays
 statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 1
+----
+0
 
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)

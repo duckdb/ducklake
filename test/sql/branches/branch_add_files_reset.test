@@ -65,9 +65,14 @@ SELECT i, j, rowid FROM dev.t ORDER BY rowid
 2	b	1
 5	e	2
 
-# the row without a name keeps the file as it keeps every file it wrote
+# the retired row keeps the added file
 statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 1
+----
+0
 
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)

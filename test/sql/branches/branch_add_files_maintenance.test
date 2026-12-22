@@ -53,6 +53,15 @@ SELECT i, j, rowid FROM dev.t ORDER BY rowid
 12	z	4
 13	w	5
 
+# in the merged file the rows keep the snapshots they were added and inserted at
+query II
+SELECT i, snapshot_id FROM dev.t WHERE i >= 10 ORDER BY i
+----
+10	3
+11	3
+12	3
+13	4
+
 # a delete and a rewrite on the merged file
 statement ok
 DELETE FROM dev.t WHERE i = 11
@@ -65,6 +74,11 @@ main	t	1	1
 # the expiry and the cleanup of the branch delete what the branch ended, the added file among it
 statement ok
 CALL ducklake_expire_snapshots('dev', older_than => now())
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 3
+----
+0
 
 statement ok
 CALL ducklake_cleanup_old_files('dev', cleanup_all => true)

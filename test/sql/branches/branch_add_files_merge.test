@@ -28,11 +28,42 @@ statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
+CREATE TEMP TABLE fork_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+statement ok
+SET VARIABLE fork_bytes = (SELECT file_size_bytes FROM meta.ducklake_table_stats)
+
+statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
+
+# the add leaves the statistics of main, the NULL of the file among them
+query III
+SELECT record_count, next_row_id, file_size_bytes = getvariable('fork_bytes') FROM meta.ducklake_table_stats
+----
+2	5	true
+
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_column_stats EXCEPT SELECT * FROM fork_column_stats)
+----
+0
+
+# a sibling takes a row id, so the count and the counter of main differ behind the merge
+statement ok
+CALL ducklake_create_branch('dl', 'other')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO other.t VALUES (7, 'g')
+
+statement ok
+DETACH other
 
 # main commits behind the fork, so the merge replays the snapshot of the branch
 statement ok
@@ -41,7 +72,7 @@ INSERT INTO dl.t VALUES (3, 'c')
 query III
 SELECT source_snapshot, snapshot, changes::VARCHAR FROM ducklake_merge_branch('dl', 'dev')
 ----
-3	5	{tables_inserted_into=[1]}
+3	6	{tables_inserted_into=[1]}
 
 query III
 SELECT i, j, rowid FROM dl.t ORDER BY rowid
@@ -51,7 +82,7 @@ SELECT i, j, rowid FROM dl.t ORDER BY rowid
 10	x	2
 11	NULL	3
 12	z	4
-3	c	5
+3	c	6
 
 # the file row is the one the branch wrote, its event is one of main now
 query IIII
@@ -59,7 +90,7 @@ SELECT v.branch_id, v.snapshot_id, f.row_id_start, f.mapping_id IS NOT NULL
 FROM meta.ducklake_file_visibility v JOIN meta.ducklake_data_file f USING (data_file_id)
 WHERE f.record_count = 3
 ----
-0	5	2	true
+0	6	2	true
 
 query I
 SELECT count(*) FROM meta.ducklake_column_mapping
@@ -70,7 +101,7 @@ SELECT count(*) FROM meta.ducklake_column_mapping
 query II
 SELECT record_count, next_row_id FROM meta.ducklake_table_stats
 ----
-6	6
+6	7
 
 query III
 SELECT min_value, max_value, contains_null::BOOLEAN FROM meta.ducklake_table_column_stats ORDER BY column_id
@@ -80,16 +111,16 @@ a	z	true
 
 # main dates the rows at the replayed snapshot
 query II
-SELECT (SELECT count(*) FROM dl.t AT (VERSION => 4)), (SELECT count(*) FROM dl.t AT (VERSION => 5))
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT count(*) FROM dl.t AT (VERSION => 6))
 ----
 3	6
 
 query IIII
-SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('t', 5, 5) ORDER BY rowid
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('t', 6, 6) ORDER BY rowid
 ----
-5	2	insert	10
-5	3	insert	11
-5	4	insert	12
+6	2	insert	10
+6	3	insert	11
+6	4	insert	12
 
 # main deletes from the file as from a file of its own, the file stays where it was added
 statement ok
@@ -103,6 +134,11 @@ SELECT list(i ORDER BY i) FROM dl.t
 # the file is one of main now, its expiry and cleanup leave it
 statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 1
+----
+0
 
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)

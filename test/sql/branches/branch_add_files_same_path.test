@@ -70,6 +70,11 @@ CALL ducklake_drop_branch('dl', 'dev')
 statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())
 
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 1
+----
+0
+
 # the cleanup deletes the file of the dropped branch, the row of main names a file that is gone
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)

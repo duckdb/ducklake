@@ -172,12 +172,12 @@ SELECT i, j, rowid FROM dev.t WHERE i >= 20 ORDER BY rowid
 21	q	7
 30	m	8
 
-query III
-SELECT count(*), count(DISTINCT v.snapshot_id), count(DISTINCT f.mapping_id)
+query IIII
+SELECT count(*), list(DISTINCT v.snapshot_id), count(f.mapping_id), count(DISTINCT f.mapping_id)
 FROM meta.ducklake_file_visibility v JOIN meta.ducklake_data_file f USING (data_file_id)
 WHERE f.row_id_start >= 6
 ----
-2	1	1
+2	[5]	2	1
 
 query I
 SELECT count(*) FROM meta.ducklake_column_mapping

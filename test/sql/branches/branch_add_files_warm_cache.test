@@ -25,7 +25,7 @@ COPY (SELECT * FROM (VALUES (10, 'x'), (11, 'y')) v(i, j))
 TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet'
 
 statement ok
-COPY (SELECT 20 AS i)
+COPY (SELECT 'q' AS j)
 TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_one_column.parquet'
 
 # main reads a file with a name map, so its attach holds the maps of the catalog
@@ -52,10 +52,11 @@ statement ok
 CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_one_column.parquet',
     allow_missing => true)
 
-query I
-SELECT count(*) FROM meta.ducklake_column_mapping
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_column_mapping), mapping_id IS NOT NULL
+FROM meta.ducklake_data_file WHERE path LIKE '%added_one_column.parquet'
 ----
-2
+2	true
 
 query III
 SELECT source_snapshot, snapshot, changes::VARCHAR FROM ducklake_merge_branch('dl', 'dev')
@@ -69,4 +70,4 @@ SELECT i, j, rowid FROM dl.t ORDER BY rowid
 2	b	1
 10	x	2
 11	y	3
-20	NULL	4
+NULL	q	4
