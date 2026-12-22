@@ -10,7 +10,7 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}
 
-# main inlines no row, so that it keeps no inlined data table of an earlier name of the column
+# main inlines no row, so that it keeps no inlined data table of an earlier name of a column
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     DATA_INLINING_ROW_LIMIT 0)
@@ -25,11 +25,36 @@ ALTER TABLE dl.t RENAME COLUMN x TO y
 statement ok
 ALTER TABLE dl.t RENAME COLUMN y TO x
 
-# the three version rows of t share the begin of its creation
+# the column of s is b from snapshot 5 on, two more tables raise the schema version behind its rename
+statement ok
+CREATE TABLE dl.s (a INTEGER)
+
+statement ok
+ALTER TABLE dl.s RENAME COLUMN a TO b
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+# the version rows of t and of s share the begin of the creation of their table
 statement ok
 UPDATE meta.ducklake_schema_versions SET begin_snapshot = 1 WHERE table_id = 1
 
-# dev continues from snapshot 3, its first row registers a table under the last version of t
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 4 WHERE table_id = 2
+
+query III
+SELECT begin_snapshot, schema_version, table_id FROM meta.ducklake_schema_versions WHERE table_id < 3 ORDER BY ALL
+----
+1	1	1
+1	2	1
+1	3	1
+4	4	2
+4	5	2
+
+# dev continues from snapshot 7, its first rows register a table under the last version of t and of s
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -40,12 +65,17 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement ok
 INSERT INTO dev.t VALUES (7)
 
+statement ok
+INSERT INTO dev.s VALUES (8)
+
 query IITI
 SELECT branch_id, begin_snapshot, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+ORDER BY table_id
 ----
-1	4	ducklake_inlined_data_1_3_1	3
+1	8	ducklake_inlined_data_1_3_1	3
+1	9	ducklake_inlined_data_2_5_1	5
 
-# an attach of dev pinned at the first rename reads the column under that name and no row of dev
+# an attach of dev pinned at the first rename of t reads the column under that name and no row of dev
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pin (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', SNAPSHOT_VERSION 2)
@@ -55,18 +85,28 @@ SELECT count(y) FROM pin.t
 ----
 0
 
-# pinned at its fork it reads the column under its last name
+# pinned behind the rename of s and below the fork it reads both columns under their last names
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 6)
+
+query II
+SELECT (SELECT count(b) FROM late.s), (SELECT count(x) FROM late.t)
+----
+0	0
+
+# pinned at its fork it reads the same
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fork (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 3)
+    METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 7)
 
-query I
-SELECT count(x) FROM fork.t
+query II
+SELECT (SELECT count(b) FROM fork.s), (SELECT count(x) FROM fork.t)
 ----
-0
+0	0
 
-# the head of dev reads its row
-query I
-SELECT x FROM dev.t
+# the head of dev reads its rows
+query II
+SELECT (SELECT x FROM dev.t), (SELECT b FROM dev.s)
 ----
-7
+7	8
