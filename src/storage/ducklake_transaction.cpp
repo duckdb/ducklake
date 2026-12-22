@@ -2737,6 +2737,11 @@ void DuckLakeTransaction::CheckPickedSource(const DuckLakePickedCommit &commit) 
 }
 
 void DuckLakeTransaction::PlanPickAlone(ClientContext &context) {
+	if (context.transaction.IsInSharedTransaction()) {
+		// the statements of the connections that share a transaction run at one time and in no order
+		throw BinderException("ducklake_cherry_pick: not in a transaction that other connections share, call it in a "
+		                      "transaction of its own");
+	}
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	if (IsRunningQuery(state->pick_query)) {
 		// two picks that run at once would run in no order
