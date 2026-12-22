@@ -36,18 +36,64 @@ string RESTMultipartWriter::Finish(string &content_type) {
 }
 
 bool RESTMultipart::IsMultipart(const string &content_type) {
-	return StringUtil::StartsWith(content_type, "multipart/mixed");
+	auto media_type = content_type.substr(0, content_type.find(';'));
+	StringUtil::Trim(media_type);
+	return StringUtil::CIEquals(media_type, "multipart/mixed");
+}
+
+static string GetBoundary(const string &content_type) {
+	auto end = content_type.find(';');
+	while (end < content_type.size()) {
+		auto start = ++end;
+		bool quoted = false;
+		for (; end < content_type.size(); end++) {
+			auto c = content_type[end];
+			if (quoted && c == '\\' && end + 1 < content_type.size()) {
+				end++;
+			} else if (c == '"') {
+				quoted = !quoted;
+			} else if (c == ';' && !quoted) {
+				break;
+			}
+		}
+		if (quoted) {
+			throw InvalidInputException("The multipart message has a malformed content type");
+		}
+		auto parameter = content_type.substr(start, end - start);
+		auto equals = parameter.find('=');
+		if (equals == string::npos) {
+			continue;
+		}
+		auto name = parameter.substr(0, equals);
+		StringUtil::Trim(name);
+		if (!StringUtil::CIEquals(name, "boundary")) {
+			continue;
+		}
+		auto value = parameter.substr(equals + 1);
+		StringUtil::Trim(value);
+		if (!value.empty() && value.front() == '"') {
+			if (value.size() < 2 || value.back() != '"') {
+				throw InvalidInputException("The multipart message has a malformed boundary parameter");
+			}
+			string unquoted;
+			for (idx_t i = 1; i + 1 < value.size(); i++) {
+				if (value[i] == '\\' && i + 2 < value.size()) {
+					i++;
+				}
+				unquoted += value[i];
+			}
+			value = std::move(unquoted);
+		}
+		if (!value.empty()) {
+			return value;
+		}
+		break;
+	}
+	throw InvalidInputException("The multipart message has no boundary");
 }
 
 vector<RESTMultipartPart> RESTMultipart::Parse(const string &body, const string &content_type) {
-	auto boundary_start = content_type.find("boundary=");
-	if (boundary_start == string::npos) {
-		throw InvalidInputException("The multipart message has no boundary");
-	}
-	auto boundary = content_type.substr(boundary_start + 9);
-	if (!boundary.empty() && boundary.front() == '"') {
-		boundary = boundary.substr(1, boundary.find('"', 1) - 1); // LCOV_EXCL_LINE: DuckDB does not quote it
-	}
+	auto boundary = GetBoundary(content_type);
 	auto delimiter = "--" + boundary;
 	vector<RESTMultipartPart> parts;
 	auto position = body.find(delimiter);

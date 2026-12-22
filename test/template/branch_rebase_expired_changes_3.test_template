@@ -1,0 +1,89 @@
+# A branch above that snapshot and a commit of main behind its held rebase, needs two state rows, {writer_catalog}
+
+# the refused dry run and the refused call wrote no row and no file
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# the branch and main are as they were
+query ITII
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT count(*) FROM dev.t)
+----
+4	0
+
+statement ok
+DETACH dev
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+
+# late continues from 7, above the snapshot without a changes row, and is rebased behind a commit of main
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO late.t VALUES (100)
+
+statement ok
+DETACH late
+
+statement ok
+INSERT INTO dl.z VALUES (1)
+
+# the rebase is snapshot 10 of main, late takes the id 3 and continues from 9
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'late')
+----
+8	10	NULL
+
+query ITII
+FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	3
+3	late	0	9
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+query IT
+SELECT (SELECT id FROM late.current_snapshot()), (SELECT list(i ORDER BY i) FROM late.t)
+----
+10	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 100]
+
+statement ok
+DETACH late
+
+# a second rebase of late is called in a transaction and plans above the head 10 of main
+statement ok rebase
+BEGIN
+
+query IIT rebase
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'late')
+----
+10	11	NULL
+
+# behind the call main commits its snapshot 11 and by hand the changes row of that snapshot goes
+statement ok
+INSERT INTO dl.z VALUES (2)
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 11 AND branch_id = 0

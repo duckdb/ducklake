@@ -206,6 +206,9 @@ string DuckLakeTypes::ToString(const LogicalType &type) {
 	case LogicalTypeId::MAP:
 		return "map";
 	case LogicalTypeId::DECIMAL:
+		if (DecimalType::GetWidth(type) > Decimal::MAX_WIDTH_DECIMAL) {
+			throw InvalidInputException("Failed to convert DuckDB type to DuckLake - unsupported type %s", type);
+		}
 		return "decimal(" + to_string(DecimalType::GetWidth(type)) + "," + to_string(DecimalType::GetScale(type)) + ")";
 	case LogicalTypeId::VARCHAR:
 		if (!StringType::GetCollation(type).empty()) {

@@ -129,7 +129,8 @@ We are happy to welcome external contributions to our DuckLake extension. Our ac
 ./build/release/test/unittest "test/sql/partitioning/*"
 
 # run DuckDB core tests using DuckLake as storage backend
-./build/release/test/unittest --test-config test/configs/attach_ducklake.json --test-dir duckdb
+python3 duckdb/scripts/ci/run_tests.py build/release/test/unittest \
+    --test-config ../test/configs/attach_ducklake.json --test-dir duckdb --test-root test
 
 # run DuckLake tests using PostgreSQL as catalog database (requires running PostgreSQL)
 ./build/release/test/unittest --test-config test/configs/postgres.json

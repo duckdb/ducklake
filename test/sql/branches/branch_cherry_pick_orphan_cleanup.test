@@ -1,0 +1,261 @@
+# name: test/sql/branches/branch_cherry_pick_orphan_cleanup.test
+# description: a deletion of orphan files of another connection keeps the files of an open and of a failed cherry pick
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# other is a second attach of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 in the schema main and s is table 3 in the schema far, each holds one data file of thirty rows
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+CREATE SCHEMA lake.far
+
+statement ok
+CREATE TABLE lake.far.s (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT k, 'a' || k FROM range(30) r(k)
+
+statement ok
+INSERT INTO lake.far.s SELECT k, 's' || k FROM range(30) r(k)
+
+# dev is branch 1 and continues from snapshot 5 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 6 of dev updates a row of t and inserts a row into s
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = 'upd' WHERE i = 7
+
+statement ok
+INSERT INTO dev.far.s VALUES (100, 'new')
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+# the files under the data path that no row of the catalog names
+statement ok
+CREATE MACRO file_rows() AS ((SELECT count(*) FROM meta.ducklake_data_file)
+    + (SELECT count(*) FROM meta.ducklake_delete_file)
+    + (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion))
+
+statement ok
+CREATE MACRO unnamed_files() AS (
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - file_rows())
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# a pick that landed in an open transaction, no row of the catalog names its three files
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	0	1	0
+far	s	1	0	0
+
+# a file that no transaction wrote stands beside them
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray.parquet'
+
+query I
+SELECT unnamed_files()
+----
+4
+
+# a deletion of orphan files of another connection removes that file alone, through the attach of the pick
+query I con2
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+1
+
+# one through another attach and one in the transaction of the pick keep the three files as well
+query I con2
+SELECT count(*) FROM ducklake_delete_orphaned_files('other', cleanup_all => true)
+----
+0
+
+query I con1
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+0
+
+query I
+SELECT unnamed_files()
+----
+3
+
+# the transaction reads its rows from them and commits
+query IIT con1
+SELECT rowid, i, v FROM lake.t WHERE i = 7
+----
+7	7	upd
+
+statement ok con1
+COMMIT
+
+query II
+SELECT unnamed_files(), (SELECT v FROM lake.t WHERE i = 7)
+----
+0	upd
+
+# main writes ten rows of t with the values of the fork, the call for 6 rests on row 7 again
+statement ok
+UPDATE lake.t SET v = 'a' || i WHERE i < 10
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/**'))
+
+statement ok
+CREATE MACRO new_files() AS (
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/**')) - getvariable('files_before'))
+
+statement ok
+SET VARIABLE head_before = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+statement ok
+CREATE MACRO new_snapshots() AS (
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0) - getvariable('head_before'))
+
+# from here the session opens the files of the schema main and lists the data path, a read of a file of s is refused
+statement ok
+SET VARIABLE data_path = (SELECT value FROM meta.ducklake_metadata WHERE key = 'data_path')
+
+statement ok
+SET allowed_directories = [getvariable('data_path') || 'main/']
+
+statement ok
+SET allowed_paths = [getvariable('data_path') || '**', getvariable('data_path')]
+
+statement ok
+SET enable_external_access = false
+
+# under this policy a permission error leaves the transaction open
+statement ok con1
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok con1
+BEGIN
+
+# the steps of t run ahead of the step of s, whose read of a file of s ends the call
+statement error con1
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+# the transaction holds the data file and the delete file the steps of t wrote
+query I
+SELECT new_files()
+----
+2
+
+# a deletion of orphan files of another connection keeps them, through either attach
+foreach attach lake other
+
+query I con2
+SELECT count(*) FROM ducklake_delete_orphaned_files('{attach}', cleanup_all => true)
+----
+0
+
+endloop
+
+query I
+SELECT new_files()
+----
+2
+
+# the transaction still reads the new version of the row from its file
+query IIT con1
+SELECT rowid, i, v FROM lake.t WHERE i = 7
+----
+7	7	upd
+
+# the commit is refused and removes the two files as a rollback does
+statement error con1
+COMMIT
+----
+Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
+
+query III
+SELECT new_files(), (SELECT v FROM lake.t WHERE i = 7), new_snapshots()
+----
+0	a7	0
+
+# under the policy of the engine the error ends the transaction, its files stay until its commit, which is a rollback
+statement ok con1
+RESET default_transaction_invalidation_policy
+
+statement ok con1
+BEGIN
+
+statement error con1
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+statement error con1
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+query I con2
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+0
+
+query I
+SELECT new_files()
+----
+2
+
+statement ok con1
+COMMIT
+
+query III
+SELECT new_files(), (SELECT v FROM lake.t WHERE i = 7), new_snapshots()
+----
+0	a7	0
+
+# nothing is left for a deletion of orphan files
+query I con2
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+0
+
+statement ok
+DETACH other
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

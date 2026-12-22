@@ -1,0 +1,189 @@
+# name: test/sql/branches/branch_rebase_orphan_cleanup_read_committed_postgres.test
+# description: under READ COMMITTED an orphan deletion keeps the delete file of a rebase, also one whose batch waits
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+# a statement of main reads what is committed, the attach of the branch writes through a catalog at the default level
+statement ok
+SET VARIABLE main_reads = ['committed']
+
+set variable writer_catalog meta_writer
+
+include test/template/branch_rebase_orphan_cleanup.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+# main commits its snapshot 8, a second rebase of dev writes the delete file of its first commit again
+statement ok
+INSERT INTO dl.o VALUES (3)
+
+# a statement of a commit waits in the server the first time its trigger fires, until its release
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE rebase_batch_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE rebase_batch_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION hold_rebase_batch() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''rebase_batch_began'') = 1 THEN
+        FOR tick IN 1..2400 LOOP
+            IF (SELECT is_called FROM rebase_batch_released) THEN
+                RETURN NEW;
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the batch of the rebase was never released'';
+    END IF;
+    RETURN NEW;
+END $f$')
+
+# the snapshot row of main is the first statement of a commit batch
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER hold_rebase_batch BEFORE INSERT ON ducklake_snapshot
+    FOR EACH ROW WHEN (NEW.branch_id = 0) EXECUTE FUNCTION hold_rebase_batch()')
+
+# the second connection of the loop reads this table, a temporary one is of the first connection alone
+statement ok
+CREATE TABLE held_files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+concurrentloop threadid 0 2
+
+# the one attempt read the head 8, wrote its delete file and waits in front of the snapshot row 9
+onlyif threadid=0
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+----
+7	9	1
+8	10	0
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM rebase_batch_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the rebase never sent its batch'';
+END $w$')
+
+# the file of the held attempt stands under the data path and no row of the catalog names it
+onlyif threadid=1
+query II
+SELECT count(*), count(*) FILTER (WHERE regexp_extract(file, '[^/\\]+$') IN (
+    SELECT path FROM meta.ducklake_delete_file))
+FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') EXCEPT SELECT file FROM held_files_before)
+----
+1	0
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray_held.parquet'
+
+# while that commit is held the deletion of another connection removes the stray file alone
+onlyif threadid=1
+query T
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+stray_held.parquet
+
+# the file of the held attempt is the one new file again
+onlyif threadid=1
+query I
+SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+    EXCEPT SELECT file FROM held_files_before)
+----
+1
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''rebase_batch_released''); END $r$')
+
+endloop
+
+# the trigger fired once, the held attempt is the one that landed
+query I
+SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM rebase_batch_began')
+----
+1
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	8
+
+# the file the deletion kept is the one new file under the data path and the catalog names it
+query II
+SELECT count(*), count(*) FILTER (WHERE regexp_extract(file, '[^/\\]+$') IN (
+    SELECT path FROM meta.ducklake_delete_file))
+FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') EXCEPT SELECT file FROM held_files_before)
+----
+1	1
+
+statement ok
+CALL postgres_execute('pg', 'DROP FUNCTION hold_rebase_batch() CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SEQUENCE rebase_batch_began, rebase_batch_released')
+
+statement ok
+DETACH pg
+
+statement ok
+DROP TABLE held_files_before
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_writer', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch reads each deletion from that file
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM dev.table_changes('t', 9, 10) WHERE change_type = 'delete'
+GROUP BY ALL ORDER BY ALL
+----
+9	[1]
+10	[2]
+
+statement ok
+DETACH dev
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+DETACH dl
