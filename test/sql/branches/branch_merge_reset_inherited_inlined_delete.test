@@ -30,7 +30,7 @@ CALL ducklake_create_branch('dl', 'dev')
 # the delete file dev writes at 4 carries the inlined deletion of main, the reset keeps it and undoes the insert at 5
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 DELETE FROM br.t WHERE i = 1
@@ -46,7 +46,7 @@ CALL ducklake_reset_branch('dl', 'dev', version => 4)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO br.t SELECT * FROM range(300, 340)
