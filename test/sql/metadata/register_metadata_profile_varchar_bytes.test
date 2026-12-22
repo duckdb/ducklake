@@ -1,0 +1,102 @@
+# name: test/sql/metadata/register_metadata_profile_varchar_bytes.test
+# description: A profile that lists VARCHAR as natively unsupported stores strings as bytes and needs a column type for them
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require json
+
+# without a column type for the bytes a string column would keep their escaped text
+statement error
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"]}}')
+----
+"types.column_type_overrides" must name a binary column type for VARCHAR
+
+statement error
+CALL ducklake_register_metadata_profile('sqlite', '{"types": {"natively_unsupported": ["VARCHAR"]}}')
+----
+"types.column_type_overrides" must name a binary column type for VARCHAR
+
+# the two fields in either order, and a profile that takes them from its base
+statement ok
+CALL ducklake_register_metadata_profile('bytes_base', '{"types": {"column_type_overrides": {"VARCHAR": "BLOB"}, "natively_unsupported": ["VARCHAR"]}}')
+
+statement ok
+CALL ducklake_register_metadata_profile('bytes_child', '{"base": "bytes_base", "max_column_count": 100}')
+
+statement error
+CALL ducklake_register_metadata_profile('bytes_child', '{"base": "bytes_base", "types": {"column_type_overrides": {"INTEGER": "BIGINT"}}}')
+----
+"types.column_type_overrides" must name a binary column type for VARCHAR
+
+# also when the name is taken and its profile is not replaced
+statement error
+CALL ducklake_register_metadata_profile('bytes_child', '{"types": {"natively_unsupported": ["VARCHAR"]}}', replace := false)
+----
+"types.column_type_overrides" must name a binary column type for VARCHAR
+
+# the refused profile is not registered: a DuckDB catalog stores strings as they are
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/register_metadata_profile_varchar_plain.db' AS plain (DATA_PATH '{TEST_DIR}/register_metadata_profile_varchar_plain', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE plain.t (id INTEGER, s VARCHAR, j JSON)
+
+statement ok
+INSERT INTO plain.t VALUES (1, 'é', '{"k": 1}'), (2, 'it''s', NULL)
+
+query ITIT
+SELECT id, s, len(s), j FROM plain.t ORDER BY id
+----
+1	é	1	{"k": 1}
+2	it's	4	NULL
+
+statement ok
+DETACH plain
+
+# with a column type for the bytes the strings are read as they were written
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/register_metadata_profile_varchar_bytes.db' AS dl (DATA_PATH '{TEST_DIR}/register_metadata_profile_varchar_bytes', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, s VARCHAR, j JSON)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'plain', '{"k": 1}'), (2, 'é', '[1]'), (3, 'it''s', NULL)
+
+query TT
+SELECT typeof(s), typeof(j) FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1 LIMIT 1
+----
+BLOB	BLOB
+
+query ITIT
+SELECT id, s, len(s), j FROM dl.t ORDER BY id
+----
+1	plain	5	{"k": 1}
+2	é	1	[1]
+3	it's	4	NULL
+
+query I
+SELECT count(*) FROM dl.t WHERE s = 'é'
+----
+1
+
+statement ok
+DELETE FROM dl.t WHERE s = 'it''s'
+
+statement ok
+UPDATE dl.t SET id = 12 WHERE id = 2
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query ITIT
+SELECT id, s, len(s), j FROM dl.t ORDER BY id
+----
+1	plain	5	{"k": 1}
+12	é	1	[1]

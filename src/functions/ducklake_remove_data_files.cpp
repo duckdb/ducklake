@@ -30,6 +30,7 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 		auto &metadata_manager = transaction.GetMetadataManager();
 		committed_files = metadata_manager.GetExtendedFilesForTable(table, transaction.GetSnapshot());
 	}
+	transaction.VerifyAttachedBranchRow();
 	auto local_files = transaction.GetTransactionLocalFiles(table_id);
 	// paths are matched with the separators of the platform, a registered path keeps the separators it was given
 	auto &fs = FileSystem::GetFileSystem(context);
@@ -72,7 +73,7 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 		if (!removed && local_entry != local_by_path.end()) {
 			auto &file = local_files[local_entry->second];
 			removed_paths.insert(path);
-			auto drop_result = transaction.TryDropTransactionLocalFile(table_id, file.file_name);
+			auto drop_result = transaction.TryDropTransactionLocalFile(context, table_id, file.file_name);
 			if (drop_result == LocalFileDropResult::KEEPS_HISTORY) {
 				throw InvalidInputException("Cannot remove file \"%s\" - it holds rows flushed from earlier snapshots",
 				                            input_path);
@@ -81,7 +82,7 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 			found = drop_result == LocalFileDropResult::DROPPED;
 		}
 		if (!found) {
-			throw InvalidInputException("File \"%s\" is not a data file of table \"%s\" - ducklake_list_files lists "
+			throw InvalidInputException("File \"%s\" is not a data file of table %s - ducklake_list_files lists "
 			                            "the data files of a table",
 			                            input_path, table.name);
 		}

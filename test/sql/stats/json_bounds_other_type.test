@@ -32,6 +32,16 @@ INSERT INTO lake.json_bounds VALUES (1, '5'), (2, '10'), (3, '100')
 statement ok
 INSERT INTO lake.json_bounds VALUES (5, NULL)
 
+# a column that was created as JSON, with the bounds of its own values
+statement ok
+CREATE TABLE lake.json_created (id INTEGER, c JSON)
+
+statement ok
+INSERT INTO lake.json_created VALUES (1, '2')
+
+statement ok
+INSERT INTO lake.json_created VALUES (2, '7')
+
 # the bounds that older versions kept when they changed an INTEGER column to JSON
 statement ok
 UPDATE meta.ducklake_file_column_stats SET min_value = '5', max_value = '100'
@@ -63,6 +73,25 @@ false	2	2	c
 false	5	100	c
 false	NULL	NULL	c
 true	2	100	c
+
+# the file list query of a filter on a JSON column selects no bounds that the scan would discard
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT id FROM lake.json_created WHERE c = '2'
+----
+1
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) > 0 AND count(*) FILTER (WHERE contains(query, 'ascol_2_stats_min_value')) = 0
+FROM (SELECT lower(regexp_replace(query, '\s+', '', 'g')) AS query FROM duckdb_logs_parsed('DuckLakeMetadata'))
+WHERE query LIKE '%del.data_file_id=data.data_file_id%'
+----
+true
 
 # the filter is not folded by the bounds of the table and no file is left out by its own
 query I
