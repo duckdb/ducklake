@@ -659,6 +659,11 @@ SELECT count(*) FROM dev.t AT (VERSION => 8)
 ----
 2
 
+query I
+SELECT count(*) FROM ducklake_list_files('dev', 't', snapshot_version => 8)
+----
+1
+
 statement ok
 COMMIT
 
@@ -989,6 +994,11 @@ query I
 SELECT count(*) FROM dev.w AT (VERSION => 9)
 ----
 1
+
+query I
+SELECT count(*) FROM ducklake_list_files('dev', 't', snapshot_version => 9)
+----
+2
 
 statement ok
 COMMIT
