@@ -86,6 +86,7 @@ SinkResultType DuckLakeFlushData::Sink(ExecutionContext &context, DataChunk &chu
 // Delete File Tasks
 //===--------------------------------------------------------------------===//
 //! Reads and writes delete files side by side, as many at a time as fit in an eighth of the memory limit
+//! Unless Finish succeeds, it removes the files that it wrote
 class DeleteFileTasks {
 	static constexpr idx_t MAX_MEMORY_FRACTION = 8;
 	//! Object storage buffers a part of every file that is written
@@ -94,21 +95,35 @@ class DeleteFileTasks {
 	static constexpr idx_t BYTES_PER_DELETE = 160;
 
 public:
-	explicit DeleteFileTasks(ClientContext &context)
-	    : context(context), max_bytes(BufferManager::GetBufferManager(context).GetMaxMemory() / MAX_MEMORY_FRACTION) {
+	//! Writes a delete file and passes on its path ahead of its creation
+	using write_file_t = std::function<void(const std::function<void(const string &)> &on_create)>;
+
+	DeleteFileTasks(ClientContext &context, DuckLakeTransaction &transaction)
+	    : context(context), transaction(transaction),
+	      max_bytes(BufferManager::GetBufferManager(context).GetMaxMemory() / MAX_MEMORY_FRACTION) {
+	}
+	~DeleteFileTasks() {
+		RemoveFiles(written_files);
 	}
 
 	//! The delete files that the file replaces are read into memory
-	void Add(idx_t delete_count, idx_t replaced_file_size, std::function<void()> write_file) {
+	void Add(idx_t delete_count, idx_t replaced_file_size, write_file_t write_file) {
 		auto file_bytes = BYTES_PER_FILE + delete_count * BYTES_PER_DELETE + replaced_file_size;
 		if (batch_bytes + file_bytes > max_bytes) {
-			Finish();
+			RunBatch();
 		}
-		tasks.push_back(make_uniq<CallbackAsyncTask>(std::move(write_file)));
+		tasks.push_back(make_uniq<CallbackAsyncTask>([this, write_file]() { WriteFile(write_file); }));
 		batch_bytes += file_bytes;
 	}
 
+	//! Writes the last files, the caller owns all of them from here on
 	void Finish() {
+		RunBatch();
+		written_files.clear();
+	}
+
+private:
+	void RunBatch() {
 		if (tasks.empty()) {
 			return;
 		}
@@ -118,11 +133,39 @@ public:
 		batch_bytes = 0;
 	}
 
+	void WriteFile(const write_file_t &write_file) {
+		vector<string> created_files;
+		try {
+			write_file([&](const string &path) {
+				created_files.push_back(path);
+				transaction.AddPendingFile(path);
+			});
+		} catch (...) {
+			// on its own, since a path without access would stop the removal of the other files
+			RemoveFiles(created_files);
+			throw;
+		}
+		lock_guard<mutex> guard(lock);
+		written_files.insert(written_files.end(), created_files.begin(), created_files.end());
+	}
+
+	//! A file that cannot be removed is left to an orphan cleanup
+	void RemoveFiles(const vector<string> &paths) {
+		try {
+			FileSystem::GetFileSystem(context).RemoveFiles(paths);
+		} catch (...) { // NOLINT
+		}
+	}
+
 private:
 	ClientContext &context;
+	DuckLakeTransaction &transaction;
 	const idx_t max_bytes;
 	idx_t batch_bytes = 0;
 	vector<unique_ptr<AsyncTask>> tasks;
+	//! Guards the files that the running tasks add
+	mutex lock;
+	vector<string> written_files;
 };
 
 //===--------------------------------------------------------------------===//
@@ -194,12 +237,12 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 			auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
 			bool use_deletion_vectors = catalog.WriteDeletionVectors(table);
 			vector<vector<DuckLakeRehomedEnd>> file_rehomed_ends(global_state.written_files.size());
-			DeleteFileTasks tasks(context);
+			DeleteFileTasks tasks(context, transaction);
 			idx_t file_idx = 0;
 			for (auto &file : global_state.written_files) {
 				auto &file_ends = file_rehomed_ends[file_idx++];
 				auto max_delete_count = MinValue<idx_t>(file.row_count, deleted_rows.size());
-				tasks.Add(max_delete_count, 0, [&]() {
+				tasks.Add(max_delete_count, 0, [&](const std::function<void(const string &)> &on_create) {
 					auto deletes = GetWrittenFileDeletes(context, table, file, encryption_key, deleted_rows,
 					                                     rehomed_rows, file_ends);
 					if (deletes.empty()) {
@@ -213,7 +256,8 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 					                                              encryption_key,
 					                                              file.file_name,
 					                                              std::move(deletes),
-					                                              DeleteFileSource::FLUSH};
+					                                              DeleteFileSource::FLUSH,
+					                                              on_create};
 					auto delete_file = DuckLakeDeleteFileWriter::Write(file_input, use_deletion_vectors);
 					file.delete_files.push_back(std::move(delete_file));
 				});
@@ -428,7 +472,8 @@ static unique_ptr<TableDeleteInfo> GetTableDeletes(ClientContext &context, DuckL
 //! Writes the deletions of a data file to a delete file, merged with those of the delete files it already has
 static DuckLakeDeleteFile FlushFileDeletions(ClientContext &context, DuckLakeTransaction &transaction,
                                              DuckLakeSnapshot snapshot, const TableDeleteInfo &table_info,
-                                             idx_t data_file_id, FileDeleteInfo &file_info) {
+                                             idx_t data_file_id, FileDeleteInfo &file_info,
+                                             const std::function<void(const string &)> &on_create) {
 	auto &table = table_info.table;
 	auto &deletions = file_info.deletions;
 	bool overwrites_existing = file_info.existing_delete_file_id.IsValid();
@@ -458,7 +503,8 @@ static DuckLakeDeleteFile FlushFileDeletions(ClientContext &context, DuckLakeTra
 	                                              table_info.encryption_key,
 	                                              file_info.file_path,
 	                                              std::move(deletions),
-	                                              source};
+	                                              source,
+	                                              on_create};
 	auto delete_file = DuckLakeDeleteFileWriter::Write(file_input, table_info.use_deletion_vectors);
 	delete_file.data_file_id = DataFileIndex(data_file_id);
 	delete_file.max_snapshot = file_info.max_snapshot;
@@ -479,7 +525,7 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 	vector<unique_ptr<TableDeleteInfo>> table_deletes;
 
 	// Write delete files
-	DeleteFileTasks tasks(context);
+	DeleteFileTasks tasks(context, transaction);
 	for (auto &table : tables) {
 		table_deletes.push_back(GetTableDeletes(context, catalog, transaction, table.get(), snapshot));
 		auto &table_info = *table_deletes.back();
@@ -488,9 +534,11 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 			auto &file_info = entry.second;
 			auto &delete_file = table_info.delete_files[file_idx++];
 			auto delete_count = file_info.deletions.size() + file_info.replaced_delete_count;
-			tasks.Add(delete_count, file_info.replaced_file_size, [&]() {
-				delete_file = FlushFileDeletions(context, transaction, snapshot, table_info, entry.first, file_info);
-			});
+			tasks.Add(delete_count, file_info.replaced_file_size,
+			          [&](const std::function<void(const string &)> &on_create) {
+				          delete_file = FlushFileDeletions(context, transaction, snapshot, table_info, entry.first,
+				                                           file_info, on_create);
+			          });
 		}
 	}
 	tasks.Finish();

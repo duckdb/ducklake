@@ -101,6 +101,7 @@ void LocalTableDataChanges::AddWrittenFiles(vector<string> &data_files, vector<s
 void LocalTableChanges::Clear() {
 	lock_guard<mutex> guard(lock);
 	changes.clear();
+	pending_files.clear();
 }
 
 bool LocalTableChanges::HasChanges() const {
@@ -141,11 +142,17 @@ optional_ptr<const LocalTableDataChanges> LocalTableChanges::Find(TableIndex tab
 	return entry->second;
 }
 
+void LocalTableChanges::AddPendingFile(const string &path) {
+	lock_guard<mutex> guard(lock);
+	pending_files.push_back(path);
+}
+
 void LocalTableChanges::GetWrittenFiles(vector<string> &result) const {
 	lock_guard<mutex> guard(lock);
 	for (auto &entry : changes) {
 		entry.second.AddWrittenFiles(result, result, true);
 	}
+	result.insert(result.end(), pending_files.begin(), pending_files.end());
 }
 
 bool LocalTableChanges::HasTransactionLocalInserts(TableIndex table_id) const {
@@ -3212,6 +3219,10 @@ bool DuckLakeTransaction::HasTransactionLocalInserts(TableIndex table_id) const 
 
 bool DuckLakeTransaction::HasTransactionInlinedData(TableIndex table_id) const {
 	return state->local_changes.HasTransactionInlinedData(table_id);
+}
+
+void DuckLakeTransaction::AddPendingFile(const string &path) {
+	state->local_changes.AddPendingFile(path);
 }
 
 void DuckLakeTransaction::GetWrittenFiles(vector<string> &result) const {
