@@ -604,7 +604,7 @@ FROM ducklake_tables_changed_since('dev', 'main')
 statement ok
 DETACH dev
 
-# late lives in four snapshots of main and edge in one, the drop of edge is the head
+# four snapshots of main create late, write to it, rename it and drop it, one creates edge and the head drops it
 statement ok
 CREATE TABLE dl.late (i INTEGER)
 
