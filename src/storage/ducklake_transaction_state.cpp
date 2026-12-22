@@ -2576,9 +2576,8 @@ static DuckLakeColumnStats ReadFileColumnStats(const QueryResultRow &row, const 
 bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, DuckLakeSnapshot snapshot,
                                                        const CompactionInformation &rewrite_changes,
                                                        const set<DataFileIndex> &removed_source_ids,
-                                                       const DuckLakeCommitContext &context, bool &deleted_rows_remain,
-                                                       idx_t dropped_row_count, DuckLakeTableStats &new_stats) {
-	deleted_rows_remain = false;
+                                                       const DuckLakeCommitContext &context, idx_t dropped_row_count,
+                                                       DuckLakeTableStats &new_stats) {
 	if (!context.KeepsTableStats()) {
 		// a rewrite on a branch recomputes none
 		return false;
@@ -2666,7 +2665,6 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 	//    (Covers partial rewrites with delete_threshold > 0, leftover delete files, and inlined file deletions.)
 	//    The net count still includes the rows of the files dropped by this commit.
 	if (parquet_gross_rows + dropped_row_count != context.get_net_data_file_row_count(table_id)) {
-		deleted_rows_remain = true;
 		return false;
 	}
 	// deleted inlined rows stay stored, and flushing them later does not count them again
@@ -2675,7 +2673,6 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 	idx_t net_inlined;
 	CountInlinedRows(inlined_table_names, snapshot, context, stored_inlined, net_inlined);
 	if (stored_inlined != net_inlined) {
-		deleted_rows_remain = true;
 		return false;
 	}
 
@@ -2735,12 +2732,13 @@ static string RecomputedGlobalStatsSql(TableIndex table_id, DuckLakeTableStats s
 	    context.SupportsBranching());
 }
 
-bool DuckLakeTransactionState::RecomputeGlobalStatsAfterRewrite(
-    string &batch_query, TableIndex table_id, DuckLakeSnapshot snapshot, const CompactionInformation &rewrite_changes,
-    const set<DataFileIndex> &removed_source_ids, const DuckLakeCommitContext &context, bool &deleted_rows_remain) {
+bool DuckLakeTransactionState::RecomputeGlobalStatsAfterRewrite(string &batch_query, TableIndex table_id,
+                                                                DuckLakeSnapshot snapshot,
+                                                                const CompactionInformation &rewrite_changes,
+                                                                const set<DataFileIndex> &removed_source_ids,
+                                                                const DuckLakeCommitContext &context) {
 	DuckLakeTableStats new_stats;
-	if (!TryRecomputeGlobalStats(table_id, snapshot, rewrite_changes, removed_source_ids, context, deleted_rows_remain,
-	                             0, new_stats)) {
+	if (!TryRecomputeGlobalStats(table_id, snapshot, rewrite_changes, removed_source_ids, context, 0, new_stats)) {
 		return false;
 	}
 	batch_query += RecomputedGlobalStatsSql(table_id, std::move(new_stats), context);
@@ -2933,8 +2931,7 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStatsAfterDrop(TableIndex table
 		// LCOV_EXCL_STOP
 	}
 	CompactionInformation no_rewrite;
-	bool deleted_rows_remain;
-	return TryRecomputeGlobalStats(table_id, snapshot, no_rewrite, dropped_ids, context, deleted_rows_remain,
+	return TryRecomputeGlobalStats(table_id, snapshot, no_rewrite, dropped_ids, context,
 	                               dropped_row_count - dropped_delete_count, result);
 }
 
@@ -4089,6 +4086,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	};
 
 	string batch_queries;
+	set<string> dropped_inlined_tables;
 	// drop entries
 	// the ends come first, the version rows this commit adds are born at its snapshot and must not be ended by it
 	if (!dropped_tables.empty()) {
@@ -4277,7 +4275,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			batch_queries += WriteAddedFieldStats(result.added_fields, get_stats_map(), context);
 		}
 		batch_queries += context.write_inlined_tables(commit_snapshot, result.new_inlined_data_tables,
-		                                              commit_state.replaced_inlined_tables);
+		                                              commit_state.replaced_inlined_tables, dropped_inlined_tables);
 		batch_queries += DuckLakeMetadataManager::WriteNewSortKeys(
 		    existing_catalog.sorts, result.new_sort_keys, context.SupportsRowVisibility(), context.commit_chain);
 		new_tables_result = result.new_tables;
@@ -4309,12 +4307,27 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	};
 
 	// write new data / data files
+	// a commit of a branch leaves the totals of main as they are
+	if (context.KeepsTableStats()) {
+		auto compacted = local_changes.GetCompactedTables();
+		refreshed_record_counts.insert(compacted.begin(), compacted.end());
+		refreshed_table_sizes.insert(compacted.begin(), compacted.end());
+		for (auto &entry : dropped_file_stats) {
+			refreshed_record_counts.insert(entry.first);
+		}
+	}
 	bool has_table_data_changes = local_changes.HasChanges();
+	map<TableIndex, idx_t> pending_inlined_rows;
 	if (has_table_data_changes) {
-		auto result =
+		auto new_data =
 		    GetNewDataFiles(batch_queries, commit_state, get_stats_map(), context, attempt_dropped_file_stats);
-		batch_queries += write_data_files_sql(result.new_files);
-		batch_queries += context.write_inlined_data(commit_snapshot, result.new_inlined_data, new_tables_result,
+		if (!refreshed_record_counts.empty()) {
+			for (auto &entry : new_data.new_inlined_data) {
+				pending_inlined_rows[entry.table_id] += entry.data->Count();
+			}
+		}
+		batch_queries += write_data_files_sql(new_data.new_files);
+		batch_queries += context.write_inlined_data(commit_snapshot, new_data.new_inlined_data, new_tables_result,
 		                                            new_inlined_data_tables_result);
 	}
 
@@ -4387,27 +4400,16 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			}
 			auto recompute_snapshot = context.get_snapshot();
 			for (auto &table_entry : removed_source_ids_by_table) {
-				bool deleted_rows_remain;
 				if (RecomputeGlobalStatsAfterRewrite(batch_queries, table_entry.first, recompute_snapshot,
-				                                     compaction_rewrite_delete_changes, table_entry.second, context,
-				                                     deleted_rows_remain)) {
-					continue;
-				}
-				// keep the overcount while deleted rows remain, so the bounds stay inexact
-				if (deleted_rows_remain) {
-					refreshed_record_counts.insert(table_entry.first);
+				                                     compaction_rewrite_delete_changes, table_entry.second, context)) {
+					// The exact recompute already refreshed the stored row count.
+					refreshed_record_counts.erase(table_entry.first);
 				}
 			}
 			if (compaction_rewrite_delete_changes.new_files.empty()) {
 				// cached stats are keyed by the next file id, which a rewrite without new files keeps
 				commit_state.TakeFileId();
 			}
-		}
-
-		if (context.KeepsTableStats()) {
-			// compacted files differ in size from their sources
-			auto compacted_tables = local_changes.GetCompactedTables();
-			refreshed_table_sizes.insert(compacted_tables.begin(), compacted_tables.end());
 		}
 	}
 	// runs after this commit writes its files and table stats, so it clears those too
@@ -4419,13 +4421,52 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	    flushed_inlined_tables, flushed_inlined_file_deletions, deleted_payloads, context.InlinedColNames(),
 	    context.SupportsRowVisibility());
 	// the live files and inlined rows decide the stats that this commit cannot update from memory
-	batch_queries += DuckLakeMetadataManager::RefreshTableSizesSql(refreshed_table_sizes, refreshed_record_counts,
-	                                                               context.SupportsFileVisibilityEvents());
-	for (auto &table_id : refreshed_record_counts) {
-		// no other transaction changed the table, so the inlined tables of the snapshot are the registered ones
-		batch_queries +=
-		    DuckLakeMetadataManager::AddInlinedRowCountsSql(table_id, context.get_inlined_table_names(table_id));
+
+	map<TableIndex, set<string>> row_count_inlined_tables;
+	if (!refreshed_record_counts.empty()) {
+		auto names = context.get_inlined_tables_for_commit
+		                 ? context.get_inlined_tables_for_commit(refreshed_record_counts)
+		                 : context.query_metadata(
+		                       DuckLakeMetadataManager::GetInlinedTableNamesForTablesSql(refreshed_record_counts));
+		names->ThrowIfError("Failed to read inlined tables for the table row count: ");
+		for (auto &row : *names) {
+			if (row.IsNull(0)) {
+				throw TransactionException("Conflict while locking DuckLake inlined table registrations");
+			}
+			auto table_name = row.GetValue<string>(1);
+			if (!dropped_inlined_tables.count(table_name)) {
+				row_count_inlined_tables[TableIndex(row.GetValue<idx_t>(0))].insert(std::move(table_name));
+			}
+		}
 	}
+	set<TableIndex> file_totals;
+	for (auto &table_id : refreshed_record_counts) {
+		// The unfiltered listing covers exactly the files at its snapshot. A retry over a newer
+		// head or a write to this table must count the resulting file set again.
+		using FileRows = DuckLakeMetadataManager::FileRows;
+		auto file_rows = FileRows::DATA_FILES;
+		auto dropped = dropped_file_stats.find(table_id);
+		if (dropped != dropped_file_stats.end() && dropped->second.all_files_dropped_at.IsValid() &&
+		    dropped->second.all_files_dropped_at.GetIndex() + 1 == commit_snapshot.snapshot_id &&
+		    !local_changes.HasAnyLocalChanges(table_id)) {
+			file_rows = FileRows::NONE;
+		} else if (context.inlined_file_deletion_table_exists(table_id)) {
+			file_rows = FileRows::WITH_INLINED_DELETIONS;
+		}
+		auto refresh_file_size = refreshed_table_sizes.erase(table_id) > 0;
+		if (file_rows == FileRows::DATA_FILES && refresh_file_size && row_count_inlined_tables[table_id].empty() &&
+		    pending_inlined_rows[table_id] == 0) {
+			file_totals.insert(table_id);
+			continue;
+		}
+		batch_queries += DuckLakeMetadataManager::RefreshTableRowCountSql(
+		    table_id, row_count_inlined_tables[table_id], pending_inlined_rows[table_id], file_rows, refresh_file_size,
+		    context.catalog_version, context.supports_data_modifying_cte);
+	}
+	batch_queries += DuckLakeMetadataManager::RefreshTableFileTotalsSql(file_totals, context.catalog_version,
+	                                                                    context.supports_data_modifying_cte);
+	batch_queries +=
+	    DuckLakeMetadataManager::RefreshTableSizesSql(refreshed_table_sizes, context.SupportsFileVisibilityEvents());
 
 	// Tracking for tables that had schema changes
 	set<TableIndex> tables_with_schema_changes;

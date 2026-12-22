@@ -1,0 +1,46 @@
+# name: test/sql/compaction/compaction_temp_metadata_schema.test
+# description: Compaction totals do not confuse a metadata schema named temp with the temporary catalog
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/compaction_temp_schema.db' AS lake
+(DATA_PATH '{TEST_DIR}/compaction_temp_schema_files', METADATA_SCHEMA 'temp', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t(i BIGINT)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('lake', 't')
+----
+2	1
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('lake', 't')
+----
+2	1
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+3	6
+
+query II
+SELECT record_count, next_row_id FROM meta."temp".ducklake_table_stats
+----
+3	3
+
+statement ok
+DETACH lake

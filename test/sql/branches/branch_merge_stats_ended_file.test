@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_stats_ended_file.test
-# description: a merge that ends a file of main takes its rows from a record count main kept above its rows
+# description: a merge subtracts the rows of an ended file from the corrected count after a rewrite
 # group: [branches]
 
 require ducklake
@@ -33,16 +33,16 @@ DELETE FROM dl.t WHERE c = 100
 statement ok
 CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
 
-# the rewrite removed the deleted row and kept its count and its bound
+# the rewrite removed the deleted row and cleared its bound
 query II
 SELECT record_count, (SELECT count(*) FROM dl.t) FROM meta.ducklake_table_stats
 ----
-6	5
+5	5
 
 query I
 SELECT max_value FROM meta.ducklake_table_column_stats WHERE column_id = 1
 ----
-100
+NULL
 
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
@@ -75,7 +75,7 @@ SELECT c FROM dl.t ORDER BY c DESC LIMIT 1
 query II
 SELECT record_count, (SELECT count(*) FROM dl.t) FROM meta.ducklake_table_stats
 ----
-5	4
+4	4
 
 query I
 SELECT count(*) FROM meta.ducklake_table_column_stats

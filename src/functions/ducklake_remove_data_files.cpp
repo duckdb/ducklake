@@ -26,9 +26,12 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 
 	// the committed files are listed as ducklake_list_files does, the transaction-local files are kept separately
 	vector<DuckLakeFileListExtendedEntry> committed_files;
+	optional_idx listed_snapshot;
 	if (!table.IsTransactionLocal()) {
 		auto &metadata_manager = transaction.GetMetadataManager();
-		committed_files = metadata_manager.GetExtendedFilesForTable(table, transaction.GetSnapshot());
+		auto snapshot = transaction.GetSnapshot();
+		committed_files = metadata_manager.GetExtendedFilesForTable(table, snapshot);
+		listed_snapshot = snapshot.snapshot_id;
 	}
 	transaction.VerifyAttachedBranchRow();
 	auto local_files = transaction.GetTransactionLocalFiles(table_id);
@@ -47,6 +50,7 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 		local_by_path.emplace(normalize(local_files[file_idx].file_name), file_idx);
 	}
 	// the local files are listed once, so a path removed by this call is not a data file of the table anymore
+	idx_t removed_files = 0;
 	set<string> removed_paths;
 	for (auto &input_path : bind_data.paths) {
 		auto path = normalize(input_path);
@@ -62,6 +66,7 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 				}
 				// the file keeps serving older snapshots, it is only ended at the commit snapshot
 				transaction.DropFile(table_id, file.file_id, file.file.path, file.row_count, file.file.file_size_bytes);
+				removed_files++;
 				found = true;
 				break;
 			}
@@ -86,6 +91,9 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 			                            "the data files of a table",
 			                            input_path, table.name);
 		}
+	}
+	if (removed_files && removed_files == committed_files.size()) {
+		transaction.MarkAllFilesDropped(table_id, listed_snapshot.GetIndex());
 	}
 }
 

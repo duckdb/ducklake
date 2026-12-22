@@ -25,6 +25,7 @@
 #include "storage/ducklake_metadata_info.hpp"
 #include "common/ducklake_encryption.hpp"
 #include "common/ducklake_options.hpp"
+#include "common/ducklake_version.hpp"
 #include "common/index.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/table_filter.hpp"
@@ -242,6 +243,9 @@ public:
 	virtual bool SupportsAppender() const {
 		return true;
 	}
+	virtual bool SupportsDataModifyingCTE() const {
+		return false;
+	}
 
 	//! Whether the metadata catalog commits each statement on its own, so a rollback cannot undo them
 	virtual bool CommitsEachStatement() const {
@@ -296,8 +300,10 @@ public:
 	bool ExecuteRetrialsServerSide() const;
 	//! Whether the client can skip the snapshot fetch and let the server read it.
 	virtual bool CanSkipSnapshotFetch(const TransactionChangeInformation &changes) const;
-	virtual bool IsRetryableCommitError(const string &message) const;
-	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it
+	virtual void ResetCommitAttempt() {
+	}
+	virtual bool IsRetryableCommitError(const string &message);
+	//! Whether the catalog rejected the commit and rolled it back
 	bool IsCatalogRejection(const string &message) const;
 	//! Advice added to the error of a commit that failed for good
 	virtual string CommitErrorHint(const string &message) const;
@@ -438,6 +444,8 @@ public:
 	//! A file table with begin_snapshot and end_snapshot, derived from the branch 0 events when the catalog keeps them
 	static string DataFileSource(bool file_events, const string &prefix, optional_idx table_id = optional_idx());
 	static string DeleteFileSource(bool file_events, const string &prefix, optional_idx table_id = optional_idx());
+	static string DataFileSource(bool file_events, const string &prefix, const set<TableIndex> &table_ids);
+	static string DeleteFileSource(bool file_events, const string &prefix, const set<TableIndex> &table_ids);
 	//! On a branch the ranges come from the events of the chain, with the segment of the writer as begin_segment
 	static string DataFileSource(bool file_events, const DuckLakeBranchChain &chain, const string &prefix,
 	                             optional_idx table_id = optional_idx());
@@ -591,6 +599,8 @@ public:
 	static string InlinedTableRegistrations(bool row_visibility, const DuckLakeBranchChain &chain,
 	                                        optional_idx table_id);
 	static string GetInlinedTableNamesSql(TableIndex table_id, bool row_visibility, const DuckLakeBranchChain &chain);
+	virtual unique_ptr<QueryResult> GetInlinedTablesForCommit(const set<TableIndex> &table_ids);
+	static string GetInlinedTableNamesForTablesSql(const set<TableIndex> &table_ids);
 	static string GetInlinedTablesBeforeSchemaChangeSql(TableIndex table_id, bool row_visibility,
 	                                                    const DuckLakeBranchChain &chain);
 	//! The columns of each inlined data table at its schema version, in the lineage once the versions carry a branch
@@ -737,9 +747,10 @@ public:
 	//! Also drops the empty inlined data tables of the replaced tables
 	virtual string WriteNewInlinedTables(ClientContext &context, DuckLakeSnapshot commit_snapshot,
 	                                     const vector<DuckLakeTableInfo> &tables,
-	                                     const set<TableIndex> &replaced_tables);
+	                                     const set<TableIndex> &replaced_tables, set<string> &dropped_inlined_tables);
 	//! Drop the current inlined data table of a table if it holds no rows
-	string DropInlinedTableIfEmpty(TableIndex table_id, const DuckLakeTableEntry &table);
+	string DropInlinedTableIfEmpty(TableIndex table_id, const DuckLakeTableEntry &table,
+	                               set<string> &dropped_inlined_tables);
 	//! A query that returns a row if the inlined data table holds any row
 	static string InlinedTableHasRowsQuery(const Identifier &table_name);
 	static string DropInlinedTableSql(idx_t table_id, idx_t schema_version, const Identifier &table_name);
@@ -815,12 +826,15 @@ public:
 	//! The guarded statement that moves the row counter of a table and writes none of its statistics
 	static string MoveRowCounterSql(const DuckLakeGlobalStatsInfo &stats);
 	static string InsertTableColumnStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness);
-	//! Set the stored table sizes to the size of the live data files, and the known record counts of the given tables
-	//! to the rows of the live data files
-	static string RefreshTableSizesSql(const set<TableIndex> &table_ids, const set<TableIndex> &record_count_tables,
-	                                   bool file_events);
-	//! Add the rows stored in the inlined data tables to a known record count
-	static string AddInlinedRowCountsSql(TableIndex table_id, const vector<Identifier> &inlined_table_names);
+	//! Set the stored table sizes to the size of the live data files
+	static string RefreshTableSizesSql(const set<TableIndex> &table_ids, bool file_events);
+	//! Refresh tables without inlined rows or inlined file deletions together.
+	static string RefreshTableFileTotalsSql(const set<TableIndex> &table_ids, DuckLakeVersion version,
+	                                        bool supports_data_modifying_cte);
+	enum class FileRows : uint8_t { NONE, DATA_FILES, WITH_INLINED_DELETIONS };
+	static string RefreshTableRowCountSql(TableIndex table_id, const set<string> &inlined_tables,
+	                                      idx_t pending_inlined_rows, FileRows file_rows, bool refresh_file_size,
+	                                      DuckLakeVersion version, bool supports_data_modifying_cte);
 	static SnapshotChangeInfo
 	GetSnapshotAndStatsAndChanges(SnapshotAndStats &current_snapshot,
 	                              const std::function<unique_ptr<QueryResult>(string)> &executor, const string &query,

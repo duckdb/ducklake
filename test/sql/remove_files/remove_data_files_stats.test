@@ -408,3 +408,74 @@ query I
 SELECT count(*) FROM dl.ducklake_table_column_stats WHERE table_id = 6
 ----
 0
+
+# The list covered all committed files. A file added later in the same transaction still counts.
+statement ok
+CREATE TABLE ducklake.t7(i INTEGER)
+
+statement ok
+INSERT INTO ducklake.t7 VALUES (1)
+
+statement ok
+BEGIN
+
+statement ok
+SET VARIABLE listed = (SELECT list(data_file) FROM ducklake_list_files('ducklake', 't7'))
+
+statement ok
+CALL ducklake_remove_data_files('ducklake', 't7', getvariable('listed'))
+
+statement ok
+INSERT INTO ducklake.t7 VALUES (2)
+
+statement ok
+COMMIT
+
+query III
+SELECT record_count, file_size_bytes = (SELECT sum(data_file_size_bytes) FROM ducklake_list_files('ducklake', 't7')), next_row_id
+FROM dl.ducklake_table_stats WHERE table_id = 7
+----
+1	true	2
+
+# Removing the last file leaves the rows stored in the inlined table.
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 5, table_name => 't7')
+
+statement ok
+INSERT INTO ducklake.t7 VALUES (3), (4)
+
+statement ok
+SET VARIABLE last_file = (SELECT list(data_file) FROM ducklake_list_files('ducklake', 't7'))
+
+statement ok
+CALL ducklake_remove_data_files('ducklake', 't7', getvariable('last_file'))
+
+query III
+SELECT record_count, file_size_bytes, next_row_id FROM dl.ducklake_table_stats WHERE table_id = 7
+----
+2	0	4
+
+# The listing covered all files before a concurrent flush turned the inlined rows into a new file.
+statement ok
+INSERT INTO ducklake.t7 FROM range(10, 20)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+SET VARIABLE before_flush = (SELECT list(data_file) FROM ducklake_list_files('ducklake', 't7'))
+
+statement ok con1
+CALL ducklake_remove_data_files('ducklake', 't7', getvariable('before_flush'))
+
+statement ok con2
+CALL ducklake_flush_inlined_data('ducklake', table_name => 't7')
+
+statement ok con1
+COMMIT
+
+query II
+SELECT record_count, file_size_bytes = (SELECT sum(data_file_size_bytes) FROM ducklake_list_files('ducklake', 't7'))
+FROM dl.ducklake_table_stats WHERE table_id = 7
+----
+2	true
