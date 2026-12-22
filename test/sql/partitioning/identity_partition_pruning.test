@@ -294,7 +294,7 @@ SELECT k FROM ducklake.n WHERE k >= 2 ORDER BY k
 2
 3
 
-# the rows come in the order of the files
+# a range on one key and a list on the other
 statement ok
 CREATE TABLE ducklake.o (k INTEGER, s VARCHAR)
 
@@ -308,7 +308,7 @@ statement ok
 UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
 
 query II
-SELECT * FROM ducklake.o WHERE k BETWEEN 3 AND 6 AND s IN ('s1', 's3')
+SELECT * FROM ducklake.o WHERE k BETWEEN 3 AND 6 AND s IN ('s1', 's3') ORDER BY ALL
 ----
 3	s1
 3	s3
@@ -329,11 +329,17 @@ EXPLAIN ANALYZE SELECT * FROM ducklake.o WHERE k > 6 AND k < 501 AND s = 's1'
 analyzed_plan	<REGEX>:.*Total Files Read: 3[^0-9].*
 
 query II
-SELECT * FROM ducklake.o WHERE k > 6 AND k < 501 AND s = 's1'
+SELECT * FROM ducklake.o WHERE k > 6 AND k < 501 AND s = 's1' ORDER BY k
 ----
 7	s1
 8	s1
 9	s1
+
+# the rows come in the order of the files
+query I
+SELECT bool_and(in_order) FROM (SELECT rowid > lag(rowid, 1, -1) OVER () AS in_order FROM ducklake.o WHERE k > 1 AND k < 501 AND s IN ('s0', 's1', 's3'))
+----
+true
 
 # a merged file has the partition values of its files
 statement ok
