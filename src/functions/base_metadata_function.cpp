@@ -222,8 +222,7 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 			throw InvalidInputException(
 			    "Branch \"%s\" is created by this transaction and can be compared after its commit", name);
 		}
-		if (catalog.OnBranch() && StringUtil::CIEquals(name, catalog.AttachedBranchName()) &&
-		    DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId())) {
+		if (transaction.GetMetadataManager().NamesAttachedBranch(name, branches)) {
 			// the name of the attach names its row while the row of its id stands
 			base_id = catalog.AttachedBranchId();
 		} else if (!base) {
