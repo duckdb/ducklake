@@ -189,3 +189,53 @@ query I
 SELECT list(i ORDER BY i) FROM dl.c
 ----
 [2]
+
+# table names holding the merge marker of y neither hide y's deletes nor keep y's ended file from cleanup
+statement ok
+CREATE TABLE dl.y (i INTEGER)
+
+statement ok
+INSERT INTO dl.y VALUES (1), (2)
+
+statement ok
+SET VARIABLE filled = (SELECT max(snapshot_id) FROM dl.snapshots())
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.y
+
+statement ok
+CREATE TABLE dl."x,merge_adjacent:8,y" (i INTEGER)
+
+statement ok
+CREATE TABLE dl."q""merge_adjacent:8,""r" (i INTEGER)
+
+statement ok
+COMMIT
+
+# y is table 8, and the names put its marker between commas in the changes of the snapshot that empties it
+query II
+SELECT (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'y'), changes_made LIKE '%,merge_adjacent:8,%'
+FROM meta.ducklake_snapshot_changes WHERE snapshot_id = getvariable('filled') + 1
+----
+8	true
+
+query IIII
+SELECT snapshot_id - getvariable('filled'), rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 'y',
+    getvariable('filled'), getvariable('filled') + 1) ORDER BY ALL
+----
+0	0	insert	1
+0	1	insert	2
+1	0	delete	1
+1	1	delete	2
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [getvariable('filled')])
+
+query I
+SELECT count(*) FROM meta.ducklake_data_file
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'y')
+----
+0

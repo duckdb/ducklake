@@ -1,0 +1,61 @@
+# name: test/sql/table_changes/table_changes_merge_memo_expiry.test
+# description: the merge memo of the feed is cleared when the transaction expires snapshots
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/merge_memo', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t(a INTEGER)
+
+statement ok
+INSERT INTO ducklake.t VALUES (1)
+
+statement ok
+INSERT INTO ducklake.t VALUES (2)
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 't')
+
+statement ok
+INSERT INTO ducklake.t VALUES (3)
+
+statement ok
+BEGIN
+
+query IIII
+SELECT snapshot_id, rowid, change_type, a FROM ducklake.table_changes('t', 2, 5) ORDER BY ALL
+----
+2	0	insert	1
+3	1	insert	2
+5	2	insert	3
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', versions => [4])
+
+query IIII
+SELECT snapshot_id, rowid, change_type, a FROM ducklake.table_changes('t', 2, 5) ORDER BY ALL
+----
+2	0	insert	1
+3	1	insert	2
+4	0	update_postimage	1
+4	0	update_preimage	1
+4	1	update_postimage	2
+4	1	update_preimage	2
+5	2	insert	3
+
+statement ok
+ROLLBACK
+
+query IIII
+SELECT snapshot_id, rowid, change_type, a FROM ducklake.table_changes('t', 2, 5) ORDER BY ALL
+----
+2	0	insert	1
+3	1	insert	2
+5	2	insert	3

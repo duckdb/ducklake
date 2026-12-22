@@ -262,7 +262,8 @@
     {
       "reason": "Snapshots expire when the transaction commits on quack, so the change feed of the same transaction still reads the snapshots it expired.",
       "paths": [
-        "test/sql/table_changes/table_changes_rewrite_memo_expiry.test"
+        "test/sql/table_changes/table_changes_rewrite_memo_expiry.test",
+        "test/sql/table_changes/table_changes_merge_memo_expiry.test"
       ]
     },
     {
