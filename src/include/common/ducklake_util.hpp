@@ -81,7 +81,7 @@ public:
 
 	//! Create the data path directory if it does not yet exist
 	static void EnsureDirectoryExists(FileSystem &fs, const string &data_path);
-	//! Removes files that nothing refers to, what cannot be removed is left to an orphan cleanup
+	//! Removes files that nothing refers to, when one cannot be removed the rest is left to an orphan cleanup
 	static void TryRemoveFiles(FileSystem &fs, const vector<string> &paths);
 
 	//! Replace occurrences of `from` with `to`, skipping content inside

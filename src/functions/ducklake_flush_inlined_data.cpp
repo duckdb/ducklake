@@ -117,6 +117,8 @@ public:
 
 	//! A task passes on the path of its delete file ahead of the creation
 	void AddFile(const string &path) {
+		// a path without access fails here, in the list it would keep the other files from being removed
+		FileSystem::GetFileSystem(context).VerifyCanAccessFile(path);
 		transaction.AddPendingFile(path);
 		lock_guard<mutex> guard(lock);
 		created_files.push_back(path);
