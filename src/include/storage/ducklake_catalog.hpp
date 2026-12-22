@@ -19,6 +19,7 @@
 #include "common/ducklake_name_map.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/condition_variable.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/storage/object_cache.hpp"
 #include "storage/ducklake_catalog_set.hpp"
@@ -561,14 +562,39 @@ private:
 	//! Look up (or load) the ObjectCache entry for a given snapshot and pin it for the transaction.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
 	                                                         DuckLakeSnapshot snapshot);
+	//! Loads the stats of the snapshot, or of the given tables, into the object cache and returns those of the table
+	shared_ptr<DuckLakeTableStatsCacheEntry> LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+	                                                        TableIndex table_id, DuckLakeCatalogSet &catalog_set,
+	                                                        const vector<TableIndex> &cache_tables, bool load_all);
 	void LoadNameMaps(DuckLakeTransaction &transaction);
 	//! Requires name_maps_lock
 	void AddNameMapsInternal(vector<DuckLakeColumnMappingInfo> column_mappings);
 	string StatsCacheKey(idx_t next_file_id, TableIndex table_id) const;
+	//! The key that a load of the stats of a whole snapshot runs under
+	string StatsLoadKey(const DuckLakeSnapshot &snapshot) const;
 	string RecordCountCacheKey(idx_t snapshot_id) const;
 	string NetRowCountCacheKey(TableIndex table_id) const;
 	string SchemaCacheKey(idx_t schema_version) const;
 	ObjectCache &GetObjectCacheInstance();
+	//! A load in progress, which the callers that miss what it loads wait for
+	struct SharedLoad {
+		mutex lock;
+		condition_variable finished_cv;
+		bool finished = false;
+	};
+	//! Waits a bounded time for the load in progress under the key, or keeps the load of the caller under it
+	class SharedLoadGuard {
+	public:
+		SharedLoadGuard(DuckLakeCatalog &catalog, string key);
+		~SharedLoadGuard();
+		SharedLoadGuard(const SharedLoadGuard &) = delete;
+
+	private:
+		DuckLakeCatalog &catalog;
+		string key;
+		//! The load of the caller, nullptr after a wait for the load of another caller
+		shared_ptr<SharedLoad> load;
+	};
 	//! A table stats entry this DuckLake put in the object cache, kept without its key as there is one per table
 	struct TrackedStatsEntry {
 		idx_t next_file_id;
@@ -632,6 +658,9 @@ private:
 	//! The number of tracked entries at which the evicted ones are forgotten
 	idx_t cache_entries_prune_size = 64;
 	idx_t stats_cache_entries_prune_size = 512;
+	mutex shared_loads_lock;
+	//! The catalog and stats loads in progress by key
+	unordered_map<string, shared_ptr<SharedLoad>> shared_loads;
 	mutex stats_load_lock;
 	//! The latest snapshot whose stats were read for every table, later snapshots keep them for unchanged tables
 	DuckLakeSnapshot stats_load_snapshot;
