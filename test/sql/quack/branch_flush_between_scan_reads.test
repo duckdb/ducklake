@@ -84,8 +84,8 @@ SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> 1 OR _ducklake_be
 
 # the scan plans at once, its join waits 5000 ms, then the value of the join filters its files and the scan lists again
 statement ok
-CREATE VIEW step_0 AS SELECT count(*) AS c, count(DISTINCT rowid) AS ids FROM dev.flush_1
-WHERE i IN (SELECT -3 WHERE sleep_ms(5000) IS NULL)
+CREATE VIEW step_0 AS SELECT count(*) AS c, count(DISTINCT f.rowid) AS ids FROM dev.flush_1 f
+SEMI JOIN (SELECT -3 AS v WHERE sleep_ms(5000) IS NULL) s ON f.i = s.v
 
 # the reads of the table of dev by a scan before and behind the batch of the flush of flush_1, its listings behind it
 statement ok
