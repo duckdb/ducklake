@@ -140,7 +140,7 @@ public:
 	void CleanupFiles(ClientContext &context, TableIndex table_id);
 	//! Forgets the changes of a table, the files stay
 	void Forget(TableIndex table_id);
-	//! Lists a file ahead of its creation, an orphan cleanup of the process keeps it from then on
+	//! Lists a file ahead of its creation, an orphan cleanup of the DuckDB instance keeps it from then on
 	void AddPendingFile(const string &path);
 	void GetWrittenFiles(vector<string> &result) const;
 	bool HasTransactionLocalInserts(TableIndex table_id) const;

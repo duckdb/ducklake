@@ -1,5 +1,5 @@
 # name: test/sql/remove_orphans/orphan_cleanup_during_flush.test
-# description: An orphan cleanup keeps the delete files that a flush of the same process is writing
+# description: An orphan cleanup keeps the delete files that a flush of the same DuckDB instance is writing
 # group: [remove_orphans]
 
 require notwindows
