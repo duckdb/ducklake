@@ -737,6 +737,12 @@ SELECT * FROM ducklake_shared_snapshot('own_base_reader', 'main')
 ----
 0	3
 
+# an AT clause that names the branch reads the head of the transaction while the row of its id stands
+query I own_steps
+SELECT count(*) FROM own_base_reader.t AT (VERSION => 'own_base')
+----
+5
+
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
