@@ -278,3 +278,55 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 0	main	NULL	NULL
 8	dev	0	21
 9	kid	8	22
+
+# dev is reset to its snapshot 22, which its old row keeps without a name
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 22)
+
+# a creation from the kept snapshot lands while a merge of dev is open, the merge ends
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+22	26
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement error con1
+COMMIT
+----
+Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+8	(empty)	0	21
+10	dev	8	22
+11	kid	8	22
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+# a merge of dev lands while a creation from the kept snapshot is open, the creation ends
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+22	28
+
+statement error con1
+COMMIT
+----
+attempting to create branch with name kid - but another transaction has removed the branch it continues from
