@@ -206,6 +206,12 @@ void ConflictCheck(const set<T> &indexes, const char *action, std::initializer_l
 	}
 }
 
+[[noreturn]] void ThrowPickConflict(const DuckLakePickedCommit &commit, const char *conflict_action) {
+	throw TransactionException("Transaction conflict - attempting to cherry pick snapshot %d of branch %s"
+	                           " - but another transaction has %s",
+	                           commit.snapshot.snapshot_id, commit.branch_name, conflict_action);
+}
+
 void NameConflictCheck(const string &name, const case_insensitive_set_t &conflict_set, const char *action,
                        const char *conflict_action) {
 	if (conflict_set.find(name) == conflict_set.end()) {
@@ -476,15 +482,16 @@ string DuckLakeTransactionState::TaggedSnapshotIdList(const case_insensitive_map
 }
 // LCOV_EXCL_STOP
 
-set<pair<idx_t, idx_t>> DuckLakeTransactionState::ExistingSnapshots(const DuckLakeCommitContext &context,
-                                                                    const vector<pair<idx_t, idx_t>> &targets) {
+set<pair<idx_t, idx_t>>
+DuckLakeTransactionState::ExistingSnapshots(const std::function<unique_ptr<QueryResult>(string)> &executor,
+                                            const vector<pair<idx_t, idx_t>> &targets) {
 	vector<string> filters;
 	for (auto &target : targets) {
 		filters.push_back(StringUtil::Format("(branch_id = %llu AND snapshot_id = %llu)", target.first, target.second));
 	}
-	auto result = context.conflict_query_executor(
-	    StringUtil::Format("SELECT snapshot_id, branch_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE %s",
-	                       StringUtil::Join(filters, " OR ")));
+	auto result =
+	    executor(StringUtil::Format("SELECT snapshot_id, branch_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE %s",
+	                                StringUtil::Join(filters, " OR ")));
 	set<pair<idx_t, idx_t>> existing;
 	for (auto &row : *result) {
 		existing.emplace(row.GetValue<idx_t>(1), row.GetValue<idx_t>(0));
@@ -503,7 +510,7 @@ void DuckLakeTransactionState::CheckTaggedSnapshotsExist(const DuckLakeCommitCon
 		for (auto &tag : new_snapshot_tags) {
 			targets.emplace_back(tag.second.snapshot_branch_id, tag.second.snapshot_id);
 		}
-		existing = ExistingSnapshots(context, targets);
+		existing = ExistingSnapshots(context.conflict_query_executor, targets);
 	} else {
 		// LCOV_EXCL_START
 		auto result = context.conflict_query_executor(
@@ -524,6 +531,50 @@ void DuckLakeTransactionState::CheckTaggedSnapshotsExist(const DuckLakeCommitCon
 			                           " - but another transaction has expired the snapshot",
 			                           tag.first, tag.second.snapshot_id);
 		}
+	}
+}
+
+vector<pair<idx_t, idx_t>> DuckLakeTransactionState::PickedSnapshots(const DuckLakePickedCommit &commit) {
+	vector<pair<idx_t, idx_t>> snapshots;
+	snapshots.emplace_back(commit.snapshot.branch_id, commit.snapshot.snapshot_id);
+	if (commit.previous_branch_id.IsValid()) {
+		snapshots.emplace_back(commit.previous_branch_id.GetIndex(), commit.snapshot.snapshot_id - 1);
+	}
+	return snapshots;
+}
+
+void DuckLakeTransactionState::CheckPickedSnapshotRows(const DuckLakePickedCommit &commit,
+                                                       const set<pair<idx_t, idx_t>> &existing) {
+	// a drop or a merge of its branch removes the row of a commit, behind an expired snapshot its feed is not whole
+	auto snapshots = PickedSnapshots(commit);
+	for (idx_t i = 0; i < snapshots.size(); i++) {
+		if (existing.find(snapshots[i]) == existing.end()) {
+			ThrowPickConflict(commit, i == 0 ? "removed the snapshot" : "removed the snapshot before it");
+		}
+	}
+}
+
+void DuckLakeTransactionState::CheckPickedSnapshotsExist(const DuckLakeCommitContext &context) const {
+	if (picked_commits.empty()) {
+		return;
+	}
+	vector<pair<idx_t, idx_t>> targets;
+	for (auto &commit : picked_commits) {
+		auto snapshots = PickedSnapshots(commit);
+		targets.insert(targets.end(), snapshots.begin(), snapshots.end());
+	}
+	auto existing = ExistingSnapshots(context.conflict_query_executor, targets);
+	for (auto &commit : picked_commits) {
+		CheckPickedSnapshotRows(commit, existing);
+	}
+}
+
+void DuckLakeTransactionState::CheckPickedBranchRow(const vector<DuckLakeBranchInfo> &branches,
+                                                    const DuckLakePickedCommit &commit) {
+	// the row of a dropped or merged branch is gone, the row of a reset one holds its name no more
+	auto branch = DuckLakeBranchChain::FindBranch(branches, commit.chain.BranchId());
+	if (!branch || !StringUtil::CIEquals(branch->name, commit.branch_name)) {
+		ThrowPickConflict(commit, "dropped, reset or merged the branch");
 	}
 }
 
@@ -1652,7 +1703,7 @@ void DuckLakeTransactionState::CheckBranchForksExist(const DuckLakeCommitContext
 	for (auto &branch : new_branches) {
 		forks.emplace_back(branch.parent_id.GetIndex(), branch.parent_branch_snapshot.GetIndex());
 	}
-	auto existing = ExistingSnapshots(context, forks);
+	auto existing = ExistingSnapshots(context.conflict_query_executor, forks);
 	for (auto &branch : new_branches) {
 		auto fork = make_pair(branch.parent_id.GetIndex(), branch.parent_branch_snapshot.GetIndex());
 		if (existing.find(fork) == existing.end()) {
@@ -4682,6 +4733,7 @@ SnapshotAndStats DuckLakeTransactionState::CheckForConflicts(const TransactionCh
 	// now check for conflicts
 	CheckForConflicts(changes, other_changes, context);
 	CheckTaggedSnapshotsExist(context);
+	CheckPickedSnapshotsExist(context);
 	PrepareBranchChanges(context, snapshot_and_stats.snapshot);
 
 	tables_changed_by_others.clear();
@@ -4903,8 +4955,8 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			can_retry = false;
 			merge_refused = false;
 			context.verify_branch_writes();
-			if (i > 0 || files_owned_by_client || attempt_changes.HasRefChanges()) {
-				// a retry, a commit of catalog-wide names or one from the older snapshot of a client checks first
+			if (i > 0 || files_owned_by_client || attempt_changes.HasRefChanges() || !picked_commits.empty()) {
+				// a retry, a commit of catalog-wide names, a pick or one from a client's older snapshot checks first
 				commit_stats_snapshot = CheckForConflicts(attempt_changes, context);
 				stats = &commit_stats_snapshot.stats;
 			} else {

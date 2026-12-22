@@ -1,0 +1,207 @@
+# name: test/sql/quack/branch_cherry_pick_torn_listing.test
+# description: on Quack a cherry pick lands its commit while its branch commits inside a deletion listing of its call
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main holds fifty rows in one file
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO lake.t SELECT r, r FROM range(50) x(r)
+
+# dev continues from snapshot 2 of main and commits through an attach of its own
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'dev_meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# its snapshot 3 leaves a delete file on the file of main, which every later delete of the branch replaces in place
+statement ok
+DELETE FROM dev.t WHERE id = 0
+
+# the server counts the reads of a held table and the releases, an arming names the read that waits and its release
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.read_began')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.read_released')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE main.read_arm AS SELECT 0::BIGINT AS k, 0::BIGINT AS r')
+
+# a view in the place of a table, the armed read of it waits in the server for its release and fails after a minute
+statement ok
+CREATE MACRO hold_reads(tbl) AS 'BEGIN; ALTER TABLE main.' || tbl || ' RENAME TO ' || tbl || '_rows;
+    CREATE VIEW main.' || tbl || ' AS SELECT * FROM main.' || tbl || '_rows
+    WHERE (WITH RECURSIVE w(i, released) AS (
+        SELECT 0, nextval(''main.read_began'') <> (SELECT k FROM main.read_arm)
+        UNION ALL
+        SELECT w.i + 1, a.r <= COALESCE((SELECT max(s.last_value) FROM duckdb_sequences() s
+            WHERE s.sequence_name = ''read_released'' AND w.i >= 0), 0)
+        FROM w, main.read_arm a WHERE NOT w.released AND w.i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(released) THEN true ELSE error(''the read was never released'') END FROM w); COMMIT'
+
+# one statement that waits in the server until the armed read pauses, it fails when none paused within a minute
+statement ok
+CREATE MACRO read_paused() AS (SELECT waited FROM quack_query('{DUCKLAKE_CONNECTION}',
+    'WITH RECURSIVE w(i, paused) AS (SELECT 0, false UNION ALL
+    SELECT i + 1, (SELECT k <= COALESCE((SELECT last_value FROM duckdb_sequences()
+        WHERE sequence_name = ''read_began''), 0) FROM main.read_arm)
+    FROM w WHERE NOT paused AND i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(paused) THEN max(i) ELSE error(''no read paused'') END AS waited FROM w'))
+
+# the statements of an attach in the log, each is logged when it returns, its span begins at the end of the one before
+statement ok
+CREATE MACRO logged(attached) AS TABLE SELECT query, timestamp AS ended,
+    lag(timestamp) OVER (ORDER BY timestamp) AS idle_since
+    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attached
+
+# where a read of the lake stands to the commit of dev, around it when its span holds that of the commit
+statement ok
+CREATE MACRO read_beside_commit(read) AS (
+    SELECT string_agg(CASE WHEN l.ended < c.idle_since THEN 'before' WHEN l.idle_since > c.ended THEN 'behind'
+        WHEN l.idle_since < c.idle_since AND l.ended > c.ended THEN 'around' ELSE 'across' END, ' ' ORDER BY l.ended)
+    FROM logged('lake') l, logged('dev') c WHERE l.query LIKE read AND c.query LIKE '%BEGIN TRANSACTION;%COMMIT;%')
+
+# the lake holds its catalog and the statistics of the table from this read on
+query I
+SELECT count(*) FROM lake.t
+----
+50
+
+# a pick of an update makes four deletion listings, the reads 2, 5, 8 and 11 of the data files are inside them
+foreach round,picked,read 1,4,2 2,6,5 3,8,8 4,10,11
+
+# the head of dev updates the five rows of the round, its delete file replaces the one before it in place
+statement ok
+UPDATE dev.t SET a = a + 100 WHERE id BETWEEN {round} * 10 AND {round} * 10 + 4
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', hold_reads('ducklake_data_file'))
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = {read} + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+# a listing is one request of the server and reads one state, the call returns the rows of the commit
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', {picked})
+----
+main	t	0	5	0
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+SELECT read_paused()
+
+# the commit of the pick writes a data file, their table goes back under its name while the read waits
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN; DROP VIEW main.ducklake_data_file;
+    ALTER TABLE main.ducklake_data_file_rows RENAME TO ducklake_data_file; COMMIT')
+
+# the branch deletes another row of the file of main, which replaces its delete file in place
+onlyif threadid=1
+statement ok
+DELETE FROM dev.t WHERE id = {round} * 10 + 9
+
+# the armed read goes on behind the commit of the branch
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released'')')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the listing of the round stands around the commit of the branch, the ones ahead of it before and the others behind
+query T
+SELECT read_beside_commit('%WITH main_results AS%')
+    = rtrim(repeat('before ', {round} - 1) || 'around ' || repeat('behind ', 4 - {round}))
+----
+true
+
+# main holds the five new versions under the row ids of the old ones in the snapshot of the pick
+query III
+SELECT count(*) FILTER (WHERE id BETWEEN {round} * 10 AND {round} * 10 + 4 AND rowid = id AND a = id + 100),
+    count(*) - count(DISTINCT rowid), (SELECT id FROM lake.current_snapshot()) - {round} FROM lake.t
+----
+5	0	3
+
+endloop
+
+# the four picks are the changes of main behind the creation of the branch, no row was lost or written twice
+query IIII
+SELECT count(*), sum(a), count(DISTINCT rowid), count(*) FILTER (WHERE rowid = id AND a = id + 100) FROM lake.t
+----
+50	3225	50	20
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	{tables_inserted_into=[1], tables_deleted_from=[1]}
+5	{tables_inserted_into=[1], tables_deleted_from=[1]}
+6	{tables_inserted_into=[1], tables_deleted_from=[1]}
+7	{tables_inserted_into=[1], tables_deleted_from=[1]}
+
+# dev holds its nine commits, the four deletes beside the calls among them
+query III
+SELECT count(*), sum(a), (SELECT id FROM dev.current_snapshot()) FROM dev.t
+----
+45	3089	11
+
+# every file under the data path is one that a row of the catalog names, also as scheduled for its removal
+statement ok
+SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
+
+statement ok
+SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
+
+statement ok
+SET VARIABLE scheduled_files = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query I
+SELECT count(*) - getvariable('data_files') - getvariable('delete_files') - getvariable('scheduled_files')
+FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
