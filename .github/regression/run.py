@@ -17,7 +17,7 @@ from compare import REGRESSION_FLOOR_SECONDS
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 RUNNER = REPOSITORY / "duckdb" / "scripts" / "regression" / "test_runner.py"
-# Confirms candidate regressions with extra pairs, an absolute floor and time-capped confirmation runs
+# Confirms candidate regressions with extra pairs, an absolute floor, a noise guard and time-capped confirmation runs
 COMPARE = Path(__file__).resolve().with_name("compare.py")
 REGRESSED = re.compile(r"^(?:confirm|samples): (\S+): .*\| regression$", re.MULTILINE)
 COLOR = re.compile(r"\x1b\[[0-9;]*m")

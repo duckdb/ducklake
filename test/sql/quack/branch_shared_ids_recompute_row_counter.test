@@ -152,7 +152,7 @@ SELECT * FROM quack_query_by_name('meta', 'SELECT count(*) FROM duckdb_logs WHER
 
 # the recompute of the attempt that landed numbers no row, its statement leaves the row counter out
 query I
-SELECT * FROM quack_query_by_name('meta', 'SELECT regexp_replace(message, ''file_size_bytes=\d+'', ''file_size_bytes=N'') FROM duckdb_logs WHERE type = ''QueryLog'' AND message LIKE ''UPDATE %ducklake_table_stats SET record_count=%''')
+SELECT * FROM quack_query_by_name('meta', 'SELECT regexp_replace(ltrim(message, chr(10)), ''file_size_bytes=\d+'', ''file_size_bytes=N'') FROM duckdb_logs WHERE type = ''QueryLog'' AND message LIKE ''%UPDATE %ducklake_table_stats SET record_count=%''')
 ----
 UPDATE "main".ducklake_table_stats SET record_count=2, file_size_bytes=N WHERE table_id=1;
 

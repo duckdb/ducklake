@@ -470,6 +470,44 @@ FROM held_scan()
 ----
 400	The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
 
+# a rebased branch fails the head read and the scan with a snapshot as a reset does, the read by its name with a 501
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('dl', 'rebased', version => 2)
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS rebased (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rebased')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rebased',
+    port := regexp_extract(getvariable('dev_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok
+SET VARIABLE held_rebased = (SELECT response->>'$.snapshot'
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rebased/snapshots/latest', ''))
+
+statement ok rest_db:rest_server_con
+CALL ducklake_rebase_branch('dl', 'rebased')
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rebased/snapshots/latest', '')
+----
+400	The branch "rebased" that DuckLake "rebased" is attached at was reset: detach and attach it again
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rebased/tables/1/scan',
+    '{"snapshot": ' || getvariable('held_rebased') || '}')
+----
+400	The branch "rebased" that DuckLake "rebased" is attached at was reset: detach and attach it again
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rebased/snapshots/at?unit=version&value=rebased', '')
+----
+501	Reading branch "rebased" requires attaching it with the BRANCH option
+
 # the alias dev is attached at main and served under a second prefix, its first prefix was served at the branch
 statement ok rest_db:rest_server_con
 DETACH dev

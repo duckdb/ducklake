@@ -78,8 +78,9 @@ Reading branch "dev" requires attaching it with the BRANCH option
 statement ok
 CALL disable_logging()
 
+# a failing bind may run twice
 statement ok
-SET VARIABLE head_read = (SELECT list(query ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
+SET VARIABLE head_read = (SELECT list(DISTINCT query) FROM duckdb_logs_parsed('DuckLakeMetadata')
     WHERE call_read(query, 1, 4, 2) = 'head of the branch')
 
 # an attach of dev reads snapshot 2 of its lineage below its head 4

@@ -58,8 +58,6 @@ public:
 	vector<Value> partition_values;
 	optional_idx row_id_start;
 	CompactionType type;
-	//! Whether the rows reach the rotating copy in the order they must be written in
-	bool ordered_input = false;
 
 public:
 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override;
@@ -104,8 +102,7 @@ public:
 	static vector<BoundOrderByNode> BindSortOrders(Binder &binder, SchemaCatalogEntry &schema,
 	                                               const ColumnList &columns, const Identifier &table_name,
 	                                               TableIndex table_index, const vector<OrderByNode> &pre_bound_orders);
-	static DuckLakeTableEntry &GetLatestTableEntry(DuckLakeCatalog &catalog, DuckLakeTransaction &transaction,
-	                                               const DuckLakeTableEntry &table);
+	static DuckLakeTableEntry &GetLatestTableEntry(DuckLakeTransaction &transaction, const DuckLakeTableEntry &table);
 	static unique_ptr<LogicalOperator>
 	PlanRewriteScan(ClientContext &context, Binder &binder, DuckLakeTableEntry &table, DuckLakeCopyInput &copy_input,
 	                bool write_snapshot_id,

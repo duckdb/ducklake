@@ -8,6 +8,9 @@ require parquet
 
 require sqlite_scanner
 
+# exceeds the 300-second extension CI timeout with the musl allocator
+require notmusl
+
 statement ok
 ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_multiple_flush.db' AS lake (DATA_PATH '{TEST_DIR}/sqlite_multiple_flush_files', DATA_INLINING_ROW_LIMIT 0)
 

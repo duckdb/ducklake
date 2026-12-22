@@ -1,0 +1,42 @@
+# name: test/sql/macros/macro_returns_type.test
+# description: a macro with a RETURNS type is rejected, DuckLake has no place to store the type
+# group: [macros]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/macro_returns_type');
+
+statement ok
+USE ducklake
+
+statement error
+CREATE MACRO m(x) RETURNS INTEGER AS x + 1;
+----
+DuckLake does not support macros with a RETURNS type
+
+# one member with a type is enough
+statement error
+CREATE MACRO multi(x) AS x, (x, y) RETURNS VARCHAR AS x + y;
+----
+DuckLake does not support macros with a RETURNS type
+
+statement ok
+CREATE MACRO m(x) AS x + 1;
+
+query I
+SELECT m(1)
+----
+2
+
+# the rejected macros left nothing behind
+query I
+SELECT function_name FROM duckdb_functions() WHERE database_name = 'ducklake' AND function_name IN ('m', 'multi')
+----
+m

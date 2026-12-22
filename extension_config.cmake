@@ -28,13 +28,13 @@ endif()
 if($ENV{ENABLE_QUACK})
     include_directories(
             ${CMAKE_CURRENT_LIST_DIR}/duckdb/third_party/httplib
-            ${CMAKE_CURRENT_LIST_DIR}/duckdb/extension/autocomplete/include
     )
     duckdb_extension_load(quack
             LOAD_TESTS
             GIT_URL https://github.com/duckdb/duckdb-quack.git
-            GIT_TAG 726531a7166ae020944d174d54faa0c9c9bd6b75
+            GIT_TAG 02c9d4a085d7b4f4ad7846aefca8c8c1c78c2bd2
             SUBMODULES "extension-ci-tools"
+            APPLY_PATCHES
     )
     duckdb_extension_statically_link(quack)
 endif()
