@@ -1,0 +1,143 @@
+# The lake of the replay tests of a rebase, 41 snapshots of main, needs dl with limit 0 and dli with limit 10
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.d (i INTEGER)
+
+statement ok
+CREATE TABLE dl.w (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# two data files of d, the rows 0 to 39 and 100 to 139
+statement ok
+INSERT INTO dl.d SELECT * FROM range(40)
+
+statement ok
+INSERT INTO dl.d SELECT * FROM range(100, 140)
+
+# three inlined rows of w, main ends one of them as its snapshot 8, the fork
+statement ok
+INSERT INTO dli.w VALUES (20), (21), (22)
+
+statement ok
+DELETE FROM dli.w WHERE i = 22
+
+statement ok
+CREATE TEMP TABLE fork_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE fork_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+# the snapshots 9 to 41 become the commits of a branch that forks at 8
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CREATE TABLE dl.n (a INTEGER, b VARCHAR)
+
+statement ok
+INSERT INTO dl.n VALUES (7, 'x')
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN k INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (5, 50)
+
+statement ok
+CALL ducklake_create_tag('dl', 'mark', version => 12)
+
+# the end of a column row the branch wrote and the end of a column row of main
+statement ok
+ALTER TABLE dl.t RENAME COLUMN k TO kk
+
+statement ok
+ALTER TABLE dl.t RENAME COLUMN i TO ii
+
+# a row of every other kind of catalog entry
+statement ok
+CREATE VIEW dl.v AS SELECT a FROM n
+
+statement ok
+CREATE SCHEMA dl.s2
+
+statement ok
+CREATE MACRO dl.plus_one(x) AS x + 1
+
+statement ok
+ALTER TABLE dl.n SET PARTITIONED BY (a)
+
+statement ok
+ALTER TABLE dl.n SET SORTED BY (a)
+
+statement ok
+COMMENT ON TABLE dl.n IS 'the table'
+
+statement ok
+COMMENT ON COLUMN dl.n.a IS 'the column'
+
+statement ok
+COMMENT ON COLUMN dl.v.a IS 'the view column'
+
+# each kind gets an end as well
+statement ok
+COMMENT ON TABLE dl.n IS 'the table again'
+
+statement ok
+COMMENT ON COLUMN dl.n.a IS 'the column again'
+
+statement ok
+COMMENT ON COLUMN dl.v.a IS 'the view column again'
+
+statement ok
+ALTER TABLE dl.n SET PARTITIONED BY (b)
+
+statement ok
+ALTER TABLE dl.n SET SORTED BY (b)
+
+statement ok
+CREATE TABLE dl.gone (i INTEGER)
+
+statement ok
+DROP TABLE dl.gone
+
+statement ok
+CREATE VIEW dl.v2 AS SELECT 1 AS one
+
+statement ok
+DROP VIEW dl.v2
+
+statement ok
+CREATE SCHEMA dl.s3
+
+statement ok
+DROP SCHEMA dl.s3
+
+statement ok
+CREATE MACRO dl.gone(x) AS x
+
+statement ok
+DROP MACRO dl.gone
+
+statement ok
+CALL ducklake_replace_tag('dl', 'mark', version => 14)
+
+# an inlined deletion on the first data file of d and the end of an inlined row of w
+statement ok
+DELETE FROM dli.d WHERE i = 0
+
+statement ok
+DELETE FROM dli.w WHERE i = 20
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()),
+    (SELECT schema_version FROM meta.ducklake_snapshot WHERE snapshot_id = 41)
+----
+41	29

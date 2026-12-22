@@ -135,6 +135,7 @@ static unique_ptr<FunctionData> TagsBind(ClientContext &context, TableFunctionBi
 		row.push_back(tag.expires_at);
 		result->rows.push_back(std::move(row));
 	}
+	transaction.VerifyAttachedBranchRow();
 	return std::move(result);
 }
 

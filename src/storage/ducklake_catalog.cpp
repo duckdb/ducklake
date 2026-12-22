@@ -1352,6 +1352,7 @@ DatabaseSize DuckLakeCatalog::GetDatabaseSize(ClientContext &context) {
 	auto &transaction = DuckLakeTransaction::Get(context, *this);
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto table_sizes = metadata_manager.GetTableSizes(transaction.GetSnapshot());
+	transaction.VerifyAttachedBranchRow();
 	for (auto &table_size : table_sizes) {
 		database_size.bytes += table_size.file_size_bytes;
 		database_size.bytes += table_size.delete_file_size_bytes;
