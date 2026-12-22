@@ -1,0 +1,71 @@
+# Gates the reads of the inlined data tables on PostgreSQL, sets arm, arm_again, began, release, needs pg and {read}
+
+# a read of the inlined data tables that an arming counts down to waits in the server for the next release
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE read_began MINVALUE -9 START 1')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE read_released')
+
+# the first release moves the sequence as every later one does
+statement ok
+CALL postgres_execute('pg', 'SELECT nextval(''read_released'')')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE ducklake_inlined_data_tables RENAME TO ducklake_inlined_data_tables_rows')
+
+# a read notes the releases before it is counted, the release of a read that waits follows its count
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION hold_read() RETURNS SETOF ducklake_inlined_data_tables_rows
+LANGUAGE plpgsql VOLATILE AS $f$
+DECLARE
+    releases BIGINT := (SELECT last_value FROM read_released);
+BEGIN
+    IF nextval(''read_began'') = 0 THEN
+        FOR tick IN 1..2400 LOOP
+            IF (SELECT last_value > releases FROM read_released) THEN
+                RETURN;
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the read of the inlined data tables was never released'';
+    END IF;
+    RETURN;
+END $f$')
+
+# a scan of the view calls the function once, also while the table holds no row
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW ducklake_inlined_data_tables AS
+    SELECT * FROM ducklake_inlined_data_tables_rows UNION ALL SELECT * FROM hold_read()')
+
+# the read that waits is the one the loop variable read counts to from the arming
+statement ok
+SET VARIABLE arm = 'CALL postgres_execute(''pg'', ''SELECT setval(''''read_began'''', -{read})'')'
+
+set variable arm <variable:arm>
+
+# an attempt reads the table twice, so the second read behind a waiting one is the same read of the next attempt
+statement ok
+SET VARIABLE arm_again = 'CALL postgres_execute(''pg'', ''SELECT setval(''''read_began'''', -2)'')'
+
+set variable arm_again <variable:arm_again>
+
+# the other thread goes on once the armed read waits
+statement ok
+SET VARIABLE began = 'CALL postgres_execute(''pg'', ''DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT last_value >= 0 FROM read_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''''no read of the inlined data tables waited'''';
+END $w$'')'
+
+set variable began <variable:began>
+
+statement ok
+SET VARIABLE release = 'CALL postgres_execute(''pg'', ''SELECT nextval(''''read_released'''')'')'
+
+set variable release <variable:release>

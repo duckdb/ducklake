@@ -1,0 +1,243 @@
+# name: test/sql/branches/branch_rebase_maintained_branch.test
+# description: a rebase of a branch behind a compaction, a rewrite or an expiry the branch ran on itself
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# a branch merges the three files of its snapshots 4 to 6 at its snapshot 7
+statement ok
+CALL ducklake_create_branch('dl', 'compacted')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS compacted (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'compacted', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO compacted.t VALUES (10)
+
+statement ok
+INSERT INTO compacted.t VALUES (11)
+
+statement ok
+INSERT INTO compacted.t VALUES (12)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('compacted')
+----
+3	1
+
+# main inserts into the table of the branch behind the fork
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+DETACH compacted
+
+# the rebase moves the four snapshots by two and writes the merged file again
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'compacted')
+----
+4	6	1	NULL
+5	7	0	NULL
+6	8	0	NULL
+7	9	0	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS compacted (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'compacted', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch reads each row from the snapshot its insert became, above the row of main
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM compacted.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM compacted.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM compacted.t AT (VERSION => 8)),
+    (SELECT list(i ORDER BY i) FROM compacted.t AT (VERSION => 9))
+----
+[1, 2, 3, 10]	[1, 2, 3, 10, 11]	[1, 2, 3, 10, 11, 12]	[1, 2, 3, 10, 11, 12]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM compacted.table_changes('t', 5, 9) ORDER BY ALL
+----
+5	5	insert	3
+6	2	insert	10
+7	3	insert	11
+8	4	insert	12
+
+query I
+SELECT list(rowid ORDER BY i) FROM compacted.t
+----
+[0, 1, 5, 2, 3, 4]
+
+statement ok
+DETACH compacted
+
+# a branch rewrites a file it deleted from, main has committed since the fork
+statement ok
+CALL ducklake_create_branch('dl', 'rewritten')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rewritten (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rewritten', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO rewritten.t SELECT range FROM range(20, 30)
+
+statement ok
+DELETE FROM rewritten.t WHERE i < 26
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('rewritten', 't', delete_threshold => 0)
+----
+1	1
+
+include test/template/branch_lake_state.test_template
+
+# the plan refuses the dry run and the call under the verb of the rebase
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'rewritten', dry_run => true)
+----
+Not implemented Error: Cannot rebase branch "rewritten" yet, main has committed since snapshot 6, which the branch continues from, and snapshot 9 of the branch flushed inlined data or rewrote data files
+
+statement error
+CALL ducklake_rebase_branch('dl', 'rewritten')
+----
+Not implemented Error: Cannot rebase branch "rewritten" yet, main has committed since snapshot 6, which the branch continues from, and snapshot 9 of the branch flushed inlined data or rewrote data files
+
+include test/template/branch_lake_state.test_template
+
+# the refused rebase wrote nothing, the branch stands under its id and reads on
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	compacted	0	5
+3	rewritten	0	6
+
+query I
+SELECT list(i ORDER BY i) FROM rewritten.t
+----
+[26, 27, 28, 29]
+
+statement ok
+DETACH rewritten
+
+# a branch expires its snapshots 8 and 9, the second held a row that the third deleted
+statement ok
+CALL ducklake_create_branch('dl', 'expired')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS expired (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'expired', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO expired.t VALUES (40)
+
+statement ok
+INSERT INTO expired.t VALUES (41)
+
+statement ok
+DELETE FROM expired.t WHERE i = 40
+
+statement ok
+INSERT INTO expired.t VALUES (42)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('expired', versions => [8, 9]) ORDER BY snapshot_id
+----
+8
+9
+
+# main commits on another table behind the fork
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+statement ok
+DETACH expired
+
+# the rebase plans a row for every commit of the branch, also for the two that expired
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'expired')
+----
+8	10	NULL
+9	11	NULL
+10	12	NULL
+11	13	NULL
+12	14	NULL
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	compacted	0	5
+3	rewritten	0	6
+5	expired	0	9
+
+# the branch gets no snapshot for an expired one, and the record of the expiry names them under their new ids
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 5
+----
+[12, 13, 14]
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 5 AND snapshot_id = 14
+----
+expired_snapshot:10,expired_snapshot:11
+
+# the remap holds a row for each commit that stands and none for the two that expired
+query IITT
+SELECT merge_snapshot_id, old_branch_id, list(old_snapshot_id ORDER BY old_snapshot_id),
+    list(new_snapshot_id ORDER BY old_snapshot_id) FROM meta.ducklake_snapshot_remap WHERE branch_id = 5 GROUP BY ALL
+----
+10	4	[10, 11, 12]	[12, 13, 14]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS expired (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'expired', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch reads the row main committed behind its old fork
+query III
+SELECT (SELECT list(i ORDER BY i) FROM expired.t AT (VERSION => 12)), (SELECT list(i ORDER BY i) FROM expired.t),
+    (SELECT list(i ORDER BY i) FROM expired.o)
+----
+[1, 2, 3, 41]	[1, 2, 3, 41, 42]	[1]
+
+statement error
+SELECT * FROM expired.t AT (VERSION => 11)
+----
+No snapshot found at version 11
+
+statement ok
+DETACH expired
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+DETACH dl

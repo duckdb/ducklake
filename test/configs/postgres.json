@@ -1,6 +1,6 @@
 {
   "description": "Run DuckLake tests using Postgres as a catalog DBMS.",
-  "on_init": "ATTACH 'dbname=ducklakedb' AS pg (TYPE postgres); USE pg; DROP SCHEMA public CASCADE; DROP SCHEMA IF EXISTS metadata_s1 CASCADE; DROP SCHEMA IF EXISTS metadata_s2 CASCADE; DROP SCHEMA IF EXISTS junk_1064 CASCADE; DROP SCHEMA IF EXISTS scoped_meta_1064 CASCADE; DROP SCHEMA IF EXISTS read_only_new_lake CASCADE; DROP SCHEMA IF EXISTS read_only_v10_lake CASCADE; CREATE SCHEMA public;USE memory; DETACH pg;",
+  "on_init": "ATTACH 'dbname=ducklakedb' AS pg (TYPE postgres); DROP SCHEMA pg.public CASCADE; DROP SCHEMA IF EXISTS pg.metadata_s1 CASCADE; DROP SCHEMA IF EXISTS pg.metadata_s2 CASCADE; DROP SCHEMA IF EXISTS pg.junk_1064 CASCADE; DROP SCHEMA IF EXISTS pg.scoped_meta_1064 CASCADE; DROP SCHEMA IF EXISTS pg.read_only_new_lake CASCADE; DROP SCHEMA IF EXISTS pg.read_only_v10_lake CASCADE; CREATE SCHEMA pg.public; DETACH pg;",
   "autoloading": "none",
   "statically_loaded_extensions": [
     "core_functions",
@@ -57,11 +57,13 @@
         "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test",
         "test/sql/remove_orphans/metadata_in_data_path.test",
         "test/sql/branches/branch_merge_unknown_publication_files.test",
+        "test/sql/branches/branch_rebase_unknown_publication_files.test",
         "test/sql/transaction/commit_unknown_publication_fatal_error.test",
         "test/sql/transaction/commit_unknown_publication_files.test",
         "test/sql/transaction/commit_unknown_publication_conflict_words.test",
         "test/sql/transaction/commit_unknown_publication_initial_database.test",
         "test/sql/branches/branch_write_unknown_publication_files.test",
+        "test/sql/branches/branch_cherry_pick_unknown_publication.test",
         "test/sql/remove_orphans/orphan_cleanup_head_error.test",
         "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow"
       ]
@@ -83,15 +85,8 @@
     {
       "reason": "A restart runs on_init again, which drops the schemas of the shared database that hold the lake",
       "paths": [
-        "test/sql/transaction/commit_unknown_publication_internal_error.test"
-      ]
-    },
-    {
-      "reason": "on_init ends with USE memory, which a DuckLake opened as the main database does not have",
-      "paths": [
-        "test/sql/attach/ducklake_main_database.test",
-        "test/sql/attach/ducklake_main_database_reopen.test",
-        "test/sql/functions/ducklake_commit_unknown_publication.test"
+        "test/sql/transaction/commit_unknown_publication_internal_error.test",
+        "test/sql/branches/branch_rebase_unknown_publication_internal_error.test"
       ]
     },
     {
@@ -121,6 +116,12 @@
         "test/sql/retry/commit_batch_error_conflict_words.test",
         "test/sql/branches/column_id_counter_hand_commit_read_sqlite.test",
         "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_feed_chain_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_two_attaches_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_concurrent_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_sqlite_journal.test",
+        "test/sql/branches/branch_cherry_pick_beside_source_sqlite.test",
         "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test"
       ]
@@ -154,6 +155,13 @@
       "paths": [
         "test/sql/branches/branch_keyed_tables.test",
         "test/sql/branches/branch_merge_statements.test"
+      ]
+    },
+    {
+      "reason": "The commit batch of a Postgres catalog is logged as the literal of one postgres_execute call behind a SET LOCAL statement, so each statement stands one position later with its strings quoted twice, and test/sql/branches/branch_rebase_statements.test attaches its two lakes at {DUCKLAKE_CONNECTION}_merged and {DUCKLAKE_CONNECTION}_rebased, which names no second catalog on Postgres",
+      "paths": [
+        "test/sql/branches/branch_merge_batch_pinned.test",
+        "test/sql/branches/branch_rebase_statements.test"
       ]
     }
   ]

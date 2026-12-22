@@ -1,0 +1,224 @@
+# name: test/sql/branches/branch_rebase_delete_files_retried_read_committed_postgres.test
+# description: under READ COMMITTED a rebase writes its delete file for the head its commit met, in one attempt or two
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+# a statement of main reads what is committed, a branch attach writes through a catalog of its own at the default level
+statement ok
+SET VARIABLE main_reads = ['committed']
+
+set variable writer_catalog meta_writer
+
+include test/template/branch_rebase_delete_files_retried_1.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_rebase_delete_files_retried_2.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_rebase_delete_files_retried_3.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+# held takes the id 4, continues from snapshot 9 of main and deletes twice from the data file main deleted from
+statement ok
+CALL ducklake_create_branch('dl', 'held')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_writer', BRANCH 'held', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM held.t WHERE i = 5
+
+statement ok
+DELETE FROM held.t WHERE i = 6
+
+statement ok
+DETACH held
+
+# a statement of a commit waits in the server the first time its trigger fires, until its release
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE rebase_main_key_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE rebase_main_key_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION rebase_hold_main_key() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''rebase_main_key_began'') = 1 THEN
+        FOR tick IN 1..2400 LOOP
+            IF (SELECT is_called FROM rebase_main_key_released) THEN
+                RETURN NEW;
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the statement of the rebase was never released'';
+    END IF;
+    RETURN NEW;
+END $f$')
+
+# the snapshot row of main is the first statement of a commit batch
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER rebase_hold_main_key BEFORE INSERT ON ducklake_snapshot
+    FOR EACH ROW WHEN (NEW.branch_id = 0) EXECUTE FUNCTION rebase_hold_main_key()')
+
+# the second connection of the loop reads this table, a temporary one is of the first connection alone
+statement ok
+CREATE TABLE held_files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# the first attempt read the head 10, wrote its delete file and waits in front of the snapshot row 11
+onlyif threadid=0
+statement ok
+CALL ducklake_rebase_branch('dl', 'held')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM rebase_main_key_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the rebase never wrote its snapshot row'';
+END $w$')
+
+# the file of the held attempt stands in the data path while its batch waits
+onlyif threadid=1
+query I
+SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+    EXCEPT SELECT file FROM held_files_before)
+----
+1
+
+# it is no orphan while its commit runs
+onlyif threadid=1
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+# an insert of main lands meanwhile and takes the key 11
+onlyif threadid=1
+statement ok
+INSERT INTO dl.o VALUES (3)
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''rebase_main_key_released''); END $r$')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE OR REPLACE TEMP TABLE attempts AS SELECT written_file(query) AS name FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+
+# the held attempt lost its batch to the insert, the next one wrote a file of its own and landed
+query II
+SELECT count(*), count(DISTINCT name) FROM attempts
+----
+2	2
+
+# the trigger fired for the held attempt, for the insert and for the attempt that landed
+query I
+SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM rebase_main_key_began')
+----
+3
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	7
+5	held	0	11
+
+# the file of the held attempt is gone, the new files are the data file of the insert and the file that landed
+query III
+SELECT (SELECT count(*) FROM attempts WHERE name IN (
+        SELECT regexp_extract(file, '[^/\\]+$') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))),
+    (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM held_files_before)),
+    (SELECT count(*) FROM (SELECT file FROM held_files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	2	0
+
+# the delete file stands where the branch landed, dated for the head the commit met
+query IIIII
+SELECT v.branch_id, v.snapshot_id, f.data_file_id, f.delete_count, f.partial_max
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) ORDER BY ALL
+----
+0	9	0	1	NULL
+3	8	0	3	10
+5	12	0	3	13
+
+statement ok
+CALL postgres_execute('pg', 'DROP FUNCTION rebase_hold_main_key() CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SEQUENCE rebase_main_key_began, rebase_main_key_released')
+
+statement ok
+DETACH pg
+
+statement ok
+DROP TABLE held_files_before
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+DETACH dl

@@ -1,0 +1,79 @@
+# name: test/sql/branches/postgres_branch_rebase_held_statement_read_committed.test
+# description: under READ COMMITTED a read or dry run of an expiry that a rebase of its branch lands inside is refused
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/gate_wait.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+# the reading attach shares the catalog of main, a statement of it reads what is committed when it runs
+set variable reader_catalog meta
+
+set variable reader_schema public
+
+# an attach at that level does not write, the writing attach has a catalog of its own at the default level
+set variable writer_catalog meta_writer
+
+# every attach lists the branches through a view, the first listing behind an arming waits in the server
+set variable schema public
+
+include test/template/branch_listing_gate.test_template
+
+include test/template/branch_rebase_held_statement.test_template
+
+# a dry run of an expiry probes the branch view for one row and lists it twice, the view counts each row it returns
+statement ok
+CALL postgres_execute('pg', 'ALTER SEQUENCE public.listing_began MINVALUE -100')
+
+# the arming of its selection counts up to the first row of the second listing, past the probe and the first listing
+statement ok
+SET VARIABLE arm_selected = 'CALL postgres_execute(''pg'', ''SELECT setval(''''public.listing_began'''',
+    -(SELECT count(*) FROM public.ducklake_branch_rows), false), setval(''''public.listing_released'''', 1, false)'')'
+
+set variable arm_selected <variable:arm_selected>
+
+# the other thread starts once that row waits
+statement ok
+SET VARIABLE began_selected = 'CALL postgres_execute(''pg'', ''DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT last_value = 1 FROM public.listing_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''''no branch listing waited'''';
+END $w$'')'
+
+set variable began_selected <variable:began_selected>
+
+include test/template/branch_rebase_held_expiry.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+DETACH dl

@@ -71,7 +71,8 @@ static DuckLakeDeleteFile WriteParquetDeleteFile(InputType &input) {
 
 	DuckLakeUtil::EnsureDirectoryExists(input.fs, input.data_path);
 
-	auto function_data = copy_fun.function.copy_to_bind(context, bind_input, names_to_write, types_to_write);
+	cow_ptr<FunctionData> function_data =
+	    copy_fun.function.copy_to_bind(context, bind_input, names_to_write, types_to_write);
 	// the delete file columns never hold NULL, so they are written as required
 	vector<BaseStatistics> not_null_stats;
 	vector<optional_ptr<BaseStatistics>> column_stats;
@@ -82,7 +83,7 @@ static DuckLakeDeleteFile WriteParquetDeleteFile(InputType &input) {
 	for (auto &stats : not_null_stats) {
 		column_stats.push_back(&stats);
 	}
-	CopyToPropagateStatsInput stats_input {context, *function_data, column_stats};
+	CopyToPropagateStatsInput stats_input {context, function_data, column_stats};
 	copy_fun.function.copy_to_propagate_statistics(stats_input);
 	auto copy_global_state = copy_fun.function.copy_to_initialize_global(context, *function_data, delete_file_path);
 
@@ -455,14 +456,16 @@ SinkCombineResultType DuckLakeDelete::Combine(ExecutionContext &context, Operato
 //===--------------------------------------------------------------------===//
 // Finalize
 //===--------------------------------------------------------------------===//
-bool DuckLakeDelete::TryDropFullyDeletedFile(DuckLakeTransaction &transaction, const DuckLakeDeleteFile &delete_file,
+bool DuckLakeDelete::TryDropFullyDeletedFile(ClientContext &context, DuckLakeTransaction &transaction,
+                                             const DuckLakeDeleteFile &delete_file,
                                              const DuckLakeFileListExtendedEntry &data_file_info,
                                              idx_t delete_count) const {
 	if (delete_count != data_file_info.row_count) {
 		return false;
 	}
 	if (!delete_file.data_file_id.IsValid()) {
-		auto drop_result = transaction.TryDropTransactionLocalFile(table.GetTableId(), data_file_info.file.path);
+		auto drop_result =
+		    transaction.TryDropTransactionLocalFile(context, table.GetTableId(), data_file_info.file.path);
 		if (drop_result == LocalFileDropResult::NOT_FOUND) {
 			throw InternalException("Failed to find matching transaction-local file for TryDropTransactionLocalFile");
 		}
@@ -538,7 +541,8 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(DuckLakeTransaction &transaction, 
 	// set the delete file as overwriting existing deletes
 	delete_file.overwrites_existing_delete = true;
 
-	if (TryDropFullyDeletedFile(transaction, delete_file, data_file_info, sorted_deletes_with_snapshots.size())) {
+	if (TryDropFullyDeletedFile(context, transaction, delete_file, data_file_info,
+	                            sorted_deletes_with_snapshots.size())) {
 		return;
 	}
 
@@ -582,7 +586,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 
 	if (data_file_info.data_type == DuckLakeDataType::TRANSACTION_LOCAL_INLINED_DATA) {
 		// deletes from transaction-local inlined data are directly deleted from the inlined data
-		transaction.DeleteFromLocalInlinedData(table, std::move(sorted_deletes));
+		transaction.DeleteFromLocalInlinedData(context, table, std::move(sorted_deletes));
 		return;
 	}
 	if (data_file_info.data_type == DuckLakeDataType::INLINED_DATA) {
@@ -606,7 +610,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 	    scanned_deletes.delete_file.delete_file_id.IsValid() || !scanned_deletes.inherited_inlined_deletions.empty();
 
 	if (!existing_delete_data && !copies_committed_deletes &&
-	    TryDropFullyDeletedFile(transaction, delete_file, data_file_info, sorted_deletes.size())) {
+	    TryDropFullyDeletedFile(context, transaction, delete_file, data_file_info, sorted_deletes.size())) {
 		return;
 	}
 
@@ -650,7 +654,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 		// set the delete file as overwriting existing deletes
 		delete_file.overwrites_existing_delete = true;
 	}
-	if (TryDropFullyDeletedFile(transaction, delete_file, data_file_info, sorted_deletes.size())) {
+	if (TryDropFullyDeletedFile(context, transaction, delete_file, data_file_info, sorted_deletes.size())) {
 		return;
 	}
 
@@ -685,10 +689,10 @@ SinkFinalizeType DuckLakeDelete::Finalize(Pipeline &pipeline, Event &event, Clie
 		} else {
 			// deleting from a transaction local file - find the file we are deleting from
 			delete_file.overwrites_existing_delete = false;
-			transaction.TransactionLocalDelete(table.GetTableId(), data_file_path, std::move(delete_file));
+			transaction.TransactionLocalDelete(context, table.GetTableId(), data_file_path, std::move(delete_file));
 		}
 	}
-	transaction.AddDeletes(table.GetTableId(), std::move(delete_files));
+	transaction.AddDeletes(context, table.GetTableId(), std::move(delete_files));
 	return SinkFinalizeType::READY;
 }
 

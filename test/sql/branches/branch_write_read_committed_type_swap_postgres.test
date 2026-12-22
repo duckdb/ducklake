@@ -194,25 +194,23 @@ CALL ducklake_drop_branch('dl', 'dev')
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# behind the drop a scan reads main at the fork, so the delete of the row dev wrote matches nothing
-query I con_writer
+# behind the drop a statement lists the branches and finds no row of dev, the delete and the scan are refused
+statement error con_writer
 DELETE FROM dev.t WHERE i = 100
 ----
-0
+The branch "dev" that DuckLake "dev" is attached at was dropped
 
-query IT con_reader
+statement error con_reader
 SELECT count(*), list(i ORDER BY i) FILTER (WHERE i >= 100) FROM dev.t
 ----
-10	NULL
+The branch "dev" that DuckLake "dev" is attached at was dropped
 
 statement ok
 SET VARIABLE sent = (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev')
 
-# its commit is refused, the transaction that only read commits
-statement error con_writer
+# a refused statement ends its transaction, the commit of each rolls back
+statement ok con_writer
 COMMIT
-----
-<REGEX>:.*Failed to commit: A DuckLake attached at a branch does not support writes while .* READ COMMITTED yet.*
 
 statement ok con_reader
 COMMIT
