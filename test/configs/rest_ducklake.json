@@ -369,6 +369,7 @@
         "test/sql/compaction/expire_snapshots_metadata_cleanup.test",
         "test/sql/compaction/expire_snapshots_schema.test",
         "test/sql/compaction/merge_adjacent_cross_schema_v10.test",
+        "test/sql/compaction/merge_adjacent_older_catalog.test",
         "test/sql/compaction/merge_adjacent_ends_sources.test",
         "test/sql/compaction/merge_adjacent_removed_file.test",
         "test/sql/compaction/merge_adjacent_external_hive_paths.test",

@@ -10040,6 +10040,38 @@ unordered_map<idx_t, idx_t> DuckLakeMetadataManager::GetNextColumnIds() {
 	return next_column_ids;
 }
 
+string DuckLakeMetadataManager::WriteMergeAdjacent(const vector<DuckLakeCompactedFileInfo> &compactions,
+                                                   const vector<DuckLakePath> &resolved_paths) {
+	if (compactions.empty()) {
+		return {};
+	}
+	if (resolved_paths.size() != compactions.size()) {
+		throw InternalException("WriteMergeAdjacent: resolved_paths size mismatch");
+	}
+	vector<DataFileIndex> source_ids;
+	vector<string> scheduled_deletions;
+	for (idx_t i = 0; i < compactions.size(); ++i) {
+		auto &compaction = compactions[i];
+		D_ASSERT(!compaction.path.empty());
+		source_ids.push_back(compaction.source_id);
+		scheduled_deletions.push_back(ScheduledDeletionTuple(compaction.source_id.index, resolved_paths[i]));
+	}
+	auto deleted_file_ids = GenerateIDList(source_ids);
+	// for each file that has been compacted - delete it from the list of data files entirely
+	// including all other info (stats, delete files, partition values, etc)
+	vector<string> tables_to_delete_from {"ducklake_data_file", "ducklake_file_column_stats", "ducklake_delete_file",
+	                                      "ducklake_file_partition_value", "ducklake_file_variant_stats"};
+	auto batch_query = InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions);
+	for (auto &delete_from_tbl : tables_to_delete_from) {
+		batch_query += StringUtil::Format(R"(
+DELETE FROM {METADATA_CATALOG}.%s
+WHERE data_file_id IN (%s);
+)",
+		                                  delete_from_tbl, deleted_file_ids);
+	}
+	return batch_query;
+}
+
 //! Moves the add or delete event of the files to the snapshot, a file without a delete event gets one
 static string CompactionEventUpdates(const string &visibility_table, const string &id_column, bool is_delete,
                                      idx_t snapshot_id, const vector<DataFileIndex> &file_ids,

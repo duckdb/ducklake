@@ -806,6 +806,10 @@ public:
 	//! The column mappings with the ids
 	vector<DuckLakeColumnMappingInfo> GetColumnMappings(const set<idx_t> &mapping_ids);
 	static string WriteNewColumnMappings(const vector<DuckLakeColumnMappingInfo> &new_column_mappings);
+	//! Removes the merged files, the merge of a catalog without branches. Caller supplies one resolved path per
+	//! compaction, in the same order.
+	static string WriteMergeAdjacent(const vector<DuckLakeCompactedFileInfo> &compactions,
+	                                 const vector<DuckLakePath> &resolved_paths);
 	//! Ends the compacted files and their delete files at the compaction snapshot, where the new files begin
 	static string WriteCompactions(const vector<DuckLakeCompactedFileInfo> &compactions, bool file_events,
 	                               const DuckLakeBranchChain &chain);

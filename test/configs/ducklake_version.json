@@ -195,6 +195,27 @@
       ]
     },
     {
+      "reason": "A merge ends its source files from DuckLake 2.0 on, in a catalog pinned to 1.0 it removes them",
+      "paths": [
+        "test/sql/add_files/add_files_compaction.test",
+        "test/sql/compaction/compaction_encrypted.test",
+        "test/sql/compaction/compaction_partitioned_non_adjacent.test",
+        "test/sql/compaction/compaction_partitioned_table.test",
+        "test/sql/compaction/compaction_size_limit.test",
+        "test/sql/compaction/merge_adjacent_ends_sources.test",
+        "test/sql/compaction/merge_adjacent_removed_file.test",
+        "test/sql/compaction/merge_adjacent_time_filters_merged_file.test",
+        "test/sql/compaction/mix_large_small_insertions.test",
+        "test/sql/compaction/multi_compaction.test",
+        "test/sql/compaction/small_insert_compaction.test",
+        "test/sql/partitioning/merge_adjacent_null_partition.test",
+        "test/sql/rest/rest_expired_merge_change_feed.test",
+        "test/sql/table_changes/table_changes_expired_merge_snapshots.test",
+        "test/sql/table_changes/table_changes_merge_ends_sources.test",
+        "test/sql/table_changes/table_changes_merge_memo_expiry.test"
+      ]
+    },
+    {
       "reason": "Deletion vectors of several snapshots in one puffin file were added in 1.1, a catalog pinned to 1.0 writes such deletes to parquet delete files",
       "paths": [
         "test/sql/delete/delete_mixed_formats.test",

@@ -759,6 +759,7 @@ struct DuckLakeCompactionEntry {
 };
 
 struct DuckLakeCompactedFileInfo {
+	string path;
 	DataFileIndex source_id;
 	DataFileIndex new_id;
 	optional_idx rewrite_snapshot;
