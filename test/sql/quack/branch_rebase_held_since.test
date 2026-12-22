@@ -92,6 +92,9 @@ set variable arm_side <variable:arm_side>
 
 set variable began_side <variable:began>
 
+# a branch row by hand goes into the table that the view of the gate reads
+set variable branch_table ducklake_branch
+
 include test/template/branch_rebase_held_since.test_template
 
 # a transaction that resets the branch of its own attach goes on reading the row it drops

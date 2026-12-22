@@ -68,6 +68,9 @@ END $w$'')'
 
 set variable began_side <variable:began_side>
 
+# a branch row by hand goes into the table that the view of the gate reads
+set variable branch_table ducklake_branch_rows
+
 include test/template/branch_rebase_held_since.test_template
 
 include test/template/branch_write_invariants.test_template

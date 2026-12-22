@@ -1,4 +1,4 @@
-# Since functions held in a branch listing, needs dl, gate_wait, a listing gate, attach variables, arm_side, began_side
+# Held since functions, needs dl, gate_wait, a listing gate, attach variables, arm_side, began_side, branch_table
 
 statement ok
 CREATE TABLE dl.o (i INTEGER)
@@ -794,11 +794,103 @@ COMMIT
 statement ok
 DETACH own_base_reader
 
-# a rebased branch and a retired row hold two commits, a reset branch none, a dropped or merged one has no row
+# a branch can lose its name while a branch continues from its row, no gate holds the calls of this branch
+statement ok
+CALL ducklake_create_branch('dl', 'lost_name', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lost_name (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'lost_name')
+
+statement ok
+INSERT INTO lost_name.t VALUES (10)
+
+statement ok
+INSERT INTO lost_name.t VALUES (11)
+
+statement ok
+DETACH lost_name
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lost_name_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'lost_name')
+
+# no function creates a branch on a branch yet, kid continues from snapshot 5 of the branch by hand
+statement ok
+INSERT INTO meta.{branch_table} VALUES (33, 'kid', 32, 5)
+
+# three transactions read their head by the call they run again once no row carries the name
+statement ok lost_steps
+BEGIN
+
+query II lost_steps
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('lost_name_reader', 'lost_name')
+----
+0	0
+
+statement ok lost_rows
+BEGIN
+
+query I lost_rows
+SELECT count(*) FROM ducklake_table_insertions_since('lost_name_reader', 'main', 't', 'lost_name')
+----
+0
+
+statement ok lost_shared
+BEGIN
+
+# 32 is the id of the branch
+query II lost_shared
+SELECT * FROM ducklake_shared_snapshot('lost_name_reader', 'lost_name')
+----
+32	5
+
+# another connection resets the branch to its snapshot 4 and drops it, kid keeps the row of the attach
+statement ok
+CALL ducklake_reset_branch('dl', 'lost_name', version => 4)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'lost_name')
+
+# the name stands for the row of the attach though no row carries it, each call answers what its transaction read
+query II lost_steps
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('lost_name_reader', 'lost_name')
+----
+0	0
+
+query I lost_rows
+SELECT count(*) FROM ducklake_table_insertions_since('lost_name_reader', 'main', 't', 'lost_name')
+----
+0
+
+query II lost_shared
+SELECT * FROM ducklake_shared_snapshot('lost_name_reader', 'lost_name')
+----
+32	5
+
+# each transaction goes on and commits
+query I lost_steps
+SELECT 42
+----
+42
+
+statement ok lost_steps
+COMMIT
+
+statement ok lost_rows
+COMMIT
+
+statement ok lost_shared
+COMMIT
+
+statement ok
+DETACH lost_name_reader
+
+# a rebased branch and a retired row hold two commits, a reset branch and kid none, a dropped or merged one has no row
 query TI
 SELECT b.branch_name, count(s.snapshot_id)
 FROM meta.ducklake_branch b LEFT JOIN meta.ducklake_snapshot s USING (branch_id)
-WHERE b.branch_id <> 0 GROUP BY ALL ORDER BY ALL
+WHERE b.branch_id <> 0 GROUP BY b.branch_id, b.branch_name ORDER BY ALL
 ----
 changes_auto	2
 changes_open	2
@@ -807,6 +899,7 @@ deletions_open	2
 expired	2
 insertions_auto	2
 insertions_open	2
+kid	0
 own_base	0
 rebase_auto	2
 rebase_open	2
@@ -814,4 +907,5 @@ reset_auto	0
 reset_open	0
 shared_main	2
 shared_own	2
+NULL	2
 NULL	2
