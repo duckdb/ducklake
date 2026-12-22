@@ -8,6 +8,8 @@ require ducklake
 
 require parquet
 
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
 test-env DATA_PATH {TEST_DIR}
 
 # the delete files are written one after another, so that the cleanups run while the flush writes
@@ -18,7 +20,7 @@ statement ok
 SET async_threads=0
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/orphan_cleanup_during_flush.db' AS lake (DATA_PATH '{DATA_PATH}/orphan_cleanup_during_flush', DATA_INLINING_ROW_LIMIT 10000)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/orphan_cleanup_during_flush', DATA_INLINING_ROW_LIMIT 10000)
 
 # every partition is one data file
 statement ok
