@@ -19,21 +19,19 @@ DuckLakeTransactionManager::DuckLakeTransactionManager(AttachedDatabase &db_p, D
 	entries.push_back(open_transactions);
 }
 
-Transaction &DuckLakeTransactionManager::StartTransaction(ClientContext &context) {
-	auto transaction = make_shared_ptr<DuckLakeTransaction>(ducklake_catalog, *this, context);
+Transaction &DuckLakeTransactionManager::StartTransaction(Context &context, MetaTransaction &meta_transaction) {
+	auto transaction = make_shared_ptr<DuckLakeTransaction>(ducklake_catalog, *this, context, meta_transaction);
 	transaction->Start();
 	if (Settings::Get<ImmediateTransactionModeSetting>(context) && get_snapshot && ducklake_catalog.IsInitialized() &&
-	    !context.registered_state->Get<DuckLakeInternalConnectionState>(DuckLakeInternalConnectionState::KEY)) {
+	    !context.GetRegisteredState().Get<DuckLakeInternalConnectionState>(DuckLakeInternalConnectionState::KEY)) {
 		get_snapshot = false;
-		// the head read belongs to the query that starts the transaction
-		transaction->active_query = MetaTransaction::Get(context).GetActiveQuery();
 		// no snapshot loaded yet for this transaction - load it
 		transaction->GetSnapshot();
 		get_snapshot = true;
 	}
 	// a name the transaction used for another database is refused before DuckDB records this transaction
 	auto attached = db.shared_from_this();
-	MetaTransaction::Get(context).UseDatabase(attached);
+	meta_transaction.UseDatabase(attached);
 	auto &result = *transaction;
 	lock_guard<mutex> l(open_transactions->lock);
 	open_transactions->transactions[result] = std::move(transaction);
@@ -56,7 +54,7 @@ ErrorData DuckLakeTransactionManager::CommitTransaction(ClientContext &context, 
 	auto &ducklake_transaction = transaction.Cast<DuckLakeTransaction>();
 	ErrorData error;
 	try {
-		ducklake_transaction.Commit();
+		ducklake_transaction.Commit(context);
 	} catch (std::exception &ex) {
 		error = ErrorData(ex);
 	} catch (...) {
@@ -95,7 +93,7 @@ void DuckLakeTransactionManager::GetWrittenFiles(vector<string> &result) {
 	}
 }
 
-void DuckLakeTransactionManager::RollbackTransaction(Transaction &transaction) {
+void DuckLakeTransactionManager::RollbackTransaction(ClientContext &, Transaction &transaction) {
 	auto &ducklake_transaction = transaction.Cast<DuckLakeTransaction>();
 	try {
 		ducklake_transaction.Rollback();

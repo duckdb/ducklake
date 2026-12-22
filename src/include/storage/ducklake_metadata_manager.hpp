@@ -269,7 +269,7 @@ public:
 	}
 	virtual void OnCreateMacro(MacroCatalogEntry &macro) {
 	}
-	virtual void OnAlterEntry(CatalogEntry &entry, const AlterInfo &info) {
+	virtual void OnAlterEntry(ClientContext &context, CatalogEntry &entry, const AlterInfo &info) {
 	}
 	virtual void OnDropEntry(CatalogEntry &entry) {
 	}
@@ -301,10 +301,6 @@ public:
 	virtual bool IsRetryableCommitError(const string &message) const;
 	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it
 	bool IsCatalogRejection(const string &message) const;
-	//! The error of a failed commit without the text of the failed query that it repeats
-	virtual string CommitErrorWithoutQuery(const string &message) const {
-		return message;
-	}
 	//! Advice added to the error of a commit that failed for good
 	virtual string CommitErrorHint(const string &message) const;
 	//! SQL that the commit of a transaction that changed options runs, so two commits cannot both insert an option
@@ -313,7 +309,8 @@ public:
 	}
 
 	//! Run the commit retry loop with the metadata server handling retries.
-	virtual void FlushChangesServerSide(DuckLakeTransaction &transaction, DuckLakeSnapshot transaction_snapshot,
+	virtual void FlushChangesServerSide(ClientContext &context, DuckLakeTransaction &transaction,
+	                                    DuckLakeSnapshot transaction_snapshot,
 	                                    const TransactionChangeInformation &transaction_changes,
 	                                    const DuckLakeRetryConfig &retry_config);
 
@@ -576,7 +573,12 @@ public:
 	                                                                  DuckLakeSnapshot snapshot,
 	                                                                  DuckLakeFileSizeOptions options);
 	virtual idx_t GetBeginSnapshotForTable(TableIndex table_id);
-	virtual idx_t GetBeginSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version);
+	//! The begin snapshot and schema version of the latest version row of the table at or below the schema version.
+	//! The table is the same at both versions, and the snapshot has the version, so it can load the cached schema
+	virtual DuckLakeSnapshot GetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version);
+	//! The snapshot that created the table, with the schema version of that snapshot, or with the schema version that
+	//! was asked for if the snapshot was expired
+	DuckLakeSnapshot GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version);
 	//! The snapshot that loads a table at a schema version, on a branch through the version rows of main alone
 	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version);
 	virtual DuckLakeTableSchemaVersions GetTableSchemaVersions(TableIndex table_id, DuckLakeSnapshot snapshot);
@@ -617,10 +619,11 @@ public:
 	virtual vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(const DuckLakeTableEntry &table,
 	                                                              DuckLakeSnapshot snapshot);
 	//! The files scheduled for deletion before an ISO 8601 timestamp (all of them if it is empty)
-	virtual vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(const string &older_than);
+	virtual vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(ClientContext &context, const string &older_than);
 	//! The files in the data path that are not referenced by the metadata
 	virtual vector<DuckLakeFileForCleanup> GetOrphanFilesForCleanup(const string &older_than);
-	virtual vector<DuckLakeFileForCleanup> GetFilesForCleanup(const string &older_than, CleanupType type);
+	virtual vector<DuckLakeFileForCleanup> GetFilesForCleanup(ClientContext &context, const string &older_than,
+	                                                          CleanupType type);
 	//! The paths of all files the metadata refers to
 	virtual vector<string> GetKnownFilePaths();
 	//! The names of the tables of the metadata catalog
@@ -696,7 +699,7 @@ public:
 	//! Opt-in fast-path: if this backend supports the DuckDB Appender API, write the files directly
 	bool TryAppendDataFiles(DuckLakeSnapshot &commit_snapshot, const vector<DuckLakeFileInfo> &new_files,
 	                        const vector<DuckLakeTableInfo> &new_tables);
-	virtual string WriteNewInlinedData(DuckLakeSnapshot &commit_snapshot,
+	virtual string WriteNewInlinedData(ClientContext &context, DuckLakeSnapshot &commit_snapshot,
 	                                   const vector<DuckLakeInlinedDataInfo> &new_data,
 	                                   const vector<DuckLakeTableInfo> &new_tables,
 	                                   const vector<DuckLakeTableInfo> &new_inlined_data_tables_result,
@@ -747,7 +750,8 @@ public:
 	//! The listing of the inlined deletion tables the transaction's snapshot shares
 	shared_ptr<const unordered_set<string>> InlinedDeletionTables();
 	//! Also drops the empty inlined data tables of the replaced tables
-	virtual string WriteNewInlinedTables(DuckLakeSnapshot commit_snapshot, const vector<DuckLakeTableInfo> &tables,
+	virtual string WriteNewInlinedTables(ClientContext &context, DuckLakeSnapshot commit_snapshot,
+	                                     const vector<DuckLakeTableInfo> &tables,
 	                                     const set<TableIndex> &replaced_tables);
 	//! Drop the current inlined data table of a table if it holds no rows
 	string DropInlinedTableIfEmpty(TableIndex table_id, const DuckLakeTableEntry &table);
@@ -857,8 +861,10 @@ public:
 	//! The tables whose values the snapshots after `after_snapshot` up to `last_snapshot` may have removed
 	//! Returns false if their changes cannot all be read
 	bool GetTablesWithRemovedValues(idx_t after_snapshot, idx_t last_snapshot, set<TableIndex> &result);
+	//! A REST catalog reads a timestamp without a time zone with the context of the statement of the AT clause
 	virtual unique_ptr<DuckLakeSnapshot> GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
-	                                                 idx_t newest_snapshot_id);
+	                                                 idx_t newest_snapshot_id,
+	                                                 optional_ptr<ClientContext> context = nullptr);
 	//! The snapshot of the AT clause among the snapshots a chain reads up to the newest one, unset when it reads none
 	unique_ptr<DuckLakeSnapshot> FindSnapshot(const BoundAtClause &at_clause, SnapshotBound bound,
 	                                          idx_t newest_snapshot_id, const DuckLakeBranchChain &chain);
@@ -1441,14 +1447,14 @@ protected:
 	virtual bool ValueIsFinite(const Value &val);
 	//! Unknown bounds must keep the file
 	static string BoundOrInfinity(const string &bound, const string &type_name, StatsCastType cast_type);
+	virtual string CastStatsToTarget(const string &stats, const LogicalType &type,
+	                                 StatsCastType cast_type = StatsCastType::ORDERING);
 
 private:
 	virtual string GenerateFilterFromExpression(const Expression &expr, const LogicalType *type,
 	                                            unordered_set<string> &referenced_stats, const string &stats_alias,
 	                                            bool &complete);
 	virtual string CastValueToTarget(const Value &val, const LogicalType &type);
-	virtual string CastStatsToTarget(const string &stats, const LogicalType &type,
-	                                 StatsCastType cast_type = StatsCastType::ORDERING);
 	virtual string GenerateConstantFilter(ExpressionType comparison_type, const Value &constant,
 	                                      const LogicalType &type, unordered_set<string> &referenced_stats,
 	                                      const string &stats_alias);

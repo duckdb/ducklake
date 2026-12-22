@@ -26,6 +26,7 @@
       "reason": "Tests the migration of metadata that the test writes to the metadata catalog directly",
       "paths": [
         "test/sql/migration/stale_version_after_migration.test",
+        "test/sql/migration/table_without_version_row_expired_creation.test",
         "test/sql/migration/v01_partitioned.test"
       ]
     },
@@ -63,7 +64,8 @@
         "test/sql/alter/column_id_statements.test",
         "test/sql/branches/branch_cherry_pick_call_reads.test",
         "test/sql/branches/branch_cherry_pick_rewrite_query.test",
-        "test/sql/branches/branchless_ddl_texts.test"
+        "test/sql/branches/branchless_ddl_texts.test",
+        "test/sql/catalog/schema_cache_concurrent_load.test"
       ]
     },
     {
@@ -152,6 +154,7 @@
         "test/sql/compaction/merge_adjacent_keeps_row_ids.test",
         "test/sql/compaction/merge_adjacent_max_files_partitioned.test",
         "test/sql/compaction/merge_adjacent_older_than.test",
+        "test/sql/data_inlining/data_inlining_default_collation.test",
         "test/sql/data_inlining/data_inlining_epoch_partitions.test",
         "test/sql/data_inlining/data_inlining_flush.test",
         "test/sql/data_inlining/data_inlining_flush_default_order.test",
@@ -236,6 +239,7 @@
         "test/sql/settings/parquet_row_group_size_above_bigint.test",
         "test/sql/stats/rewrite_global_stats_recompute.test",
         "test/sql/stats/recomputed_bounds_default_collation.test",
+        "test/sql/stats/recomputed_bounds_json_rewrite.test",
         "test/sql/stats/retype_in_creating_transaction_bounds.test",
         "test/sql/table_changes/ducklake_table_deletions_flushed_deletion_vector.test",
         "test/sql/table_changes/table_changes_rewrite_data_files.test",
@@ -269,7 +273,8 @@
         "test/sql/general/missing_parquet.test",
         "test/sql/general/scan_without_parquet.test",
         "test/sql/remove_orphans/metadata_in_data_path.test",
-        "test/sql/issues/issue_1332.test"
+        "test/sql/issues/issue_1332.test",
+        "test/sql/catalog/quoted_identifiers.test"
       ]
     },
     {
@@ -298,6 +303,7 @@
         "test/sql/data_inlining/inlined_end_sweep_table_groups.test",
         "test/sql/data_inlining/inlined_expire_payload_groups.test_slow",
         "test/sql/data_inlining/inlining_branch_column_v11.test",
+        "test/sql/data_inlining/data_inlining_table_at_unchanged_version.test",
         "test/sql/deletion_inlining/inlined_deletion_table_branch.test",
         "test/sql/add_files/add_file_epoch_partitioned.test",
         "test/sql/add_files/add_file_partitioned.test",
@@ -691,7 +697,8 @@
         "test/sql/branches/branch_feed_expired_rewrite_snapshot.test",
         "test/sql/branches/branch_cherry_pick_flush_view.test",
         "test/sql/branches/branch_cherry_pick_rewrite_number.test",
-        "test/sql/branches/branch_cherry_pick_merge_into.test"
+        "test/sql/branches/branch_cherry_pick_merge_into.test",
+        "test/sql/catalog/schema_cache_failed_load.test"
       ]
     },
     {
@@ -798,6 +805,7 @@
         "test/sql/metadata/postgres_information_schema_introspection.test",
         "test/sql/metadata/postgres_long_metadata_schema.test",
         "test/sql/metadata/postgres_materialized_stats_ctes.test",
+        "test/sql/metadata/postgres_metadata_no_remote_pushdown.test",
         "test/sql/metadata/postgres_text_protocol.test",
         "test/sql/migration/postgres_concurrent_migration.test",
         "test/sql/migration/postgres_dev1_migration_skips_present_ddl.test",

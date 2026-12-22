@@ -117,7 +117,7 @@ SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('at_dev')
 
 # a statement that reads every attached catalog fails until the pinned attach is detached
 statement error
-SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
+SELECT count(*) FROM duckdb_tables()
 ----
 Reading branch "dev" requires attaching it with the BRANCH option
 

@@ -128,7 +128,7 @@ void DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(ClientContext &context, D
 
 void DuckLakeTableFunctionUtil::VerifyTransactionWritable(ClientContext &context, DuckLakeCatalog &catalog) {
 	if (MetaTransaction::Get(context).IsReadOnly()) {
-		throw TransactionException("Cannot write to database \"%s\" - transaction is launched in read-only mode",
+		throw TransactionException("Cannot write to database %s - transaction is launched in read-only mode",
 		                           catalog.GetName());
 	}
 }

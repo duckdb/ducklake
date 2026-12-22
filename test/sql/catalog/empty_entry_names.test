@@ -1,0 +1,39 @@
+# name: test/sql/catalog/empty_entry_names.test
+# description: A schema or a macro cannot have an empty name
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/empty_entry_names')
+
+statement error
+CREATE SCHEMA ducklake.""
+----
+Empty Schema name not supported
+
+statement error
+CREATE MACRO ducklake."" (a) AS a
+----
+Empty Macro Function name not supported
+
+statement error
+CREATE MACRO ducklake."" (a) AS TABLE SELECT a
+----
+Empty Table Macro Function name not supported
+
+query I
+SELECT schema_name FROM duckdb_schemas() WHERE database_name = 'ducklake'
+----
+main
+
+query I
+SELECT count(*) FROM duckdb_functions() WHERE database_name = 'ducklake'
+----
+0

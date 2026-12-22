@@ -143,7 +143,7 @@ statement ok con1
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
 
 statement error con2
-SHOW TABLES
+SHOW ALL TABLES
 ----
 Database name "lake" was already used by a different database in this transaction
 
