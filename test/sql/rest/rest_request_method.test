@@ -1,0 +1,38 @@
+# name: test/sql/rest/rest_request_method.test
+# description: Only GET and POST are valid methods for DuckLake REST requests
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'get', '/v1/snapshots/latest', '')
+----
+200
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'post', '/v1/tables/1/scan', '{}')
+----
+200
+
+# Unsupported methods must not be silently converted into POST requests.
+foreach method PUT DELETE PATCH HEAD OPTIONS
+
+statement error
+SELECT status FROM ducklake_rest_request('{rest_server}', '{method}', '/v1/tables/1/scan', '{}')
+----
+expected GET or POST
+
+endloop
+
+statement error
+SELECT status FROM ducklake_rest_request('{rest_server}', '', '/v1/tables/1/scan', '{}')
+----
+expected GET or POST

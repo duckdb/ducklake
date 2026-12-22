@@ -355,6 +355,63 @@ ATTACH 'ducklake:rest:{rest_server_dev}' AS merged (BRANCH 'dev')
 ----
 The branch "dev" that DuckLake "rest_lake_again" is attached at was dropped
 
+# created and served once more the branch is rebased, the read of its client and a new attach fail as behind a reset
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev', version => 1)
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_rebased (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'dev')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_rebased', prefix := 'rest_lake_dev',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok
+ATTACH OR REPLACE 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+# a transaction of the client reads its head, then the server logs what one more scan of it asks
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[42]
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[42]
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+statement ok
+COMMIT
+
+# the server lists the branches once, the check of the request, the client asks for no listing of its own
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_branch;%'
+----
+1
+
+statement ok rest_db:rest_server_con
+CALL ducklake_rebase_branch('rest_lake', 'dev')
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.t
+----
+The branch "dev" that DuckLake "rest_lake_rebased" is attached at was reset: detach and attach it again
+
+statement error
+ATTACH 'ducklake:rest:{rest_server_dev}' AS rebased (BRANCH 'dev')
+----
+The branch "dev" that DuckLake "rest_lake_rebased" is attached at was reset: detach and attach it again
+
 statement ok
 DETACH dev
 

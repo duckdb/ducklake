@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_create_table_validation.test
-# description: The REST server checks a create_table request like CREATE TABLE does: at least one column and no empty names
+# description: The REST server checks a create_table request like CREATE TABLE does: at least one column and a table name
 # group: [rest]
 
 require json
@@ -28,7 +28,7 @@ SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_se
 ----
 400	create_table requires at least one column
 
-# empty names
+# a table or a view without a name
 query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
 '{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "", "columns": [{"column_name": "i", "column_type": {"id": "int32"}}]}}]}')
@@ -37,46 +37,9 @@ SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_se
 
 query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "e", "columns": [{"column_name": "", "column_type": {"id": "int32"}}]}}]}')
-----
-400	A column requires a column_name
-
-query II
-SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "e", "columns": [{"column_name": "l", "column_type": {"id": "list", "child": {"id": "struct", "children": [{"name": "x", "type": {"id": "int32"}}, {"name": "", "type": {"id": "int32"}}]}}}]}}]}')
-----
-400	A struct field requires a name
-
-# the same names in the alterations and in create_view
-query II
-SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"alter": {"entry_id": 1, "alter": {"add_column": {"column": {"column_name": "", "column_type": {"id": "int32"}}}}}}]}')
-----
-400	A column requires a column_name
-
-query II
-SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"alter": {"entry_id": 2, "alter": {"add_field": {"column_path": ["s"], "field": {"column_name": "", "column_type": {"id": "int32"}}}}}}]}')
-----
-400	A column requires a column_name
-
-query II
-SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
 '{"requests": [{"alter": {"entry_id": 1, "alter": {"rename_table": {"new_name": ""}}}}]}')
 ----
 400	rename_table requires a new_name
-
-query II
-SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"alter": {"entry_id": 1, "alter": {"rename_column": {"old_name": "i", "new_name": ""}}}}]}')
-----
-400	rename_column requires a new_name
-
-query II
-SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"alter": {"entry_id": 2, "alter": {"rename_field": {"column_path": ["s", "x"], "new_name": ""}}}}]}')
-----
-400	rename_field requires a new_name
 
 query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
@@ -89,19 +52,6 @@ SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_se
 '{"requests": [{"create_view": {"placeholder_id": -1, "schema_id": 0, "view_name": "", "sql": "SELECT 1"}}]}')
 ----
 400	create_view requires a view_name
-
-query II
-SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"create_view": {"placeholder_id": -1, "schema_id": 0, "view_name": "v2", "sql": "SELECT 1", "column_aliases": [""]}}]}')
-----
-400	create_view requires a name for every column alias
-
-# an empty struct field name in the target type of a type change
-query II
-SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"alter": {"entry_id": 2, "alter": {"change_column_type": {"column_path": ["s"], "column_type": {"id": "struct", "children": [{"name": "x", "type": {"id": "int32"}}, {"name": "", "type": {"id": "int32"}}]}, "expression": "CAST(s AS STRUCT(x INTEGER))"}}}}]}')
-----
-400	A struct field requires a name
 
 # the type unknown, which SQL has no column type for, also makes the catalog unloadable
 query II
@@ -123,12 +73,12 @@ SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_se
 ----
 400	A column cannot have the type unknown
 
-# a struct whose fields all lack a name is checked like one where some do
+# the type of a struct field without a name is checked as well
 query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
 '{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "unk", "columns": [{"column_name": "u", "column_type": {"id": "struct", "children": [{"name": "", "type": {"id": "unknown"}}]}, "initial_default": "(1)"}]}}]}')
 ----
-400	A struct field requires a name
+400	A column cannot have the type unknown
 
 query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
@@ -217,5 +167,42 @@ query I
 SELECT j FROM dl.t3
 ----
 7
+
+# a column, a struct field and a view column alias can have an empty name, as in SQL
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "e", "columns": [{"column_name": "", "column_type": {"id": "int32"}}, {"column_name": "s", "column_type": {"id": "struct", "children": [{"name": "x", "type": {"id": "int32"}}, {"name": "", "type": {"id": "int32"}}]}}]}}]}')
+----
+200
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 4, "alter": {"rename_column": {"old_name": "j", "new_name": ""}}}}]}')
+----
+200
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_view": {"placeholder_id": -1, "schema_id": 0, "view_name": "v2", "sql": "SELECT 1", "column_aliases": [""]}}]}')
+----
+200
+
+statement ok
+INSERT INTO dl.e VALUES (1, {'x': 2, '': 3})
+
+query III
+SELECT "", s.x, s."" FROM dl.e
+----
+1	2	3
+
+query I
+SELECT "" FROM dl.t3
+----
+7
+
+query I
+SELECT "" FROM dl.v2
+----
+1
 
 include test/template/rest_teardown.test_template

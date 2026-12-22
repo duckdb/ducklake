@@ -243,6 +243,7 @@ static unique_ptr<FunctionData> DuckLakeSnapshotsBind(ClientContext &context, Ta
 		auto query_result = metadata_manager.ReadSnapshots(
 		    StringUtil::Format("snapshot_id <= %llu%s", newest_snapshot_id, metadata_manager.BranchLineageFilter()));
 		result->snapshots = query_result->TakeCollection();
+		transaction.VerifyAttachedBranchRow();
 	}
 	DuckLakeSnapshotsFunction::GetSnapshotTypes(return_types, names);
 	return std::move(result);

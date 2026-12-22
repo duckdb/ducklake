@@ -1,0 +1,155 @@
+# name: test/sql/branches/branch_cherry_pick_branch_change.test
+# description: a pick commits beside a drop or a reset of its branch in one transaction and is refused behind them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of the branches are made as commits of main through an attach of their own and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE seed.t AS SELECT * FROM (VALUES (0), (1)) v(id)
+
+statement ok
+SET VARIABLE fork_bytes = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 1)
+
+# gone holds the snapshots 2 and 3, own 4 to 6, low 7 and 8, each inserts its number
+loop k 2 9
+
+statement ok
+INSERT INTO seed.t VALUES ({k})
+
+endloop
+
+statement ok
+DETACH seed
+
+foreach rows ducklake_snapshot ducklake_snapshot_changes ducklake_file_visibility
+
+statement ok
+UPDATE meta.{rows} SET branch_id = CASE WHEN snapshot_id <= 3 THEN 1 WHEN snapshot_id <= 6 THEN 2 ELSE 3 END
+    WHERE snapshot_id > 1 AND branch_id = 0
+
+endloop
+
+# every branch continues from snapshot 1 of main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'gone', 0, 1), (2, 'own', 0, 1), (3, 'low', 0, 1)
+
+# main counts the rows and bytes of its own file again
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 2, file_size_bytes = getvariable('fork_bytes') WHERE table_id = 1
+
+# a pick and a drop of its branch share a transaction, the commit reads the snapshot rows that its batch removes
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'gone', 3)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_drop_branch('lake', 'gone')
+
+statement ok
+COMMIT
+
+# so do a pick and a reset of its branch to one of its own snapshots, below the picked commit
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'own', 6)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_reset_branch('lake', 'own', version => 5)
+
+statement ok
+COMMIT
+
+# and a pick and a reset of its branch to the snapshot it continues from, which drops its row
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'low', 8)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_reset_branch('lake', 'low', version => 1)
+
+statement ok
+COMMIT
+
+# each transaction is one snapshot of main with the insert of its pick and its branch change
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 1 ORDER BY snapshot_id
+----
+2	{tables_inserted_into=[1], branches_dropped=[gone]}
+3	{tables_inserted_into=[1], branches_created=[own], branches_dropped=[own]}
+4	{tables_inserted_into=[1], branches_created=[low], branches_dropped=[low]}
+
+query II
+SELECT rowid, id FROM lake.t ORDER BY rowid
+----
+0	0
+1	1
+9	3
+10	6
+11	8
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	NULL	0	1
+4	own	2	5
+5	low	0	1
+
+# behind a drop of its branch in the transaction a pick finds no branch of the name
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('lake', 'own')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'own', 5)
+----
+A branch with the name "own" does not exist
+
+statement ok
+ROLLBACK
+
+# behind a reset of its branch in the transaction a pick is refused by name
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('lake', 'own', version => 4)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'own', 4)
+----
+Branch "own" is reset by this transaction and can be picked from after its commit
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH lake

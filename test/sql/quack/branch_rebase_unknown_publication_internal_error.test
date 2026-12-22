@@ -1,0 +1,171 @@
+# name: test/sql/quack/branch_rebase_unknown_publication_internal_error.test
+# description: on Quack an internal error behind the batch of a rebase leaves it published, its delete file is named
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+# 3 the fork
+statement ok
+INSERT INTO dl.t SELECT * FROM range(10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# 4 and 5 of the branch, the second writes a delete file that holds the deletion before it
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DETACH dev
+
+# main commits its snapshot 5 on another table
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+4	6	1
+5	7	0
+
+# two data files and the two delete files the branch wrote
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+4
+
+# the commit fails with an internal error behind its batch, which a Quack catalog has published by then
+statement ok
+SET ducklake_debug_internal_commit_error = true
+
+# let the INTERNAL error of the commit through the runner
+set always_fail_error_messages
+
+# the internal error keeps its type and stands behind the prefix of a failed commit
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+INTERNAL Error: Failed to commit DuckLake transaction.
+Debug internal error of a sent commit (ducklake_debug_internal_commit_error)
+
+# the internal error invalidated the database of the client, it is opened again
+restart
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the restart replayed the settings of the session, the commits of the lake run as usual again
+statement ok
+SET ducklake_debug_internal_commit_error = false
+
+# the rebase is in the metadata, the name stands under a new id and continues from 5
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	dev	0	5
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+2	6	1	4	6
+2	6	1	5	7
+
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes)
+----
+6	2
+
+# the delete file the rebase wrote again stays in the data path, the lake has no orphan
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+    (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+----
+5	0
+
+# the metadata names it as the delete file of the branch where the branch landed
+query IIIII
+SELECT v.branch_id, v.snapshot_id, f.data_file_id, f.delete_count, f.partial_max
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+----
+2	6	0	2	7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch reads its deletions from that file at the snapshot each commit has now
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 3, 4, 5, 6, 7, 8, 9]
+
+statement ok
+DETACH dev
+
+# main commits its snapshot 7, a rebase behind the error writes that file again and commits as usual
+statement ok
+INSERT INTO dl.o VALUES (2)
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+----
+6	8	1
+7	9	0
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 8)), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 3, 4, 5, 6, 7, 8, 9]
+
+statement ok
+DETACH dev
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH dl
