@@ -205,6 +205,7 @@
         "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
         "test/sql/data_inlining/postgres_inlined_end_stays_beside_version.test",
         "test/sql/data_inlining/postgres_inlined_end_waits_for_late_payload.test",
+        "test/sql/branches/branch_add_files_concurrent_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_concurrent_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_concurrent_functions_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_delete_files_retried_read_committed_postgres.test",

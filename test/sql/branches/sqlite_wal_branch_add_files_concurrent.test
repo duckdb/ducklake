@@ -22,6 +22,13 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 DETACH dl
 
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# a branch attach writes through the catalog of main
+set variable writer_catalog meta
+
 include test/template/branch_add_files_concurrent.test_template
 
 include test/template/branch_named_files.test_template
