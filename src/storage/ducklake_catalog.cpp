@@ -1335,10 +1335,16 @@ shared_ptr<DuckLakeTableStatsCacheEntry> DuckLakeCatalog::LoadTableStats(DuckLak
 	return requested_entry;
 }
 
+//! With fewer tables one read of every table costs less than the read of the changes and of the changed tables
+static constexpr idx_t MIN_TABLES_TO_KEEP_STATS = 80;
+
 bool DuckLakeCatalog::TryGetUnchangedTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
                                                 TableIndex table_id, idx_t table_count, bool read_changes,
                                                 shared_ptr<DuckLakeTableStatsCacheEntry> &result,
                                                 vector<TableIndex> &load_tables) {
+	if (table_count < MIN_TABLES_TO_KEEP_STATS) {
+		return false;
+	}
 	DuckLakeSnapshot base;
 	bool table_changed;
 	bool changes_read = false;

@@ -22,6 +22,20 @@ CREATE TABLE lk.a AS SELECT 1 i
 statement ok
 CREATE TABLE lk.b AS SELECT 2 i
 
+# a lake with fewer tables reads the stats of every table after a commit
+statement ok
+BEGIN
+
+loop i 0 80
+
+statement ok
+CREATE TABLE lk.f{i}(i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
 # the first read loads the stats of every table
 query I
 SELECT max(i) FROM lk.a
