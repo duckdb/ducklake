@@ -90,16 +90,17 @@ class DeleteFileTasks {
 	static constexpr idx_t MAX_MEMORY_FRACTION = 8;
 	//! Object storage buffers a part of every file that is written
 	static constexpr idx_t BYTES_PER_FILE = 8ULL * 1024ULL * 1024ULL;
-	//! The deletes of an existing delete file are read into memory and merged in a set
-	static constexpr idx_t BYTES_PER_DELETE = 80;
+	//! A delete is held in up to three sets until its delete file is written
+	static constexpr idx_t BYTES_PER_DELETE = 160;
 
 public:
 	explicit DeleteFileTasks(ClientContext &context)
 	    : context(context), max_bytes(BufferManager::GetBufferManager(context).GetMaxMemory() / MAX_MEMORY_FRACTION) {
 	}
 
-	void Add(std::function<void()> write_file, idx_t existing_delete_count = 0) {
-		auto file_bytes = BYTES_PER_FILE + existing_delete_count * BYTES_PER_DELETE;
+	//! The delete files that the file replaces are read into memory
+	void Add(idx_t delete_count, idx_t replaced_file_size, std::function<void()> write_file) {
+		auto file_bytes = BYTES_PER_FILE + delete_count * BYTES_PER_DELETE + replaced_file_size;
 		if (batch_bytes + file_bytes > max_bytes) {
 			Finish();
 		}
@@ -197,7 +198,8 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 			idx_t file_idx = 0;
 			for (auto &file : global_state.written_files) {
 				auto &file_ends = file_rehomed_ends[file_idx++];
-				tasks.Add([&]() {
+				auto max_delete_count = MinValue<idx_t>(file.row_count, deleted_rows.size());
+				tasks.Add(max_delete_count, 0, [&]() {
 					auto deletes = GetWrittenFileDeletes(context, table, file, encryption_key, deleted_rows,
 					                                     rehomed_rows, file_ends);
 					if (deletes.empty()) {
@@ -360,8 +362,9 @@ struct FileDeleteInfo {
 	DataFileIndex existing_delete_file_id;
 	DuckLakeFileData existing_delete_file;
 	idx_t existing_delete_begin_snapshot = 0;
-	//! Deletes of the existing delete file and of the one that this transaction wrote
-	idx_t existing_delete_count = 0;
+	//! Deletes of the existing delete file and of the one that this transaction wrote, and the size of both
+	idx_t replaced_delete_count = 0;
+	idx_t replaced_file_size = 0;
 };
 
 //! The inlined deletions of a table by data file, and the delete files they are flushed to
@@ -376,12 +379,12 @@ struct TableDeleteInfo {
 	vector<DuckLakeDeleteFile> delete_files;
 };
 
-static TableDeleteInfo GetTableDeletes(ClientContext &context, DuckLakeCatalog &catalog,
-                                       DuckLakeTransaction &transaction, DuckLakeTableEntry &table,
-                                       DuckLakeSnapshot snapshot) {
+static unique_ptr<TableDeleteInfo> GetTableDeletes(ClientContext &context, DuckLakeCatalog &catalog,
+                                                   DuckLakeTransaction &transaction, DuckLakeTableEntry &table,
+                                                   DuckLakeSnapshot snapshot) {
 	auto &metadata_manager = transaction.GetMetadataManager();
-	TableDeleteInfo result(table);
-	auto &files_to_flush = result.files_to_flush;
+	auto result = make_uniq<TableDeleteInfo>(table);
+	auto &files_to_flush = result->files_to_flush;
 	for (auto &deletion : metadata_manager.GetInlinedFileDeletionsForFlush(table, snapshot)) {
 		auto file_id = deletion.file_id.index;
 		auto begin_snapshot = deletion.begin_snapshot;
@@ -394,10 +397,12 @@ static TableDeleteInfo GetTableDeletes(ClientContext &context, DuckLakeCatalog &
 			file_info.existing_delete_file_id = deletion.delete_file_id;
 			file_info.existing_delete_file = deletion.delete_file;
 			file_info.existing_delete_begin_snapshot = deletion.delete_file_begin_snapshot;
-			file_info.existing_delete_count = deletion.delete_file_delete_count;
+			file_info.replaced_delete_count = deletion.delete_file_delete_count;
+			file_info.replaced_file_size = deletion.delete_file.file_size_bytes;
 			DuckLakeDeleteFile local_delete;
 			if (transaction.GetLocalDeleteFile(table.GetTableId(), file_info.file_path, local_delete)) {
-				file_info.existing_delete_count += local_delete.delete_count;
+				file_info.replaced_delete_count += local_delete.delete_count;
+				file_info.replaced_file_size += local_delete.file_size_bytes;
 			}
 		}
 		file_info.max_snapshot = MaxValue(file_info.max_snapshot, begin_snapshot);
@@ -413,10 +418,10 @@ static TableDeleteInfo GetTableDeletes(ClientContext &context, DuckLakeCatalog &
 
 	// Get encryption key if the catalog is encrypted
 	if (catalog.IsEncrypted()) {
-		result.encryption_key = catalog.GenerateEncryptionKey(context);
+		result->encryption_key = catalog.GenerateEncryptionKey(context);
 	}
-	result.use_deletion_vectors = catalog.WriteDeletionVectors(table);
-	result.delete_files.resize(files_to_flush.size());
+	result->use_deletion_vectors = catalog.WriteDeletionVectors(table);
+	result->delete_files.resize(files_to_flush.size());
 	return result;
 }
 
@@ -470,38 +475,33 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
                                       DuckLakeTransaction &transaction,
                                       const vector<reference<DuckLakeTableEntry>> &tables) {
 	auto snapshot = transaction.GetSnapshot();
-	vector<TableDeleteInfo> table_deletes;
-	for (auto &table : tables) {
-		auto table_info = GetTableDeletes(context, catalog, transaction, table.get(), snapshot);
-		if (!table_info.files_to_flush.empty()) {
-			table_deletes.push_back(std::move(table_info));
-		}
-	}
-	if (table_deletes.empty()) {
-		return;
-	}
+	// the tasks refer to the deletions of their table, which are read when the files of the table are next
+	vector<unique_ptr<TableDeleteInfo>> table_deletes;
 
 	// Write delete files
 	DeleteFileTasks tasks(context);
-	for (auto &table_info : table_deletes) {
+	for (auto &table : tables) {
+		table_deletes.push_back(GetTableDeletes(context, catalog, transaction, table.get(), snapshot));
+		auto &table_info = *table_deletes.back();
 		idx_t file_idx = 0;
 		for (auto &entry : table_info.files_to_flush) {
 			auto &file_info = entry.second;
 			auto &delete_file = table_info.delete_files[file_idx++];
-			tasks.Add(
-			    [&]() {
-				    delete_file =
-				        FlushFileDeletions(context, transaction, snapshot, table_info, entry.first, file_info);
-			    },
-			    file_info.existing_delete_count);
+			auto delete_count = file_info.deletions.size() + file_info.replaced_delete_count;
+			tasks.Add(delete_count, file_info.replaced_file_size, [&]() {
+				delete_file = FlushFileDeletions(context, transaction, snapshot, table_info, entry.first, file_info);
+			});
 		}
 	}
 	tasks.Finish();
 
 	// Register the delete files
 	for (auto &table_info : table_deletes) {
-		auto table_id = table_info.table.GetTableId();
-		transaction.AddDeletes(context, table_id, std::move(table_info.delete_files));
+		if (table_info->delete_files.empty()) {
+			continue;
+		}
+		auto table_id = table_info->table.GetTableId();
+		transaction.AddDeletes(context, table_id, std::move(table_info->delete_files));
 		transaction.MarkInlinedFileDeletionsFlushed(table_id, snapshot.snapshot_id);
 	}
 }
