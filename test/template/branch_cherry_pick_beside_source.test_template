@@ -298,7 +298,7 @@ FROM lake.t WHERE id = 71
 ----
 true
 
-# no pick that ended left a file, the files of the dropped rows, four delete files and two merged files await removal
+# no pick that ended left a file, the files of the dropped rows and four delete files await removal
 statement ok
 SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
 
@@ -313,4 +313,4 @@ SELECT getvariable('scheduled_files'),
     count(*) - getvariable('data_files') - getvariable('delete_files') - getvariable('scheduled_files')
 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
-8	0
+6	0
