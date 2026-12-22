@@ -76,6 +76,18 @@ SELECT i, rowid, snapshot_id FROM dev.t ORDER BY rowid
 statement ok
 DETACH dev
 
+# a branch on the oldest row the resets left keeps the chain from merging, the row next to dev has one child
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'side', 1, 3)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 9
+
 # each reset was a snapshot of main, the merge replays the three commits the branch reads
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
