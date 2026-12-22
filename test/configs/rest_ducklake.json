@@ -945,6 +945,7 @@
         "test/sql/branches/branch_write_inlined_statements_postgres.test",
         "test/sql/migration/postgres_branch_inlined_tables_concurrent_migration.test",
         "test/sql/quack/branch_drop_flush_no_match.test",
+        "test/sql/quack/branch_flush_beside_expiry.test",
         "test/sql/quack/branch_flush_between_scan_reads.test",
         "test/sql/quack/branch_flush_held_statement.test",
         "test/sql/quack/branch_inlined_default_order.test",
