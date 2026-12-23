@@ -165,10 +165,16 @@ void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLa
 		}
 		throw;
 	}
-	// the attempts of the server share the lock as well, it has no transaction open that the wait could block
-	annotated_shared_lock<StorageLock> attempt_guard(transaction.GetCatalog().GetCommitAttemptLock());
-	auto result = Query(batch);
-	attempt_guard.unlock();
+	unique_ptr<QueryResult> result;
+	{
+		annotated_shared_lock<StorageLock> attempt_guard;
+		if (retry_config.max_retry_count > 0) {
+			// the attempts of the server share the lock as well, no transaction is open there that the wait could block
+			// a commit without retries does not wait, the server tries the snapshot id after the one the client read
+			attempt_guard = annotated_shared_lock<StorageLock>(transaction.GetCatalog().GetCommitAttemptLock());
+		}
+		result = Query(batch);
+	}
 	if (!result) {
 		throw IOException("Failed to invoke server-side ducklake_commit: empty result");
 	}
