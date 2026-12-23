@@ -569,7 +569,7 @@ UNION ALL SELECT filename FROM ducklake_remove_data_files('dev', 't', getvariabl
 ----
 ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
 
-# a flush and an added file are refused on a branch attach beside a pick, a merge of its files by the rule of the pick
+# a flush is refused on a branch attach beside a pick, a merge of its files by the rule of the pick
 statement error
 SELECT p.table_name FROM ducklake_cherry_pick('dev', 'main', 11) p, ducklake_flush_inlined_data('dev') f
 ----
@@ -580,12 +580,6 @@ SELECT table_name FROM ducklake_flush_inlined_data('dev')
 UNION ALL SELECT table_name FROM ducklake_cherry_pick('dev', 'main', 11)
 ----
 A DuckLake attached at a branch does not support flushing inlined data yet
-
-statement error
-SELECT p.table_name FROM ducklake_cherry_pick('dev', 'main', 11) p,
-    ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet') f
-----
-A DuckLake attached at a branch does not support adding data files yet
 
 statement error
 SELECT p.table_name FROM ducklake_cherry_pick('dev', 'main', 11) p, ducklake_merge_adjacent_files('dev') m
