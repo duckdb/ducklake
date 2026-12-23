@@ -5100,6 +5100,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 	idx_t retries = 0;
 	idx_t start_overs = 0;
 	bool locks_snapshots = false;
+	bool lock_timed_out = false;
 	auto begin_retry = [&]() {
 		locks_snapshots = bool(context.lock_snapshots);
 		context.wait_before_retry();
@@ -5118,7 +5119,8 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			can_retry = false;
 			merge_refused = false;
 			if (locks_snapshots) {
-				context.lock_snapshots();
+				// every other commit waits behind the request, so it is short once a lock was not free in time
+				context.lock_snapshots(lock_timed_out);
 			}
 			context.verify_branch_writes();
 			if (i > 0 || files_owned_by_client || attempt_changes.HasRefChanges() || !picked_commits.empty()) {
@@ -5259,6 +5261,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			if (locks_snapshots && !commit_sent && context.is_lock_timeout(error)) {
 				// a lock was not free in time, without the one on the snapshots the next attempt can wait for it
 				locks_snapshots = false;
+				lock_timed_out = true;
 				context.prepare_retry();
 				continue;
 			}

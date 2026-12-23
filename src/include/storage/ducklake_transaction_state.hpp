@@ -96,7 +96,7 @@ struct DuckLakeCommitContext {
 	std::function<void()> wait_before_retry = []() {
 	};
 	//! Locks out the commits of other processes before an attempt reads anything, only set for an expiry that can.
-	std::function<void()> lock_snapshots;
+	std::function<void(bool short_wait)> lock_snapshots;
 	//! Whether the statement that failed with the error waited too long for a lock, set with lock_snapshots.
 	std::function<bool(const ErrorData &error)> is_lock_timeout;
 	//! Writes again what the transaction wrote to the metadata before its commit, in a retried attempt.

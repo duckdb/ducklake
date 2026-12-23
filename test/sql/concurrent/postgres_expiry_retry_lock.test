@@ -23,8 +23,25 @@ CREATE TABLE dl.t (i INTEGER)
 statement ok
 INSERT INTO dl.t VALUES (1)
 
+# one retry for a lost snapshot id and one for the failure of an attempt without the lock
 statement ok
-SET ducklake_max_retry_count = 1
+SET ducklake_max_retry_count = 2
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE snapshots_sent')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION fail_attempt_without_lock() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''snapshots_sent'') = 3 THEN
+        RAISE EXCEPTION ''conflict'';
+    END IF;
+    RETURN NEW;
+END $f$')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER fail_attempt_without_lock BEFORE INSERT ON ducklake_snapshot
+    FOR EACH ROW EXECUTE FUNCTION fail_attempt_without_lock()')
 
 # a transaction that expired a snapshot stays open
 statement ok open
@@ -35,7 +52,7 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [0])
 ----
 0
 
-# another expiry loses its snapshot id to an INSERT, its retry commits without the lock it cannot have
+# another expiry loses its snapshot id to an INSERT, its retries go on without the lock they cannot have
 statement ok expiry
 BEGIN
 
@@ -47,8 +64,21 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [1])
 statement ok
 INSERT INTO dl.t VALUES (2)
 
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 statement ok expiry
 COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the other commits wait behind such a request, so the second one is short
+query I
+SELECT list(regexp_extract(query, '\d+ms') ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%LOCK TABLE%'
+----
+[1500ms, 200ms]
 
 statement ok open
 COMMIT
@@ -59,12 +89,18 @@ SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 3 ORDER BY s
 4	{snapshots_expired=[1]}
 5	{snapshots_expired=[0]}
 
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION fail_attempt_without_lock() CASCADE')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE snapshots_sent RESTART')
+
+statement ok
+SET ducklake_max_retry_count = 1
+
 # a retry waits for an INSERT whose snapshot is on its way and then takes the snapshot id after it
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
-
-statement ok
-CALL postgres_execute('meta', 'CREATE SEQUENCE snapshots_sent')
 
 include test/template/postgres_wait_for.test_template
 

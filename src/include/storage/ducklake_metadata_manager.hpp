@@ -321,7 +321,7 @@ public:
 	virtual bool CanSkipSnapshotFetch(const TransactionChangeInformation &changes) const;
 	virtual bool IsRetryableCommitError(const string &message) const;
 	//! SQL that locks out the commits of other processes until the transaction ends, empty for a catalog without it
-	virtual string SnapshotLockSql() const {
+	virtual string SnapshotLockSql(bool short_wait) const {
 		return string();
 	}
 	//! Whether the statement that failed with the error waited too long for a lock
