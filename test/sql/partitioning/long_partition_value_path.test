@@ -156,12 +156,8 @@ CREATE TABLE dl.variants (id INTEGER, v VARIANT)
 statement ok
 ALTER TABLE dl.variants SET PARTITIONED BY (v)
 
-# FIXME: a single INSERT of both values hangs in the partitioned COPY of DuckDB
 statement ok
-INSERT INTO dl.variants VALUES (1, 1::VARIANT)
-
-statement ok
-INSERT INTO dl.variants VALUES (2, '1'::VARIANT)
+INSERT INTO dl.variants VALUES (1, 1::VARIANT), (2, '1'::VARIANT)
 
 query II
 SELECT id, variant_typeof(v) FROM dl.variants ORDER BY id
