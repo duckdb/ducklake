@@ -43,10 +43,9 @@ CALL postgres_execute('meta', 'CREATE FUNCTION fail_first_attempts() RETURNS tri
 DECLARE
     sent bigint := nextval(''snapshots_sent'');
 BEGIN
-    IF sent = 1 THEN
-        PERFORM wait_for(''retry_reads WHERE is_called'');
-    END IF;
-    IF sent <= 2 THEN
+    IF sent = 1 AND NOT wait_for(''retry_reads WHERE is_called'') THEN
+        RAISE EXCEPTION ''the INSERT has not retried'';
+    ELSIF sent <= 2 THEN
         RAISE EXCEPTION ''conflict'';
     END IF;
     RETURN NEW;
