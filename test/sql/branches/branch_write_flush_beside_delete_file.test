@@ -32,7 +32,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 
-# dev inlines three rows of t and a deletion on each file, its flush writes a delete file for t and then one for u
+# dev inlines three rows of t and a deletion on each file, its flush writes a delete file for each of the two tables
 statement ok
 INSERT INTO dev.t VALUES (1), (2), (3)
 
