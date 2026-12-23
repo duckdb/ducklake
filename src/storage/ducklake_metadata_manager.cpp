@@ -1565,30 +1565,6 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::QueryBranchSteps(const DuckLake
 	return result;
 }
 
-void DuckLakeMetadataManager::VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches,
-                                                   bool allow_missing) const {
-	auto &catalog = transaction.GetCatalog();
-	if (!catalog.OnBranch()) {
-		return;
-	}
-	auto &branch_name = catalog.AttachedBranchName();
-	auto branch = DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId());
-	if (branch && StringUtil::CIEquals(branch->name, branch_name)) {
-		return;
-	}
-	// a reset leaves the name under another id, a drop leaves no row of the name
-	if (DuckLakeBranchChain::FindBranch(branches, branch_name)) {
-		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was reset: detach "
-		                            "and attach it again",
-		                            branch_name, catalog.GetName().GetIdentifierName());
-	}
-	// a branch whose row is gone holds no snapshot, the listing of an expiry passes it
-	if (branch || !allow_missing) {
-		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped", branch_name,
-		                            catalog.GetName().GetIdentifierName());
-	}
-}
-
 string DuckLakeMetadataManager::NewestOwnSnapshotQuery(idx_t branch_id) {
 	return StringUtil::Format(
 	    "SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu;", branch_id);
@@ -2135,7 +2111,7 @@ vector<DuckLakeBranchChain> DuckLakeMetadataManager::LoadBranchChains() {
 	if (!transaction.HasLatestSnapshot() ||
 	    !DuckLakeBranchChain::FindBranch(branches, transaction.GetCatalog().AttachedBranchId())) {
 		// a transaction that has read its head goes on while its row stands, one that lists first is checked here
-		VerifyAttachedBranch(branches, true);
+		transaction.GetCatalog().VerifyAttachedBranch(branches, true);
 	}
 	vector<DuckLakeBranchChain> chains;
 	for (auto &branch : branches) {
@@ -9264,12 +9240,12 @@ string DuckLakeMetadataManager::SchemaVersionsLineageFilter(const string &prefix
 	return " AND " + ChainConjunct(catalog.AttachedChain(), prefix, "begin_snapshot");
 }
 
-string DuckLakeMetadataManager::GetLatestSnapshotQuery() const {
+string DuckLakeMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const {
 	auto &catalog = transaction.GetCatalog();
 	if (!catalog.SupportsBranching()) {
 		return LatestSnapshotQuery();
 	}
-	return HeadSnapshotQuery(catalog.AttachedChain().Predicate(""));
+	return HeadSnapshotQuery(chain.Predicate(""));
 }
 
 string DuckLakeMetadataManager::MainSnapshotFilter() const {
@@ -9292,7 +9268,7 @@ string DuckLakeMetadataManager::OwnSegmentFilter(const string &begin_segment) co
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetHeadSnapshot(const DuckLakeBranchChain &chain) {
-	auto result = Query(HeadSnapshotQuery(chain.Predicate("")));
+	auto result = Query(GetLatestSnapshotQuery(chain));
 	result->ThrowIfError("Failed to query the head snapshot of a branch for DuckLake: ");
 	return ParseSnapshot(*result);
 }
@@ -9348,14 +9324,14 @@ map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableI
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
-	auto result = Query(GetLatestSnapshotQuery());
+	auto result = Query(GetLatestSnapshotQuery(transaction.GetCatalog().AttachedChain()));
 	result->ThrowIfError("Failed to query most recent snapshot for DuckLake: ");
 	string catalog_version;
 	auto snapshot = ParseSnapshot(*result, &catalog_version);
 	auto &catalog = transaction.GetCatalog();
 	if (catalog.OnBranch()) {
 		// the branches are listed behind the head read, a row found now was there when the head was read
-		VerifyAttachedBranch(LoadBranches());
+		catalog.VerifyAttachedBranch(LoadBranches());
 	}
 	if (!snapshot) {
 		throw InvalidInputException("No snapshot found in DuckLake");

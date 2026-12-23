@@ -3226,7 +3226,7 @@ void DuckLakeTransaction::VerifyAttachedBranchRow(bool allow_missing) {
 	// a read that shows the commits of others follows its chain to main at the fork once its row is gone
 	auto branches = metadata_manager->LoadBranches();
 	if (!DuckLakeBranchChain::FindBranch(branches, ducklake_catalog.AttachedBranchId())) {
-		metadata_manager->VerifyAttachedBranch(branches, allow_missing);
+		ducklake_catalog.VerifyAttachedBranch(branches, allow_missing);
 	}
 }
 

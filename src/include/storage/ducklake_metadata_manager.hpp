@@ -1069,8 +1069,6 @@ public:
 	static DuckLakeExpiredBranchSteps ExpiredBranchSteps(const DuckLakeBranchSide &side,
 	                                                     const vector<DuckLakeBranchStep> &steps);
 	unique_ptr<QueryResult> QueryBranchSteps(const DuckLakeBranchSide &side);
-	//! Fails for an attach whose branch was reset or dropped, allow_missing passes a dropped branch whose row is gone
-	void VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches, bool allow_missing = false) const;
 	//! The statement that reads the newest snapshot a branch holds itself, NULL when it holds none
 	static string NewestOwnSnapshotQuery(idx_t branch_id);
 	//! A catalog table with the columns that hold the id of a branch
@@ -1349,7 +1347,8 @@ protected:
 	enum class FileListType : uint8_t { SCAN, EXTENDED };
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
-	virtual string GetLatestSnapshotQuery() const;
+	//! The query for the newest snapshot a chain reads
+	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const;
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
 	//! The same for the snapshots of the attached branch

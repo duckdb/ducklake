@@ -327,11 +327,12 @@ public:
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
-	//! The statements that remove the files only the dropped branches name, for a drop of a branch that committed
+	//! The statements that remove the files only the deleted branches name, when one of them can hold a snapshot
 	string WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const;
-	//! The next snapshot key of every branch this commit drops, fails when a reset finds a commit its call did not read
+	//! The next key of each dropped branch, whether a deleted one committed, fails behind a commit a reset did not read
 	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,
-	                                    const vector<DuckLakeBranchInfo> &branches, bool &holds_snapshot) const;
+	                                    const vector<DuckLakeBranchInfo> &branches, const set<idx_t> &deleted_ids,
+	                                    bool &deleted_holds_snapshot) const;
 	//! The branches this commit merges or rebases with what the replay of each does above the head of main
 	vector<DuckLakeBranchMerge> ReadBranchMerges(const DuckLakeCommitContext &context,
 	                                             const vector<DuckLakeBranchInfo> &branches,
@@ -562,8 +563,8 @@ public:
 	set<idx_t> retired_branches;
 	//! The branches whose rows the commit attempt deletes, dropped ones, reset ones it does not retire and swept ones
 	set<idx_t> deleted_branches;
-	//! Whether the commit attempt read a snapshot of its own for a branch it drops
-	bool dropped_branch_holds_snapshot = false;
+	//! Whether the commit attempt read a snapshot of its own for a dropped or reset branch whose rows it deletes
+	bool deleted_branch_holds_snapshot = false;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
 	map<TableIndex, TableIndex> committed_tables;
 	//! The oids of the entries the commit created, by their committed id
