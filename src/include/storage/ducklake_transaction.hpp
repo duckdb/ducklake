@@ -140,6 +140,8 @@ public:
 	void CleanupFiles(ClientContext &context, TableIndex table_id);
 	//! Forgets the changes of a table, the files stay
 	void Forget(TableIndex table_id);
+	//! Lists a file ahead of its creation, an orphan cleanup of the DuckDB instance keeps it from then on
+	void AddPendingFile(const string &path);
 	void GetWrittenFiles(vector<string> &result) const;
 	bool HasTransactionLocalInserts(TableIndex table_id) const;
 	bool HasTransactionInlinedData(TableIndex table_id) const;
@@ -193,6 +195,8 @@ private:
 private:
 	mutable mutex lock;
 	map<TableIndex, LocalTableDataChanges> changes;
+	//! The files that were created before a change could name them
+	vector<string> pending_files;
 };
 
 struct SnapshotAndStats {
@@ -292,6 +296,7 @@ public:
 	optional_ptr<DuckLakeCatalogSet> GetTransactionLocalEntries(CatalogType type, SchemaIndex schema_id);
 	optional_ptr<CatalogEntry> GetTransactionLocalEntry(CatalogType catalog_type, SchemaIndex schema_id,
 	                                                    const Identifier &entry_name);
+	void AddPendingFile(const string &path);
 	void GetWrittenFiles(vector<string> &result) const;
 	vector<DuckLakeDataFile> GetTransactionLocalFiles(TableIndex table_id) const;
 	shared_ptr<DuckLakeInlinedData> GetTransactionLocalInlinedData(ClientContext &context, TableIndex table_id) const;
@@ -572,6 +577,11 @@ private:
 	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it
 	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
+	//! Plans the merge or the rebase of a listed branch and queues it unless it is a dry run, or refuses it
+	vector<DuckLakeMergedSnapshot> MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+	                                                    const DuckLakeBranchInfo &committed,
+	                                                    const DuckLakeSnapshot &target_head, idx_t newest_snapshot_id,
+	                                                    bool dry_run, bool changes_made, bool rebase);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none
