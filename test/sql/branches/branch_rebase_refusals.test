@@ -701,7 +701,7 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inline_flush:1' WHERE 
 statement error
 CALL ducklake_rebase_branch('dl', 'work')
 ----
-Not implemented Error: Cannot rebase branch "work" yet, main has committed since snapshot 9, which the branch continues from, and snapshot 10 of the branch flushed inlined data or rewrote data files
+<REGEX>:.*Not implemented Error: Cannot rebase branch "work" yet, main has committed since snapshot 9, which the branch continues from, and snapshot 10 of the branch flushed inlined data\s*
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1'

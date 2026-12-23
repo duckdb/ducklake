@@ -1074,6 +1074,7 @@
         "test/sql/branches/branch_macro_rows.test",
         "test/sql/branches/branch_merge_adjacent.test",
         "test/sql/branches/branch_merge_maintained_branch.test",
+        "test/sql/branches/branch_merge_rewritten_branch.test",
         "test/sql/branches/branch_rebase_maintained_branch.test",
         "test/sql/branches/branch_merge_adjacent_conflict.test",
         "test/sql/branches/branch_merge_adjacent_forks.test",

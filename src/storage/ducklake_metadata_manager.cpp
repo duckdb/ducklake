@@ -1817,10 +1817,12 @@ string DuckLakeMetadataManager::MergedDeleteFilesQuery(idx_t branch_id) {
 SELECT own.delete_file_id, own_file.table_id, own_file.data_file_id, own.snapshot_id,
        theirs.delete_file_id, theirs.path, theirs.path_is_relative, theirs.snapshot_id,
        own_file.path, own_file.partial_max, own_file.path_is_relative, own_file.format, own_file.file_size_bytes,
-       own_file.footer_size, own_file.encryption_key, own_data.path, own_data.path_is_relative
+       own_file.footer_size, own_file.encryption_key, own_data.path, own_data.path_is_relative, own_end.snapshot_id
 FROM {METADATA_CATALOG}.ducklake_delete_file_visibility own
 JOIN {METADATA_CATALOG}.ducklake_delete_file own_file ON own_file.delete_file_id = own.delete_file_id
 JOIN {METADATA_CATALOG}.ducklake_data_file own_data ON own_data.data_file_id = own_file.data_file_id
+LEFT JOIN {METADATA_CATALOG}.ducklake_delete_file_visibility own_end
+  ON own_end.delete_file_id = own.delete_file_id AND own_end.branch_id = own.branch_id AND own_end.is_delete = TRUE
 LEFT JOIN (
     SELECT their_file.delete_file_id, their_file.data_file_id, their_file.path, their_file.path_is_relative,
            their_event.snapshot_id
@@ -1866,9 +1868,19 @@ vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadMergedDeleteFiles(
 		ReadEncryptionKey(row, 14, file.encryption_key);
 		file.data_file_path = row.GetValue<string>(15);
 		file.data_file_path_is_relative = row.GetValue<bool>(16);
+		if (!row.IsNull(17)) {
+			file.end_snapshot = row.GetValue<idx_t>(17);
+		}
 		files.push_back(std::move(file));
 	}
 	return files;
+}
+
+string DuckLakeMetadataManager::MoveDeleteFileEndSql(idx_t branch_id, DataFileIndex predecessor,
+                                                     DataFileIndex successor) {
+	return StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_delete_file_visibility SET delete_file_id = %llu "
+	                          "WHERE branch_id = %llu AND delete_file_id = %llu AND is_delete = TRUE;\n",
+	                          successor.index, branch_id, predecessor.index);
 }
 
 string DuckLakeMetadataManager::MergedInlinedDeletionsQuery(TableIndex table_id, const set<DataFileIndex> &data_files,

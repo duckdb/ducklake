@@ -376,12 +376,12 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_3_5),
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'flushed', dry_run => true)
 ----
-Cannot merge branch "flushed" yet, main has committed since snapshot 10, which the branch continues from, and snapshot 13 of the branch flushed inlined data or rewrote data files
+<REGEX>:.*Cannot merge branch "flushed" yet, main has committed since snapshot 10, which the branch continues from, and snapshot 13 of the branch flushed inlined data\s*
 
 statement error
 CALL ducklake_merge_branch('dl', 'flushed')
 ----
-Cannot merge branch "flushed" yet, main has committed since snapshot 10, which the branch continues from, and snapshot 13 of the branch flushed inlined data or rewrote data files
+<REGEX>:.*Cannot merge branch "flushed" yet, main has committed since snapshot 10, which the branch continues from, and snapshot 13 of the branch flushed inlined data\s*
 
 # files writes twenty rows to a data file and registers nothing
 statement ok
