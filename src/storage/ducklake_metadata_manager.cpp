@@ -11212,6 +11212,7 @@ AND NOT EXISTS (
   );)");
 	}
 
+	result->ThrowIfError("Failed to list the tables for cleanup in DuckLake: ");
 	vector<TableIndex> cleanup_tables;
 	for (auto &row : *result) {
 		cleanup_tables.push_back(TableIndex(row.GetValue<idx_t>(0)));
@@ -11219,6 +11220,7 @@ AND NOT EXISTS (
 	auto deleted_table_ids = GenerateIDList(cleanup_tables);
 
 	auto read_cleanup_files = [&](QueryResult &files, vector<TableIndex> &file_tables) {
+		files.ThrowIfError("Failed to list the files for cleanup in DuckLake: ");
 		vector<DuckLakeFileForCleanup> cleanup_files;
 		vector<DuckLakePath> file_paths;
 		for (auto &row : files) {

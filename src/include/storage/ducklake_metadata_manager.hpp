@@ -324,6 +324,10 @@ public:
 	virtual string SnapshotLockSql() const {
 		return string();
 	}
+	//! Whether the statement that failed with the error waited too long for a lock
+	virtual bool IsLockTimeout(const ErrorData &error) const {
+		return false;
+	}
 	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it
 	bool IsCatalogRejection(const string &message) const;
 	//! Advice added to the error of a commit that failed for good

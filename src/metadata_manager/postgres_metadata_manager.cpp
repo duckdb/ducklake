@@ -384,6 +384,12 @@ string PostgresMetadataManager::SnapshotLockSql() const {
 	return lock + "SET LOCAL lock_timeout = 1;";
 }
 
+bool PostgresMetadataManager::IsLockTimeout(const ErrorData &error) const {
+	// the server translates the text of an error and not its code, this one is lock_not_available
+	auto code = error.ExtraInfo().find("sqlstate");
+	return code != error.ExtraInfo().end() && code->second == "55P03";
+}
+
 unordered_set<string> PostgresMetadataManager::ListInlinedDeletionTables() {
 	// the server lists the tables, so a table another connection committed is seen without a catalog refresh
 	auto &catalog = transaction.GetCatalog();

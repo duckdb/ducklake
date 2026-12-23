@@ -1843,6 +1843,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 				auto lock = lock_sql;
 				metadata_manager->Execute(DuckLakeSnapshot(), lock)->ThrowIfError("Failed to lock the snapshots: ");
 			};
+			context.is_lock_timeout = [&](const ErrorData &error) {
+				return metadata_manager->IsLockTimeout(error);
+			};
 		}
 		context.cleanup_expired_snapshots = [&](const vector<DuckLakeSnapshotInfo> &expired) {
 			if (expired_by_statements) {

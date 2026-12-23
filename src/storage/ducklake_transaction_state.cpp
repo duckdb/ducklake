@@ -5110,6 +5110,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		bool retryable_metadata_error = false;
 		// only a commit that was sent can be published, a failure before that published nothing
 		bool commit_sent = false;
+		bool snapshots_locked = false;
 		// the cast of a guarded counter fails in the commit batch and nowhere else
 		bool batch_failed = false;
 		auto attempt_changes = transaction_changes;
@@ -5119,6 +5120,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			merge_refused = false;
 			if (locks_snapshots) {
 				context.lock_snapshots();
+				snapshots_locked = true;
 			}
 			context.verify_branch_writes();
 			if (i > 0 || files_owned_by_client || attempt_changes.HasRefChanges() || !picked_commits.empty()) {
@@ -5256,8 +5258,8 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
 			RollbackKeepingError(context);
-			if (locks_snapshots && !commit_sent && error.Type() != ExceptionType::INTERNAL) {
-				// with the lock it waited for no other transaction, so it starts over without the lock
+			if (locks_snapshots && !commit_sent && (!snapshots_locked || context.is_lock_timeout(error))) {
+				// a lock was not free in time, without the one on the snapshots the next attempt can wait for it
 				locks_snapshots = false;
 				context.prepare_retry();
 				continue;
