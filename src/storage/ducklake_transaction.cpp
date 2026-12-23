@@ -870,25 +870,27 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 	start_time = timestamp_tz_t(meta_transaction.start_timestamp);
 	auto client = context.TryGetClientContext();
 	if (client) {
-		if (client->transaction.IsInherited()) {
-			// a filter query runs on a connection that is gone once the query of its base client ends
-			starting_context = client->base_context;
-		}
-		if (GetActiveQuery() == MAXIMUM_QUERY_ID) {
-			starting_context = client->shared_from_this();
-		}
+		starting_context = client->shared_from_this();
+		base_context = client->base_context;
 	}
 }
 
 DuckLakeTransaction::~DuckLakeTransaction() {
 }
 
-transaction_t DuckLakeTransaction::GetActiveQuery() const {
-	auto client = starting_context.lock();
+//! The query a client runs, MAXIMUM_QUERY_ID while it runs none, holds no transaction or is gone
+static transaction_t RunningQuery(const weak_ptr<ClientContext> &context) {
+	auto client = context.lock();
 	if (!client || !client->transaction.HasActiveTransaction()) {
 		return MAXIMUM_QUERY_ID;
 	}
 	return client->transaction.GetActiveQuery();
+}
+
+transaction_t DuckLakeTransaction::GetActiveQuery() const {
+	auto query = RunningQuery(starting_context);
+	// a filter query runs on a connection of its own, which is gone while the query of its base client goes on
+	return query == MAXIMUM_QUERY_ID ? RunningQuery(base_context) : query;
 }
 
 shared_ptr<DuckLakeSchemaCacheEntry>
