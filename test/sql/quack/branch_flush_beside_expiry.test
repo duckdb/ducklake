@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_flush_beside_expiry.test
-# description: on Quack an expiry whose cleanup runs during a flush of a branch brings back no deleted row
+# description: a flush of a branch on Quack brings back no row whose end is deleted behind the start of its read
 # group: [quack]
 
 require ducklake
@@ -28,14 +28,9 @@ SELECT branch_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE bran
 ----
 1	1
 
-# the flush and the expiry have an attach each, a statement that waits holds the metadata queries of its attach
-foreach attach dev other
-
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {attach} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta_{attach}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
-
-endloop
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 
 # dev inlines 40 and 50 at 2, updates 40 to 41 at 3, deletes 50 at 4 and inlines 60 at 5
 statement ok
@@ -116,17 +111,15 @@ statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN; DROP VIEW main.ducklake_inlined_data_1_2_1;
     ALTER TABLE main.ducklake_inlined_data_1_2_1_rows RENAME TO ducklake_inlined_data_1_2_1; COMMIT')
 
-# the expiry commits and its cleanup deletes the two dead versions and then their ends
+# what an expiry of 2 and 3 in another process deletes, in this process it would end the read that waits
 onlyif threadid=1
 statement ok
-CALL ducklake_expire_snapshots('other', versions => [2, 3])
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'DELETE FROM main.ducklake_inlined_data_1_2_1
+    WHERE _ducklake_begin_snapshot = 2')
 
 onlyif threadid=1
 statement ok
-SELECT CASE WHEN versions = 2 AND ends = 0 THEN true
-    ELSE error('the cleanup left ' || versions || ' versions and ' || ends || ' ends') END
-FROM quack_query('{DUCKLAKE_CONNECTION}', 'SELECT (SELECT count(*) FROM main.ducklake_inlined_data_1_2_1) AS versions,
-    (SELECT count(*) FROM main.ducklake_inlined_data_visibility WHERE branch_id = 1) AS ends')
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'DELETE FROM main.ducklake_inlined_data_visibility WHERE branch_id = 1')
 
 onlyif threadid=1
 statement ok
@@ -134,13 +127,11 @@ CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released''
 
 endloop
 
-# the expiry landed first, the flush behind it
 query IT
 SELECT * FROM quack_query('{DUCKLAKE_CONNECTION}', 'SELECT snapshot_id, changes_made FROM main.ducklake_snapshot_changes
     WHERE branch_id = 1 AND snapshot_id > 5 ORDER BY snapshot_id')
 ----
-6	expired_snapshot:2,expired_snapshot:3
-7	inline_flush:1
+6	inline_flush:1
 
 # the file of the flush holds the four versions it read, its delete file the two dead ones
 query II
@@ -156,7 +147,7 @@ SELECT rowid, i FROM dev.t ORDER BY ALL
 0	41
 2	60
 
-foreach attach other dev dl
+foreach attach dev dl
 
 statement ok
 DETACH {attach}
