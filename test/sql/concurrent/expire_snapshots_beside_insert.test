@@ -30,10 +30,10 @@ SET ducklake_retry_wait_ms = 0
 
 concurrentloop threadid 0 3
 
-# the retry of an expiry keeps the other commits away, so one is enough
+# the retry of an expiry keeps the other commits away, a second one is for a lock that an autovacuum holds
 onlyif threadid<2
 statement ok
-SET SESSION ducklake_max_retry_count = 1
+SET SESSION ducklake_max_retry_count = 2
 
 loop i 0 20
 
