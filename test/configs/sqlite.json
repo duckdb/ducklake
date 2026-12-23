@@ -228,6 +228,7 @@
         "test/sql/concurrent/postgres_expiry_retry_open_option.test",
         "test/sql/concurrent/postgres_expiry_retry_open_reader.test",
         "test/sql/concurrent/postgres_expiry_retry_start_over.test",
+        "test/sql/concurrent/postgres_expiry_retry_waits_for_retry.test",
         "test/sql/concurrent/postgres_expiry_retry_zero_retries.test",
         "test/sql/concurrent/id_counter_concurrent_postgres.test",
         "test/sql/branches/branch_create_beside_merge_read_committed_postgres.test",

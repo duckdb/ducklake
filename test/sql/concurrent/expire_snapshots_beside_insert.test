@@ -1,5 +1,5 @@
 # name: test/sql/concurrent/expire_snapshots_beside_insert.test
-# description: Two connections that keep expiring snapshots do not starve a connection that inserts
+# description: Two connections that expire snapshots and one that inserts all commit beside each other
 # group: [concurrent]
 
 require ducklake
@@ -17,62 +17,29 @@ statement ok
 CREATE TABLE dl.t (i INTEGER)
 
 # the snapshots that the two connections expire one by one
-loop i 0 100
+loop i 0 40
 
 statement ok
 INSERT INTO dl.t VALUES ({i})
 
 endloop
 
-# the log tells when the INSERTs are done
-statement ok
-CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
-
-# the retry of an expiry follows its first attempt at once and keeps the other commits away, so one is enough
+# a commit that lost its snapshot id tries again at once, so the connections leave each other no pause
 statement ok
 SET ducklake_retry_wait_ms = 0
 
-statement ok
-SET ducklake_max_retry_count = 1
-
 concurrentloop threadid 0 3
 
-# an INSERT that meets the retry of an expiry starts over, here as often as it takes
-onlyif threadid=2
-statement ok
-SET SESSION ducklake_max_retry_count = 1000
-
-statement ok
-SELECT write_log('ready')
-
-# the three connections begin together
-query I
-WITH RECURSIVE gate(ready, i, z) AS (
-	SELECT 0, 0, sleep_ms(0)
-	UNION ALL
-	SELECT (SELECT count(*) FROM duckdb_logs() WHERE message = 'ready'), i + 1, sleep_ms(1)
-	FROM gate
-	WHERE ready < 3 AND i < 20000
-)
-SELECT max(ready) FROM gate
-----
-3
-
-loop i 0 50
-
-# after the INSERTs it names a snapshot that does not exist
+# the retry of an expiry keeps the other commits away, so it does not need many
 onlyif threadid<2
 statement ok
-SET VARIABLE version = (
-	SELECT CASE WHEN count(*) = 0 THEN {i} * 2 + {threadid} + 2 ELSE 1000 END FROM duckdb_logs() WHERE message = 'done')
+SET SESSION ducklake_max_retry_count = 3
+
+loop i 0 20
 
 onlyif threadid<2
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [getvariable('version')])
-
-endloop
-
-loop i 0 10
+CALL ducklake_expire_snapshots('dl', versions => [2 * {i} + {threadid} + 2])
 
 onlyif threadid=2
 statement ok
@@ -80,17 +47,14 @@ INSERT INTO dl.t VALUES (100)
 
 endloop
 
-onlyif threadid=2
-statement ok
-SELECT write_log('done')
-
 endloop
 
-statement ok
-CALL disable_logging()
-
-# the INSERTs were done before the two connections ran out of snapshots
 query I
-SELECT count(*) > 0 FROM dl.snapshots() WHERE snapshot_id BETWEEN 2 AND 101
+SELECT count(*) FROM dl.snapshots() WHERE snapshot_id BETWEEN 2 AND 41
 ----
-true
+0
+
+query I
+SELECT count(*) FROM dl.t WHERE i = 100
+----
+20

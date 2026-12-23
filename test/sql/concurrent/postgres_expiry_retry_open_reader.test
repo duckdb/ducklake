@@ -1,5 +1,5 @@
 # name: test/sql/concurrent/postgres_expiry_retry_open_reader.test
-# description: The retry of an expiry locks no commit out while it waits for a transaction that read a dropped table
+# description: The retry of an expiry locks no other branch out while it waits for a reader of a table it drops
 # group: [concurrent]
 
 require ducklake
