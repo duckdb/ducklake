@@ -1083,6 +1083,7 @@ void DuckLakeTransaction::ReleaseMetadataTransaction() {
 	if (connection && connection->HasActiveTransaction()) {
 		connection->Commit();
 		metadata_transaction_released = true;
+		metadata_transaction_ever_released = true;
 	}
 }
 
@@ -3773,6 +3774,11 @@ bool DuckLakeTransaction::HasAnyLocalChanges(TableIndex table_id) const {
 		return true;
 	}
 	return state->tables_deleted_from.find(table_id) != state->tables_deleted_from.end();
+}
+
+bool DuckLakeTransaction::FilesMayHaveChanged(TableIndex table_id) const {
+	return HasAnyLocalChanges(table_id) || metadata_transaction_ever_released ||
+	       metadata_manager->CommitsEachStatement() || metadata_manager->MetadataCatalogIsReadCommitted();
 }
 
 bool DuckLakeTransaction::GetLocalDeleteFile(TableIndex table_id, const string &path,
