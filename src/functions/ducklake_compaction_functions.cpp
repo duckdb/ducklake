@@ -975,7 +975,17 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 		}
 		tables_with_files = transaction.GetMetadataManager().GetTablesWithRewriteCandidates(table_ids);
 	} else if (skip_tables_without_files) {
-		tables_with_files = transaction.GetMetadataManager().GetTablesWithMergeCandidates(merge_options);
+		auto candidate_options = merge_options;
+		if (!max_file_size.IsValid()) {
+			// no table merges a file at or above the largest target file size
+			idx_t largest_target_file_size = 0;
+			for (auto &table_ref : tables) {
+				largest_target_file_size =
+				    MaxValue(largest_target_file_size, ducklake_catalog.GetTargetFileSize(context, table_ref.get()));
+			}
+			candidate_options.max_file_size = largest_target_file_size;
+		}
+		tables_with_files = transaction.GetMetadataManager().GetTablesWithMergeCandidates(candidate_options);
 	}
 	vector<unique_ptr<LogicalOperator>> compactions;
 	for (auto &table_ref : tables) {

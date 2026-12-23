@@ -12507,14 +12507,21 @@ string DuckLakeMetadataManager::InsertNewSchema(const DuckLakeSnapshot &snapshot
 	return result;
 }
 
-//! The tables with more live files than the bound, counted through the events alone unless the files are filtered
+//! The tables with more live files than the bound, only data files take a filter
 static string TablesWithLiveFilesQuery(bool main_events, const string &file_source, const string &visibility_table,
                                        idx_t more_than, const string &file_filter) {
-	if (main_events && file_filter.empty()) {
+	if (main_events) {
+		string event_filter;
+		if (!file_filter.empty()) {
+			// usually most files pass the filter, so the rejected ones are the shorter list
+			event_filter = " AND data_file_id NOT IN (SELECT data_file_id FROM {METADATA_CATALOG}.ducklake_data_file "
+			               "WHERE NOT (TRUE" +
+			               file_filter + "))";
+		}
 		// an add event of main counts a file in, its delete event counts it out again
-		return StringUtil::Format("SELECT table_id FROM {METADATA_CATALOG}.%s WHERE branch_id = 0 GROUP BY table_id "
+		return StringUtil::Format("SELECT table_id FROM {METADATA_CATALOG}.%s WHERE branch_id = 0%s GROUP BY table_id "
 		                          "HAVING SUM(CASE WHEN is_delete THEN -1 ELSE 1 END) > %d",
-		                          visibility_table, more_than);
+		                          visibility_table, event_filter, more_than);
 	}
 	return StringUtil::Format(
 	    "SELECT table_id FROM %s WHERE end_snapshot IS NULL%s GROUP BY table_id HAVING COUNT(*) > %d", file_source,
