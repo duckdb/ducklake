@@ -745,6 +745,7 @@
         "test/sql/branches/sqlite_wal_branch_rebase_orphan_cleanup.test",
         "test/sql/branches/sqlite_wal_branch_rebase_refusal_retry_words.test",
         "test/sql/branches/sqlite_wal_branch_rebase_reset_concurrent.test",
+        "test/sql/quack/branch_open_attach_filter_query.test",
         "test/sql/quack/branch_rebase_concurrent.test",
         "test/sql/quack/branch_rebase_concurrent_functions.test",
         "test/sql/quack/branch_rebase_delete_files_retried.test",
