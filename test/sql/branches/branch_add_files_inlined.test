@@ -1,0 +1,273 @@
+# name: test/sql/branches/branch_add_files_inlined.test
+# description: a file a branch adds beside inlined rows, a deletion row on it passes a flush, a rewrite and a merge
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with twenty rows in a data file, o is table 2, main stands at snapshot 3
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range, range FROM range(20)
+
+statement ok
+COPY (SELECT * FROM (VALUES (100, 0), (101, 1), (102, 2)) v(i, j))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet'
+
+statement ok
+COPY (SELECT * FROM (VALUES (300, 0), (301, 1)) v(i, j))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/late.parquet'
+
+# a file with one column and no row, its name map is not the map of the others
+statement ok
+COPY (SELECT 0 AS i LIMIT 0) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/empty.parquet'
+
+statement ok
+COPY (SELECT * FROM (VALUES (400, 0), (401, 1), (402, 2)) v(i, j))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/side.parquet'
+
+# dev is branch 1 and continues from snapshot 3, side is branch 2 and continues from snapshot 4
+foreach name dev side
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+# snapshot 4 of dev holds an added file and two inlined rows
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
+
+statement ok
+INSERT INTO dev.t VALUES (200, 0), (201, 1)
+
+query I
+SELECT count(*) FROM dev.t
+----
+25
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
+----
+4	inserted_into_table:1,inlined_insert:1
+
+# the rows of the file take the first row ids of the commit, the inlined rows follow
+query III
+SELECT rowid, i, j FROM dev.t WHERE i >= 100 ORDER BY rowid
+----
+20	100	0
+21	101	1
+22	102	2
+23	200	0
+24	201	1
+
+query III
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i FROM meta.ducklake_inlined_data_1_3_1 ORDER BY ALL
+----
+23	4	200
+24	4	201
+
+# snapshot 5 of dev writes a deletion row on the added file and ends an inlined row
+statement ok
+DELETE FROM dev.t WHERE i IN (100, 200)
+
+query IIII
+SELECT f.mapping_id IS NOT NULL, d.row_id, d.begin_snapshot, d.branch_id
+FROM meta.ducklake_inlined_delete_1 d JOIN meta.ducklake_data_file f ON f.data_file_id = d.file_id
+----
+true	0	5	1
+
+query II
+SELECT list(i ORDER BY i) FILTER (WHERE i >= 100), count(*) FROM dev.t
+----
+[101, 102, 201]	23
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a flush behind an add of its transaction is refused where it is bound
+foreach file late empty
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/{file}.parquet',
+    allow_missing => true)
+
+statement error
+CALL ducklake_flush_inlined_data('dev')
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
+
+endloop
+
+# an add behind a flush is refused where the transaction commits, the file without a row leaves its name map alone
+foreach file late empty
+
+statement ok
+BEGIN
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	2
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/{file}.parquet',
+    allow_missing => true)
+
+statement error
+COMMIT
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+endloop
+
+# the four transactions left dev at its snapshot 5 with one name map, the files of the caller stay and no other does
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_column_mapping)
+----
+5	1
+
+query I
+SELECT count(*) = getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true
+
+# the flush alone is snapshot 6 of dev, each delete file begins with the deletion it holds
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	2
+
+query II
+SELECT snapshot_id, count(*) FROM meta.ducklake_delete_file_visibility
+WHERE branch_id = 1 AND NOT is_delete GROUP BY ALL
+----
+5	2
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_3_1), (SELECT count(*) FROM meta.ducklake_inlined_delete_1)
+----
+0	0
+
+# a rewrite is snapshot 7 of dev and takes the added file and the flushed file
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dev', 't', delete_threshold => 0)
+----
+2	1
+
+query II
+SELECT rowid, i FROM dev.t WHERE i >= 100 ORDER BY rowid
+----
+21	101
+22	102
+24	201
+
+query III
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 4)), (SELECT count(*) FROM dev.t AT (VERSION => 5)),
+       (SELECT count(*) FROM dev.t AT (VERSION => 6))
+----
+25	23	23
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('t', 4, 7) ORDER BY ALL
+----
+4	20	insert	100
+4	21	insert	101
+4	22	insert	102
+4	23	insert	200
+4	24	insert	201
+5	20	delete	100
+5	23	delete	200
+
+# side adds a file at its snapshot 5 and writes a deletion row on it at 6, main commits to o at 6
+statement ok
+CALL ducklake_add_data_files('side', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/side.parquet')
+
+statement ok
+DELETE FROM side.t WHERE i = 401
+
+statement ok
+DETACH side
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+query IITTI
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'side')
+ORDER BY source_snapshot
+----
+5	7	{tables_inserted_into=[1]}	NULL	0
+6	8	{inlined_delete=[1]}	NULL	0
+
+# the file and its deletion row are those of main at the snapshots the merge gave them
+query IIII
+SELECT f.row_id_start, d.row_id, d.begin_snapshot, d.branch_id
+FROM meta.ducklake_inlined_delete_1 d JOIN meta.ducklake_data_file f ON f.data_file_id = d.file_id
+----
+25	1	8	0
+
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t AT (VERSION => 7)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 8))
+----
+20	23	22
+
+# a flush of main moves the deletion row into a delete file and main reads the same
+query TTI
+CALL ducklake_flush_inlined_data('dl')
+----
+main	o	1
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+0
+
+query III
+SELECT rowid, i, j FROM dl.t WHERE i >= 100 ORDER BY rowid
+----
+25	400	0
+27	402	2
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('t', 6, 10) ORDER BY ALL
+----
+7	25	insert	400
+7	26	insert	401
+7	27	insert	402
+8	26	delete	401
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
