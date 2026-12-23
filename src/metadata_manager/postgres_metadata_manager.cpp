@@ -375,19 +375,13 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 	return false;
 }
 
-bool PostgresMetadataManager::TryLockSnapshotTable() {
+string PostgresMetadataManager::SnapshotLockSql() const {
 	// every commit inserts into the table, a transaction that begins with the lock sees the commits it waited for
-	string query = "SET LOCAL lock_timeout = '1s';"
-	               "LOCK TABLE {METADATA_CATALOG}.ducklake_snapshot IN SHARE ROW EXCLUSIVE MODE;";
-	// a transaction that waits for the table can hold another lock this one needs, so it gives up at once
-	query += "SET LOCAL lock_timeout = 1;";
-	if (!Execute(DuckLakeSnapshot(), query)->HasError()) {
-		return true;
-	}
-	auto &connection = transaction.GetConnection();
-	connection.Rollback();
-	connection.BeginTransaction();
-	return false;
+	// an autovacuum of the table gives way after a second
+	string lock = "SET LOCAL lock_timeout = '1500ms';"
+	              "LOCK TABLE {METADATA_CATALOG}.ducklake_snapshot IN SHARE ROW EXCLUSIVE MODE;";
+	// a transaction that waits for the table can hold a lock this one needs, so this one waits for no other lock
+	return lock + "SET LOCAL lock_timeout = 1;";
 }
 
 unordered_set<string> PostgresMetadataManager::ListInlinedDeletionTables() {

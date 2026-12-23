@@ -1837,9 +1837,12 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 			expired_by_statements = attempt == 0 && !metadata_manager->CommitsEachStatement();
 			return ExpiredSnapshotsForCommit(attempt, latest_snapshot_id);
 		};
-		context.try_lock_snapshots = [&]() {
-			return metadata_manager->TryLockSnapshotTable();
-		};
+		if (!metadata_manager->SnapshotLockSql().empty()) {
+			context.lock_snapshots = [&]() {
+				auto lock = metadata_manager->SnapshotLockSql();
+				metadata_manager->Execute(DuckLakeSnapshot(), lock)->ThrowIfError("Failed to lock the snapshots: ");
+			};
+		}
 		context.cleanup_expired_snapshots = [&](const vector<DuckLakeSnapshotInfo> &expired) {
 			if (expired_by_statements) {
 				metadata_manager->DeleteUnreachableInlinedRows();
@@ -1939,8 +1942,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		attempt_guard.shared = annotated_shared_lock<StorageLock>(commit_attempt_lock, std::try_to_lock);
 		return attempt_guard.shared.owns_lock();
 	};
-	context.wait_for_attempts = [&]() {
-		if (ExpiresSnapshotsOnCommit()) {
+	context.wait_for_attempts = [&](bool beside_others) {
+		if (ExpiresSnapshotsOnCommit() && !beside_others) {
 			attempt_guard.alone = annotated_unique_lock<StorageLock>(commit_attempt_lock);
 		} else {
 			attempt_guard.shared = annotated_shared_lock<StorageLock>(commit_attempt_lock);

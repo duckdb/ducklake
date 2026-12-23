@@ -62,17 +62,7 @@ statement ok
 CALL postgres_execute('meta', 'CREATE TRIGGER hold_expiry BEFORE INSERT OR DELETE ON ducklake_snapshot
     FOR EACH ROW EXECUTE FUNCTION hold_expiry()')
 
-statement ok
-CALL postgres_execute('meta', 'CREATE FUNCTION wait_for_expiry() RETURNS boolean LANGUAGE plpgsql AS $f$
-BEGIN
-    FOR tick IN 1..3000 LOOP
-        IF (SELECT is_called FROM insert_seen) THEN
-            RETURN true;
-        END IF;
-        PERFORM pg_sleep(0.01);
-    END LOOP;
-    RETURN false;
-END $f$')
+include test/template/postgres_wait_for.test_template
 
 concurrentloop threadid 0 2
 
@@ -91,7 +81,7 @@ INSERT INTO dl.t VALUES (2)
 # the retry of the expiry runs and sees this transaction
 onlyif threadid=1
 query I
-FROM postgres_query('meta', 'SELECT wait_for_expiry()', use_transaction = false)
+FROM postgres_query('meta', 'SELECT wait_for(''insert_seen WHERE is_called'')', use_transaction = false)
 ----
 true
 
@@ -117,7 +107,7 @@ statement ok
 CALL postgres_execute('meta', 'DROP FUNCTION hold_expiry() CASCADE')
 
 statement ok
-CALL postgres_execute('meta', 'DROP FUNCTION wait_for_expiry()')
+CALL postgres_execute('meta', 'DROP FUNCTION wait_for(VARCHAR)')
 
 statement ok
 CALL postgres_execute('meta', 'DROP SEQUENCE snapshots_sent, insert_seen')

@@ -34,22 +34,20 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c lock_timeout=10s''' AS dev (
     DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', BRANCH 'dev')
 
-statement ok
-CALL postgres_execute('meta', 'CREATE FUNCTION wait_for_drop() RETURNS boolean LANGUAGE plpgsql AS $f$
-BEGIN
-    FOR tick IN 1..3000 LOOP
-        IF EXISTS (SELECT FROM pg_locks WHERE NOT granted AND mode = ''AccessExclusiveLock'') THEN
-            RETURN true;
-        END IF;
-        PERFORM pg_sleep(0.01);
-    END LOOP;
-    RETURN false;
-END $f$')
+include test/template/postgres_wait_for.test_template
 
+# a backend reads or drops the rows of the dropped table
 statement ok
-CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+CALL postgres_execute('meta', 'CREATE VIEW dropped_locks AS
+    SELECT * FROM pg_locks WHERE relation::regclass::text = ''ducklake_inlined_data_2_2''')
 
-# one retry is enough, starting over without the lock does not count
+# a backend waits to drop them and does not lock the snapshots
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW drop_waits AS SELECT FROM dropped_locks waiting
+    WHERE NOT granted AND NOT EXISTS (
+        SELECT FROM pg_locks WHERE pid = waiting.pid AND mode = ''ShareRowExclusiveLock'')')
+
+# one retry is enough
 statement ok
 SET ducklake_max_retry_count = 1
 
@@ -69,22 +67,11 @@ onlyif threadid=0
 statement ok
 INSERT INTO dev.t VALUES (2)
 
-onlyif threadid=0
-statement ok
-SELECT write_log('dropped is read')
-
 onlyif threadid=1
 query I
-WITH RECURSIVE gate(done, i, z) AS (
-	SELECT false, 0, sleep_ms(0)
-	UNION ALL
-	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'dropped is read'), i + 1, sleep_ms(1)
-	FROM gate
-	WHERE NOT done AND i < 20000
-)
-SELECT count(*) FROM gate WHERE done
+FROM postgres_query('meta', 'SELECT wait_for(''dropped_locks'')', use_transaction = false)
 ----
-1
+true
 
 onlyif threadid=1
 statement ok
@@ -106,7 +93,7 @@ COMMIT
 # the INSERT commits while the expiry waits for the end of its transaction
 onlyif threadid=0
 query I
-FROM postgres_query('meta', 'SELECT wait_for_drop()', use_transaction = false)
+FROM postgres_query('meta', 'SELECT wait_for(''drop_waits'')', use_transaction = false)
 ----
 true
 
@@ -115,9 +102,6 @@ statement ok
 COMMIT
 
 endloop
-
-statement ok
-CALL disable_logging()
 
 query I
 SELECT list(i ORDER BY i) FROM dev.t
@@ -130,4 +114,7 @@ SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_name LIKE 'du
 0
 
 statement ok
-CALL postgres_execute('meta', 'DROP FUNCTION wait_for_drop()')
+CALL postgres_execute('meta', 'DROP VIEW drop_waits, dropped_locks')
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION wait_for(VARCHAR)')

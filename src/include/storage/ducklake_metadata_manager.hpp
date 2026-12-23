@@ -320,9 +320,9 @@ public:
 	//! Whether the client can skip the snapshot fetch and let the server read it.
 	virtual bool CanSkipSnapshotFetch(const TransactionChangeInformation &changes) const;
 	virtual bool IsRetryableCommitError(const string &message) const;
-	//! Locks out the commits of other processes until the transaction ends, false if the transaction has no such lock
-	virtual bool TryLockSnapshotTable() {
-		return false;
+	//! SQL that locks out the commits of other processes until the transaction ends, empty for a catalog without it
+	virtual string SnapshotLockSql() const {
+		return string();
 	}
 	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it
 	bool IsCatalogRejection(const string &message) const;

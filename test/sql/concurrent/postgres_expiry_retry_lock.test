@@ -66,18 +66,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_T
 statement ok
 CALL postgres_execute('meta', 'CREATE SEQUENCE snapshots_sent')
 
-statement ok
-CALL postgres_execute('meta', 'CREATE FUNCTION wait_for(event VARCHAR) RETURNS boolean LANGUAGE plpgsql AS $f$
-DECLARE
-    happened boolean;
-BEGIN
-    FOR tick IN 1..3000 LOOP
-        EXECUTE ''SELECT EXISTS (SELECT FROM '' || event || '')'' INTO happened;
-        EXIT WHEN happened;
-        PERFORM pg_sleep(0.01);
-    END LOOP;
-    RETURN happened;
-END $f$')
+include test/template/postgres_wait_for.test_template
 
 # the second snapshot is that of the first attempt of the expiry, the third that of the INSERT
 statement ok

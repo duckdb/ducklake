@@ -91,13 +91,11 @@ struct DuckLakeCommitContext {
 	std::function<bool()> try_join_attempts = []() {
 		return true;
 	};
-	//! Waits until the next attempt can run beside the others, before its metadata transaction begins.
-	std::function<void()> wait_for_attempts = []() {
+	//! Waits until the next attempt can run, that of an expiry runs alone unless it has to run beside the others.
+	std::function<void(bool beside_others)> wait_for_attempts = [](bool) {
 	};
-	//! Locks out the commits of other processes before a retried attempt reads anything, false if it has no such lock.
-	std::function<bool()> try_lock_snapshots = []() {
-		return false;
-	};
+	//! Locks out the commits of other processes before an attempt reads anything, only set for an expiry that can.
+	std::function<void()> lock_snapshots;
 	//! Writes again what the transaction wrote to the metadata before its commit, in a retried attempt.
 	std::function<void()> rewrite_before_retry = []() {
 	};
