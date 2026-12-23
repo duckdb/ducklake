@@ -26,6 +26,13 @@
       ]
     },
     {
+      "reason": "Puts a view with a DuckDB function in the place of a metadata table, which only a DuckDB catalog runs",
+      "paths": [
+        "test/sql/branches/branch_merge_failed_listing.test",
+        "test/sql/branches/branch_merge_failed_read.test"
+      ]
+    },
+    {
       "reason": "Test requires a Quack metadata catalog",
       "paths": [
         "test/sql/quack/inlined_superseded_drop_failure.test",
@@ -175,7 +182,9 @@
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
         "test/sql/branches/postgres_branch_name_reset_read_committed.test",
         "test/sql/branches/postgres_branch_read_committed.test",
+        "test/sql/branches/postgres_branch_merge_held_call.test",
         "test/sql/branches/postgres_branch_merge_held_listing.test",
+        "test/sql/branches/postgres_branch_rebase_held_call.test",
         "test/sql/branches/postgres_branch_rebase_held_listing.test",
         "test/sql/branches/postgres_branch_rebase_held_read.test",
         "test/sql/branches/postgres_branch_rebase_held_read_read_committed.test",
@@ -224,7 +233,9 @@
         "test/sql/branches/branch_rebase_reset_held_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_stale_transaction_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_transaction_at_fork_read_committed_postgres.test",
-        "test/sql/branches/branch_write_read_committed_rule_postgres.test"
+        "test/sql/branches/branch_write_read_committed_rule_postgres.test",
+        "test/sql/branches/postgres_branch_merge_held_read.test",
+        "test/sql/partitioning/postgres_identity_partition_lookup.test"
       ]
     },
     {
@@ -301,6 +312,8 @@
         "test/sql/branches/branch_merge_replay_delete_files_retried.test",
         "test/sql/branches/branch_merge_stats_late_inlined_only.test",
         "test/sql/branches/branch_merge_stats_late_inlined_table.test",
+        "test/sql/branches/branch_merge_beside_open_main.test",
+        "test/sql/branches/branch_merge_maintained_between.test",
         "test/sql/branches/branch_merge_written_concurrent.test",
         "test/sql/branches/branch_rebase_concurrent.test",
         "test/sql/branches/branch_rebase_concurrent_attempts.test",
