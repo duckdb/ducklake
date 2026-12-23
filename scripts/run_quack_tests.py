@@ -7,11 +7,15 @@ runs, a pre-flight verifies that local quack loads so CI fails fast with a clear
 instead of every sidecar dying mid-run. If it can't load the script exits non-zero. Pass
 `--no-install` to skip the pre-flight (e.g. when quack is statically linked).
 
-For each test file, this script:
+The tests run on several workers, and every worker has a port of its own, starting at --port. For each test file, a
+worker:
   1. Spawns a sibling `duckdb -unsigned` process running `quack_serve(...)`.
-  2. Waits for the sidecar to start listening on :19999.
-  3. Invokes `test/unittest --test-config test/configs/quack.json <test>`.
+  2. Waits for the sidecar to start listening on the port of the worker.
+  3. Invokes `test/unittest --test-config <quack.json with that port> <test>`.
   4. Kills the sidecar so the next test starts with a clean DatabaseInstance.
+
+A test that names the port of quack.json (`require-env DUCKLAKE_CONNECTION quack:localhost:19999`) runs on the worker
+that has this port.
 
 Why per-test sidecar lifecycle:
   - Hosting `quack_serve` out-of-process is what breaks the connection-id self-RPC
@@ -29,7 +33,7 @@ Exit codes:
 Usage:
     scripts/run_quack_tests.py [--filter GLOB] [--slow] [--timeout SECS]
                                [--list] [--build-dir DIR] [--port PORT]
-                               [--no-install]
+                               [--workers N] [--no-install]
 
 Examples:
     scripts/run_quack_tests.py
@@ -49,7 +53,10 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -60,6 +67,13 @@ DEFAULT_TOKEN = "ducklake-test-token"
 DEFAULT_TIMEOUT = 120  # seconds per test
 SIDECAR_STARTUP_TIMEOUT = 5.0  # seconds to wait for :PORT to listen
 SIDECAR_SHUTDOWN_TIMEOUT = 10.0  # seconds to wait for the sidecar to exit on its own
+
+
+@dataclass(frozen=True)
+class Worker:
+    port: int
+    config_path: Path
+    sidecar_log: Path
 
 
 @dataclass
@@ -137,36 +151,28 @@ def wait_for_port(port: int, timeout: float, sidecar: subprocess.Popen) -> bool:
     return False
 
 
-def start_sidecar(duckdb_bin: Path, port: int, token: str, log_path: Path,
-                  local_extension_repo: Path) -> subprocess.Popen:
+def start_sidecar(duckdb_bin: Path, port: int, token: str, log_path: Path) -> subprocess.Popen:
     sql = (
-        # quack is built loadable (not statically linked); install the locally-built copy
-        # from the build repository so the sidecar's LOAD quack resolves without a network
-        # fetch or a pre-seeded ~/.duckdb.
-        f"FORCE INSTALL quack FROM '{local_extension_repo}';\n"
+        # The pre-flight installed the locally-built quack, which LOAD finds
         "LOAD httpfs;\n"
         "LOAD quack;\n"
         f"SELECT * FROM quack_serve('quack://localhost:{port}/', token := '{token}');\n"
-        # Long-running query that yields no rows — keeps the duckdb process alive
-        # while the unittest runs against the server.
-        "SELECT count(*) FROM range(1000000000000) WHERE range < 0;\n"
     )
-    # Pipe the SQL in as stdin via a separate write; duckdb processes it and stays
-    # in the long-running query until we SIGTERM the process group.
+    # Pipe the SQL in as stdin via a separate write; duckdb processes it and then waits for
+    # more input, without using the CPU, until we stop it.
     log_file = open(log_path, "wb")
     proc = subprocess.Popen(
         [str(duckdb_bin), "-unsigned"],
         stdin=subprocess.PIPE,
         stdout=log_file,
         stderr=subprocess.STDOUT,
-        preexec_fn=os.setsid if os.name == "posix" else None,
+        start_new_session=os.name == "posix",
     )
     assert proc.stdin is not None
     try:
         proc.stdin.write(sql.encode())
         proc.stdin.flush()
-        # Note: deliberately leave stdin OPEN — closing it makes the CLI exit
-        # once the keep-alive query yields its (empty) result set.
+        # Note: deliberately leave stdin OPEN — closing it makes the CLI exit.
     except (BrokenPipeError, OSError):
         pass
     return proc
@@ -176,12 +182,10 @@ def stop_sidecar(sidecar: subprocess.Popen) -> None:
     if sidecar.poll() is not None:
         return
     if os.name == "posix" and os.environ.get("LLVM_PROFILE_FILE"):
-        # With stdin closed, interrupting the keep-alive query makes the CLI exit normally, which is when a
-        # coverage build writes its profile
+        # Closing stdin makes the CLI exit normally, which is when a coverage build writes its profile
         try:
             if sidecar.stdin is not None:
                 sidecar.stdin.close()
-            sidecar.send_signal(signal.SIGINT)
             sidecar.wait(timeout=SIDECAR_SHUTDOWN_TIMEOUT)
             return
         except (subprocess.TimeoutExpired, ProcessLookupError, OSError):
@@ -216,30 +220,50 @@ def kill_process_group(proc: subprocess.Popen) -> None:
         pass
 
 
+def default_workers() -> int:
+    # Like run_tests.py, leave some CPU headroom
+    return max(1, (os.cpu_count() or 1) * 3 // 4)
+
+
+def create_workers(count: int, first_port: int, build_dir: Path, config: dict) -> list[Worker]:
+    workers = []
+    for index in range(count):
+        port = first_port + index
+        worker_config = json.loads(json.dumps(config))
+        for variable in worker_config["test_env"]:
+            if variable["env_name"] == "DUCKLAKE_CONNECTION":
+                variable["env_value"] = f"quack:localhost:{port}"
+        config_path = build_dir / f"quack_config_effective_{index}.json"
+        config_path.write_text(json.dumps(worker_config))
+        workers.append(Worker(port, config_path, build_dir / f"quack_sidecar_{index}.log"))
+    return workers
+
+
+def names_connection(test_path: Path, connection: str) -> bool:
+    return f"require-env DUCKLAKE_CONNECTION {connection}" in test_path.read_text(errors="replace")
+
+
 def run_one_test(
     unittest_bin: Path,
-    config_path: Path,
+    worker: Worker,
     test_path: Path,
     duckdb_bin: Path,
-    port: int,
     token: str,
     timeout: float,
-    local_extension_repo: Path,
 ) -> TestResult:
     rel = test_path.relative_to(REPO_ROOT)
     start = time.monotonic()
 
-    if port_in_use(port):
-        return TestResult(test_path, "infra", 0.0, f"port {port} already in use")
+    if port_in_use(worker.port):
+        return TestResult(test_path, "infra", 0.0, f"port {worker.port} already in use")
 
-    sidecar_log = REPO_ROOT / "build" / "quack_sidecar.log"
-    sidecar = start_sidecar(duckdb_bin, port, token, sidecar_log, local_extension_repo)
+    sidecar = start_sidecar(duckdb_bin, worker.port, token, worker.sidecar_log)
     try:
-        if not wait_for_port(port, SIDECAR_STARTUP_TIMEOUT, sidecar):
+        if not wait_for_port(worker.port, SIDECAR_STARTUP_TIMEOUT, sidecar):
             stop_sidecar(sidecar)
             log_tail = ""
             try:
-                log_tail = sidecar_log.read_text(errors="replace").splitlines()[-10:]
+                log_tail = worker.sidecar_log.read_text(errors="replace").splitlines()[-10:]
                 log_tail = "\n".join(log_tail)
             except OSError:
                 pass
@@ -256,7 +280,7 @@ def run_one_test(
             [
                 str(unittest_bin),
                 "--test-config",
-                str(config_path),
+                str(worker.config_path),
                 "--test-dir",
                 str(REPO_ROOT),
                 str(rel),
@@ -314,7 +338,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help=f"per-test timeout in seconds (default {DEFAULT_TIMEOUT})")
     p.add_argument("--list", action="store_true", help="list discovered tests and exit (after applying filter and skip_tests)")
     p.add_argument("--build-dir", default=str(DEFAULT_BUILD_DIR), help="path to build dir containing test/unittest and duckdb")
-    p.add_argument("--port", type=int, default=DEFAULT_PORT, help="TCP port for the quack sidecar")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT, help="port of the first worker, the others have the next ports")
+    p.add_argument("--workers", type=int, default=default_workers(), help="tests to run at once (default 75%% of the CPUs)")
     p.add_argument("--token", default=DEFAULT_TOKEN, help="auth token for quack_serve")
     p.add_argument("--no-skip-list", action="store_true", help="ignore skip_tests in quack.json (run them anyway)")
     p.add_argument("--stop-on-fail", action="store_true", help="stop after the first failing/timeout test")
@@ -341,10 +366,9 @@ def main() -> int:
     # per-test temp dir (not ~/.duckdb) while quack.json disables autoloading — so on_init's
     # `LOAD quack` can't find it. Bake an explicit install of the locally-built quack (from the
     # build repository) into on_init so each test resolves it into its own extension dir.
-    effective_config_path = build_dir / "quack_config_effective.json"
     cfg = json.loads(config_path.read_text())
     cfg["on_init"] = f"FORCE INSTALL quack FROM '{local_extension_repo}'; " + cfg["on_init"]
-    effective_config_path.write_text(json.dumps(cfg))
+    connection = next(v["env_value"] for v in cfg["test_env"] if v["env_name"] == "DUCKLAKE_CONNECTION")
 
     if not args.no_install:
         if not list(local_extension_repo.rglob("quack.duckdb_extension")):
@@ -401,14 +425,19 @@ def main() -> int:
         print(f"# {len(selected)} test(s); {skipped_by_config} skipped via quack.json", file=sys.stderr)
         return 0
 
-    if port_in_use(args.port):
-        print(
-            f"error: port {args.port} already in use — stop the existing process first",
-            file=sys.stderr,
-        )
-        return 2
+    workers = create_workers(max(1, min(args.workers, len(selected))), args.port, build_dir, cfg)
+    for worker in workers:
+        if port_in_use(worker.port):
+            print(
+                f"error: port {worker.port} already in use — stop the existing process first",
+                file=sys.stderr,
+            )
+            return 2
 
-    print(f"running {len(selected)} test(s); {skipped_by_config} skipped via quack.json", flush=True)
+    print(
+        f"running {len(selected)} test(s) on {len(workers)} worker(s); {skipped_by_config} skipped via quack.json",
+        flush=True,
+    )
     print(f"build dir: {build_dir}", flush=True)
     print("-" * 72, flush=True)
 
@@ -416,43 +445,53 @@ def main() -> int:
     counts = {"passed": 0, "failed": 0, "timeout": 0, "infra": 0, "skipped": 0}
     overall_start = time.monotonic()
 
-    for idx, test_path in enumerate(selected, 1):
-        rel = test_path.relative_to(REPO_ROOT)
-        prefix = f"[{idx:>4}/{len(selected)}]"
-        sys.stdout.write(f"{prefix} {rel} ... ")
-        sys.stdout.flush()
+    lock = threading.Lock()
+    stop = threading.Event()
+    # Only the worker on the port of quack.json runs the tests that name it, and it runs them first
+    named_worker = next((worker for worker in workers if connection.endswith(f":{worker.port}")), None)
+    named = deque(t for t in selected if named_worker is not None and names_connection(t, connection))
+    shared = deque(t for t in selected if t not in set(named))
 
-        result = run_one_test(
-            unittest_bin=unittest_bin,
-            config_path=effective_config_path,
-            test_path=test_path,
-            duckdb_bin=duckdb_bin,
-            port=args.port,
-            token=args.token,
-            timeout=args.timeout,
-            local_extension_repo=local_extension_repo,
-        )
-        results.append(result)
-        counts[result.status] = counts.get(result.status, 0) + 1
+    def next_test(worker: Worker) -> Path | None:
+        with lock:
+            if named and worker is named_worker:
+                return named.popleft()
+            return shared.popleft() if shared else None
 
-        marker = {
-            "passed": "ok",
-            "failed": "FAIL",
-            "timeout": "TIMEOUT",
-            "infra": "INFRA",
-            "skipped": "skip",
-        }.get(result.status, result.status)
-        print(f"{marker} ({result.duration:.2f}s)", flush=True)
-        if result.status != "passed" and result.detail:
-            print("=" * 72, flush=True)
-            print(f"FAILURE: {rel}", flush=True)
-            print("-" * 72, flush=True)
-            print(result.detail, flush=True)
-            print("=" * 72, flush=True)
+    def report(result: TestResult) -> None:
+        with lock:
+            results.append(result)
+            counts[result.status] = counts.get(result.status, 0) + 1
+            marker = {
+                "passed": "ok",
+                "failed": "FAIL",
+                "timeout": "TIMEOUT",
+                "infra": "INFRA",
+                "skipped": "skip",
+            }.get(result.status, result.status)
+            rel = result.path.relative_to(REPO_ROOT)
+            print(f"[{len(results):>4}/{len(selected)}] {rel} ... {marker} ({result.duration:.2f}s)", flush=True)
+            if result.status != "passed" and result.detail:
+                print("=" * 72, flush=True)
+                print(f"FAILURE: {rel}", flush=True)
+                print("-" * 72, flush=True)
+                print(result.detail, flush=True)
+                print("=" * 72, flush=True)
+            if args.stop_on_fail and result.status in {"failed", "timeout", "infra"} and not stop.is_set():
+                print("--stop-on-fail set; aborting after first failure", flush=True)
+                stop.set()
 
-        if args.stop_on_fail and result.status in {"failed", "timeout", "infra"}:
-            print("--stop-on-fail set; aborting after first failure", flush=True)
-            break
+    def run_worker(worker: Worker) -> None:
+        while not stop.is_set() and (test_path := next_test(worker)) is not None:
+            report(run_one_test(unittest_bin, worker, test_path, duckdb_bin, args.token, args.timeout))
+
+    with ThreadPoolExecutor(len(workers)) as executor:
+        try:
+            for future in [executor.submit(run_worker, worker) for worker in workers]:
+                future.result()
+        except BaseException:
+            stop.set()
+            raise
 
     overall = time.monotonic() - overall_start
     total = len(results)
