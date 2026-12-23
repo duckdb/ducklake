@@ -38,11 +38,6 @@ CALL dev.set_option('parquet_compression', 'zstd')
 ----
 A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
 
-statement error
-CALL ducklake_flush_inlined_data('dev')
-----
-A DuckLake attached at a branch does not support flushing inlined data yet
-
 foreach change create drop
 
 statement error
@@ -58,7 +53,12 @@ CALL ducklake_create_branch('dev', 'kid', from_branch => 'dev')
 ----
 DuckLake REST catalogs do not support the from_branch option
 
-# a CHECKPOINT is refused with the text of the catalog at the branch
+# a flush and a CHECKPOINT are refused with the text of the catalog at the branch
+statement error
+CALL ducklake_flush_inlined_data('dev')
+----
+Maintaining a branch through a DuckLake REST server is not supported yet
+
 statement error
 CHECKPOINT dev
 ----
