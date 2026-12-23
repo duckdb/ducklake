@@ -1094,6 +1094,8 @@ public:
 	//! The statements that let the delete files of a merged branch stand in for the delete files of main
 	static string ReplaceMergedDeleteFilesSql(const vector<DuckLakeMergedDeleteFile> &files, idx_t branch_id,
 	                                          idx_t fork, const string &data_path, const string &separator);
+	//! The statement that gives the end event of a delete file of a branch to the file written in its place
+	static string MoveDeleteFileEndSql(idx_t branch_id, DataFileIndex predecessor, DataFileIndex successor);
 	//! The statement that reads the data file events of a branch
 	static string MergedDataFilesQuery(idx_t branch_id);
 	//! The statement that reads the column stats of the given data files in the columns of the stats of a table

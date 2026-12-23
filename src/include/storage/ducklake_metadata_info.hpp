@@ -415,6 +415,8 @@ struct DuckLakeMergedDeleteFile {
 	idx_t begin_snapshot = 0;
 	//! The newest snapshot the file holds, set when it holds deletions of more than one snapshot
 	optional_idx partial_max;
+	//! The snapshot at which the branch ended the file, as a rewrite of its data file does
+	optional_idx end_snapshot;
 	//! What a reader of the file and the writer of its successor need
 	DeleteFileFormat format = DeleteFileFormat::PARQUET;
 	idx_t file_size_bytes = 0;
