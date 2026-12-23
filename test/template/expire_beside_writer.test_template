@@ -22,9 +22,11 @@ onlyif threadid=0
 statement ok
 EXECUTE insert_rows({i})
 
+# after a hundred rounds they get slow, so the INSERTs go on for half a minute unless the expiries are done
 onlyif threadid=0
 statement ok
-SELECT write_log('inserted')
+SELECT write_log('inserted'), sleep_ms(CASE WHEN {i} > 100 AND NOT EXISTS (
+	SELECT 1 FROM duckdb_logs() WHERE message = 'expiries done') THEN 100 ELSE 0 END)
 
 endloop
 
@@ -46,11 +48,16 @@ onlyif threadid=1
 statement ok
 BEGIN
 
+# the read sets the snapshot of the transaction, on a Quack catalog the expiry alone does not
+onlyif threadid=1
+statement ok
+SELECT count(*) FROM dl.t
+
 onlyif threadid=1
 statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())
 
-# INSERTs that commit meanwhile take the snapshot id of the expiry, so it always needs a retry
+# the INSERTs that commit meanwhile take its snapshot id, so the expiry needs a retry if its catalog has version 2.0
 onlyif threadid=1
 query I
 WITH RECURSIVE gate(done, seen, i, z) AS (
