@@ -31,7 +31,7 @@ SET VARIABLE time_behind_main_2 = (SELECT snapshot_time FROM ducklake_snapshots(
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
-# nothing commits on a branch yet, dev holds the snapshots 3 to 7 by hand and each adds a file with ten times its id
+# dev holds the snapshots 3 to 7 by hand and each adds a file with ten times its id
 loop k 3 8
 
 statement ok

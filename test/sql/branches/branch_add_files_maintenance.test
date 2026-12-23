@@ -1,0 +1,108 @@
+# name: test/sql/branches/branch_add_files_maintenance.test
+# description: maintenance of a branch treats a file the branch added as one it wrote, the cleanup deletes it once ended
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+COPY (SELECT * FROM (VALUES (10, 'x'), (11, 'y'), (12, 'z')) v(i, j))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet'
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
+
+statement ok
+INSERT INTO dev.t VALUES (13, 'w')
+
+# a merge of files takes the added file and the file the branch wrote
+query IIII
+SELECT * FROM ducklake_merge_adjacent_files('dev')
+----
+main	t	2	1
+
+query III
+SELECT i, j, rowid FROM dev.t ORDER BY rowid
+----
+1	a	0
+2	b	1
+10	x	2
+11	y	3
+12	z	4
+13	w	5
+
+# in the merged file the rows keep the snapshots they were added and inserted at
+query II
+SELECT i, snapshot_id FROM dev.t WHERE i >= 10 ORDER BY i
+----
+10	3
+11	3
+12	3
+13	4
+
+# a delete and a rewrite on the merged file
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+main	t	1	1
+
+# the expiry and the cleanup of the branch delete what the branch ended, the added file among it
+statement ok
+CALL ducklake_expire_snapshots('dev', older_than => now())
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 3
+----
+0
+
+statement ok
+CALL ducklake_cleanup_old_files('dev', cleanup_all => true)
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added*.parquet')
+----
+0
+
+query III
+SELECT i, j, rowid FROM dev.t ORDER BY rowid
+----
+1	a	0
+2	b	1
+10	x	2
+12	z	4
+13	w	5
+
+query III
+SELECT i, j, rowid FROM dl.t ORDER BY rowid
+----
+1	a	0
+2	b	1
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
