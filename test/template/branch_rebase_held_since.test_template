@@ -23,7 +23,7 @@ CALL ducklake_create_branch('dl', '{event}_{form}', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {event}_{form} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH '{event}_{form}')
+    METADATA_CATALOG '{writer_catalog}', BRANCH '{event}_{form}', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch commits two files as its snapshots 4 and 5
 statement ok
@@ -235,7 +235,7 @@ CALL ducklake_create_branch('dl', '{function}_{form}', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {function}_{form} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH '{function}_{form}')
+    METADATA_CATALOG '{writer_catalog}', BRANCH '{function}_{form}', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO {function}_{form}.t VALUES (10)
@@ -407,7 +407,7 @@ CALL ducklake_create_branch('dl', 'shared_main', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shared_main (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'shared_main')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'shared_main', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO shared_main.t VALUES (10)
@@ -521,7 +521,7 @@ CALL ducklake_create_branch('dl', 'shared_own', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shared_own (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'shared_own')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'shared_own', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO shared_own.t VALUES (10)
@@ -635,7 +635,7 @@ CALL ducklake_create_branch('dl', 'expired', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS expired (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'expired')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'expired', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO expired.t VALUES (10)
@@ -676,7 +676,7 @@ CALL ducklake_create_branch('dl', 'own_base', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own_base (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'own_base')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'own_base', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO own_base.t VALUES (10)
@@ -800,7 +800,7 @@ CALL ducklake_create_branch('dl', 'lost_name', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lost_name (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'lost_name')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'lost_name', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO lost_name.t VALUES (10)
