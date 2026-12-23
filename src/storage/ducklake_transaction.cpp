@@ -1930,12 +1930,17 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	// an expiry reads more in an attempt than a small commit needs in all, so its retry runs without other attempts
 	CommitAttemptGuard attempt_guard;
-	context.begin_first_attempt = [&]() {
+	auto &commit_attempt_lock = ducklake_catalog.GetCommitAttemptLock();
+	context.try_join_attempts = [&]() {
 		// waiting here could deadlock, the metadata transaction is already open
-		attempt_guard.shared =
-		    annotated_shared_lock<StorageLock>(ducklake_catalog.GetCommitAttemptLock(), std::try_to_lock);
-		if (!attempt_guard.shared) {
-			throw TransactionException("Transaction conflict: another connection commits an expiry of snapshots");
+		attempt_guard.shared = annotated_shared_lock<StorageLock>(commit_attempt_lock, std::try_to_lock);
+		return attempt_guard.shared.owns_lock();
+	};
+	context.wait_for_attempts = [&]() {
+		if (ExpiresSnapshotsOnCommit()) {
+			attempt_guard.alone = annotated_unique_lock<StorageLock>(commit_attempt_lock);
+		} else {
+			attempt_guard.shared = annotated_shared_lock<StorageLock>(commit_attempt_lock);
 		}
 	};
 	context.commit_connection = [&]() {
@@ -1954,13 +1959,6 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		option_lock_failed = false;
 		inlined_inserts.clear();
 		metadata_manager->ClearInlinedTableCaches();
-		// taken before the metadata transaction, which must see what the attempts ahead of it committed
-		auto &commit_attempt_lock = ducklake_catalog.GetCommitAttemptLock();
-		if (ExpiresSnapshotsOnCommit()) {
-			attempt_guard.alone = annotated_unique_lock<StorageLock>(commit_attempt_lock);
-		} else {
-			attempt_guard.shared = annotated_shared_lock<StorageLock>(commit_attempt_lock);
-		}
 		connection->BeginTransaction();
 		snapshot.reset();
 	};

@@ -165,7 +165,7 @@ void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLa
 		}
 		throw;
 	}
-	// the attempts that the server makes for this commit share the lock as well
+	// the attempts of the server share the lock as well, it has no transaction open that the wait could block
 	auto attempt_guard = transaction.GetCatalog().GetCommitAttemptLock().GetSharedLock();
 	auto result = Query(batch);
 	if (!result) {

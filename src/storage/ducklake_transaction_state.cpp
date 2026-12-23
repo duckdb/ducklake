@@ -5096,6 +5096,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		// the entries of the transaction do not change between the attempts
 		numbered_tables = GetNumberedTables();
 	}
+	idx_t started_over = 0;
 	for (idx_t i = 0;; i++) {
 		bool can_retry;
 		bool retryable_metadata_error = false;
@@ -5151,9 +5152,6 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			if (!wrote_snapshot && !context.locks_config_options) {
 				CommitMetadata(*this, context, error_after_commit, commit_sent);
 				break;
-			}
-			if (wrote_snapshot && i == 0) {
-				context.begin_first_attempt();
 			}
 			for (auto &snapshot : expired_snapshots) {
 				attempt_changes.expired_snapshots.insert(snapshot.id);
@@ -5216,6 +5214,14 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				batch_queries += changes;
 				batch_queries += WriteSnapshotChanges(commit_state, attempt_changes, context);
 			}
+			if (wrote_snapshot && i == 0 && !context.try_join_attempts()) {
+				// an expiry retries, the attempt starts over after it and uses up none of its own retries
+				context.try_rollback();
+				context.wait_for_attempts();
+				context.prepare_retry();
+				started_over++;
+				continue;
+			}
 			// on a catalog that commits each statement, running the batch already sends the commit
 			commit_sent = context.publishes_with_batch;
 			auto res = context.execute_commit_batch(commit_snapshot, batch_queries);
@@ -5272,7 +5278,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			}
 			// We perform one initial attempt plus up to max_retry_count retries. Since i is the
 			// zero-based attempt index, we are done retrying once i reaches max_retry_count.
-			bool finished_retrying = i >= retry_config.max_retry_count;
+			bool finished_retrying = i - started_over >= retry_config.max_retry_count;
 			if (retry_on_error && finished_retrying &&
 			    FindConflictWithOtherCommits(transaction_changes, context, error)) {
 				retry_on_error = false;
@@ -5312,6 +5318,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			std::this_thread::sleep_for(std::chrono::milliseconds(sleep_amount));
 #endif
 
+			context.wait_for_attempts();
 			// retry the transaction (with a new snapshot id)
 			// clear the inlined table caches - the rollback undid any table creation from the previous attempt
 			context.prepare_retry();
