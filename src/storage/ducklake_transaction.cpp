@@ -1960,7 +1960,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		}
 		annotated_shared_lock<StorageLock> no_expiry_retries(commit_attempt_lock);
 		if (!writes_before_batch) {
-			// the next expiry waits for the attempt, so a series of expiries does not starve the commit
+			// the retry of the next expiry waits for this attempt, so it cannot send the commit back again
 			attempt_guard.shared = std::move(no_expiry_retries);
 		}
 	};
