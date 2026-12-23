@@ -75,16 +75,13 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 2	kid	1	3
 3	dev	0	2
 
-# kid was never reset, it continues from the commits the reset of dev kept
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
+# kid was never reset, it alone reads the commit the reset of dev kept and would merge it with its own
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', dry_run => true)
 ----
-Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
-
-statement error
-CALL ducklake_merge_branch('dl', 'kid')
-----
-Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
+3	5
+4	6
+5	7
 
 # the new dev commits and merges, the old row of the name and kid are no part of it
 statement ok

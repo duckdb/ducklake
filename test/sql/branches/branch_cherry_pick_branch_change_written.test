@@ -1,0 +1,259 @@
+# name: test/sql/branches/branch_cherry_pick_branch_change_written.test
+# description: a commit of main picks and drops two written branches, one picks, resets one and drops an unwritten one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 1), (2, 2), (3, 3), (4, 4)
+
+# one, two, own and idle have the ids 1 to 4 and continue from snapshot 2 of main, idle never commits
+foreach name one two own idle
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+endloop
+
+foreach name one two own
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# one and two commit their snapshots 3 and 4 through their attaches, a data file and a delete file on the file of main
+statement ok
+INSERT INTO one.t VALUES (10, 10)
+
+statement ok
+DELETE FROM one.t WHERE id = 1
+
+statement ok
+INSERT INTO two.t VALUES (20, 20)
+
+statement ok
+DELETE FROM two.t WHERE id = 2
+
+# own commits its snapshots 3 to 5, two data files and a delete file
+statement ok
+INSERT INTO own.t VALUES (30, 30)
+
+statement ok
+INSERT INTO own.t VALUES (31, 31)
+
+statement ok
+DELETE FROM own.t WHERE id = 3
+
+foreach name one two own
+
+statement ok
+DETACH {name}
+
+endloop
+
+# the lake holds eight files and none is scheduled
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	8
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# one transaction picks a commit of each written branch and drops two and then one
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'one', 3)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'two', 4)
+----
+main	t	0	0	1
+
+statement ok
+CALL ducklake_drop_branch('lake', 'two')
+
+statement ok
+CALL ducklake_drop_branch('lake', 'one')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the listing of the data files and that of the delete files name both rows once, in the order of the calls
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%f.data_file_id, f.table_id, f.path, f.path_is_relative%' ||
+                                         'branch_id IN (2, 1)%branch_id NOT IN (2, 1)%'),
+       count(*) FILTER (WHERE query LIKE '%f.delete_file_id, f.table_id, f.path, f.path_is_relative%' ||
+                                         'branch_id IN (2, 1)%branch_id NOT IN (2, 1)%'),
+       count(*)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'
+----
+1	1	2
+
+# the commit is one snapshot of main with the two picks and the two drops
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 6 ORDER BY snapshot_id
+----
+7	{tables_inserted_into=[1], tables_deleted_from=[1], branches_dropped=[one, two]}
+
+# main reads the picked insert under a new row id and no longer the row the picked delete removed
+query III
+SELECT rowid, id, a FROM lake.t ORDER BY rowid
+----
+0	1	1
+2	3	3
+3	4	4
+8	10	10
+
+# the rows of both branches are gone, none stays without a name
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	own	0	2
+4	idle	0	2
+
+# the four files of the two rows are scheduled, the picks wrote a data file and a delete file of main
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file)
+----
+4	4	2
+
+# every file on disk is one of them
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+10
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# one transaction picks snapshot 4 of own, resets own to its snapshot 3 and drops idle
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'own', 4)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_reset_branch('lake', 'own', version => 3)
+
+statement ok
+CALL ducklake_drop_branch('lake', 'idle')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the batch deletes the row of idle alone, no file is listed and none is scheduled
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch WHERE branch_id = 4;')),
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_files_scheduled_for_deletion%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0	0
+
+# the commit is one snapshot of main with the pick, the reset and the drop
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 7 ORDER BY snapshot_id
+----
+8	{tables_inserted_into=[1], branches_created=[own], branches_dropped=[idle, own]}
+
+# main reads the row of the snapshot above the target of the reset
+query III
+SELECT rowid, id, a FROM lake.t ORDER BY rowid
+----
+0	1	1
+2	3	3
+3	4	4
+8	10	10
+9	31	31
+
+# the row of own stays without a name with its three snapshots, the name continues from its snapshot 3
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	NULL	0	2
+5	own	3	3
+
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id <> 0
+GROUP BY branch_id ORDER BY branch_id
+----
+3	[3, 4, 5]
+
+# no file was scheduled or removed, the pick wrote one data file
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file)
+----
+4	5	2
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+11
+
+include test/template/branch_write_invariants.test_template
+
+# the cleanup removes the four scheduled files and no file that main or own reads
+statement ok
+CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'own', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')), (SELECT list(id ORDER BY id) FROM own.t)
+----
+7	[1, 2, 3, 4, 30]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 3, 4, 10, 31]
+
+statement ok
+DETACH own
+
+statement ok
+DETACH lake
