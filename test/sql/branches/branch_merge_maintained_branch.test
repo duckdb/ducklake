@@ -89,10 +89,14 @@ SELECT files_processed, files_created FROM ducklake_rewrite_data_files('rewritte
 ----
 1	1
 
-statement error
-CALL ducklake_merge_branch('dl', 'rewritten')
+# the rewrite is no obstacle, the dry run lists its snapshots and moves none
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'rewritten',
+    dry_run => true)
 ----
-snapshot 11 of the branch flushed inlined data or rewrote data files
+9	10	0	NULL
+10	11	0	NULL
+11	12	0	NULL
 
 query I
 SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
