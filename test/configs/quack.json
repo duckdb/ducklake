@@ -182,7 +182,8 @@
         "test/sql/branches/branch_rebase_reset_held_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_stale_transaction_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_transaction_at_fork_read_committed_postgres.test",
-        "test/sql/branches/branch_write_read_committed_rule_postgres.test"
+        "test/sql/branches/branch_write_read_committed_rule_postgres.test",
+        "test/sql/partitioning/postgres_identity_partition_lookup.test"
       ]
     },
     {
@@ -543,7 +544,8 @@
     {
       "reason": "Closes the external access of the session, which a Quack client needs to reach its server",
       "paths": [
-        "test/sql/branches/branch_cherry_pick_orphan_cleanup.test"
+        "test/sql/branches/branch_cherry_pick_orphan_cleanup.test",
+        "test/sql/data_inlining/flush_failure_removes_delete_files.test"
       ]
     },
     {
