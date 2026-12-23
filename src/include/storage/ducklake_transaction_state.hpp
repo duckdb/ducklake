@@ -57,9 +57,7 @@ struct DuckLakeCommitContext {
 	std::function<void(idx_t)> set_delete_commit_snapshot = [](idx_t) {
 	};
 	//! Wraps the drops of the inlined data tables of a branch, on Postgres they do not wait for a reader
-	std::function<string(const string &)> bounded_lock_wait_sql = [](const string &statements) {
-		return statements;
-	};
+	std::function<string(const string &)> bounded_lock_wait_sql;
 	//! Executes the batched snapshot/changes SQL against the metadata DB.
 	std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string &)> execute_commit_batch;
 	//! Classifies metadata-catalog errors that are safe to retry.
