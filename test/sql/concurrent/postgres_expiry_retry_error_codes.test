@@ -1,5 +1,5 @@
 # name: test/sql/concurrent/postgres_expiry_retry_error_codes.test
-# description: The retry of an expiry starts over when a table it reads is locked and ends when the server cancels it
+# description: The retry of an expiry starts over when it cannot get a lock and ends when the server cancels it
 # group: [concurrent]
 
 require ducklake
@@ -85,6 +85,25 @@ statement ok
 CALL postgres_execute('meta', 'ALTER SEQUENCE snapshots_sent RESTART')
 
 endloop
+
+# the server cancels the retry while it waits for the lock on the snapshots
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c statement_timeout=1s''' AS canceled (
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL postgres_execute('meta', 'LOCK TABLE ducklake_snapshot IN ROW EXCLUSIVE MODE')
+
+statement error
+CALL ducklake_expire_snapshots('canceled', older_than => now())
+----
+canceling statement due to statement timeout
+
+statement ok con2
+ROLLBACK
 
 statement ok
 CALL postgres_execute('meta', 'DROP FUNCTION fail_first_attempt(), fail_second_attempt(VARCHAR) CASCADE')
