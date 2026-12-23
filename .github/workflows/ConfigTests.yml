@@ -143,9 +143,10 @@ jobs:
       env:
         DUCKDB_TPCH_ANSWERS_DIR: ${{ github.workspace }}/duckdb/extension/tpch/dbgen/answers
       run: |
-        python3 duckdb/scripts/ci/run_tests.py build/release/test/unittest --workers 1 \
-          --test-config ../test/configs/rest.json --test-dir duckdb --test-root test
+        python3 scripts/run_sharded_tests.py --resource 19877 --test-config test/configs/rest.json \
+          --test-dir duckdb --test-root test
 
     - name: Test DuckLake over REST
       run: |
-        build/release/test/unittest --test-config test/configs/rest_ducklake.json "~[.]test/sql/*"
+        python3 scripts/run_sharded_tests.py --resource 19878 --test-config test/configs/rest_ducklake.json \
+          "~[.]test/sql/*"
