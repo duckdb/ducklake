@@ -23,8 +23,8 @@ jobs:
     env:
       VCPKG_TARGET_TRIPLET: 'x64-linux-release'
       GEN: ninja
-      VCPKG_FEATURE_FLAGS: "-binarycaching"
       VCPKG_TOOLCHAIN_PATH: ${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg-cache,readwrite
       PIP_BREAK_SYSTEM_PACKAGES: 1
       BUILD_EXTENSION_TEST_DEPS: full
       S3_TEST_SERVER_AVAILABLE: 1
@@ -60,6 +60,20 @@ jobs:
           ninja --version
           cmake --version
 
+      # A new runner image can have another compiler, which vcpkg builds the packages again for
+      - name: Get the runner image
+        id: image
+        run: |
+          echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the vcpkg packages
+        uses: actions/cache@v5
+        with:
+          path: vcpkg-cache
+          key: >-
+            vcpkg-seaweedfs-${{ steps.image.outputs.version }}-${{ hashFiles('vcpkg.json', '.github/duckdb-version',
+            '.github/workflows/SeaweedFS.yml') }}
+
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@v11.1
         with:
@@ -71,6 +85,7 @@ jobs:
         with:
           key: seaweedfs
           save: ${{ github.ref == 'refs/heads/main' || github.repository != 'duckdb/ducklake' }}
+          evict-old-files: job
 
       - name: Build extension
         env:
