@@ -375,12 +375,13 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 	return false;
 }
 
-void PostgresMetadataManager::HoldSnapshotId(const DuckLakeSnapshot &commit_snapshot) {
-	// an insert of the same key waits for the end of this transaction, also once the row is deleted again
-	auto query = InsertSnapshotSql(true);
-	query += "DELETE FROM {METADATA_CATALOG}.ducklake_snapshot "
-	         "WHERE snapshot_id = {SNAPSHOT_ID} AND branch_id = {BRANCH_ID};";
-	Execute(commit_snapshot, query)->ThrowIfError("Failed to flush changes into DuckLake: ");
+bool PostgresMetadataManager::TryLockSnapshotTable() {
+	// every commit inserts into the table, and a transaction whose first statement is the lock sees those it waited for
+	// other commits queue behind a lock that waits, so it does not wait long for a transaction that stays open
+	string query = "SET LOCAL lock_timeout = '1s';"
+	               "LOCK TABLE {METADATA_CATALOG}.ducklake_snapshot IN SHARE ROW EXCLUSIVE MODE;"
+	               "SET LOCAL lock_timeout = DEFAULT;";
+	return !Execute(DuckLakeSnapshot(), query)->HasError();
 }
 
 unordered_set<string> PostgresMetadataManager::ListInlinedDeletionTables() {

@@ -40,10 +40,9 @@ struct DuckLakeCommitContext {
 	//! Returns the latest snapshot for the first commit attempt.
 	std::function<DuckLakeSnapshot()> get_snapshot;
 	//! What the expiries of the transaction delete in the commit attempt, read after the latest snapshot
-	std::function<DuckLakeExpiry(idx_t, const DuckLakeSnapshot &)> get_expired_snapshots =
-	    [](idx_t, const DuckLakeSnapshot &) {
-		    return DuckLakeExpiry();
-	    };
+	std::function<DuckLakeExpiry(idx_t, idx_t)> get_expired_snapshots = [](idx_t, idx_t) {
+		return DuckLakeExpiry();
+	};
 	//! Deletes the metadata that only the expired snapshots referenced, after the batch that deleted them
 	std::function<void(const vector<DuckLakeSnapshotInfo> &)> cleanup_expired_snapshots =
 	    [](const vector<DuckLakeSnapshotInfo> &) {
@@ -94,6 +93,9 @@ struct DuckLakeCommitContext {
 	};
 	//! Waits until the next attempt can run beside the others, before its metadata transaction begins.
 	std::function<void()> wait_for_attempts = []() {
+	};
+	//! Runs in the metadata transaction of a retried attempt before the attempt reads anything.
+	std::function<void()> begin_retry = []() {
 	};
 	//! Writes again what the transaction wrote to the metadata before its commit, in a retried attempt.
 	std::function<void()> rewrite_before_retry = []() {

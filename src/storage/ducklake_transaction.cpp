@@ -1833,9 +1833,17 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	vector<DuckLakeSnapshotInfo> committed_expiry;
 	bool expired_by_statements = false;
 	if (ExpiresSnapshotsOnCommit()) {
-		context.get_expired_snapshots = [&](idx_t attempt, const DuckLakeSnapshot &commit_snapshot) {
+		context.get_expired_snapshots = [&](idx_t attempt, idx_t latest_snapshot_id) {
 			expired_by_statements = attempt == 0 && !metadata_manager->CommitsEachStatement();
-			return ExpiredSnapshotsForCommit(attempt, commit_snapshot);
+			return ExpiredSnapshotsForCommit(attempt, latest_snapshot_id);
+		};
+		context.begin_retry = [&]() {
+			// another process would commit while this attempt reads what to expire
+			if (!metadata_manager->TryLockSnapshotTable()) {
+				// an attempt without the lock can still succeed
+				connection->Rollback();
+				connection->BeginTransaction();
+			}
 		};
 		context.cleanup_expired_snapshots = [&](const vector<DuckLakeSnapshotInfo> &expired) {
 			if (expired_by_statements) {
@@ -2980,13 +2988,13 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshots(const DuckLake
 	return ExpireSnapshotsNow(filter);
 }
 
-DuckLakeExpiry DuckLakeTransaction::ExpiredSnapshotsForCommit(idx_t attempt, const DuckLakeSnapshot &commit_snapshot) {
+DuckLakeExpiry DuckLakeTransaction::ExpiredSnapshotsForCommit(idx_t attempt, idx_t latest_snapshot_id) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	DuckLakeExpiry result;
 	if (attempt == 0 && !GetMetadataManager().CommitsEachStatement()) {
 		// the statements expired in the metadata transaction of the first attempt
 		bool expired = !expired_in_transaction.empty() || !state->expired_snapshot_tags.empty();
-		if (expired && expiry_snapshot_id.GetIndex() + 1 != commit_snapshot.snapshot_id) {
+		if (expired && expiry_snapshot_id.GetIndex() != latest_snapshot_id) {
 			throw TransactionException(
 			    "Transaction conflict: a concurrent commit preceded the commit of the snapshot expiry");
 		}
@@ -2996,8 +3004,6 @@ DuckLakeExpiry DuckLakeTransaction::ExpiredSnapshotsForCommit(idx_t attempt, con
 		}
 		return result;
 	}
-	// another process would take the id while this one reads what to expire
-	GetMetadataManager().HoldSnapshotId(commit_snapshot);
 	// expiring deletes inlined rows by their snapshot columns so the catalog version must be current
 	GetMetadataManager().GetSnapshot();
 	// a retry selects the expired tags again from the latest tags

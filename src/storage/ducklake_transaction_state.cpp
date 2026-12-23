@@ -5109,6 +5109,9 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		try {
 			can_retry = false;
 			merge_refused = false;
+			if (i > 0) {
+				context.begin_retry();
+			}
 			context.verify_branch_writes();
 			if (i > 0 || files_owned_by_client || attempt_changes.HasRefChanges() || !picked_commits.empty()) {
 				// a retry, a commit of catalog-wide names, a pick or one from a client's older snapshot checks first
@@ -5144,7 +5147,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				context.rewrite_before_retry();
 			}
 			// read after the latest snapshot, so a commit the expiry does not see takes the id of the new snapshot
-			auto expiry = context.get_expired_snapshots(i, commit_snapshot);
+			auto expiry = context.get_expired_snapshots(i, commit_snapshot.snapshot_id - 1);
 			auto &expired_snapshots = expiry.snapshots;
 			// a commit of options alone, or of an expiry with nothing left to expire, writes no snapshot
 			wrote_snapshot = context.write_snapshot &&
