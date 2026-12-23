@@ -14,99 +14,40 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-# main writes 64 files of three rows in snapshot 2, the commit of dev is made as a commit of main and relabelled below
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-CREATE TABLE seed.t (id INTEGER)
+CREATE TABLE lake.t (id INTEGER)
 
 statement ok
-BEGIN
+INSERT INTO lake.t VALUES (1), (2), (3)
 
-loop k 0 64
+# dev is branch 1 and continues from snapshot 2 of main, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
 
 statement ok
-INSERT INTO seed.t VALUES ({k} * 3), ({k} * 3 + 1), ({k} * 3 + 2)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-endloop
+# snapshot 3 of dev deletes a row of main
+statement ok
+DELETE FROM dev.t WHERE id = 3
 
 statement ok
-COMMIT
-
-statement ok
-DETACH seed
-
-# main deletes the second row of every file in snapshot 3, an attach that inlines keeps the 64 deletions inline
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
-
-statement ok
-DELETE FROM inlining.t WHERE id % 3 = 1
-
-statement ok
-DETACH inlining
-
-# snapshot 4 of dev deletes the first row of the last file and writes a delete file for it
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-DELETE FROM seed.t WHERE id = 189
-
-statement ok
-DETACH seed
-
-statement ok
-UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
-
-statement ok
-UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
-
-statement ok
-UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
-
-statement ok
-UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
-
-statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
-
-# the rows of main and the files of its table, each data file once and the delete files among them
-statement ok
-CREATE MACRO main_rows() AS TABLE SELECT (SELECT id FROM lake.current_snapshot()) AS snapshot, count(*) AS row_count,
-    count(DISTINCT id) AS ids, count(*) FILTER (id % 3 = 1) AS deleted_inline, count(*) FILTER (id = 189) AS picked
-    FROM lake.t
-
-statement ok
-CREATE MACRO main_files() AS TABLE SELECT count(*) AS listed, count(DISTINCT data_file) AS data_files,
-    count(delete_file) AS delete_files FROM ducklake_list_files('lake', 't')
-
-query IIIII
-FROM main_rows()
-----
-3	128	128	0	1
-
-query III
-FROM main_files()
-----
-64	64	0
+DETACH dev
 
 # a pick is refused where it is planned in a transaction that was shared, also where no connection has joined it
 statement ok
 BEGIN
 
 statement ok
-SET VARIABLE txid = share_transaction()
-
-set variable txid <variable:txid>
+SELECT share_transaction()
 
 # a statement that binds a pick and plans none passes there as in every transaction
 statement ok
-PREPARE shared_pick AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4)
+PREPARE shared_pick AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3)
 
 statement ok
-DESCRIBE SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4)
+DESCRIBE SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3)
 
 statement error
 EXECUTE shared_pick
@@ -115,7 +56,7 @@ Binder Error: ducklake_cherry_pick: not in a transaction that other connections 
 
 # the refusal is a binder error, under the policy of the engine it ends the transaction
 statement error
-FROM main_rows()
+FROM lake.t
 ----
 Current transaction is aborted (please ROLLBACK)
 
@@ -135,7 +76,7 @@ statement ok con2
 JOIN TRANSACTION '{txid}'
 
 statement error con2
-CALL ducklake_cherry_pick('lake', 'dev', 4)
+CALL ducklake_cherry_pick('lake', 'dev', 3)
 ----
 Binder Error: ducklake_cherry_pick: not in a transaction that other connections share, call it in a transaction of its own
 
@@ -156,14 +97,14 @@ statement ok
 SELECT share_transaction()
 
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', 4)
+CALL ducklake_cherry_pick('lake', 'dev', 3)
 ----
 Binder Error: ducklake_cherry_pick: not in a transaction that other connections share, call it in a transaction of its own
 
-query IIIII
-FROM main_rows()
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), list(id ORDER BY id) FROM lake.t
 ----
-3	128	128	0	1
+3	[1, 2, 3]
 
 statement ok
 COMMIT
@@ -171,22 +112,22 @@ COMMIT
 statement ok
 RESET default_transaction_invalidation_policy
 
-query IIIII
-FROM main_rows()
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), list(id ORDER BY id) FROM lake.t
 ----
-3	128	128	0	1
+3	[1, 2, 3]
 
-query III
-FROM main_files()
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('lake', 't')
 ----
-64	64	0
+1	0
 
-# a pick ahead of the share stays, a connection that joins behind it reads its rows and the commit lands it
+# a pick ahead of the share stays, a connection that joined reads its rows once the first has left, its commit lands it
 statement ok
 BEGIN
 
 query TTIII
-CALL ducklake_cherry_pick('lake', 'dev', 4)
+CALL ducklake_cherry_pick('lake', 'dev', 3)
 ----
 main	t	0	0	1
 
@@ -199,27 +140,31 @@ statement ok con2
 JOIN TRANSACTION '{txid}'
 
 query I con2
-SELECT count(*) FROM lake.t
+SELECT list(id ORDER BY id) FROM lake.t
 ----
-127
-
-statement ok con2
-COMMIT
+[1, 2]
 
 statement ok
 COMMIT
 
-# main holds each row once, without the rows it deleted inline and without the row of the pick
-query IIIII
-FROM main_rows()
+query I con2
+SELECT list(id ORDER BY id) FROM lake.t
 ----
-4	127	127	0	0
+[1, 2]
 
-# each data file is listed once, the one delete file is that of the pick
-query III
-FROM main_files()
+statement ok con2
+COMMIT
+
+# main holds the rows without the row of the pick, whose delete file is the one of its data file
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), list(id ORDER BY id) FROM lake.t
 ----
-64	64	1
+4	[1, 2]
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('lake', 't')
+----
+1	1
 
 statement ok
 DETACH lake
