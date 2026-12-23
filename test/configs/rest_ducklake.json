@@ -99,6 +99,7 @@
         "test/sql/remove_orphans/concurrent_insert_orphan_cleanup.test",
         "test/sql/remove_orphans/mixed_paths.test",
         "test/sql/remove_orphans/non_canonical_data_path.test",
+        "test/sql/remove_orphans/orphan_cleanup_during_flush.test",
         "test/sql/remove_orphans/orphan_cleanup_later_commit.test",
         "test/sql/remove_orphans/orphan_cleanup_open_transaction.test",
         "test/sql/remove_orphans/orphan_cleanup_other_attach.test",
@@ -254,6 +255,7 @@
         "test/sql/alter/multi_alter_same_column_transaction.test",
         "test/sql/data_inlining/data_inlining_flush_transaction_delete.test",
         "test/sql/data_inlining/flush_renamed_in_transaction.test",
+        "test/sql/data_inlining/flush_replaced_delete_file.test",
         "test/sql/transaction/scan_estimate_flushed_rows.test",
         "test/sql/functions/ducklake_snapshots.test",
         "test/sql/sorted_table/data_inlining_flush_sorted_alter_table.test",
@@ -391,6 +393,7 @@
         "test/sql/data_inlining/data_inlining_per_schema_alter.test",
         "test/sql/data_inlining/data_inlining_update_inline_verification.test",
         "test/sql/data_inlining/empty_inlined_tables_alter_cleanup.test",
+        "test/sql/data_inlining/flush_failure_removes_delete_files.test",
         "test/sql/data_inlining/inlined_data_table_leak.test",
         "test/sql/data_inlining/inlined_dead_rows_expire.test",
         "test/sql/data_inlining/inlined_delete_table_drop_cleanup.test",
@@ -750,6 +753,13 @@
       "reason": "Explains the plan of a compaction, which a REST client sends to the REST server",
       "paths": [
         "test/sql/compaction/explain_compaction_and_flush.test"
+      ]
+    },
+    {
+      "reason": "Inspects the log of a flush, which runs on the REST server",
+      "paths": [
+        "test/sql/data_inlining/flush_delete_files_in_parallel.test",
+        "test/sql/data_inlining/flush_delete_files_memory_limit.test"
       ]
     },
     {

@@ -8031,7 +8031,7 @@ SELECT del.file_id, data.path, data.path_is_relative, del.row_id, del.begin_snap
        existing_del.delete_file_id, existing_del.path as del_path, existing_del.path_is_relative as del_path_is_relative,
        existing_del.begin_snapshot as del_begin_snapshot, existing_del.encryption_key as del_encryption_key,
        existing_del.format as del_format, existing_del.file_size_bytes as del_file_size_bytes,
-       existing_del.footer_size as del_footer_size
+       existing_del.footer_size as del_footer_size, existing_del.delete_count as del_delete_count
 FROM {METADATA_CATALOG}.%s del
 JOIN %s data ON del.file_id = data.data_file_id
 LEFT JOIN %s existing_del
@@ -8064,6 +8064,7 @@ WHERE %s
 			// readers of remote storage such as Azure take the size as given instead of looking it up
 			TryReadValue(row, 11, entry.delete_file.file_size_bytes);
 			entry.delete_file.footer_size = OptIdx(row, 12);
+			entry.delete_file.row_count = OptIdx(row, 13);
 		}
 		deletions.push_back(std::move(entry));
 	}
