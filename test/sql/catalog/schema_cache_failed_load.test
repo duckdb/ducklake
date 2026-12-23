@@ -1,0 +1,76 @@
+# name: test/sql/catalog/schema_cache_failed_load.test
+# description: Readers of a schema version that fails to load each get the error, and load the repaired catalog once
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/schema_cache_failed_load')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3)
+
+# a schema change of another table leaves the new schema version unloaded
+statement ok
+CREATE TABLE lake.other (j INTEGER)
+
+# the catalog of that version does not load while a column has a type that does not exist
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_column SET column_type = 'int32varcharvarchar' WHERE column_name = 'i'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+concurrentloop reader 0 8
+
+statement error
+SELECT count(*) FROM lake.t
+----
+int32varcharvarchar
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# a failed load is not shared, each reader ran a load on a connection of its own, a load reads the macros
+query I
+SELECT count(DISTINCT connection_id) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_macro%'
+----
+8
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_column SET column_type = 'int32' WHERE column_name = 'i'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+concurrentloop reader 0 8
+
+query I
+SELECT count(*) FROM lake.t
+----
+3
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# no reader was left with a failed load, and the eight loaded the repaired catalog once
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_macro%'
+----
+1

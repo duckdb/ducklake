@@ -2,9 +2,11 @@
 coverage of a report with the one of a baseline report"""
 
 import argparse
+import math
 import re
 import subprocess
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -63,7 +65,7 @@ def coverage(files):
 
 
 def percentage(covered, instrumented):
-    return 100 * covered / instrumented if instrumented else 100.0
+    return Fraction(100 * covered, instrumented) if instrumented else Fraction(100)
 
 
 def changed_lines(base):
@@ -105,7 +107,7 @@ def compare(report, baseline, changes, threshold):
         "",
         "| | Covered lines | Lines | Coverage |",
         "|---|---:|---:|---:|",
-        f"| This change | {current[0]} | {current[1]} | {percentage(*current):.2f}% |",
+        f"| This change | {current[0]} | {current[1]} | {float(percentage(*current)):.2f}% |",
     ]
     now = uncovered_lines(report)
     regressed = False
@@ -114,11 +116,12 @@ def compare(report, baseline, changes, threshold):
     else:
         previous = coverage(baseline)
         difference = percentage(*current) - percentage(*previous)
-        regressed = difference < -threshold
+        limit = Fraction(str(threshold)) if math.isfinite(threshold) else threshold
+        regressed = difference < -limit
         summary += [
-            f"| Baseline | {previous[0]} | {previous[1]} | {percentage(*previous):.2f}% |",
+            f"| Baseline | {previous[0]} | {previous[1]} | {float(percentage(*previous)):.2f}% |",
             "",
-            f"The coverage changed by {difference:+.2f} percentage points, a drop of more than {threshold} fails.",
+            f"The coverage changed by {float(difference):+.2f} percentage points, a drop of more than {threshold} fails.",
         ]
         before = uncovered_lines(baseline)
         grown = [(source, len(before.get(source, ())), len(lines)) for source, lines in sorted(now.items())]
