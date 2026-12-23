@@ -654,8 +654,8 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 	DuckLakeCommitContext ctx;
 	ctx.skip_drop_empty_inlined = true;
 	ctx.catalog_version = catalog_version;
-	ctx.snapshot_and_stats_query = DuckLakeMetadataManager::SnapshotAndStatsAndChangesQuery(
-	    ctx.SupportsV1_1Metadata(), ctx.SupportsBranching(), "branch_id = 0", 0);
+	ctx.snapshot_and_stats_queries.push_back(DuckLakeMetadataManager::SnapshotAndStatsAndChangesQuery(
+	    ctx.SupportsV1_1Metadata(), ctx.SupportsBranching(), "branch_id = 0", 0));
 	ctx.conflict_query_executor = [this](string q) {
 		return Query(std::move(q), transaction_snapshot);
 	};

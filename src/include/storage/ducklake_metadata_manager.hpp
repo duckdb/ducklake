@@ -528,13 +528,13 @@ public:
 	//! Pure SQL templates (use `{METADATA_CATALOG}` placeholder) — caller substitutes + executes.
 	//! Both used by the regular metadata-manager methods and by server-side commit, which runs the
 	//! SQL on a fresh Connection without going through the metadata-manager wrapper.
-	static string LatestSnapshotQuery();
+	static string LatestSnapshotQuery(idx_t first_snapshot_id = 0);
 	//! With table ids only those tables' stats are read
 	static string GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids = {});
-	//! The filter that selects the head of the snapshots the predicate matches
-	static string HeadSnapshotFilter(const string &head_predicate);
+	//! The filter that selects the head of the snapshots the predicate matches, from the first snapshot id on
+	static string HeadSnapshotFilter(const string &head_predicate, idx_t first_snapshot_id = 0);
 	//! The head of the snapshots the predicate selects with the catalog version and its branch
-	static string HeadSnapshotQuery(const string &head_predicate);
+	static string HeadSnapshotQuery(const string &head_predicate, idx_t first_snapshot_id = 0);
 	//! Pure parsers for the results of the above queries.
 	static unique_ptr<DuckLakeSnapshot> ParseSnapshot(QueryResult &result,
 	                                                  optional_ptr<string> catalog_version = nullptr);
@@ -862,18 +862,22 @@ public:
 	                                   bool file_events);
 	//! Add the rows stored in the inlined data tables to a known record count
 	static string AddInlinedRowCountsSql(TableIndex table_id, const vector<Identifier> &inlined_table_names);
+	//! Runs the queries in order until one finds the head
 	static SnapshotChangeInfo
 	GetSnapshotAndStatsAndChanges(SnapshotAndStats &current_snapshot,
-	                              const std::function<unique_ptr<QueryResult>(string)> &executor, const string &query,
-	                              bool file_events, const DuckLakeBranchChain &chain);
+	                              const std::function<unique_ptr<QueryResult>(string)> &executor,
+	                              const vector<string> &queries, bool file_events);
 	//! The head predicate selects the snapshots of the commit lineage, the commit branch the changes that conflict
 	static string SnapshotAndStatsAndChangesQuery(bool include_exactness, bool branch_aware,
-	                                              const string &head_predicate, idx_t commit_branch_id);
+	                                              const string &head_predicate, idx_t commit_branch_id,
+	                                              idx_t first_snapshot_id = 0);
+	//! Where the reads of the head start, the next read only runs when the one before it finds no snapshot
+	vector<idx_t> HeadReadBounds(idx_t known_snapshot_id) const;
 	//! The query of the conflict check, which must read the latest snapshot and the table stats consistently
-	virtual string GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness) const;
-	//! The head stays unset when the lineage of a branch holds no snapshot
-	static SnapshotChangeInfo ParseSnapshotAndStatsAndChanges(QueryResult &result, SnapshotAndStats &current_snapshot,
-	                                                          const DuckLakeBranchChain &chain);
+	virtual string GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness,
+	                                                  idx_t first_snapshot_id) const;
+	//! The head stays unset when the query finds no snapshot
+	static SnapshotChangeInfo ParseSnapshotAndStatsAndChanges(QueryResult &result, SnapshotAndStats &current_snapshot);
 	virtual unique_ptr<DuckLakeSnapshot> GetSnapshot();
 	//! Whether the metadata statements run on DuckDB itself, rather than through the scanner of another database
 	static bool IsDuckDBMetadataType(const string &metadata_type);
@@ -1362,8 +1366,8 @@ protected:
 	enum class FileListType : uint8_t { SCAN, EXTENDED };
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
-	//! The query for the newest snapshot a chain reads
-	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const;
+	//! The query for the newest snapshot a chain reads, from the first snapshot id on
+	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain, idx_t first_snapshot_id) const;
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
 	//! The same for the snapshots of the attached branch

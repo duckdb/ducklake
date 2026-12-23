@@ -2104,8 +2104,11 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 			VerifyAttachedChain(branch_check_failed);
 		};
 	}
-	context.snapshot_and_stats_query =
-	    metadata_manager->GetSnapshotAndStatsAndChangesQuery(transaction_snapshot, context.SupportsV1_1Metadata());
+	// the head is not older than the transaction snapshot, unless the catalog or the branch lost that snapshot
+	for (auto first_snapshot_id : metadata_manager->HeadReadBounds(transaction_snapshot.snapshot_id)) {
+		context.snapshot_and_stats_queries.push_back(metadata_manager->GetSnapshotAndStatsAndChangesQuery(
+		    transaction_snapshot, context.SupportsV1_1Metadata(), first_snapshot_id));
+	}
 	state->Commit(transaction_changes, retry_config, context);
 	if (!committed_expiry.empty()) {
 		try {

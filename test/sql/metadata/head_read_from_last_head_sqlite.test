@@ -1,0 +1,66 @@
+# name: test/sql/metadata/head_read_from_last_head_sqlite.test
+# description: A transaction on a SQLite catalog looks for the newest snapshot from the one its attach read last on
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, no statement of this test may meet one
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the WAL journal mode lets a commit run while another transaction is open
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal')
+
+include test/template/head_read_from_last_head.test_template
+
+# a catalog of 1.1 keeps its snapshots without a branch
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_v11.db' AS v11 (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v11_files',
+    DUCKLAKE_VERSION '1.1', META_JOURNAL_MODE 'wal')
+
+statement ok
+CREATE TABLE v11.t (i INTEGER)
+
+query I
+SELECT count(*) FROM v11.t
+----
+0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+INSERT INTO v11.t VALUES (1)
+
+statement ok con2
+INSERT INTO v11.t VALUES (2)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query III
+SELECT DISTINCT * FROM reads ORDER BY ALL
+----
+v11	conflict	1
+v11	head	1
+
+query II
+SELECT list(i ORDER BY i), (SELECT id FROM v11.current_snapshot()) FROM v11.t
+----
+[1, 2]	3

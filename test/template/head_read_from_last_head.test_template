@@ -1,0 +1,154 @@
+# Checks the snapshot that the head reads and the conflict reads look from, needs dl with the metadata catalog meta
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the reads of the newest snapshot with the snapshot they look from, 0 when they read every snapshot
+statement ok
+CREATE VIEW reads AS
+SELECT catalog, CASE WHEN contains(query, 'ducklake_snapshot_changes') THEN 'conflict' ELSE 'head' END AS kind,
+    COALESCE(TRY_CAST(regexp_extract(query, 'snapshot_id >= (\d+)', 1) AS INTEGER), 0) AS first_snapshot
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog <> 'dl' AND contains(query, 'SELECT MAX(snapshot_id)')
+
+# this attach has read no head yet
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'meta')
+
+loop i 0 3
+
+query I
+SELECT list(i ORDER BY i) FROM other.t
+----
+[1]
+
+endloop
+
+# the first transaction reads every snapshot, the next ones look from the head that it read
+query IIII
+SELECT *, count(*) FROM reads GROUP BY ALL ORDER BY ALL
+----
+other	head	0	1
+other	head	2	2
+
+# the snapshots that another attach commits are found
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query II
+SELECT list(i ORDER BY i), (SELECT id FROM other.current_snapshot()) FROM other.t
+----
+[1, 2, 3]	4
+
+# listing the branches begins the metadata transaction and reads no head
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_branches('other')
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+query II
+SELECT list(i ORDER BY i), (SELECT id FROM other.current_snapshot()) FROM other.t
+----
+[1, 2, 3, 4]	5
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the metadata transaction is older than the head that the attach read last
+query II con1
+SELECT list(i ORDER BY i), (SELECT id FROM other.current_snapshot()) FROM other.t
+----
+[1, 2, 3]	4
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT *, count(*) FROM reads GROUP BY ALL ORDER BY ALL
+----
+other	head	0	1
+other	head	5	1
+
+# this attach has a head of its own, which main has passed
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT list(i ORDER BY i), (SELECT id FROM dev.current_snapshot()) FROM dev.t
+----
+[1, 2, 3, 4]	5
+
+foreach lake,first_snapshot,head other,6,8 dev,5,7
+
+query I
+SELECT list(i ORDER BY i) FROM {lake}.t
+----
+[1, 2, 3, 4]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the second commit is retried and looks from the snapshot of its transaction
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+INSERT INTO {lake}.t VALUES (5)
+
+statement ok con2
+INSERT INTO {lake}.t VALUES (6)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query II
+SELECT kind, bool_and(catalog = '{lake}' AND first_snapshot = {first_snapshot}) FROM reads GROUP BY ALL ORDER BY ALL
+----
+conflict	true
+head	true
+
+query II
+SELECT list(i ORDER BY i), (SELECT id = {head} FROM {lake}.current_snapshot()) FROM {lake}.t
+----
+[1, 2, 3, 4, 5, 6]	true
+
+endloop
+
+# a catalog that is put back to an older state holds no snapshot from the last heads on
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id > 6
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 6
+
+query II
+SELECT list(i ORDER BY i), (SELECT id FROM other.current_snapshot()) FROM other.t
+----
+[1, 2, 3, 4]	6
+
+query II
+SELECT list(i ORDER BY i), (SELECT id FROM dev.current_snapshot()) FROM dev.t
+----
+[1, 2, 3, 4, 5]	6
