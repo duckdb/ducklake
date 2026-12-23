@@ -1,0 +1,79 @@
+# Expires snapshots of dl while another connection keeps executing a prepared INSERT into the same table of {writer}
+
+# the log carries the signals between the two connections
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+# a commit that lost its snapshot id tries again at once, so the INSERTs leave no pause to an expiry
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+concurrentloop threadid 0 2
+
+# it has rows until the other connection is done with its expiries
+onlyif threadid=0
+statement ok
+PREPARE insert_rows AS INSERT INTO {writer}.t SELECT $1::BIGINT, $1::BIGINT FROM range(4)
+WHERE NOT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'expiries done')
+
+onlyif threadid=0
+statement ok
+EXECUTE insert_rows(0)
+
+onlyif threadid=0
+statement ok
+SELECT write_log('writer started')
+
+loop i 1 400
+
+onlyif threadid=0
+statement ok
+EXECUTE insert_rows({i})
+
+endloop
+
+onlyif threadid=1
+query I
+WITH RECURSIVE gate(done, i, z) AS (
+	SELECT false, 0, sleep_ms(0)
+	UNION ALL
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'writer started'), i + 1, sleep_ms(10)
+	FROM gate
+	WHERE NOT done AND i < 6000
+)
+SELECT count(*) FROM gate WHERE done
+----
+1
+
+# the first retry of an expiry keeps the other commits away, so it needs few of them
+onlyif threadid=1
+statement ok
+SET SESSION ducklake_max_retry_count = 3
+
+loop i 0 5
+
+onlyif threadid=1
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+endloop
+
+onlyif threadid=1
+statement ok
+SELECT write_log('expiries done')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the first snapshots are gone, and every INSERT up to the last one is there with its four rows
+query I
+SELECT count(*) FROM dl.snapshots() WHERE snapshot_id < 2
+----
+0
+
+query II
+SELECT count(DISTINCT a) = max(a) + 1, count(*) = 4 * count(DISTINCT a) FROM dl.t
+----
+true	true

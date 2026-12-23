@@ -18,42 +18,12 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
 
 statement ok
-CREATE TABLE dl.t (i INTEGER)
+CREATE TABLE dl.t (a BIGINT, b BIGINT)
 
-# the commits of two attaches order each other on the server alone, like those of two processes
+# the commits of two attaches meet in the server alone, like those of two processes
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
 
-concurrentloop threadid 0 2
+set variable writer other
 
-loop i 0 200
-
-onlyif threadid=0
-statement ok
-INSERT INTO other.t VALUES ({i})
-
-endloop
-
-# a retry can still lose its snapshot id before it holds it
-onlyif threadid=1
-statement ok
-SET SESSION ducklake_max_retry_count = 20
-
-onlyif threadid=1
-statement ok
-SET SESSION ducklake_retry_wait_ms = 0
-
-loop i 0 5
-
-onlyif threadid=1
-statement ok
-CALL ducklake_expire_snapshots('dl', older_than => now())
-
-endloop
-
-endloop
-
-query II
-SELECT count(*), sum(i) FROM dl.t
-----
-200	19900
+include test/template/expire_beside_writer.test_template

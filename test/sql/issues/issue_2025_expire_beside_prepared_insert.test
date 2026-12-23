@@ -16,41 +16,6 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 CREATE TABLE dl.t (a BIGINT, b BIGINT)
 
-concurrentloop threadid 0 2
+set variable writer dl
 
-# the parameter has the type of its columns, so every execution runs the same plan
-onlyif threadid=0
-statement ok
-PREPARE insert_rows AS INSERT INTO dl.t VALUES ($1, $1), ($1, $1), ($1, $1), ($1, $1)
-
-loop i 0 100
-
-onlyif threadid=0
-statement ok
-EXECUTE insert_rows({i}::BIGINT)
-
-endloop
-
-# a single retry is enough for an expiry that lost its snapshot id to the INSERT
-onlyif threadid=1
-statement ok
-SET SESSION ducklake_max_retry_count = 1
-
-onlyif threadid=1
-statement ok
-SET SESSION ducklake_retry_wait_ms = 0
-
-loop i 0 10
-
-onlyif threadid=1
-statement ok
-CALL ducklake_expire_snapshots('dl', older_than => now())
-
-endloop
-
-endloop
-
-query II
-SELECT count(*), sum(a) FROM dl.t
-----
-400	19800
+include test/template/expire_beside_writer.test_template
