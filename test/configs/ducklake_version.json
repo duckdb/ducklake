@@ -878,6 +878,7 @@
         "test/sql/branches/branch_merge_reset_inlined_rows.test",
         "test/sql/branches/branch_merge_reset_kept.test",
         "test/sql/branches/branch_merge_reset_kept_conflicts.test",
+        "test/sql/branches/branch_merge_reset_kept_delete_file.test",
         "test/sql/branches/branch_merge_reset_maintained.test",
         "test/sql/branches/branch_merge_reset_missing_cap.test",
         "test/sql/branches/branch_merge_reset_nested.test",
