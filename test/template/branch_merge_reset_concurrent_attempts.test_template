@@ -180,7 +180,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error con1
 COMMIT
 ----
-<REGEX>:.*attempting to merge branch with name dev - but another transaction has dropped or merged it already.*
+<REGEX>:.*attempting to merge branch with name dev - but another transaction has dropped, merged, rebased or reset it already.*
 
 statement ok
 CALL disable_logging()
