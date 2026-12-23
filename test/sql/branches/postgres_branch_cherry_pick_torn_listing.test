@@ -43,6 +43,11 @@ set variable schema pick_torn_e
 
 set variable read 9
 
+# the listing template picks through dl, the attach at READ COMMITTED reads what the pick wrote on main
+set variable target dl
+
+set variable reader rc
+
 include test/template/branch_cherry_pick_torn_listing_hold.test_template
 
 include test/template/branch_cherry_pick_torn_listing_lake.test_template
