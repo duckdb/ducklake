@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
+#include "duckdb/execution/operator/order/physical_order.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/common/index_vector.hpp"
 #include "storage/ducklake_stats.hpp"
@@ -17,6 +19,22 @@ namespace duckdb {
 class DuckLakeInsert;
 class DuckLakeTableEntry;
 struct DuckLakeInlinedData;
+
+//! Sorts the rows of an insert and counts them, so the row count is known before the first sorted row is read
+class DuckLakeInsertSort : public PhysicalOrder {
+public:
+	using PhysicalOrder::PhysicalOrder;
+
+	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &context) const override;
+	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override;
+
+	idx_t GetRowCount() const {
+		return row_count;
+	}
+
+private:
+	mutable atomic<idx_t> row_count {0};
+};
 
 class DuckLakeInlineData : public PhysicalOperator {
 public:
@@ -28,6 +46,8 @@ public:
 	Catalog &catalog;
 	idx_t inline_row_limit;
 	optional_ptr<DuckLakeInsert> insert;
+	//! The sort below this operator, if the rows must leave it in order
+	optional_ptr<DuckLakeInsertSort> insert_sort;
 
 public:
 	unique_ptr<OperatorState> GetOperatorState(ExecutionContext &context) const override;
@@ -49,6 +69,9 @@ public:
 		return true;
 	}
 	string GetName() const override;
+
+	//! Whether the sort already counted more rows than can be inlined
+	bool SortExceedsLimit() const;
 
 	static void RecomputeColumnStats(DuckLakeTableEntry &table, DuckLakeInlinedData &inlined_data);
 };

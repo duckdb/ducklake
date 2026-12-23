@@ -68,6 +68,8 @@ unique_ptr<duckdb_httplib::Client> DuckLakeRESTClient::GetConnection(bool &reuse
 	}
 	connection->set_keep_alive(true);
 	connection->set_tcp_nodelay(true);
+	// all inlined rows of a table come in one response, whatever their size
+	connection->set_payload_max_length(NumericLimits<size_t>::Maximum());
 	connection->set_read_timeout(300, 0);
 	connection->set_write_timeout(300, 0);
 	return connection;
