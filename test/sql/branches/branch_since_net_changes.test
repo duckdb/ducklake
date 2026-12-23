@@ -224,7 +224,7 @@ UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE row_id_start = 1
 statement error
 SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 's', 'work') WHERE i IN (2)
 ----
-Cannot tell the net change of row id 0: its insertions and deletions do not follow one another, as files of an older release can leave them
+Cannot tell the net change of row id 0: its insertions and deletions do not follow one another, as files of an older release or a file added twice can leave them
 
 # so are the deletions of both rows
 statement ok

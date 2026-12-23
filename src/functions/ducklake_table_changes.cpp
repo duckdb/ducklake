@@ -37,7 +37,7 @@ FROM (
            CASE WHEN CASE lead(change_type) OVER row_order WHEN 'insert' THEN change_type = 'insert'
                           WHEN 'delete' THEN lead(image) OVER row_order IS DISTINCT FROM image END
                 THEN error('Cannot tell the net change of row id ' || rowid || ': its insertions and deletions do not '
-                           'follow one another, as files of an older release can leave them')
+                           'follow one another, as files of an older release or a file added twice can leave them')
                 ELSE change_type END AS change_type
     FROM (
         SELECT snapshot_id, rowid, 'insert' AS change_type, struct_pack(*COLUMNS(*)) AS image
