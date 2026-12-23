@@ -1401,6 +1401,8 @@
         "test/sql/branches/branch_merge_reset_concurrent_side.test",
         "test/sql/branches/branch_merge_reset_conflict.test",
         "test/sql/branches/branch_merge_reset_end_conflict.test",
+        "test/sql/branches/branch_merge_reset_ended_delete_file.test",
+        "test/sql/branches/branch_merge_reset_rewritten.test",
         "test/sql/branches/branch_merge_reset_file_conflict.test",
         "test/sql/branches/branch_merge_reset_deleted_twice.test",
         "test/sql/branches/branch_merge_reset_ended.test",

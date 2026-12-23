@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_reset_flushed.test
-# description: a merge refuses a flush or a rewrite a reset kept or the new row holds, and none the reset undid
+# description: a merge refuses a flush or an old compaction a reset kept or the new row holds, none the reset undid
 # group: [branches]
 
 require ducklake
@@ -58,8 +58,8 @@ WHERE branch_id <> 0 AND changes_made IS NOT NULL ORDER BY ALL
 1	4	inserted_into_table:1
 2	4	inserted_into_table:1
 
-# by hand the kept commit is a flush, a compaction or a rewrite of the table
-foreach change flushed_inlined compacted_table rewrite_delete
+# by hand the kept commit is a flush or a compaction of an older version of the table
+foreach change flushed_inlined compacted_table
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = '{change}:1' WHERE branch_id = 1 AND snapshot_id = 3
@@ -67,7 +67,7 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = '{change}:1' WHERE bran
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-snapshot 3 of the branch flushed inlined data or rewrote data files
+<REGEX>:.*snapshot 3 of the branch (flushed inlined data|lists a compaction of an older version)\s*
 
 endloop
 
@@ -75,7 +75,7 @@ statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1' WHERE branch_id = 1 AND snapshot_id = 3
 
 # the same for the commit of the new row
-foreach change flushed_inlined compacted_table rewrite_delete
+foreach change flushed_inlined compacted_table
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = '{change}:1' WHERE branch_id = 2 AND snapshot_id = 4
@@ -83,7 +83,7 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = '{change}:1' WHERE bran
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-snapshot 4 of the branch flushed inlined data or rewrote data files
+<REGEX>:.*snapshot 4 of the branch (flushed inlined data|lists a compaction of an older version)\s*
 
 endloop
 
@@ -92,7 +92,7 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1'
 
 # the commit the reset undid is no commit of the merge
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'rewrite_delete:1' WHERE branch_id = 1 AND snapshot_id = 4
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'flushed_inlined:1' WHERE branch_id = 1 AND snapshot_id = 4
 
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
