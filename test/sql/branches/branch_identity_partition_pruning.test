@@ -74,8 +74,8 @@ SELECT x FROM dl.t WHERE k = 7 ORDER BY x
 
 # the inlined rows and deletions of the branch are read beside the files that the partition values find
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS devi (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS devi (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 INSERT INTO devi.t VALUES (7, 3000)
