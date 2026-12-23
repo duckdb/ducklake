@@ -47,6 +47,21 @@ SELECT status, response->>'$.error.message' LIKE '%"1.5" is not a valid value fo
 ----
 400	true
 
+# signs and spaces are refused too, and so is an empty value
+foreach page_size %2B1 -1 %201 1%20
+
+query II
+SELECT status, response->>'$.error.message' LIKE '%is not a valid value for the parameter "page_size"%' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots?page_size={page_size}', '')
+----
+400	true
+
+endloop
+
+query II
+SELECT status, response->>'$.error.message' LIKE '%"" is not a valid value for the parameter "page_size"%' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots?page_size=', '')
+----
+400	true
+
 # list members use the same unsigned parameter conversion
 query II
 SELECT status, json_array_length(response->'$.snapshots') FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots?snapshot_id=1&snapshot_id=2', '')
@@ -73,3 +88,8 @@ query II
 SELECT status, response->>'$.error.message' LIKE '%"18446744073709551616" is not a valid value for the parameter "page_size"%' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots?page_size=18446744073709551616', '')
 ----
 400	true
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template
