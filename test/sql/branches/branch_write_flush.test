@@ -403,6 +403,12 @@ SELECT pos, _ducklake_internal_snapshot_id FROM read_parquet(getvariable('delete
 ----
 1	12
 
+# its row names the data file by the path a scan reads
+query I
+SELECT file_path IN (SELECT filename FROM dev.t) FROM read_parquet(getvariable('delete_file'))
+----
+true
+
 # the table of dev is empty and registered, no end and no deletion row of dev is left
 query I
 SELECT count(*) FROM meta."{dev_t}"
