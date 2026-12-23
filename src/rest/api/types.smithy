@@ -699,6 +699,7 @@ structure FileListExtendedEntry {
 /// branch continues from stays. A delete file that has the deletes of an earlier one carries the snapshot of each
 /// deleted row. At a branch one that names no `max_snapshot` fails the commit with a `400` when its data file has a
 /// delete file at the snapshot of the transaction or rows that `main` deleted inline up to the fork of the branch.
+/// A delete file that a flush of the branch wrote behind that snapshot is a conflict that fails the commit with a `409`.
 @cppClass("DuckLakeDeleteFile")
 structure DeleteFile {
     /// The data file whose rows are deleted. If it has a delete file at the snapshot of the transaction, the new delete
