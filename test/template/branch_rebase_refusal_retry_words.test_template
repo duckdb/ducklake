@@ -56,13 +56,13 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# the attempt that met the refusal was the last, two listed the branches and the first sent its batch
+# the attempt that met the refusal was the last and listed the branches twice, the first sent its batch
 query II
 SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
     count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2	1
+3	1
 
 # without the row the rebase lands
 statement ok

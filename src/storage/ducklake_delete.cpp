@@ -207,21 +207,12 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::Write(WriteDeleteFileWithSnapshotsI
 		// DuckLake 1.0 reads one deletion vector per file, so the snapshots go into a parquet delete file
 		return WriteParquetDeleteFile(input);
 	}
-	// one cumulative deletion vector per snapshot
-	vector<set<idx_t>> cumulative;
-	cumulative.reserve(deltas.size());
-	set<idx_t> running;
-	for (auto &entry : deltas) {
-		running.insert(entry.second.begin(), entry.second.end());
-		cumulative.push_back(running);
-	}
-	// snapshot ids are pre-commit values, matching the parquet writer
+	// one deletion vector per snapshot, snapshot ids are pre-commit values, matching the parquet writer
 	vector<DuckLakePuffinWriter::BlobInput> blobs;
-	idx_t blob_idx = 0;
 	for (auto &entry : deltas) {
 		DuckLakePuffinWriter::BlobInput blob;
 		blob.snapshot_id = entry.first;
-		blob.positions = &cumulative[blob_idx++];
+		blob.positions = &entry.second;
 		blobs.push_back(blob);
 	}
 	auto delete_file = WritePuffinDeleteFile(input, blobs);

@@ -101,6 +101,7 @@ void LocalTableDataChanges::AddWrittenFiles(vector<string> &data_files, vector<s
 void LocalTableChanges::Clear() {
 	lock_guard<mutex> guard(lock);
 	changes.clear();
+	pending_files.clear();
 }
 
 bool LocalTableChanges::HasChanges() const {
@@ -141,11 +142,17 @@ optional_ptr<const LocalTableDataChanges> LocalTableChanges::Find(TableIndex tab
 	return entry->second;
 }
 
+void LocalTableChanges::AddPendingFile(const string &path) {
+	lock_guard<mutex> guard(lock);
+	pending_files.push_back(path);
+}
+
 void LocalTableChanges::GetWrittenFiles(vector<string> &result) const {
 	lock_guard<mutex> guard(lock);
 	for (auto &entry : changes) {
 		entry.second.AddWrittenFiles(result, result, true);
 	}
+	result.insert(result.end(), pending_files.begin(), pending_files.end());
 }
 
 bool LocalTableChanges::HasTransactionLocalInserts(TableIndex table_id) const {
@@ -193,27 +200,26 @@ LocalFileDropResult LocalTableChanges::TryDropTransactionLocalFile(ClientContext
 	}
 	auto &table_changes = *entry;
 	auto &table_files = table_changes.new_data_files;
-	auto &fs = FileSystem::GetFileSystem(context);
 	for (idx_t i = 0; i < table_files.size(); i++) {
 		auto &file = table_files[i];
 		if (file.file_name == path) {
 			if (file.max_partial_file_snapshot.IsValid()) {
 				return LocalFileDropResult::KEEPS_HISTORY;
 			}
-			auto created_by_ducklake = file.created_by_ducklake;
+			vector<string> dropped_files;
 			for (auto &del_file : file.delete_files) {
-				fs.RemoveFile(del_file.file_name);
+				dropped_files.push_back(del_file.file_name);
 			}
-			file.delete_files.clear();
 			// found the file - delete it from the table list and from disk if DuckLake owns it
-			table_files.erase_at(i);
-			if (created_by_ducklake) {
-				fs.RemoveFile(path);
+			if (file.created_by_ducklake) {
+				dropped_files.push_back(path);
 			}
+			table_files.erase_at(i);
 			if (table_changes.IsEmpty()) {
 				// no more files remaining
 				changes.erase(table_id);
 			}
+			DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), dropped_files);
 			return LocalFileDropResult::DROPPED;
 		}
 	}
@@ -718,17 +724,13 @@ void LocalTableChanges::TransactionLocalDelete(ClientContext &context, TableInde
 	}
 	for (auto &file : table_changes->new_data_files) {
 		if (file.file_name == data_file_path) {
-			if (!file.delete_files.empty()) {
-				auto &fs = FileSystem::GetFileSystem(context);
-				vector<string> files_to_delete;
-				files_to_delete.reserve(file.delete_files.size());
-				for (auto &old_file : file.delete_files) {
-					files_to_delete.push_back(old_file.file_name);
-				}
-				fs.RemoveFiles(files_to_delete);
-				file.delete_files.clear();
+			vector<string> replaced_files;
+			for (auto &old_file : file.delete_files) {
+				replaced_files.push_back(old_file.file_name);
 			}
+			file.delete_files.clear();
 			file.delete_files.push_back(std::move(delete_file));
+			DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), replaced_files);
 			return;
 		}
 	}
@@ -760,6 +762,7 @@ void LocalTableChanges::Forget(TableIndex table_id) {
 
 void LocalTableChanges::AddDeletesToMap(ClientContext &context, vector<DuckLakeDeleteFile> new_deletes,
                                         unordered_map<string, vector<DuckLakeDeleteFile>> &table_delete_map) {
+	vector<string> replaced_files;
 	for (auto &file : new_deletes) {
 		auto &data_file_path = file.data_file_path;
 		if (data_file_path.empty()) {
@@ -773,13 +776,12 @@ void LocalTableChanges::AddDeletesToMap(ClientContext &context, vector<DuckLakeD
 			auto existing_entry = table_delete_map.find(data_file_path);
 			if (existing_entry != table_delete_map.end() && !existing_entry->second.empty()) {
 				// If a file already exists we remove it
-				auto &fs = FileSystem::GetFileSystem(context);
 				for (auto &old_file : existing_entry->second) {
 					// the committed delete file that the old file replaced is the one this commit replaces
 					if (old_file.overwritten_delete_file.delete_file_id.IsValid()) {
 						file.overwritten_delete_file = old_file.overwritten_delete_file;
 					}
-					fs.RemoveFile(old_file.file_name);
+					replaced_files.push_back(old_file.file_name);
 				}
 				existing_entry->second.clear();
 			}
@@ -787,6 +789,7 @@ void LocalTableChanges::AddDeletesToMap(ClientContext &context, vector<DuckLakeD
 			table_delete_map[data_file_path].push_back(std::move(file));
 		}
 	}
+	DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), replaced_files);
 }
 
 void LocalTableChanges::AddDeletes(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files) {
@@ -2605,6 +2608,30 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 	}
 	vector<DuckLakeBranchInfo> branches;
 	auto &committed = LoadCommittedBranch(name, rebase ? "rebased" : "merged", branches);
+	try {
+		return MergeCommittedBranch(branches, committed, target_head, newest_snapshot_id, dry_run, changes_made,
+		                            rebase);
+	} catch (const std::exception &ex) {
+		if (!DuckLakeTransactionState::IsSevereError(ErrorData(ex))) {
+			// a drop, merge, rebase or reset since the listing is told first, it can drop a table the call reads
+			vector<DuckLakeBranchInfo> rows;
+			auto executor = [&](string query) {
+				return GetMetadataManager().Query(std::move(query));
+			};
+			if (DuckLakeTransactionState::TryListBranches(executor, rows)) {
+				DuckLakeTransactionState::CheckMergedBranchRow(rows, committed, rebase);
+			}
+		}
+		throw;
+	}
+}
+
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+                                                                         const DuckLakeBranchInfo &committed,
+                                                                         const DuckLakeSnapshot &target_head,
+                                                                         idx_t newest_snapshot_id, bool dry_run,
+                                                                         bool changes_made, bool rebase) {
+	auto verb = DuckLakeBranchMerge::Verb(rebase);
 	auto &replayed_branches = rebase ? state->rebased_branches : state->merged_branches;
 	if (DuckLakeBranchChain::FindBranch(replayed_branches, committed.branch_id)) {
 		throw InvalidInputException("Cannot %s branch \"%s\", this transaction %ss it already", verb, committed.name,
@@ -3434,6 +3461,10 @@ bool DuckLakeTransaction::HasTransactionLocalInserts(TableIndex table_id) const 
 
 bool DuckLakeTransaction::HasTransactionInlinedData(TableIndex table_id) const {
 	return state->local_changes.HasTransactionInlinedData(table_id);
+}
+
+void DuckLakeTransaction::AddPendingFile(const string &path) {
+	state->local_changes.AddPendingFile(path);
 }
 
 void DuckLakeTransaction::GetWrittenFiles(vector<string> &result) const {
