@@ -16,45 +16,57 @@ statement ok
 PREPARE insert_rows AS INSERT INTO {writer}.t SELECT $1::BIGINT, $1::BIGINT FROM range(4)
 WHERE NOT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'expiries done')
 
-onlyif threadid=0
-statement ok
-EXECUTE insert_rows(0)
-
-onlyif threadid=0
-statement ok
-SELECT write_log('writer started')
-
-loop i 1 400
+loop i 0 400
 
 onlyif threadid=0
 statement ok
 EXECUTE insert_rows({i})
 
+onlyif threadid=0
+statement ok
+SELECT write_log('inserted')
+
 endloop
 
-onlyif threadid=1
+# the INSERTs outlasted the expiries
+onlyif threadid=0
 query I
-WITH RECURSIVE gate(done, i, z) AS (
-	SELECT false, 0, sleep_ms(0)
-	UNION ALL
-	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'writer started'), i + 1, sleep_ms(10)
-	FROM gate
-	WHERE NOT done AND i < 6000
-)
-SELECT count(*) FROM gate WHERE done
+EXECUTE insert_rows(400)
 ----
-1
+0
 
-# the first retry of an expiry keeps the other commits away, so it needs few of them
+# the retry of an expiry keeps the other commits away, so one is enough
 onlyif threadid=1
 statement ok
-SET SESSION ducklake_max_retry_count = 3
+SET SESSION ducklake_max_retry_count = 1
 
 loop i 0 5
 
 onlyif threadid=1
 statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())
+
+# INSERTs that commit meanwhile take the snapshot id of the expiry, so it always needs a retry
+onlyif threadid=1
+query I
+WITH RECURSIVE gate(done, seen, i, z) AS (
+	SELECT false, count(*), 0, sleep_ms(0) FROM duckdb_logs() WHERE message = 'inserted'
+	UNION ALL
+	SELECT (SELECT count(*) FROM duckdb_logs() WHERE message = 'inserted') >= seen + 2, seen, i + 1, sleep_ms(1)
+	FROM gate
+	WHERE NOT done AND i < 20000
+)
+SELECT count(*) FROM gate WHERE done
+----
+1
+
+onlyif threadid=1
+statement ok
+COMMIT
 
 endloop
 
