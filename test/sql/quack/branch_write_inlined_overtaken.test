@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_write_inlined_overtaken.test
-# description: on Quack a commit, a flush and a change feed overtaken by a drop or a reset of their branch say so
+# description: on Quack a commit overtaken by a drop of its branch and a change feed overtaken by a reset say so
 # group: [quack]
 
 require ducklake
@@ -227,8 +227,7 @@ SET ducklake_retry_wait_ms = 4000
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory', storage_config => {'buffer_size': 1})
 
-# the rejected attempt ends with a refresh of every attached server session, which would end a statement that runs there
-# dev is dropped behind that refresh, the next attempt finds the branch gone
+# each rejected attempt refreshes every attached session and ends what runs there, so dev is dropped behind the refresh
 concurrentloop threadid 0 2
 
 onlyif threadid=0
