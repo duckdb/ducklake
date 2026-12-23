@@ -70,3 +70,23 @@ query IT
 SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT list(i ORDER BY i) FROM dl.t)
 ----
 3	[1, 2, 3]
+
+# main holds inlined deletions of another table by then, the answer is the same
+statement ok
+CREATE TABLE dl.w AS SELECT * FROM range(20) r(i)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'w')
+
+statement ok
+DELETE FROM dl.w WHERE i = 0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_2
+----
+1
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev" yet, it deleted from a data file before and behind the snapshot it was reset to
