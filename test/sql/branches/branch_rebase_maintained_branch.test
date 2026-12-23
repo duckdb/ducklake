@@ -115,12 +115,12 @@ include test/template/branch_lake_state.test_template
 statement error
 SELECT * FROM ducklake_rebase_branch('dl', 'rewritten', dry_run => true)
 ----
-Not implemented Error: Cannot rebase branch "rewritten" yet, main has committed since snapshot 6, which the branch continues from, and snapshot 9 of the branch flushed inlined data or rewrote data files
+Not implemented Error: Cannot rebase branch "rewritten" yet, main has committed since snapshot 6, which the branch continues from, and snapshot 9 of the branch rewrote data files
 
 statement error
 CALL ducklake_rebase_branch('dl', 'rewritten')
 ----
-Not implemented Error: Cannot rebase branch "rewritten" yet, main has committed since snapshot 6, which the branch continues from, and snapshot 9 of the branch flushed inlined data or rewrote data files
+Not implemented Error: Cannot rebase branch "rewritten" yet, main has committed since snapshot 6, which the branch continues from, and snapshot 9 of the branch rewrote data files
 
 include test/template/branch_lake_state.test_template
 

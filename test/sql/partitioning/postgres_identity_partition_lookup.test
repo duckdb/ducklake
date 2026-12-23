@@ -1,0 +1,134 @@
+# name: test/sql/partitioning/postgres_identity_partition_lookup.test
+# description: A Postgres catalog lists the few files of a partition by id, without the statistics of the partition columns
+# group: [partitioning]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/postgres_identity_partition_lookup', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (shot BIGINT, stage VARCHAR, x INTEGER)
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (shot, stage)
+
+statement ok
+INSERT INTO lake.t SELECT i, CASE WHEN i < 510 THEN 's0' ELSE 's1' END, i FROM range(520) r(i)
+
+# the lookup is for a catalog with many files, and lists at most one in a hundred of them
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot SET next_file_id = 50000
+
+statement ok
+CALL enable_logging('QueryLog', storage = 'memory')
+
+query I
+SELECT x FROM lake.t WHERE shot = 7 AND stage = 's0'
+----
+7
+
+query I
+SELECT count(*) = 1 FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE '%postgres_query(%del_path%' AND regexp_matches(message, 'table_id = [0-9]+ AND data_file_id IN \([0-9]+\)') AND message NOT LIKE '%_stats %'
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# neither does a longer list, which is a join with a filter of its own
+query I
+SELECT x FROM lake.t WHERE shot IN (7, 17, 27, 37, 47, 57, 1007, 1017) ORDER BY x
+----
+7
+17
+27
+37
+47
+57
+
+query I
+SELECT count(*) = 1 FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE '%postgres_query(%del_path%' AND regexp_matches(message, 'table_id = [0-9]+ AND data_file_id IN \(([0-9]+, ){5}[0-9]+\)') AND message NOT LIKE '%_stats %'
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the statistics of the other columns are read for the listed files
+query I
+SELECT count(*) FROM lake.t WHERE stage = 's1' AND x >= 515
+----
+5
+
+query I
+SELECT count(*) = 1 FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE '%postgres_query(%del_path%' AND regexp_matches(message, 'column_id = 3 AND table_id = [0-9]+ AND data_file_id IN \(([0-9]+, ){9}[0-9]+\)') AND message NOT LIKE '%col_2_stats%'
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a filter that most files pass keeps the plan over all files
+query II
+SELECT count(*), sum(x) FROM lake.t WHERE stage = 's0'
+----
+510	129795
+
+query I
+SELECT count(*) = 1 FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE '%postgres_query(%del_path%' AND message LIKE '%col_2_stats%' AND NOT regexp_matches(message, 'data_file_id IN \([0-9]')
+----
+true
+
+statement ok
+CALL disable_logging()
+
+statement ok
+DETACH lake
+
+# another commit can replace the files between two statements at READ COMMITTED
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('QueryLog', storage = 'memory')
+
+query I
+SELECT x FROM lake.t WHERE shot = 7 AND stage = 's0'
+----
+7
+
+query I
+SELECT count(*) = 1 FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE '%postgres_query(%del_path%' AND message LIKE '%col_2_stats%' AND NOT regexp_matches(message, 'data_file_id IN \([0-9]')
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the attach that opened the metadata catalog decides the level of the others
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG '__ducklake_metadata_lake')
+
+query I
+SELECT x FROM other.t WHERE shot = 7 AND stage = 's0'
+----
+7
+
+query I
+SELECT count(*) = 1 FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE '%postgres_query(%del_path%' AND message LIKE '%col_2_stats%' AND NOT regexp_matches(message, 'data_file_id IN \([0-9]')
+----
+true

@@ -1,0 +1,57 @@
+# name: test/sql/remove_orphans/orphan_cleanup_during_flush.test
+# description: An orphan cleanup keeps the delete files that a flush of the same DuckDB instance is writing
+# group: [remove_orphans]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the delete files are written one after another, so that the cleanups run while the flush writes
+statement ok
+SET threads=1
+
+statement ok
+SET async_threads=0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/orphan_cleanup_during_flush', DATA_INLINING_ROW_LIMIT 10000)
+
+# every partition is one data file
+statement ok
+CREATE TABLE lake.t (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO lake.t SELECT i, i % 100 FROM range(20000) r(i)
+
+statement ok
+DELETE FROM lake.t WHERE i < 10000
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+loop cleanup 0 10
+
+onlyif threadid=1
+statement ok
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+
+endloop
+
+endloop
+
+query II
+SELECT count(*), min(i) FROM lake.t
+----
+10000	10000
