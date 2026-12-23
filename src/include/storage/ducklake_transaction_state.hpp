@@ -235,7 +235,6 @@ struct DuckLakeConflictChecks {
 //! A query with the client that runs it, a transaction can hold the queries of several clients
 struct DuckLakeClientQuery {
 	DuckLakeClientQuery() = default;
-	//! The query the client runs now
 	explicit DuckLakeClientQuery(ClientContext &context)
 	    : client(context.shared_from_this()), query(context.transaction.GetActiveQuery()) {
 	}

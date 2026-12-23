@@ -2657,7 +2657,7 @@ static bool IsRunningQuery(const DuckLakeClientQuery &noted) {
 	return noted.query != MAXIMUM_QUERY_ID && noted.query == RunningQuery(noted.client);
 }
 
-//! Fails for a call of the function or a scan beside a cherry pick, as the name tells, with the given kind of error
+//! Fails for a call of the function or a scan beside a cherry pick
 template <class EXCEPTION>
 [[noreturn]] static void ThrowPickBeside(const string &function_name) {
 	// either reads or moves rows or files of a table while the pick checks, removes and writes its rows, in no order
@@ -2744,7 +2744,7 @@ void DuckLakeTransaction::PlanPickAlone(ClientContext &context) {
 	}
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	if (IsRunningQuery(state->pick_query)) {
-		// two picks that run at once would run in no order
+		// the picks of one statement would run in no order
 		throw BinderException("ducklake_cherry_pick: one call per statement, call it again for the next commit");
 	}
 	for (auto &entry : state->queries_without_pick) {
@@ -2769,15 +2769,13 @@ void DuckLakeTransaction::BindWithoutPick(ClientContext &context, const string &
 		// behind the plan of the pick a query of another client may run its call, a client that describes runs none
 		ThrowPickBeside<InvalidInputException>(function_name);
 	}
-	auto &queries = state->queries_without_pick[function_name];
-	for (auto &bound : queries) {
+	// a client holds one note a name, a client that is gone holds none
+	auto is_replaced = [&](const DuckLakeClientQuery &bound) {
 		auto client = bound.client.lock();
-		if (!client || client.get() == &context) {
-			// a client holds one note a name, a client that is gone leaves its place
-			bound = DuckLakeClientQuery(context);
-			return;
-		}
-	}
+		return !client || client.get() == &context;
+	};
+	auto &queries = state->queries_without_pick[function_name];
+	queries.erase(std::remove_if(queries.begin(), queries.end(), is_replaced), queries.end());
 	queries.emplace_back(context);
 }
 
