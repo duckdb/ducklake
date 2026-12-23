@@ -16,8 +16,8 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
-# the snapshots that the two connections expire one by one
-loop i 0 40
+# the snapshots that the two connections expire one by one, and one more as the latest never expires
+loop i 0 41
 
 statement ok
 INSERT INTO dl.t VALUES ({i})
@@ -30,10 +30,10 @@ SET ducklake_retry_wait_ms = 0
 
 concurrentloop threadid 0 3
 
-# the retry of an expiry keeps the other commits away, so it does not need many
+# the retry of an expiry keeps the other commits away, so one is enough
 onlyif threadid<2
 statement ok
-SET SESSION ducklake_max_retry_count = 3
+SET SESSION ducklake_max_retry_count = 1
 
 loop i 0 20
 
