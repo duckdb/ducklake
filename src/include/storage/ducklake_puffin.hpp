@@ -25,6 +25,8 @@ struct DuckLakePuffinBlob {
 	optional_idx snapshot_id;
 	idx_t offset = 0;
 	idx_t length = 0;
+	//! Number of positions, only known to the writer
+	idx_t cardinality = 0;
 };
 
 struct DuckLakePuffinWriteResult {

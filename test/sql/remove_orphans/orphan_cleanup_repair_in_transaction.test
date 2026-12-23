@@ -21,7 +21,36 @@ statement ok
 INSERT INTO dl.t VALUES (1)
 
 statement ok
+CREATE TABLE dl.u AS SELECT 3 AS i
+
+statement ok con2
+SET VARIABLE scheduled = (SELECT data_file FROM ducklake_list_files('dl', 'u'))
+
+statement ok
+DROP TABLE dl.u
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
 DETACH dl
+
+# the branch holds the newest snapshots of the catalog
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (BRANCH 'dev')
+
+loop i 0 3
+
+statement ok
+INSERT INTO at_dev.t VALUES ({i})
+
+endloop
+
+statement ok
+DETACH at_dev
 
 # the layout of an older dev build, whose missing column no insert writes
 statement ok
@@ -52,6 +81,30 @@ cannot run in the transaction that migrated the DuckLake
 statement ok con1
 ROLLBACK
 
+# another transaction registers the scheduled file again beside the step
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+query I con1
+SELECT COUNT(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true)
+----
+1
+
+statement ok con2
+CALL ducklake_add_data_files('dl', 't', getvariable('scheduled'))
+
+statement error con1
+SELECT COUNT(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+another transaction committed beside it
+
+statement ok con1
+ROLLBACK
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
@@ -64,4 +117,4 @@ SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
 query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
-[1, 2]
+[1, 2, 3]
