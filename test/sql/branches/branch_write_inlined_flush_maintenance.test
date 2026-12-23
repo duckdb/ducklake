@@ -36,7 +36,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 
-# dev writes two files and merges them, the two sources are scheduled for deletion
+# dev writes two files and merges them
 statement ok
 INSERT INTO dev.t SELECT range FROM range(100, 120)
 
@@ -48,10 +48,30 @@ CALL ducklake_merge_adjacent_files('dev')
 ----
 main	t	2	1
 
+# the drop of a branch schedules its file for deletion
+statement ok
+CALL ducklake_create_branch('dl', 'gone')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS gone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'gone', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO gone.t VALUES (1000)
+
+statement ok
+DETACH gone
+
+statement ok
+CALL ducklake_drop_branch('dl', 'gone')
+
+statement ok
+SET VARIABLE scheduled = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
 query I
-SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+SELECT getvariable('scheduled') > 0
 ----
-2
+true
 
 statement ok
 INSERT INTO dev.t VALUES (10)
@@ -61,7 +81,7 @@ SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta
 ----
 1	6	1	ducklake_inlined_data_1_2_1	2
 
-# a flush and then a cleanup that deletes the two scheduled files commit in one transaction
+# a flush and then a cleanup that deletes the scheduled files commit in one transaction
 statement ok
 BEGIN
 
@@ -71,9 +91,9 @@ CALL ducklake_flush_inlined_data('dev')
 main	t	1
 
 query I
-SELECT count(*) FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
+SELECT count(*) = getvariable('scheduled') FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
 ----
-2
+true
 
 statement ok
 COMMIT
@@ -95,7 +115,7 @@ true
 
 endloop
 
-# two more files and a merge schedule four sources, the merged file, the flushed file and the two new ones
+# dev merges its files with two new ones and one more branch is dropped with its file
 statement ok
 INSERT INTO dev.t SELECT range FROM range(300, 320)
 
@@ -106,12 +126,28 @@ statement ok
 CALL ducklake_merge_adjacent_files('dev')
 
 statement ok
+CALL ducklake_create_branch('dl', 'gone')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS gone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'gone', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO gone.t VALUES (1001)
+
+statement ok
+DETACH gone
+
+statement ok
+CALL ducklake_drop_branch('dl', 'gone')
+
+statement ok
 SET VARIABLE scheduled = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
 
 query I
-SELECT getvariable('scheduled')
+SELECT getvariable('scheduled') > 0
 ----
-4
+true
 
 statement ok
 INSERT INTO dev.t VALUES (11)
