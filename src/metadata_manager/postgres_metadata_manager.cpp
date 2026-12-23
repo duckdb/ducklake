@@ -488,9 +488,9 @@ string PostgresMetadataManager::ConfigOptionLockSql() const {
 	return "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value WHERE key = 'version' AND scope IS NULL;\n";
 }
 
-string PostgresMetadataManager::BoundedDropSql(const string &drops) const {
+string PostgresMetadataManager::BoundedLockWaitSql(const string &statements) const {
 	// DROP TABLE waits for every open transaction that read the table, so it gives up instead and the commit fails
-	return "SET LOCAL lock_timeout = 1;\n" + drops + "SET LOCAL lock_timeout TO DEFAULT;\n";
+	return "SET LOCAL lock_timeout = 1;\n" + statements + "SET LOCAL lock_timeout TO DEFAULT;\n";
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapshot, string &query) {

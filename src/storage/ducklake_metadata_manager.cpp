@@ -1627,7 +1627,7 @@ vector<DuckLakeMetadataManager::BranchKeyedTable> DuckLakeMetadataManager::Branc
 string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchInfo> &created, idx_t first_branch_id,
                                                    const set<idx_t> &deleted, const set<idx_t> &retired,
                                                    const DuckLakeInlinedTables &inlined_tables,
-                                                   const std::function<string(const string &)> &bounded_drop_sql) {
+                                                   const std::function<string(const string &)> &bounded_lock_wait_sql) {
 	string result;
 	for (auto &branch_id : retired) {
 		// a retired branch keeps its rows and loses its name, a named branch continues from it
@@ -1646,7 +1646,7 @@ string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchIn
 				for (auto &table : registered->second) {
 					drops += StringUtil::Format("DROP TABLE IF EXISTS {METADATA_CATALOG}.%s;\n", table);
 				}
-				result += bounded_drop_sql(drops);
+				result += bounded_lock_wait_sql(drops);
 			}
 			for (auto &table : inlined_tables.payloads) {
 				result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s = %llu;\n", table,

@@ -51,7 +51,7 @@ public:
 	string CommitErrorHint(const string &message) const override;
 	bool ProbeMetadataColumns() override;
 	string ConfigOptionLockSql() const override;
-	string BoundedDropSql(const string &drops) const override;
+	string BoundedLockWaitSql(const string &statements) const override;
 	string RowCompanionRenameSql(const string &kind) const override;
 
 	unique_ptr<QueryResult> Execute(DuckLakeSnapshot snapshot, string &query) override;

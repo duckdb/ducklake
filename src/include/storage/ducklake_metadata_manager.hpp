@@ -329,9 +329,9 @@ public:
 	virtual string ConfigOptionLockSql() const {
 		return string();
 	}
-	//! The statements of a commit that drop metadata tables, failing where a drop would wait for a reader of its table
-	virtual string BoundedDropSql(const string &drops) const {
-		return drops;
+	//! Wraps statements of a commit that wait for the readers of their tables, on Postgres they fail instead
+	virtual string BoundedLockWaitSql(const string &statements) const {
+		return statements;
 	}
 
 	//! Run the commit retry loop with the metadata server handling retries.
@@ -1110,7 +1110,7 @@ public:
 	static string WriteBranchChanges(const vector<DuckLakeBranchInfo> &created, idx_t first_branch_id,
 	                                 const set<idx_t> &deleted, const set<idx_t> &retired,
 	                                 const DuckLakeInlinedTables &inlined_tables,
-	                                 const std::function<string(const string &)> &bounded_drop_sql);
+	                                 const std::function<string(const string &)> &bounded_lock_wait_sql);
 	//! The row a drop or a reset adds under the next snapshot key of its branch to the changes that stay
 	static string WriteDroppedBranchKeys(const map<idx_t, idx_t> &dropped_keys);
 	//! Deletes the rows of the files a branch drop listed and schedules the files under their resolved paths

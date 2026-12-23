@@ -56,9 +56,9 @@ struct DuckLakeCommitContext {
 	//! Rewrites the delete files whose new deletes are not dated to the commit snapshot.
 	std::function<void(idx_t)> set_delete_commit_snapshot = [](idx_t) {
 	};
-	//! The drops of the inlined data tables of a branch in the batch, on Postgres they do not wait for a reader
-	std::function<string(const string &)> bounded_drop_sql = [](const string &drops) {
-		return drops;
+	//! Wraps the drops of the inlined data tables of a branch, on Postgres they do not wait for a reader
+	std::function<string(const string &)> bounded_lock_wait_sql = [](const string &statements) {
+		return statements;
 	};
 	//! Executes the batched snapshot/changes SQL against the metadata DB.
 	std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string &)> execute_commit_batch;
