@@ -1,0 +1,60 @@
+# name: test/sql/branches/branch_add_files_renamed_column.test
+# description: a branch adds a file by the names of its own columns while main has renamed one behind the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+COPY (SELECT * FROM (VALUES (10, 'x'), (11, 'y'), (12, 'z')) v(i, j))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet'
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE dl.t RENAME COLUMN j TO k
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
+
+query III
+SELECT i, j, rowid FROM dev.t ORDER BY rowid
+----
+1	a	0
+2	b	1
+10	x	2
+11	y	3
+12	z	4
+
+query III
+SELECT i, k, rowid FROM dl.t ORDER BY rowid
+----
+1	a	0
+2	b	1
+
+# the file names its second column as the branch does
+query II
+SELECT m.source_name, m.target_field_id FROM meta.ducklake_name_mapping m ORDER BY m.target_field_id
+----
+i	1
+j	2

@@ -91,8 +91,9 @@
       ]
     },
     {
-      "reason": "A restart runs on_init again, which drops the schemas of the shared database that hold the lake",
+      "reason": "A restart or a second instance runs on_init again, which drops the schemas of the shared database that hold the lake",
       "paths": [
+        "test/sql/data_inlining/flush_replaced_delete_file.test",
         "test/sql/transaction/commit_unknown_publication_internal_error.test",
         "test/sql/branches/branch_rebase_unknown_publication_internal_error.test"
       ]
