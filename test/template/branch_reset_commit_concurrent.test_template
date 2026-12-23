@@ -23,7 +23,7 @@ statement ok
 CREATE MACRO stale_key_text(key_table, branch, snapshot) AS (SELECT CASE type WHEN 'sqlite' THEN 'database is locked'
     ELSE key_text(key_table, branch, snapshot) END FROM duckdb_databases() WHERE database_name = 'meta')
 
-# nothing commits on a branch yet, a commit of dev by hand is a snapshot row and a changes row above the head it read
+# a commit of dev by hand is a snapshot row and a changes row above the head it read
 statement ok
 INSERT INTO meta.ducklake_snapshot SELECT 3, NOW(), schema_version, next_catalog_id, next_file_id, 1
     FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2

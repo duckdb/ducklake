@@ -1,0 +1,71 @@
+# name: test/sql/cleanup/sqlite_cleanup_old_files_locked_writer.test
+# description: on a SQLite catalog a cleanup of old files behind a large migration reads the view of its transaction
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which only the statement that expects one may raise
+set ignore_error_messages
+
+# a hundred files with the bounds of 400 timestamps each
+statement ok
+COPY (PIVOT (
+	SELECT i // 400 AS p, 'c' || (i % 400) AS k, to_timestamp(i) AS v FROM range(40000) r(i)
+) ON k USING first(v) GROUP BY p) TO '{TEST_DIR}/sqlite_cleanup_old_files_locked_writer_added' (FORMAT parquet, PARTITION_BY (p))
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_cleanup_old_files_locked_writer.db' AS dl (DATA_PATH '{TEST_DIR}/sqlite_cleanup_old_files_locked_writer', META_JOURNAL_MODE 'delete', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.u AS SELECT 1 AS i
+
+statement ok
+DROP TABLE dl.u
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CREATE TABLE dl.t AS
+FROM read_parquet('{TEST_DIR}/sqlite_cleanup_old_files_locked_writer_added/*/*.parquet', hive_partitioning => false) LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/sqlite_cleanup_old_files_locked_writer_added/*/*.parquet')
+
+statement ok
+DETACH dl
+
+statement ok con1
+BEGIN
+
+# the migration clears the bounds of the added files, more than the page cache of SQLite holds
+statement ok con1
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_cleanup_old_files_locked_writer.db' AS dl (META_JOURNAL_MODE 'delete', META_BUSY_TIMEOUT 100, DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE)
+
+# the catalog now locks every other connection out
+statement error con2
+SELECT count(*) FROM dl.t
+----
+database is locked
+
+query I con1
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM dl.t
+----
+100
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/sqlite_cleanup_old_files_locked_writer/**')
+----
+0
