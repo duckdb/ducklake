@@ -577,6 +577,11 @@ private:
 	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it
 	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
+	//! Plans the merge or the rebase of a listed branch and queues it unless it is a dry run, or refuses it
+	vector<DuckLakeMergedSnapshot> MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+	                                                    const DuckLakeBranchInfo &committed,
+	                                                    const DuckLakeSnapshot &target_head, idx_t newest_snapshot_id,
+	                                                    bool dry_run, bool changes_made, bool rebase);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none

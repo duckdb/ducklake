@@ -20,6 +20,12 @@
   ],
   "skip_tests": [
     {
+      "reason": "Sets the memory limit of the client for a view of the metadata catalog, a Quack server runs the view under its own",
+      "paths": [
+        "test/sql/branches/branch_merge_failed_listing.test"
+      ]
+    },
+    {
       "reason": "Only DuckDB catalogs drop the empty inlined data table that an ALTER supersedes",
       "paths": [
         "test/sql/alter/alter_drops_empty_inlined_tables.test"
@@ -120,11 +126,14 @@
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
         "test/sql/branches/postgres_branch_create_beside_expiry_read_committed.test",
         "test/sql/branches/postgres_branch_drop_read_committed.test",
+        "test/sql/branches/postgres_branch_merge_held_call.test",
         "test/sql/branches/postgres_branch_merge_held_listing.test",
         "test/sql/branches/postgres_branch_name_create_read_committed.test",
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
         "test/sql/branches/postgres_branch_name_reset_read_committed.test",
+        "test/sql/branches/postgres_branch_merge_held_read.test",
         "test/sql/branches/postgres_branch_read_committed.test",
+        "test/sql/branches/postgres_branch_rebase_held_call.test",
         "test/sql/branches/postgres_branch_rebase_held_listing.test",
         "test/sql/branches/postgres_branch_rebase_held_read.test",
         "test/sql/branches/postgres_branch_rebase_held_read_read_committed.test",

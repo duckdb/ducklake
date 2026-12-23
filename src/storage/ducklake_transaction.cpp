@@ -2577,6 +2577,30 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 	}
 	vector<DuckLakeBranchInfo> branches;
 	auto &committed = LoadCommittedBranch(name, rebase ? "rebased" : "merged", branches);
+	try {
+		return MergeCommittedBranch(branches, committed, target_head, newest_snapshot_id, dry_run, changes_made,
+		                            rebase);
+	} catch (const std::exception &ex) {
+		if (DuckLakeTransactionState::IsMergeRefusal(ErrorData(ex))) {
+			// a drop, merge, rebase or reset of the branch since its listing is told first, a failed listing tells none
+			vector<DuckLakeBranchInfo> rows;
+			auto executor = [&](string query) {
+				return GetMetadataManager().Query(std::move(query));
+			};
+			if (DuckLakeTransactionState::TryListBranches(executor, rows)) {
+				DuckLakeTransactionState::CheckMergedBranchRow(rows, committed, rebase);
+			}
+		}
+		throw;
+	}
+}
+
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+                                                                         const DuckLakeBranchInfo &committed,
+                                                                         const DuckLakeSnapshot &target_head,
+                                                                         idx_t newest_snapshot_id, bool dry_run,
+                                                                         bool changes_made, bool rebase) {
+	auto verb = DuckLakeBranchMerge::Verb(rebase);
 	auto &replayed_branches = rebase ? state->rebased_branches : state->merged_branches;
 	if (DuckLakeBranchChain::FindBranch(replayed_branches, committed.branch_id)) {
 		throw InvalidInputException("Cannot %s branch \"%s\", this transaction %ss it already", verb, committed.name,
