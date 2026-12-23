@@ -1914,8 +1914,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.is_retryable_metadata_error = [&](const string &message) {
 		return !branch_check_failed && (option_lock_failed || metadata_manager->IsRetryableCommitError(message));
 	};
-	context.is_lock_timeout = [&](const ErrorData &error) {
-		return !branch_check_failed && metadata_manager->IsLockTimeout(error);
+	context.is_lock_timeout = [&](const ErrorData &error, bool locks_snapshots) {
+		return !branch_check_failed && metadata_manager->IsLockTimeout(error, locks_snapshots);
 	};
 	context.is_catalog_rejection = [&](const string &message) {
 		return metadata_manager->IsCatalogRejection(message);

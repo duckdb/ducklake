@@ -1,0 +1,110 @@
+# name: test/sql/concurrent/postgres_expiry_retry_system_table.test
+# description: The retry of an expiry starts over when a system table is locked, as by an autovacuum that shortens it
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+# one retry is enough, starting over without the lock does not count
+statement ok
+SET ducklake_max_retry_count = 1
+
+include test/template/postgres_wait_for.test_template
+
+# a backend waits for the system table and does not lock the snapshots
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW waits_without_lock AS SELECT FROM pg_locks waiting
+    WHERE relation = ''pg_description''::regclass AND NOT granted AND NOT EXISTS (
+        SELECT FROM pg_locks WHERE pid = waiting.pid AND mode = ''ShareRowExclusiveLock'')')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW system_table_locks AS SELECT FROM pg_locks
+    WHERE relation = ''pg_description''::regclass AND mode = ''AccessExclusiveLock''')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE snapshots_sent')
+
+# the first attempt meets a conflict once the system table is locked
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION fail_first_attempt() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''snapshots_sent'') = 1 THEN
+        PERFORM wait_for(''system_table_locks'');
+        RAISE EXCEPTION ''conflict'';
+    END IF;
+    RETURN NEW;
+END $f$')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER fail_first_attempt BEFORE INSERT ON ducklake_snapshot
+    FOR EACH ROW EXECUTE FUNCTION fail_first_attempt()')
+
+concurrentloop threadid 0 2
+
+# the retry lists the tables again, which reads the system table
+onlyif threadid=0
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [0])
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''snapshots_sent WHERE is_called'')')
+----
+true
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'LOCK TABLE pg_description IN ACCESS EXCLUSIVE MODE')
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''waits_without_lock'')')
+----
+true
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+query IT
+SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 1
+----
+2	{snapshots_expired=[0]}
+
+query I
+FROM postgres_query('meta', 'SELECT last_value FROM snapshots_sent')
+----
+2
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION fail_first_attempt() CASCADE')
+
+statement ok
+CALL postgres_execute('meta', 'DROP VIEW waits_without_lock, system_table_locks')
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION wait_for(VARCHAR)')
+
+statement ok
+CALL postgres_execute('meta', 'DROP SEQUENCE snapshots_sent')

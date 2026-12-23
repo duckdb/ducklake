@@ -324,8 +324,8 @@ public:
 	virtual string SnapshotLockSql(bool short_wait) const {
 		return string();
 	}
-	//! Whether the statement that failed with the error waited too long for a lock
-	virtual bool IsLockTimeout(const ErrorData &error) const {
+	//! Whether an attempt failed as a lock was not free in time, or can have when it locks the snapshots
+	virtual bool IsLockTimeout(const ErrorData &error, bool locks_snapshots) const {
 		return false;
 	}
 	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it

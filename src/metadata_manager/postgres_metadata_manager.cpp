@@ -384,11 +384,19 @@ string PostgresMetadataManager::SnapshotLockSql(bool short_wait) const {
 	return lock + "SET LOCAL lock_timeout = 1;";
 }
 
-bool PostgresMetadataManager::IsLockTimeout(const ErrorData &error) const {
-	// the server can translate the text of an error, and an older postgres_scanner does not report the code
+//! The server can translate the text of an error, and an older postgres_scanner does not report the code
+static bool IsPostgresError(const ErrorData &error, const string &sqlstate, const string &text) {
 	auto code = error.ExtraInfo().find("sqlstate");
-	return (code != error.ExtraInfo().end() && code->second == "55P03") ||
-	       StringUtil::Contains(error.RawMessage(), "lock timeout");
+	return (code != error.ExtraInfo().end() && code->second == sqlstate) ||
+	       StringUtil::Contains(error.RawMessage(), text);
+}
+
+bool PostgresMetadataManager::IsLockTimeout(const ErrorData &error, bool locks_snapshots) const {
+	if (IsPostgresError(error, "55P03", "canceling statement due to lock timeout")) {
+		return true;
+	}
+	// DuckDB repeats a failed lookup of a table, and the second one only reports the aborted transaction
+	return locks_snapshots && IsPostgresError(error, "25P02", "current transaction is aborted");
 }
 
 unordered_set<string> PostgresMetadataManager::ListInlinedDeletionTables() {

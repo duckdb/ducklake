@@ -5258,7 +5258,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
 			RollbackKeepingError(context);
-			if (context.is_lock_timeout(error)) {
+			if (context.is_lock_timeout(error, locks_snapshots)) {
 				if (locks_snapshots && !commit_sent) {
 					// without the lock on the snapshots the next attempt can wait for the one that was not free in time
 					locks_snapshots = false;
