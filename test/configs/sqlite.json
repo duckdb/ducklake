@@ -248,6 +248,7 @@
         "test/sql/branches/branch_rebase_transaction_at_fork_read_committed_postgres.test",
         "test/sql/branches/branch_write_read_committed_rule_postgres.test",
         "test/sql/branches/branch_drop_inlined_tables_postgres.test",
+        "test/sql/branches/branch_held_inlined_tables_postgres.test",
         "test/sql/branches/branch_merge_drop_beside_call_postgres.test",
         "test/sql/branches/branch_write_flush_no_match_read_committed_postgres.test",
         "test/sql/branches/postgres_branch_flush_held_statement_read_committed.test",

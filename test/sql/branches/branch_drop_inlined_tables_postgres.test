@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_drop_inlined_tables_postgres.test
-# description: on Postgres a drop takes the tables of its branch ahead of its key and waits for a reader of a table
+# description: on Postgres a drop takes the tables of its branch ahead of its key and fails where a commit holds one
 # group: [branches]
 
 require ducklake
@@ -94,39 +94,48 @@ FROM meta.branch_drop_inlined_tables."ducklake_inlined_data_1_2_2"
 ----
 1	0	0
 
-# a statement of a commit waits in the server the first time its trigger fires, until its release
+# a statement waits in the server the first time its trigger fires, until its release
 statement ok
-CALL postgres_execute('pg', 'CREATE SEQUENCE branch_drop_inlined_tables.commit_began')
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_drop_inlined_tables.statement_began')
 
 statement ok
-CALL postgres_execute('pg', 'CREATE SEQUENCE branch_drop_inlined_tables.commit_released')
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_drop_inlined_tables.statement_released')
 
 statement ok
-CALL postgres_execute('pg', 'CREATE FUNCTION branch_drop_inlined_tables.hold_commit() RETURNS trigger
+CALL postgres_execute('pg', 'CREATE FUNCTION branch_drop_inlined_tables.hold_statement() RETURNS trigger
 LANGUAGE plpgsql AS $f$
 BEGIN
-    IF nextval(''branch_drop_inlined_tables.commit_began'') = 1 THEN
+    IF nextval(''branch_drop_inlined_tables.statement_began'') = 1 THEN
         FOR tick IN 1..2400 LOOP
-            IF (SELECT is_called FROM branch_drop_inlined_tables.commit_released) THEN
+            IF (SELECT is_called FROM branch_drop_inlined_tables.statement_released) THEN
                 RETURN COALESCE(NEW, OLD);
             END IF;
             PERFORM pg_sleep(0.05);
         END LOOP;
-        RAISE EXCEPTION ''the changes row of the commit was never released'';
+        RAISE EXCEPTION ''the statement was never released'';
     END IF;
     RETURN COALESCE(NEW, OLD);
 END $f$')
 
-# the reader of the second act advances this sequence once it holds its table
 statement ok
-CALL postgres_execute('pg', 'CREATE SEQUENCE branch_drop_inlined_tables.read_began')
+CALL postgres_execute('pg', 'CREATE FUNCTION branch_drop_inlined_tables.wait_for_statement() RETURNS void
+LANGUAGE plpgsql AS $f$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM branch_drop_inlined_tables.statement_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the statement never began'';
+END $f$')
 
 # the changes row of a commit of held is the last statement of its batch, the key of a drop holds no change
 statement ok
 CALL postgres_execute('pg', 'CREATE TRIGGER hold_commit
     BEFORE INSERT ON branch_drop_inlined_tables.ducklake_snapshot_changes
     FOR EACH ROW WHEN (NEW.branch_id = 1 AND NEW.changes_made IS NOT NULL)
-    EXECUTE FUNCTION branch_drop_inlined_tables.hold_commit()')
+    EXECUTE FUNCTION branch_drop_inlined_tables.hold_statement()')
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -134,49 +143,99 @@ CALL truncate_duckdb_logs()
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-concurrentloop threadid 0 3
+concurrentloop threadid 0 2
 
 # a second commit of held inlines a row into its table and waits in front of its changes row
 onlyif threadid=0
 statement ok
 INSERT INTO held.t VALUES (41)
 
-# the drop begins once that commit waits, it takes the table of the branch first and its key last
+# the drop begins once that commit waits, it fails at the table of the branch and lets the commit go on
 onlyif threadid=1
 statement ok
-CALL postgres_execute('pg', 'DO $w$
-BEGIN
-    FOR tick IN 1..1200 LOOP
-        IF (SELECT is_called FROM branch_drop_inlined_tables.commit_began) THEN
-            RETURN;
-        END IF;
-        PERFORM pg_sleep(0.05);
-    END LOOP;
-    RAISE EXCEPTION ''the commit of the branch never reached its changes row'';
-END $w$')
+CALL postgres_execute('pg', 'DO $w$ BEGIN PERFORM branch_drop_inlined_tables.wait_for_statement(); END $w$')
 
 onlyif threadid=1
+statement error
+CALL ducklake_drop_branch('dl', 'held')
+----
+<REGEX>:.*Another transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_drop_inlined_tables.statement_released''); END $r$')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the commit landed and the branch stands
+query I
+SELECT list(i ORDER BY i) FROM held.t
+----
+[1, 2, 3, 40, 41]
+
+# an attempt reads the head of the branch, then its registrations, then lists its files and sends its batch
+statement ok
+CREATE VIEW attempts AS
+SELECT list(kind ORDER BY timestamp) AS statements FROM (
+    SELECT timestamp,
+           CASE WHEN query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE branch_id = 1;%' THEN 'head'
+                WHEN query LIKE '%SELECT table_id, table_name, schema_version FROM %' ||
+                                'ducklake_branch_inlined_data_tables WHERE branch_id = 1;%' THEN 'registrations'
+                WHEN query LIKE '%f.path_is_relative%branch_id NOT IN (1)%' THEN 'files'
+                WHEN query LIKE '%DELETE FROM %ducklake_branch WHERE branch_id = 1;%' THEN 'batch' END AS kind
+    FROM duckdb_logs_parsed('DuckLakeMetadata'))
+WHERE kind IS NOT NULL
+
+# the drop is not tried again
+query T
+SELECT statements FROM attempts
+----
+[head, registrations, files, files, batch]
+
+# the snapshot of main is the first statement of the batch of a drop
+statement ok
+CALL postgres_execute('pg', 'DROP TRIGGER hold_commit ON branch_drop_inlined_tables.ducklake_snapshot_changes')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER SEQUENCE branch_drop_inlined_tables.statement_began RESTART')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER SEQUENCE branch_drop_inlined_tables.statement_released RESTART')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER hold_drop
+    BEFORE INSERT ON branch_drop_inlined_tables.ducklake_snapshot
+    FOR EACH ROW WHEN (NEW.branch_id = 0)
+    EXECUTE FUNCTION branch_drop_inlined_tables.hold_statement()')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# the drop has read the branch and waits ahead of its table
+onlyif threadid=0
 statement ok
 CALL ducklake_drop_branch('dl', 'held')
 
-# the commit goes on once the drop waits for the table, each tick reads the sessions again
-onlyif threadid=2
+# a third commit of held lands meanwhile
+onlyif threadid=1
 statement ok
-CALL postgres_execute('pg', 'DO $r$
-BEGIN
-    FOR tick IN 1..1200 LOOP
-        PERFORM pg_stat_clear_snapshot();
-        IF (SELECT is_called FROM branch_drop_inlined_tables.commit_began) AND EXISTS (
-            SELECT 1 FROM pg_stat_activity
-            WHERE datname = current_database() AND wait_event_type = ''Lock'' AND wait_event = ''relation''
-              AND pid <> pg_backend_pid()) THEN
-            PERFORM nextval(''branch_drop_inlined_tables.commit_released'');
-            RETURN;
-        END IF;
-        PERFORM pg_sleep(0.05);
-    END LOOP;
-    RAISE EXCEPTION ''the drop never waited for the table of the branch'';
-END $r$')
+CALL postgres_execute('pg', 'DO $w$ BEGIN PERFORM branch_drop_inlined_tables.wait_for_statement(); END $w$')
+
+onlyif threadid=1
+statement ok
+INSERT INTO held.t VALUES (42)
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''branch_drop_inlined_tables.statement_released''); END $r$')
 
 endloop
 
@@ -186,35 +245,22 @@ CALL disable_logging()
 statement ok
 DETACH held
 
-# the commit waited once and landed, the attempt of the drop behind it failed on its key
-query I
-SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM branch_drop_inlined_tables.commit_began')
-----
-1
-
-# each attempt read the head of the branch, then its registrations, then listed its files and sent its batch
+# the first attempt fails on its key, the second reads everything again
 query T
-SELECT list(kind ORDER BY timestamp) FROM (
-    SELECT timestamp,
-           CASE WHEN query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE branch_id = 1;%' THEN 'head'
-                WHEN query LIKE '%SELECT table_id, table_name, schema_version FROM %' ||
-                                'ducklake_branch_inlined_data_tables WHERE branch_id = 1;%' THEN 'registrations'
-                WHEN query LIKE '%f.path_is_relative%branch_id NOT IN (1)%' THEN 'files'
-                WHEN query LIKE '%DELETE FROM %ducklake_branch WHERE branch_id = 1;%' THEN 'batch' END AS kind
-    FROM duckdb_logs_parsed('DuckLakeMetadata'))
-WHERE kind IS NOT NULL
+SELECT statements FROM attempts
 ----
 [head, registrations, files, files, batch, head, registrations, files, files, batch]
 
 # both batches drop the table behind the snapshot of main, the second writes the key above the commit that landed
 query TT
-SELECT list(regexp_matches(query, 'ducklake_snapshot \(.*, 0\);\s*DROP TABLE IF EXISTS ' ||
-                                  '\S+"ducklake_inlined_data_1_2_1";\s*DELETE FROM ') ORDER BY timestamp),
+SELECT list(regexp_matches(query, 'ducklake_snapshot \(.*, 0\);\s*SET LOCAL lock_timeout = 1;\s*' ||
+                                  'DROP TABLE IF EXISTS \S+"ducklake_inlined_data_1_2_1";\s*' ||
+                                  'SET LOCAL lock_timeout TO DEFAULT;\s*DELETE FROM ') ORDER BY timestamp),
        list(regexp_extract(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \((\d+), 1\);', 1)
             ORDER BY timestamp)
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%DELETE FROM %ducklake_branch WHERE branch_id = 1;%'
 ----
-[true, true]	[4, 5]
+[true, true]	[5, 6]
 
 # no table, no registration and no snapshot of held is left, its changes rows are those of its commits and the key
 query IIII
@@ -232,7 +278,8 @@ WHERE branch_id = 1 ORDER BY snapshot_id
 ----
 3	inlined_insert:1
 4	inlined_insert:1
-5	NULL
+5	inlined_insert:1
+6	NULL
 
 # the table of read and its registration stand
 query II
@@ -242,88 +289,13 @@ SELECT (SELECT * FROM postgres_query('pg',
 ----
 1	1
 
-concurrentloop threadid 0 3
-
-# a reader holds the table of read in an open transaction
-onlyif threadid=0
-statement ok
-BEGIN
-
-onlyif threadid=0
-query I
-SELECT count(*) FROM meta.branch_drop_inlined_tables."ducklake_inlined_data_1_2_2"
-----
-1
-
-onlyif threadid=0
-statement ok
-CALL postgres_execute('pg', 'DO $s$ BEGIN PERFORM nextval(''branch_drop_inlined_tables.read_began''); END $s$')
-
-# it commits once one session waits for a table and another for a transaction, each tick reads the sessions again
-onlyif threadid=0
-statement ok
-CALL postgres_execute('pg', 'DO $r$
-BEGIN
-    FOR tick IN 1..1200 LOOP
-        PERFORM pg_stat_clear_snapshot();
-        IF EXISTS (SELECT 1 FROM pg_stat_activity
-                   WHERE datname = current_database() AND wait_event_type = ''Lock'' AND wait_event = ''relation'')
-           AND EXISTS (SELECT 1 FROM pg_stat_activity
-                       WHERE datname = current_database() AND wait_event_type = ''Lock''
-                         AND wait_event = ''transactionid'') THEN
-            RETURN;
-        END IF;
-        PERFORM pg_sleep(0.05);
-    END LOOP;
-    RAISE EXCEPTION ''the drop never waited for the reader, or the commit of main never waited for the drop'';
-END $r$')
-
-onlyif threadid=0
-statement ok
-COMMIT
-
-# the drop begins once the reader holds the table, its batch waits for the table behind the snapshot of main
-onlyif threadid=1
-statement ok
-CALL postgres_execute('pg', 'DO $w$
-BEGIN
-    FOR tick IN 1..1200 LOOP
-        IF (SELECT is_called FROM branch_drop_inlined_tables.read_began) THEN
-            RETURN;
-        END IF;
-        PERFORM pg_sleep(0.05);
-    END LOOP;
-    RAISE EXCEPTION ''the reader never read the table of the branch'';
-END $w$')
-
-onlyif threadid=1
 statement ok
 CALL ducklake_drop_branch('dl', 'read')
 
-# a commit of main begins once the drop waits, it waits for the snapshot of the drop
-onlyif threadid=2
-statement ok
-CALL postgres_execute('pg', 'DO $w$
-BEGIN
-    FOR tick IN 1..1200 LOOP
-        PERFORM pg_stat_clear_snapshot();
-        IF EXISTS (SELECT 1 FROM pg_stat_activity
-                   WHERE datname = current_database() AND wait_event_type = ''Lock'' AND wait_event = ''relation''
-                     AND pid <> pg_backend_pid()) THEN
-            RETURN;
-        END IF;
-        PERFORM pg_sleep(0.05);
-    END LOOP;
-    RAISE EXCEPTION ''the drop never waited for the table of the branch'';
-END $w$')
-
-onlyif threadid=2
 statement ok
 INSERT INTO dl.t VALUES (4)
 
-endloop
-
-# the drop landed behind the reader and the commit of main behind the drop, nothing of read is left but its changes
+# nothing of read is left but its changes
 query IIII
 SELECT (SELECT * FROM postgres_query('pg', 'SELECT count(*) FROM pg_tables
             WHERE schemaname = ''branch_drop_inlined_tables'' AND tablename = ''ducklake_inlined_data_1_2_2''')),
@@ -340,7 +312,8 @@ WHERE branch_id = 2 OR snapshot_id > 4 ORDER BY branch_id, snapshot_id
 0	5	dropped_branch:"held"
 0	6	dropped_branch:"read"
 0	7	inlined_insert:1
-1	5	NULL
+1	5	inlined_insert:1
+1	6	NULL
 2	4	inlined_insert:1
 2	5	NULL
 

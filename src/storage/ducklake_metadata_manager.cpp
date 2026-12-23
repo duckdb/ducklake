@@ -1626,7 +1626,8 @@ vector<DuckLakeMetadataManager::BranchKeyedTable> DuckLakeMetadataManager::Branc
 
 string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchInfo> &created, idx_t first_branch_id,
                                                    const set<idx_t> &deleted, const set<idx_t> &retired,
-                                                   const DuckLakeInlinedTables &inlined_tables) {
+                                                   const DuckLakeInlinedTables &inlined_tables,
+                                                   const std::function<string(const string &)> &bounded_drop_sql) {
 	string result;
 	for (auto &branch_id : retired) {
 		// a retired branch keeps its rows and loses its name, a named branch continues from it
@@ -1639,11 +1640,13 @@ string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchIn
 		DuckLakeInlinedColNames col_names(true);
 		for (auto &branch_id : deleted) {
 			auto registered = inlined_tables.branch_payloads.find(branch_id);
-			if (registered != inlined_tables.branch_payloads.end()) {
+			if (registered != inlined_tables.branch_payloads.end() && !registered->second.empty()) {
 				// the tables the branch registered go first, a commit of the branch takes its table ahead of its key
+				string drops;
 				for (auto &table : registered->second) {
-					result += StringUtil::Format("DROP TABLE IF EXISTS {METADATA_CATALOG}.%s;\n", table);
+					drops += StringUtil::Format("DROP TABLE IF EXISTS {METADATA_CATALOG}.%s;\n", table);
 				}
+				result += bounded_drop_sql(drops);
 			}
 			for (auto &table : inlined_tables.payloads) {
 				result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s = %llu;\n", table,

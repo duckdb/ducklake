@@ -380,6 +380,15 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 	return deletion_table != string::npos && message.find("already exists", deletion_table) != string::npos;
 }
 
+string PostgresMetadataManager::CommitErrorHint(const string &message) const {
+	if (StringUtil::Contains(message, "canceling statement due to lock timeout")) {
+		return "Another transaction holds a lock that this commit needs, such as the lock of a reader on an inlined "
+		       "data table that the commit drops (see pg_stat_activity). End that transaction or run the statement "
+		       "again later.\n";
+	}
+	return DuckLakeMetadataManager::CommitErrorHint(message);
+}
+
 unordered_set<string> PostgresMetadataManager::ListInlinedDeletionTables() {
 	// the server lists the tables, so a table another connection committed is seen without a catalog refresh
 	auto &catalog = transaction.GetCatalog();
@@ -477,6 +486,11 @@ string PostgresMetadataManager::RowCompanionRenameSql(const string &kind) const 
 string PostgresMetadataManager::ConfigOptionLockSql() const {
 	// every such commit updates the version row, so of two concurrent ones the later fails or waits for the other
 	return "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value WHERE key = 'version' AND scope IS NULL;\n";
+}
+
+string PostgresMetadataManager::BoundedDropSql(const string &drops) const {
+	// DROP TABLE waits for every open transaction that read the table, so it gives up instead and the commit fails
+	return "SET LOCAL lock_timeout = 1;\n" + drops + "SET LOCAL lock_timeout TO DEFAULT;\n";
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapshot, string &query) {
