@@ -286,5 +286,37 @@ SELECT list(delete_count ORDER BY delete_count) FROM meta.ducklake_delete_file
 ----
 [1, 2]
 
+# an attach of the branch holds its pick alone in the same way, main writes its snapshot 6 for it
+statement ok
+INSERT INTO lake.t VALUES (4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+SELECT p.rows_inserted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM dev.t'}]))
+FROM ducklake_cherry_pick('dev', 'main', 6) p
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own\n
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), list(id ORDER BY id) FROM dev.t
+----
+3	[1, 2]
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 6)
+----
+main	t	1	0	0
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), list(id ORDER BY id) FROM dev.t
+----
+4	[1, 2, 4]
+
+statement ok
+DETACH dev
+
 statement ok
 DETACH lake
