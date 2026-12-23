@@ -1,0 +1,38 @@
+# name: benchmark/micro/read/rest_idle_clients.benchmark
+# description: Attach 40 REST clients that stay connected, then send 1000 requests on connections of their own
+# group: [read]
+
+name REST Idle Clients
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument work rest_idle_clients_work
+
+include benchmark/micro/fixtures/metadata_commit.benchmark.in
+
+# Every client keeps a connection, and a server on 4 CPUs has at most 32 threads
+# A request that fails raises an error, because the answer only holds the result of the first one
+run
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake', host := '127.0.0.1'));
+@for i in range(40)
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS client_@{i};
+@end
+@for i in range(1000)
+SELECT CASE WHEN status <> 200 THEN error('the request failed') ELSE status END
+FROM ducklake_rest_request(getvariable('rest_uri'), 'GET', '/v1/config', '');
+@end
+
+cleanup
+@for i in range(40)
+DETACH DATABASE IF EXISTS client_@{i};
+@end
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1));
+
+result_query I
+SELECT * FROM __answer
+----
+200

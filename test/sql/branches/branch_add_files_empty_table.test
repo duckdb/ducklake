@@ -1,0 +1,74 @@
+# name: test/sql/branches/branch_add_files_empty_table.test
+# description: a branch adds the first data file of a table, main counts no row and its row ids go on behind the file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+COPY (SELECT 10 AS i, 'x' AS j) TO '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet'
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
+
+query IIII
+SELECT i, j, rowid, snapshot_id FROM dev.t
+----
+10	x	0	2
+
+query I
+SELECT count(*) FROM dl.t
+----
+0
+
+# the table has its first statistics row, with the counter alone
+query III
+SELECT record_count, next_row_id, file_size_bytes FROM meta.ducklake_table_stats
+----
+0	1	0
+
+statement ok
+INSERT INTO dl.t VALUES (3, 'c')
+
+query III
+SELECT i, j, rowid FROM dl.t
+----
+3	c	1
+
+statement ok
+DETACH dev
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+2	4
+
+query III
+SELECT i, j, rowid FROM dl.t ORDER BY rowid
+----
+10	x	0
+3	c	1
+
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats
+----
+2	2

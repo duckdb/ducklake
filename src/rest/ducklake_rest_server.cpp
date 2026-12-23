@@ -399,8 +399,7 @@ void DuckLakeRESTServer::RunRequest(const ServedCatalog &served, const DuckLakeR
 		// a request at a branch that read no head checks its branch as the head read does
 		if (request.connection.HasActiveTransaction() && request.catalog->OnBranch() &&
 		    !request.transaction->HasLatestSnapshot()) {
-			auto &metadata_manager = request.GetMetadataManager();
-			metadata_manager.VerifyAttachedBranch(metadata_manager.LoadBranches());
+			request.catalog->VerifyAttachedBranch(request.GetMetadataManager().LoadBranches());
 		}
 		content_type = request.content_type;
 		// the endpoint of a commit commits the transaction of the request itself
@@ -503,6 +502,15 @@ static string ListenAddress(const string &host) {
 idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 	server = make_uniq<duckdb_httplib::Server>();
 	server->set_tcp_nodelay(true);
+#ifdef _WIN32
+	// parking can delay requests here as its wake-up socket lacks TCP_NODELAY, so up to 1024 connections hold a thread
+	server->new_task_queue = []() {
+		return make_uniq<duckdb_httplib::ThreadPool>(CPPHTTPLIB_THREAD_POOL_COUNT, 1024).release();
+	};
+#else
+	// an idle connection does not hold a thread, so clients can keep more connections than the server has threads
+	server->set_keep_alive_parking(true);
+#endif
 	for (auto &route : DuckLakeRESTAPI::GetRoutes()) {
 		for (bool with_prefix : {false, true}) {
 			if (with_prefix && route.no_prefix) {
@@ -928,6 +936,12 @@ static unique_ptr<FunctionData> DuckLakeRESTRequestBind(ClientContext &context, 
 	auto status =
 	    SendRawRequest(context, input, "ducklake_rest_request",
 	                   accept.IsNull() ? "application/json" : StringValue::Get(accept), response, content_type);
+	if (response.size() > string_t::MAX_STRING_SIZE) { // LCOV_EXCL_START
+		// a test would need a response of more than 4 GiB
+		throw OutOfRangeException("ducklake_rest_request: the response has %d bytes, the maximum supported string size "
+		                          "is %d bytes",
+		                          response.size(), string_t::MAX_STRING_SIZE);
+	} // LCOV_EXCL_STOP
 	ValidateResponse(StringUtil::Upper(StringValue::Get(input.inputs[1])), StringValue::Get(input.inputs[2]), status,
 	                 content_type, response);
 	names.emplace_back("status");

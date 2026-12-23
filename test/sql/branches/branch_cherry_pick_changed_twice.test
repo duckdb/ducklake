@@ -1,0 +1,232 @@
+# name: test/sql/branches/branch_cherry_pick_changed_twice.test
+# description: a cherry pick writes what a commit left of the rows its transaction changed more than once
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of dev are made as commits of main through an attach of their own and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE seed.t (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO seed.t VALUES (1, 1), (2, 2), (3, 3), (4, 4), (5, 5)
+
+statement ok
+SET VARIABLE fork_bytes = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 1)
+
+# snapshot 3 updates a row twice
+statement ok
+BEGIN
+
+statement ok
+UPDATE seed.t SET a = 10 WHERE id = 1
+
+statement ok
+UPDATE seed.t SET a = 11 WHERE id = 1
+
+statement ok
+COMMIT
+
+# snapshot 4 inserts a row and updates it
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO seed.t VALUES (7, 7)
+
+statement ok
+UPDATE seed.t SET a = 70 WHERE id = 7
+
+statement ok
+COMMIT
+
+# snapshot 5 inserts two rows and deletes one of them
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO seed.t VALUES (8, 8), (9, 9)
+
+statement ok
+DELETE FROM seed.t WHERE id = 8
+
+statement ok
+COMMIT
+
+# snapshot 6 updates a row and deletes it
+statement ok
+BEGIN
+
+statement ok
+UPDATE seed.t SET a = 20 WHERE id = 2
+
+statement ok
+DELETE FROM seed.t WHERE id = 2
+
+statement ok
+COMMIT
+
+# snapshot 7 deletes a row and inserts its values again
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM seed.t WHERE id = 3
+
+statement ok
+INSERT INTO seed.t VALUES (3, 3)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH seed
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1 WHERE snapshot_id > 2 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+# main counts the rows and bytes of its own file again
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 5, file_size_bytes = getvariable('fork_bytes') WHERE table_id = 1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_at (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the feed of dev reads one change per row and commit, the versions a transaction replaced itself are no change
+query IITII
+SELECT snapshot_id, rowid, change_type, id, a FROM dev_at.table_changes('t', 3, 7) ORDER BY ALL
+----
+3	0	update_postimage	1	11
+3	0	update_preimage	1	1
+4	6	insert	7	70
+5	8	insert	9	9
+6	1	delete	2	2
+7	2	delete	3	3
+7	9	insert	3	3
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+3	inserted_into_table:1,deleted_from_table:1
+4	inserted_into_table:1
+5	inserted_into_table:1
+6	deleted_from_table:1
+7	inserted_into_table:1,deleted_from_table:1
+
+# the row that snapshot 5 inserted and deleted stays in its file, behind a delete file of that snapshot
+query III
+SELECT d.record_count, f.delete_count, v.snapshot_id FROM meta.ducklake_data_file d
+JOIN meta.ducklake_file_visibility e USING (data_file_id) JOIN meta.ducklake_delete_file f USING (data_file_id)
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE e.snapshot_id = 5
+----
+2	1	5
+
+# a row updated twice arrives as one update under its row id
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	0	1	0
+
+# a row inserted and updated arrives as one insert of the values the commit left
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	1	0	0
+
+# a row inserted and deleted does not arrive, the pick writes the other row of that file alone
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	1	0	0
+
+query II
+SELECT count(*), sum(d.record_count) FROM meta.ducklake_data_file d
+JOIN meta.ducklake_file_visibility e USING (data_file_id) WHERE e.branch_id = 0 AND e.snapshot_id = 5
+----
+1	1
+
+# a row updated and deleted arrives as one delete of the row the commit found
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	0	0	1
+
+# a row deleted and inserted again arrives as a delete and an insert under a new row id
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+main	t	1	0	1
+
+query III
+SELECT rowid, id, a FROM lake.t ORDER BY rowid
+----
+0	1	11
+3	4	4
+4	5	5
+11	7	70
+12	9	9
+13	3	3
+
+# the feed of main reads the changes the feed of dev read, the inserted rows under row ids of main
+query IITII
+SELECT snapshot_id, rowid, change_type, id, a FROM lake.table_changes('t', 3, 7) ORDER BY ALL
+----
+3	0	update_postimage	1	11
+3	0	update_preimage	1	1
+4	11	insert	7	70
+5	12	insert	9	9
+6	1	delete	2	2
+7	2	delete	3	3
+7	13	insert	3	3
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 2
+ORDER BY snapshot_id
+----
+3	inserted_into_table:1,deleted_from_table:1
+4	inserted_into_table:1
+5	inserted_into_table:1
+6	deleted_from_table:1
+7	inserted_into_table:1,deleted_from_table:1
+
+# dev reads what it read
+query III
+SELECT rowid, id, a FROM dev_at.t ORDER BY rowid
+----
+0	1	11
+3	4	4
+4	5	5
+6	7	70
+8	9	9
+9	3	3
+
+statement ok
+DETACH dev_at
+
+statement ok
+DETACH lake
