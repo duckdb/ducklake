@@ -78,21 +78,29 @@ INSERT INTO seed.t8 VALUES ({k}, {k}, {k})
 
 endloop
 
+# upd, 34 inserts into t10 and 35 updates a row of it
+statement ok
+INSERT INTO seed.t10 VALUES (34, 34, 34)
+
+statement ok
+UPDATE seed.t10 SET b = 9 WHERE id = 2
+
 statement ok
 DETACH seed
 
-# the snapshots above 12 with their changes and their files become those of the four branches
+# the snapshots above 12 with their changes and their files become those of the five branches
 foreach rows ducklake_snapshot ducklake_snapshot_changes ducklake_file_visibility ducklake_delete_file_visibility
 
 statement ok
 UPDATE meta.{rows} SET branch_id = CASE WHEN snapshot_id <= 26 THEN 1 WHEN snapshot_id <= 28 THEN 2
-    WHEN snapshot_id <= 31 THEN 3 ELSE 4 END WHERE snapshot_id > 12 AND branch_id = 0
+    WHEN snapshot_id <= 31 THEN 3 WHEN snapshot_id <= 33 THEN 4 ELSE 5 END WHERE snapshot_id > 12 AND branch_id = 0
 
 endloop
 
 # every branch continues from snapshot 12 of main
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 12), (2, 'gone', 0, 12), (3, 'own', 0, 12), (4, 'low', 0, 12)
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 12), (2, 'gone', 0, 12), (3, 'own', 0, 12), (4, 'low', 0, 12),
+    (5, 'upd', 0, 12)
 
 # main counts the rows and bytes of its own files again, the row counters stay behind the rows of the branches
 loop k 1 13
@@ -555,8 +563,9 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 0	main	NULL	NULL
 1	dev	0	12
 3	NULL	0	12
-5	own	3	30
-6	low	0	12
+5	upd	0	12
+6	own	3	30
+7	low	0	12
 
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 26 ORDER BY snapshot_id
@@ -631,3 +640,69 @@ query II
 SELECT (SELECT count(*) FROM lake.t8 WHERE id = 30), (SELECT id FROM lake.current_snapshot()) - 33 - {view_lands}
 ----
 {view_lands}	{view_lands}
+
+# a picked update while main appends to its table and the branch is dropped, two reasons for the commit to end
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'upd', 35)
+----
+main	t10	0	1	0
+
+statement ok
+INSERT INTO lake.t10 VALUES (7, 7, 7)
+
+statement ok
+CALL ducklake_drop_branch('lake', 'upd')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the conflict of the tables is checked first and leads over the snapshot that is gone
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "10" - but another transaction has inserted into it\n
+
+statement ok
+CALL disable_logging()
+
+# every attempt reads the changes of main, the one that reads its insert ends there and reads no picked snapshot
+query II
+SELECT (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%STRING_AGG(changes_made%') - 1,
+    snapshot_reads('(branch_id = 5 AND snapshot_id = 35) OR (branch_id = 5 AND snapshot_id = 34)')
+----
+{stale_attempts}	{stale_attempts}
+
+# the commit left no snapshot, main holds the row of the update with its own value beside its insert
+query T
+SELECT changes FROM ducklake_snapshots('lake') ORDER BY snapshot_id DESC LIMIT 2
+----
+{branches_dropped=[upd]}
+{tables_inserted_into=[10]}
+
+query I
+SELECT list((id, b) ORDER BY id) FROM lake.t10
+----
+[(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6), (7, 7)]
+
+# it left no file either, the three files of upd stand scheduled beside the four of gone and low
+statement ok
+SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
+
+statement ok
+SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
+
+statement ok
+SET VARIABLE scheduled_files = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query II
+SELECT getvariable('scheduled_files'),
+    count(*) - getvariable('data_files') - getvariable('delete_files') - getvariable('scheduled_files')
+FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+7	0

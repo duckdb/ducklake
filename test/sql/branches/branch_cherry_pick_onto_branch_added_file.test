@@ -1,0 +1,218 @@
+# name: test/sql/branches/branch_cherry_pick_onto_branch_added_file.test
+# description: a cherry pick onto a branch reads a file main added by name with its name map, across two partition specs
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, part INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 1, 'a')
+
+# a file added by name ahead of the fork, its columns reach the table through a name map
+statement ok
+COPY (SELECT 2 AS id, 2 AS part, 'b' AS s) TO '{DATA_PATH}/{BASE_TEST_NAME}_before.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_before.parquet')
+
+# p is partitioned by part at the fork, t is not
+statement ok
+CREATE TABLE lake.p (id INTEGER, part INTEGER, s VARCHAR)
+
+statement ok
+ALTER TABLE lake.p SET PARTITIONED BY (part)
+
+statement ok
+INSERT INTO lake.p VALUES (1, 1, 'a')
+
+# dev continues from snapshot 6 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the attach of dev loads the name maps of the lake with this read, the record of its head stays where it is
+query IIT
+SELECT id, part, s FROM dev.t ORDER BY id
+----
+1	1	a
+2	2	b
+
+# snapshot 8 of main adds a file by name, snapshot 9 partitions t by part
+statement ok
+COPY (SELECT 10 AS id, 7 AS part, 'x' AS s) TO '{DATA_PATH}/{BASE_TEST_NAME}_plain.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_plain.parquet')
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (part)
+
+# snapshot 10 adds a file whose value of part stands in its path alone, a name map of its own says so
+statement ok
+COPY (SELECT 11 AS id, 8 AS part, 'y' AS s) TO '{DATA_PATH}/{BASE_TEST_NAME}_hive'
+    (FORMAT PARQUET, PARTITION_BY (part))
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_hive/**/*.parquet',
+    hive_partitioning => true)
+
+# snapshot 11 takes the partitioning of p, snapshot 12 adds a file to it by name
+statement ok
+ALTER TABLE lake.p RESET PARTITIONED BY
+
+statement ok
+COPY (SELECT 20 AS id, 9 AS part, 'z' AS s) TO '{DATA_PATH}/{BASE_TEST_NAME}_p.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 'p', '{DATA_PATH}/{BASE_TEST_NAME}_p.parquet')
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 7 ORDER BY snapshot_id
+----
+8	{tables_inserted_into=[1]}
+9	{tables_altered=[1]}
+10	{tables_inserted_into=[1]}
+11	{tables_altered=[2]}
+12	{tables_inserted_into=[2]}
+
+# the three added files name a name map, the one of the file under part=8 takes that column from the path
+query II
+SELECT f.table_id, (SELECT count(*) FROM meta.ducklake_name_mapping n
+                    WHERE n.mapping_id = f.mapping_id AND n.is_partition)
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility e USING (data_file_id)
+WHERE e.snapshot_id > 7 ORDER BY f.data_file_id
+----
+1	0
+1	1
+2	0
+
+statement ok
+SET VARIABLE hive_map = (SELECT max(mapping_id) FROM meta.ducklake_data_file WHERE table_id = 1)
+
+statement ok
+SET VARIABLE name_maps = (SELECT count(*) FROM meta.ducklake_column_mapping)
+
+# the pick of the file added by name behind the fork
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 8)
+----
+main	t	1	0	0
+
+# the pick of the file under part=8, the call reads the name map of the file by its id and takes part from the path
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 10)
+----
+main	t	1	0	0
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE format('%ducklake_name_mapping%WHERE mapping_id IN ({})%', getvariable('hive_map'))
+----
+1
+
+query IIIT
+SELECT rowid, id, part, s FROM dev.t ORDER BY id
+----
+0	1	1	a
+1	2	2	b
+4	10	7	x
+5	11	8	y
+
+# the pick of the file main added to p behind the end of its partitioning, dev writes the row under part=9
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 12)
+----
+main	p	1	0	0
+
+query IIIT
+SELECT rowid, id, part, s FROM dev.p ORDER BY id
+----
+0	1	1	a
+2	20	9	z
+
+# the altered tables of main are no commits of rows
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 9)
+----
+snapshot 9 of branch "main": it holds the change altered_table:1, only inserts, updates and deletes of rows
+
+# dev wrote a file per pick through its own writer, no name map, t without a partition and p under the one it holds
+query IIIT
+SELECT f.table_id, f.mapping_id IS NULL, f.partition_id IS NOT NULL, v.partition_value
+FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility e ON e.data_file_id = f.data_file_id AND NOT e.is_delete
+LEFT JOIN meta.ducklake_file_partition_value v ON v.data_file_id = f.data_file_id
+WHERE e.branch_id = 1 ORDER BY f.data_file_id
+----
+1	true	false	NULL
+1	true	false	NULL
+2	true	true	9
+
+query I
+SELECT count(*) - getvariable('name_maps') FROM meta.ducklake_column_mapping
+----
+0
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
+ORDER BY snapshot_id
+----
+1	7	inserted_into_table:1
+1	8	inserted_into_table:1
+1	9	inserted_into_table:2
+
+# main holds the snapshots it held and reads what it read
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+12
+
+query I
+SELECT list((id, part, s) ORDER BY id) FROM lake.t
+----
+[(1, 1, a), (2, 2, b), (10, 7, x), (11, 8, y)]
+
+# a new attach of dev, which loads its name maps anew, reads the picked rows from the files of dev
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query IT
+SELECT (SELECT list((id, part, s) ORDER BY id) FROM dev.t), (SELECT list((id, part, s) ORDER BY id) FROM dev.p)
+----
+[(1, 1, a), (2, 2, b), (10, 7, x), (11, 8, y)]	[(1, 1, a), (20, 9, z)]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

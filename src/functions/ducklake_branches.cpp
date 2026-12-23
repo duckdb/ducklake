@@ -35,11 +35,11 @@ static DuckLakeCatalog &GetBranchChangeCatalog(ClientContext &context, TableFunc
 	return DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
 }
 
-//! Branches are created and dropped on an attach of main
-static void RefuseBranchAttach(const DuckLakeCatalog &catalog) {
+//! Refuses a branch function on an attach of a branch, by default with the words of a creation and a drop
+static void RefuseBranchAttach(const DuckLakeCatalog &catalog, const string &action = "creating or dropping branches",
+                               const string &hint = "create and drop branches on an attach of main") {
 	if (catalog.OnBranch()) {
-		catalog.ThrowUnsupportedOnBranch("creating or dropping branches",
-		                                 "create and drop branches on an attach of main");
+		catalog.ThrowUnsupportedOnBranch(action, hint);
 	}
 }
 
@@ -114,6 +114,7 @@ static unique_ptr<FunctionData> ResetBranchBind(ClientContext &context, TableFun
                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(
 	    context, input, DatabaseModificationType::DROP_CATALOG_ENTRY | DatabaseModificationType::CREATE_CATALOG_ENTRY);
+	RefuseBranchAttach(catalog, "resetting branches", "reset a branch on an attach of main");
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);

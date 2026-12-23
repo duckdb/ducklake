@@ -1,0 +1,112 @@
+# name: test/sql/branches/branch_merge_reset_expired.test
+# description: a reset branch merges across a snapshot it expired and the commit of the expiry that the reset kept
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev inserts at 3 and 4, expires its snapshot 3 at 5 and inserts at 6, the reset undoes the last insert
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dev', versions => [3])
+----
+1
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+query III
+SELECT i, rowid, snapshot_id FROM dev.t ORDER BY rowid
+----
+1	0	2
+2	1	2
+3	2	2
+10	3	3
+11	4	4
+13	6	6
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dev')
+----
+[0, 1, 2, 4, 5, 6]
+
+statement ok
+DETACH dev
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	5	NULL
+4	6	NULL
+5	7	NULL
+6	8	NULL
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+3	5
+4	6
+5	7
+6	8
+
+# the rows keep their dates, the snapshot the branch expired is no snapshot of main
+query III
+SELECT i, rowid, snapshot_id FROM dl.t ORDER BY rowid
+----
+1	0	2
+2	1	2
+3	2	2
+10	3	5
+11	4	6
+13	6	8
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
+----
+[0, 1, 2, 3, 4, 6, 7, 8, 9]
+
+# the record of the expiry names the snapshot it took under the id it would have on main
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 7
+----
+expired_snapshot:5

@@ -1,0 +1,13 @@
+# name: test/sql/branches/branch_merge_reset_concurrent_side.test
+# description: a merge of a reset branch is refused at its commit when a branch appeared on the kept commit later
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_merge_reset_concurrent_side.test_template
