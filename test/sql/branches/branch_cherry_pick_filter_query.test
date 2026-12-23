@@ -222,6 +222,24 @@ FROM ducklake_cherry_pick('lake', 'dev', 3) p
 statement ok
 ROLLBACK
 
+# behind a filter query that scanned the lake a scan of the connection itself beside a pick is refused
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM lake.t'}])
+----
+2
+
+statement error
+SELECT count(*), (SELECT sum(rows_deleted) FROM ducklake_cherry_pick('lake', 'dev', 3)) FROM lake.t
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement ok
+ROLLBACK
+
 # a filter query that scans the lake in a statement of its own leaves the next statement of its transaction to pick
 statement ok
 BEGIN
@@ -244,10 +262,14 @@ SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_pro
 ----
 1
 
+# a flush behind the statement of the pick writes the deletion main kept inline
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
 statement ok
 COMMIT
 
-# main holds the row that neither it nor the pick deleted, the one delete file is that of the pick
+# main holds the row that neither it nor the pick deleted, the one delete file holds the other two
 query II
 FROM main_rows()
 ----
@@ -257,6 +279,12 @@ query II
 FROM main_files()
 ----
 1	1
+
+# the delete file of dev holds one row, that of main two
+query I
+SELECT list(delete_count ORDER BY delete_count) FROM meta.ducklake_delete_file
+----
+[1, 2]
 
 statement ok
 DETACH lake
