@@ -27,14 +27,15 @@ INSERT INTO dl.t VALUES (1)
 statement ok
 SET ducklake_max_retry_count = 1
 
-# the first of three attempts meets a conflict
+# the first attempt meets a conflict
 statement ok
-CALL postgres_execute('meta', 'CREATE SEQUENCE snapshots_sent')
+CALL postgres_execute('meta', 'CREATE SEQUENCE attempt')
 
 statement ok
 CALL postgres_execute('meta', 'CREATE FUNCTION fail_first_attempt() RETURNS trigger LANGUAGE plpgsql AS $f$
 BEGIN
-    IF nextval(''snapshots_sent'') % 3 = 1 THEN
+    IF (SELECT last_value FROM attempt) = 1 THEN
+        PERFORM setval(''attempt'', 2);
         RAISE EXCEPTION ''conflict'';
     END IF;
     RETURN NEW;
@@ -46,14 +47,17 @@ CALL postgres_execute('meta', 'CREATE TRIGGER fail_first_attempt BEFORE INSERT O
 
 # the second one fails in a read, a stable function runs once per read also when the read finds nothing
 statement ok
-CALL postgres_execute('meta', 'CREATE FUNCTION fail_second_attempt(code VARCHAR) RETURNS boolean LANGUAGE plpgsql STABLE AS $f$
+CALL postgres_execute('meta', 'CREATE FUNCTION fail_second_attempt(error VARCHAR, code VARCHAR) RETURNS boolean
+LANGUAGE plpgsql STABLE AS $f$
 BEGIN
-    IF (SELECT last_value FROM snapshots_sent) % 3 = 2 THEN
-        RAISE EXCEPTION ''the read ends with %'', code USING ERRCODE = code;
+    IF (SELECT last_value FROM attempt) = 2 THEN
+        PERFORM setval(''attempt'', 3);
+        RAISE EXCEPTION ''%'', error USING ERRCODE = code;
     END IF;
     RETURN true;
 END $f$')
 
+# the server can translate the text of an error, the code stays
 foreach table ducklake_table ducklake_data_file
 
 statement ok
@@ -61,19 +65,22 @@ CALL postgres_execute('meta', 'ALTER TABLE {table} RENAME TO table_to_read')
 
 statement ok
 CALL postgres_execute('meta', 'CREATE VIEW {table} AS
-    SELECT * FROM table_to_read WHERE fail_second_attempt(''lock_not_available'')')
+    SELECT * FROM table_to_read WHERE fail_second_attempt(''translated'', ''lock_not_available'')')
 
 statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())
 
 statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE attempt RESTART')
+
+statement ok
 CALL postgres_execute('meta', 'CREATE OR REPLACE VIEW {table} AS
-    SELECT * FROM table_to_read WHERE fail_second_attempt(''query_canceled'')')
+    SELECT * FROM table_to_read WHERE fail_second_attempt(''translated'', ''query_canceled'')')
 
 statement error
 CALL ducklake_expire_snapshots('dl', older_than => now())
 ----
-the read ends with query_canceled
+translated
 
 statement ok
 CALL postgres_execute('meta', 'DROP VIEW {table}')
@@ -82,9 +89,38 @@ statement ok
 CALL postgres_execute('meta', 'ALTER TABLE table_to_read RENAME TO {table}')
 
 statement ok
-CALL postgres_execute('meta', 'ALTER SEQUENCE snapshots_sent RESTART')
+CALL postgres_execute('meta', 'ALTER SEQUENCE attempt RESTART')
 
 endloop
+
+# the INSERT reads this table without a check, so its error keeps the text and not the code
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE ducklake_inlined_data_tables RENAME TO table_to_read')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW ducklake_inlined_data_tables AS SELECT * FROM table_to_read
+    WHERE fail_second_attempt(''canceling statement due to lock timeout'', ''lock_not_available'')')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+COMMIT
+
+statement ok
+CALL postgres_execute('meta', 'DROP VIEW ducklake_inlined_data_tables')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE table_to_read RENAME TO ducklake_inlined_data_tables')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE attempt RESTART')
 
 # the server cancels the retry while it waits for the lock on the snapshots
 statement ok
@@ -106,7 +142,7 @@ statement ok con2
 ROLLBACK
 
 statement ok
-CALL postgres_execute('meta', 'DROP FUNCTION fail_first_attempt(), fail_second_attempt(VARCHAR) CASCADE')
+CALL postgres_execute('meta', 'DROP FUNCTION fail_first_attempt(), fail_second_attempt(VARCHAR, VARCHAR) CASCADE')
 
 statement ok
-CALL postgres_execute('meta', 'DROP SEQUENCE snapshots_sent')
+CALL postgres_execute('meta', 'DROP SEQUENCE attempt')

@@ -385,9 +385,13 @@ string PostgresMetadataManager::SnapshotLockSql() const {
 }
 
 bool PostgresMetadataManager::IsLockTimeout(const ErrorData &error) const {
-	// the server translates the text of an error and not its code, this one is lock_not_available
 	auto code = error.ExtraInfo().find("sqlstate");
-	return code != error.ExtraInfo().end() && code->second == "55P03";
+	if (code != error.ExtraInfo().end()) {
+		// the server translates the text of an error and not its code, this one is lock_not_available
+		return code->second == "55P03";
+	}
+	// an older postgres_scanner and the read of an unchecked result report no code
+	return StringUtil::Contains(error.RawMessage(), "lock timeout");
 }
 
 unordered_set<string> PostgresMetadataManager::ListInlinedDeletionTables() {
