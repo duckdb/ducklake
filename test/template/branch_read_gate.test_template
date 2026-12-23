@@ -1,0 +1,64 @@
+# Gates the reads of a metadata table of a PostgreSQL catalog, sets arm, began, release, needs pg, {schema}, {gated}
+
+# a read of the table waits in the server while it is the first one counted behind an arming, and returns its rows
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE {schema}.read_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE {schema}.read_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION {schema}.hold_first_read() RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    IF nextval(''{schema}.read_began'') = 1 THEN
+        FOR tick IN 1..2400 LOOP
+            IF (SELECT is_called FROM {schema}.read_released) THEN
+                RETURN true;
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the read was never released'';
+    END IF;
+    RETURN true;
+END $f$')
+
+# no read waits until one is armed
+statement ok
+CALL postgres_execute('pg', 'SELECT nextval(''{schema}.read_began'')')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE {schema}.{gated} RENAME TO {gated}_rows')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW {schema}.{gated} AS
+    SELECT * FROM {schema}.{gated}_rows WHERE {schema}.hold_first_read()')
+
+statement ok
+SET VARIABLE arm = 'CALL postgres_execute(''pg'', ''SELECT setval(''''{schema}.read_began'''', 1, false),
+    setval(''''{schema}.read_released'''', 1, false)'')'
+
+set variable arm <variable:arm>
+
+# the other thread starts once the armed read waits
+statement ok
+SET VARIABLE began = 'CALL postgres_execute(''pg'', ''DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM {schema}.read_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''''no read waited'''';
+END $w$'')'
+
+set variable began <variable:began>
+
+statement ok
+SET VARIABLE release = 'CALL postgres_execute(''pg'', ''DO $r$
+BEGIN
+    PERFORM nextval(''''{schema}.read_released'''');
+END $r$'')'
+
+set variable release <variable:release>

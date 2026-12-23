@@ -1,0 +1,30 @@
+# name: test/sql/rest/rest_large_inlined_rows.test
+# description: A REST client reads a table whose inlined rows are a response of more than 100 MiB
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 110)
+
+# 110 rows of 1 MiB each
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.big AS SELECT range AS id, lpad(range::VARCHAR, 1048576, '0') AS s FROM range(110)
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_list_files('rest_lake', 'big')
+----
+0
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query I
+SELECT count(*) FROM dl.big WHERE s = lpad(id::VARCHAR, 1048576, '0')
+----
+110
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

@@ -570,6 +570,67 @@ bool PostgresMetadataManager::MaterializeStatsCTEs() const {
 	return true;
 }
 
+bool PostgresMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t partition_id,
+                                                   const vector<PartitionKeyFilter> &keys, DuckLakeSnapshot snapshot,
+                                                   const string &metadata_table_prefix, PartitionFiles &files) {
+	if (MetadataCatalogIsReadCommitted()) {
+		// a compaction that commits before the file list is read replaces the files found here
+		return false;
+	}
+	// Postgres cannot estimate how many files a subquery selects and joins them with nested loops, so the few files of
+	// a partition are read first and listed by id
+	static constexpr idx_t MAX_FILES = 10000;
+	auto max_files = MinValue<idx_t>(snapshot.next_file_id / 100, MAX_FILES);
+	string path_text;
+	string matching_files;
+	for (auto &key : keys) {
+		path_text += StringUtil::Format("%s(partition_key_index = %d AND %s)", path_text.empty() ? "" : " OR ",
+		                                key.partition_key_index, key.path_text);
+		auto values = StringUtil::Join(key.partition_values, key.partition_values.size(), ", ", SQLString::ToString);
+		matching_files +=
+		    StringUtil::Format("%sSELECT data_file_id FROM %s.ducklake_file_partition_value "
+		                       "WHERE table_id = %d AND partition_key_index = %d AND partition_value IN (%s)",
+		                       matching_files.empty() ? "" : "\nINTERSECT\n", metadata_table_prefix, table_id.index,
+		                       key.partition_key_index, values);
+	}
+	// many files of another partition spec end the lookup early, an index on the partition id can serve the comparisons
+	// only a table with imported files has a name mapping
+	auto remote_query = StringUtil::Format(R"(
+SELECT data_file_id, check_stats FROM (
+SELECT data_file_id, TRUE AS check_stats FROM %s.ducklake_data_file
+WHERE table_id = %d AND (partition_id < %d OR partition_id > %d OR partition_id IS NULL)
+UNION ALL
+SELECT data_file_id, TRUE FROM %s.ducklake_file_partition_value
+WHERE table_id = %d AND (%s) AND EXISTS (SELECT 1 FROM %s.ducklake_column_mapping WHERE table_id = %d)
+UNION ALL
+SELECT data_file_id, FALSE FROM (
+%s
+) matching_files
+) partition_files LIMIT %d)",
+	                                       metadata_table_prefix, table_id.index, partition_id, partition_id,
+	                                       metadata_table_prefix, table_id.index, path_text, metadata_table_prefix,
+	                                       table_id.index, matching_files, max_files + 1);
+	auto result = Query(PostgresQuery(remote_query));
+	result->ThrowIfError("Failed to get the files of a partition from DuckLake: ");
+	idx_t row_count = 0;
+	set<idx_t> file_ids;
+	set<idx_t> unsettled_file_ids;
+	for (auto &row : *result) {
+		auto file_id = row.GetValue<idx_t>(0);
+		file_ids.insert(file_id);
+		if (row.GetValue<bool>(1)) {
+			unsettled_file_ids.insert(file_id);
+		}
+		row_count++;
+	}
+	if (row_count > max_files) {
+		return false;
+	}
+	files.file_ids = file_ids.empty() ? "NULL" : FileIdList(file_ids);
+	files.unsettled_file_ids = FileIdList(unsettled_file_ids);
+	return true;
+}
+
 string PostgresMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                                       const FilterPushdownInfo *filter_info,
                                                       const vector<DuckLakeFileListOrder> &file_order,

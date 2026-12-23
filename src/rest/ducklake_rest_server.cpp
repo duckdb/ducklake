@@ -927,6 +927,12 @@ static unique_ptr<FunctionData> DuckLakeRESTRequestBind(ClientContext &context, 
 	auto status =
 	    SendRawRequest(context, input, "ducklake_rest_request",
 	                   accept.IsNull() ? "application/json" : StringValue::Get(accept), response, content_type);
+	if (response.size() > string_t::MAX_STRING_SIZE) { // LCOV_EXCL_START
+		// a test would need a response of more than 4 GiB
+		throw OutOfRangeException("ducklake_rest_request: the response has %d bytes, the maximum supported string size "
+		                          "is %d bytes",
+		                          response.size(), string_t::MAX_STRING_SIZE);
+	} // LCOV_EXCL_STOP
 	ValidateResponse(StringUtil::Upper(StringValue::Get(input.inputs[1])), StringValue::Get(input.inputs[2]), status,
 	                 content_type, response);
 	names.emplace_back("status");

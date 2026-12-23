@@ -122,15 +122,15 @@ jobs:
         python3 duckdb/scripts/ci/run_tests.py build/codecov/test/unittest --retry 2 --workers 1 \
           --test-config test/configs/rest_ducklake.json "test/sql/*"
 
-    # Every test runs on S3 storage as well, which reaches the code for remote paths. The tests share one bucket, so
-    # they run one at a time, and without DUCKLAKE_CI, which skips the PostgreSQL tests
+    # Every test runs on S3 storage as well, which reaches the code for remote paths, under a prefix of its own in the
+    # bucket, and without DUCKLAKE_CI, which skips the PostgreSQL tests
     - name: Test S3
       env:
         LLVM_PROFILE_FILE: ${{ env.PROFILES }}/ducklake-%m.profraw
         S3_TEST_SERVER_AVAILABLE: 1
       run: |
         ./scripts/start-docker.sh
-        python3 duckdb/scripts/ci/run_tests.py build/codecov/test/unittest --retry 2 --workers 1 \
+        python3 duckdb/scripts/ci/run_tests.py build/codecov/test/unittest --retry 2 \
           --test-config test/configs/seaweedfs.json "test/sql/*"
 
     - name: Generate coverage report

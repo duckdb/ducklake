@@ -716,10 +716,27 @@ SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase
 ----
 10	12	snapshot 11 of main - attempting to insert into table with index "1" - but another transaction has deleted from it	0
 
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 statement error
 CALL ducklake_rebase_branch('dl', 'work')
 ----
 Transaction conflict - attempting to rebase branch "work" - but its snapshot 10 meets snapshot 11 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+statement ok
+CALL disable_logging()
+
+# a conflict of the plan is told behind a second listing of the branches, the head of the branch is read once
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
 
 # the refused call wrote nothing
 query IIII
