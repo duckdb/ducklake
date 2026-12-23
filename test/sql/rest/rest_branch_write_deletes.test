@@ -35,6 +35,10 @@ DELETE FROM rest_lake.u WHERE i = 1
 statement ok rest_db:rest_server_con
 DELETE FROM rest_lake.u WHERE i = 2
 
+# the attachments of the server at a branch write their changes to files as a client does
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
 statement ok rest_db:rest_server_con
 CALL ducklake_create_branch('rest_lake', 'dev')
 
