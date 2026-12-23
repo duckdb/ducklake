@@ -1,0 +1,72 @@
+# name: test/sql/branches/branch_merge_drop_beside_call_postgres.test
+# description: on Postgres a merge in an open transaction tells the drop that took an inlined data table of the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+foreach function merge rebase
+
+foreach dry_run true false
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the first inlined row of dev creates its table
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+statement ok
+DETACH dev
+
+# the transaction reads its catalog ahead of the drop and still lists dev behind it
+statement ok open
+BEGIN
+
+query I open
+SELECT count(*) FROM dl.t
+----
+1
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement error open
+CALL ducklake_{function}_branch('dl', 'dev', dry_run => {dry_run})
+----
+attempting to {function} branch with name dev - but another transaction has dropped, merged, rebased or reset it already
+
+statement ok open
+ROLLBACK
+
+endloop
+
+endloop
+
+query I
+SELECT list(i) FROM dl.t
+----
+[1]

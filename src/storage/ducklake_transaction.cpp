@@ -2612,11 +2612,15 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 		return MergeCommittedBranch(branches, committed, target_head, newest_snapshot_id, dry_run, changes_made,
 		                            rebase);
 	} catch (const std::exception &ex) {
-		if (!DuckLakeTransactionState::IsSevereError(ErrorData(ex))) {
+		ErrorData error(ex);
+		if (!DuckLakeTransactionState::IsSevereError(error)) {
 			// a drop, merge, rebase or reset since the listing is told first, it can drop a table the call reads
 			vector<DuckLakeBranchInfo> rows;
+			auto refused = DuckLakeTransactionState::IsMergeRefusal(error);
 			auto executor = [&](string query) {
-				return GetMetadataManager().Query(std::move(query));
+				auto &manager = GetMetadataManager();
+				// a failed read ends the transaction on Postgres, which can also still list a branch that is gone
+				return refused ? manager.Query(std::move(query)) : manager.QueryAtHead(std::move(query));
 			};
 			if (DuckLakeTransactionState::TryListBranches(executor, rows)) {
 				DuckLakeTransactionState::CheckMergedBranchRow(rows, committed, rebase);
