@@ -363,6 +363,10 @@ public:
 	//! Marks the inlined file deletions of the table flushed up to the snapshot, the commit deletes them
 	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id);
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
+	//! Held by a flush of inlined file deletions from reading them until its tables are marked flushed
+	mutex &GetInlinedFileDeletionsFlushLock() {
+		return flush_deletions_lock;
+	}
 
 	bool ChangesMade() const;
 	//! Whether the transaction holds writes, also the options, expiries, cleanups and flushes that write no snapshot
@@ -441,8 +445,6 @@ public:
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
 	//! Notes that the running query plans a cherry pick, fails if it plans a second or bound a function or a scan
 	void PlanPickAlone(ClientContext &context);
-	//! Whether the running query planned a cherry pick
-	bool QueryPlannedPick(ClientContext &context);
 	//! Notes that the running query bound a function or a scan of a table, a cherry pick it plans is refused
 	void BindWithoutPick(ClientContext &context, const string &function_name);
 	//! Notes that the steps of a cherry pick begin to run, the transaction commits only once the pick is recorded
@@ -635,6 +637,7 @@ private:
 	unique_ptr<Connection> head_connection;
 	//! Flushes of several tables finalize in parallel while scans check the flushed tables
 	mutex flushed_inlined_lock;
+	mutex flush_deletions_lock;
 	//! The delete and insert actions of a MERGE finalize in parallel
 	mutex delete_attempted_lock;
 	//! The tag functions of one statement execute in parallel

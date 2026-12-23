@@ -2773,11 +2773,6 @@ void DuckLakeTransaction::PlanPickAlone(ClientContext &context) {
 	state->pick_query = context.transaction.GetActiveQuery();
 }
 
-bool DuckLakeTransaction::QueryPlannedPick(ClientContext &context) {
-	lock_guard<mutex> guard(snapshot_tag_lock);
-	return IsRunningQuery(context, state->pick_query);
-}
-
 void DuckLakeTransaction::BindWithoutPick(ClientContext &context, const string &function_name) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	state->queries_without_pick[function_name] = context.transaction.GetActiveQuery();

@@ -509,6 +509,9 @@ static DuckLakeDeleteFile FlushFileDeletions(ClientContext &context, DuckLakeTra
 static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &catalog,
                                       DuckLakeTransaction &transaction,
                                       const vector<reference<DuckLakeTableEntry>> &tables) {
+	// Two flush calls in one query can run at the same time. The second one waits here until the first has marked its
+	// tables flushed, and then finds no deletions left in them. Otherwise both register delete files for the same rows.
+	lock_guard<mutex> flush_guard(transaction.GetInlinedFileDeletionsFlushLock());
 	auto snapshot = transaction.GetSnapshot();
 	// the tasks refer to the deletions of their table, which are read when the files of the table are next
 	vector<unique_ptr<TableDeleteInfo>> table_deletes;
@@ -551,6 +554,61 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 }
 
 //===--------------------------------------------------------------------===//
+// Flush Deletions Operator
+//===--------------------------------------------------------------------===//
+DuckLakeFlushDeletions::DuckLakeFlushDeletions(PhysicalPlan &physical_plan, const vector<LogicalType> &types,
+                                               DuckLakeCatalog &catalog, vector<reference<DuckLakeTableEntry>> tables_p)
+    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, types, 0), catalog(catalog),
+      tables(std::move(tables_p)) {
+}
+
+SourceResultType DuckLakeFlushDeletions::GetDataInternal(ExecutionContext &context, DataChunk &chunk,
+                                                         OperatorSourceInput &input) const {
+	auto &transaction = DuckLakeTransaction::Get(context.client, catalog);
+	FlushInlinedFileDeletions(context.client, catalog, transaction, tables);
+	// rows_flushed counts data rows and we flushed none, so there is nothing to return
+	return SourceResultType::FINISHED;
+}
+
+string DuckLakeFlushDeletions::GetName() const {
+	return "DUCKLAKE_FLUSH_DELETIONS";
+}
+
+class DuckLakeLogicalFlushDeletions : public LogicalExtensionOperator {
+public:
+	DuckLakeLogicalFlushDeletions(TableIndex table_index, DuckLakeCatalog &catalog,
+	                              vector<reference<DuckLakeTableEntry>> tables_p)
+	    : table_index(table_index), catalog(catalog), tables(std::move(tables_p)) {
+	}
+
+	TableIndex table_index;
+	DuckLakeCatalog &catalog;
+	vector<reference<DuckLakeTableEntry>> tables;
+
+public:
+	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
+		return planner.Make<DuckLakeFlushDeletions>(types, catalog, std::move(tables));
+	}
+
+	string GetName() const override {
+		return "DUCKLAKE_FLUSH_DELETIONS";
+	}
+
+	string GetExtensionName() const override {
+		return "ducklake";
+	}
+
+	vector<ColumnBinding> GetColumnBindings() override {
+		return GenerateColumnBindings(table_index, DuckLakeLogicalFlush::GetResultTypes().size());
+	}
+
+	void ResolveTypes() override {
+		// the same as the flushes of inlined rows, since we union with them
+		types = DuckLakeLogicalFlush::GetResultTypes();
+	}
+};
+
+//===--------------------------------------------------------------------===//
 // Function
 //===--------------------------------------------------------------------===//
 static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, TableFunctionBindInput &input,
@@ -574,7 +632,7 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 	auto schema = DuckLakeTableFunctionUtil::GetStringOption(input, "schema_name");
 	auto table = DuckLakeTableFunctionUtil::GetStringOption(input, "table_name");
 	vector<unique_ptr<LogicalOperator>> flushes;
-	vector<reference<DuckLakeTableEntry>> tables;
+	vector<reference<DuckLakeTableEntry>> tables_with_deletions;
 	for (auto &table_ref : DuckLakeBaseMetadataFunction::GetTablesInScope(context, ducklake_catalog, schema, table)) {
 		auto &table_entry = table_ref.get();
 		if (!ducklake_catalog.AutoCompactEnabled(table_entry)) {
@@ -584,11 +642,16 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 			flushes.push_back(GenerateFlushCommand(context, ducklake_catalog, transaction, *input.binder,
 			                                       table_entry.GetTableId(), inlined_table));
 		}
-		tables.push_back(table_entry);
+		auto deletion_table = transaction.GetMetadataManager().GetInlinedDeletionTableName(table_entry.GetTableId(),
+		                                                                                   transaction.GetSnapshot());
+		if (!deletion_table.empty()) {
+			tables_with_deletions.push_back(table_entry);
+		}
 	}
-	// a listing binds a view over the flush for its columns while a planned cherry pick writes its delete files
-	if (!transaction.QueryPlannedPick(context)) {
-		FlushInlinedFileDeletions(context, ducklake_catalog, transaction, tables);
+	if (!tables_with_deletions.empty()) {
+		// one operator for all tables, so their delete files are written side by side within one memory bound
+		flushes.push_back(make_uniq<DuckLakeLogicalFlushDeletions>(input.binder->GenerateTableIndex(), ducklake_catalog,
+		                                                           std::move(tables_with_deletions)));
 	}
 	if (flushes.empty()) {
 		// nothing to write - generate empty result

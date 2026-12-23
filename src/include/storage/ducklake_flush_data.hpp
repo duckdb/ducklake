@@ -16,6 +16,7 @@
 #include "storage/ducklake_metadata_info.hpp"
 
 namespace duckdb {
+class DuckLakeCatalog;
 class DuckLakeTableEntry;
 
 class DuckLakeFlushData : public PhysicalOperator {
@@ -51,6 +52,26 @@ public:
 
 	bool ParallelSink() const override {
 		return false;
+	}
+
+	string GetName() const override;
+};
+
+//! Flushes the inlined file deletions of the tables to delete files when the query runs
+class DuckLakeFlushDeletions : public PhysicalOperator {
+public:
+	DuckLakeFlushDeletions(PhysicalPlan &physical_plan, const vector<LogicalType> &types, DuckLakeCatalog &catalog,
+	                       vector<reference<DuckLakeTableEntry>> tables);
+
+	DuckLakeCatalog &catalog;
+	vector<reference<DuckLakeTableEntry>> tables;
+
+public:
+	SourceResultType GetDataInternal(ExecutionContext &context, DataChunk &chunk,
+	                                 OperatorSourceInput &input) const override;
+
+	bool IsSource() const override {
+		return true;
 	}
 
 	string GetName() const override;
