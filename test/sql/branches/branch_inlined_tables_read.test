@@ -481,3 +481,16 @@ SELECT count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_2_2 inlined_dat
 FROM statements('dl')
 ----
 1	0	0
+
+# the snapshot row dev continues from is gone, dev still reads the table main registered below it
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = {dev_fork}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 40]
