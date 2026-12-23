@@ -539,6 +539,25 @@ A DuckLake attached at a branch does not support flushing inlined data together 
 statement ok
 ROLLBACK
 
+# so is the prepared flush of another table behind that execution
+statement ok
+PREPARE flush_u AS SELECT * FROM ducklake_flush_inlined_data('dev', table_name => 'u')
+
+statement ok
+BEGIN
+
+query TTI
+EXECUTE flush_t
+----
+
+statement error
+EXECUTE flush_u
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
+
 include test/template/branch_write_invariants.test_template
 
 statement ok
