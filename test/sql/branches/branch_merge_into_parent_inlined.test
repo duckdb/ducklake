@@ -116,13 +116,17 @@ its snapshot 10 meets snapshot 11 of branch "dev" - attempting to delete from fi
 # dev reads the deletion of kid from the snapshot it landed at, ahead of a flush of dev and behind it
 loop flushed 0 2
 
-query IIII
+query III
 SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5) WHERE i < 4 OR i > 18),
     (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6) WHERE i < 4 OR i > 18),
-    (SELECT list(i ORDER BY i) FROM at_dev.t WHERE i < 4 OR i > 18),
-    (SELECT list(i ORDER BY i) FROM dl.t WHERE i < 4 OR i > 18)
+    (SELECT list(i ORDER BY i) FROM at_dev.t WHERE i < 4 OR i > 18)
 ----
-[1, 2, 3, 19, 30, 31]	[2, 3, 19, 30, 31]	[3, 19, 30, 31]	[0, 1, 2, 3, 19]
+[1, 2, 3, 19, 30, 31]	[2, 3, 19, 30, 31]	[3, 19, 30, 31]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t WHERE i < 4 OR i > 18
+----
+[0, 1, 2, 3, 19]
 
 statement ok
 CALL ducklake_flush_inlined_data('at_dev')
