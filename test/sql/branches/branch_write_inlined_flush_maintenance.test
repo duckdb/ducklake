@@ -458,7 +458,7 @@ statement ok
 DELETE FROM dev.t WHERE i = 15
 
 statement ok
-CALL ducklake_expire_snapshots('dev', versions => [4])
+CALL ducklake_expire_snapshots('dev', versions => [13])
 
 statement ok
 COMMIT
@@ -466,7 +466,7 @@ COMMIT
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1
 ----
-inlined_insert:1,inlined_delete:1,expired_snapshot:4
+inlined_insert:1,inlined_delete:1,expired_snapshot:13
 
 query II
 SELECT count(*), sum(i) FROM dev.t
@@ -474,6 +474,6 @@ SELECT count(*), sum(i) FROM dev.t
 83	19329
 
 query I
-SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 4
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 13
 ----
 0
