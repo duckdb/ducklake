@@ -15,3 +15,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
     DATA_INLINING_ROW_LIMIT 10)
 
 include test/template/branch_write_inlined_flush_beside_add.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
