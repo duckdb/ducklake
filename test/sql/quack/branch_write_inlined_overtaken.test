@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_write_inlined_overtaken.test
-# description: on Quack a commit, a flush and a scan overtaken by a drop or a reset of their branch say so
+# description: on Quack a commit, a flush and a change feed overtaken by a drop or a reset of their branch say so
 # group: [quack]
 
 require ducklake
@@ -96,6 +96,12 @@ SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/**')
 statement ok
 CALL quack_query_by_name('meta', 'ROLLBACK')
 
+# none of the rejected commits landed
+query II
+SELECT (SELECT max(snapshot_id) FROM ducklake_snapshots('dev')), (SELECT list(i) FROM dev.t)
+----
+4	[1]
+
 # renamed, the table is gone for a batch as behind a drop that landed, the branch stands and the read says what failed
 statement ok
 CALL quack_query_by_name('meta', 'ALTER TABLE main.ducklake_inlined_data_1_3_1 RENAME TO taken')
@@ -110,22 +116,32 @@ SELECT i FROM dev.t
 ----
 Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_1_3_1 does not exist!
 
+# a server transaction by hand ends with the failed read, no listing of the branches follows and the error stays
 statement ok
-CALL quack_query_by_name('meta', 'ALTER TABLE main.taken RENAME TO ducklake_inlined_data_1_3_1')
+CALL quack_query_by_name('meta_dev', 'BEGIN TRANSACTION')
 
-# none of the rejected commits landed
-query II
-SELECT (SELECT max(snapshot_id) FROM ducklake_snapshots('dev')), (SELECT list(i) FROM dev.t)
+statement error
+SELECT i FROM dev.t
 ----
-4	[1]
-
-# the drop of dev lands while its commit waits for the next attempt, which finds the branch gone
-statement ok
-CALL quack_query_by_name('meta', 'BEGIN TRANSACTION; DROP TABLE main.ducklake_inlined_data_1_3_1')
+Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_1_3_1 does not exist!
 
 statement ok
-SET ducklake_retry_wait_ms = 4000
+CALL quack_query_by_name('meta_dev', 'ROLLBACK')
 
+# from here a commit tries again every 25 ms for a minute at least
+statement ok
+SET ducklake_max_retry_count = 2400
+
+statement ok
+SET ducklake_retry_wait_ms = 25
+
+statement ok
+SET ducklake_retry_backoff = 1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory', storage_config => {'buffer_size': 1})
+
+# dev is dropped once the log shows a second batch of its commit, the attempt behind the drop finds the branch gone
 concurrentloop threadid 0 2
 
 onlyif threadid=0
@@ -136,11 +152,13 @@ INSERT INTO dev.t VALUES (3)
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(1000)
-
-onlyif threadid=1
-statement ok
-CALL quack_query_by_name('meta', 'ROLLBACK')
+WITH RECURSIVE gate(batches, i) AS (
+        SELECT 0, 0
+        UNION ALL
+        SELECT (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+            AND regexp_matches(query, 'INSERT INTO \S+ducklake_inlined_data_1_3_1')), i + 1
+        FROM gate WHERE batches < 2 AND i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN max(batches) >= 2 THEN true ELSE error('no second batch of the insert') END FROM gate
 
 onlyif threadid=1
 statement ok
@@ -148,29 +166,51 @@ CALL ducklake_drop_branch('dl', 'dev')
 
 endloop
 
-# the scan plans at once, its join waits 4000 ms, then the value of the join filters its files and the scan lists again
 statement ok
-CREATE VIEW step AS SELECT count(*) FROM late.u f
-SEMI JOIN (SELECT -1 AS v WHERE sleep_ms(4000) IS NULL) s ON f.i = s.v
+CALL disable_logging()
 
-# the reset to the fork lands while the join waits, the scan reads the table of late once more
+statement ok
+CALL quack_query_by_name('meta', 'DROP TABLE main.taken')
+
+# the change feed of late and the reset of late wait for each other, the log carries both signals
+statement ok
+CALL enable_logging('', storage => 'memory', storage_config => {'buffer_size': 1})
+
+# the feed lists its tables in its plan and reads them behind the join, which waits until late is reset to its fork
 concurrentloop threadid 0 2
 
 onlyif threadid=0
 statement error
-FROM step
+SELECT count(*) FROM late.table_changes('u', 4, 4) f SEMI JOIN (WITH RECURSIVE gate(done, i) AS (
+        SELECT write_log('the join waits', return_value := false), 0
+        UNION ALL
+        SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'late is reset'), i + 1
+        FROM gate WHERE NOT done AND i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(done) THEN -1 ELSE error('no signal of the reset') END AS v FROM gate) s ON f.i = s.v
 ----
 <REGEX>:.*The branch "late" that DuckLake "late" is attached at was reset: detach and attach it again.*
 
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(1000)
+WITH RECURSIVE gate(done, i) AS (
+        SELECT false, 0
+        UNION ALL
+        SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'the join waits'), i + 1
+        FROM gate WHERE NOT done AND i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(done) THEN true ELSE error('no signal of the join') END FROM gate
 
 onlyif threadid=1
 statement ok
 CALL ducklake_reset_branch('dl', 'late', version => 3)
 
+onlyif threadid=1
+statement ok
+SELECT write_log('late is reset')
+
 endloop
+
+statement ok
+CALL disable_logging()
 
 query I
 SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
