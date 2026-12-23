@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_beside_source_sqlite.test
-# description: SQLite in WAL mode, a pick beside source commit, maintenance, drop, reset and merge lands or ends whole
+# description: SQLite in WAL mode, a pick lands or ends whole beside source changes and maintenance, source writers end
 # group: [branches]
 
 require ducklake
@@ -24,7 +24,7 @@ set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
 # the branches attach with the metadata catalog of lake
 set variable branch_meta meta
 
-# the attach that picks drops, resets and merges the branches itself
+# the attach that picks makes the commits of main beside an open pick itself
 set variable other lake
 
 include test/template/branch_cherry_pick_beside_source.test_template
