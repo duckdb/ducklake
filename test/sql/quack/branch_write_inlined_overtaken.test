@@ -102,6 +102,47 @@ SELECT (SELECT max(snapshot_id) FROM ducklake_snapshots('dev')), (SELECT list(i)
 ----
 4	[1]
 
+# another missing table of the metadata is no sign of a reset, the commit is sent once
+statement ok
+CALL quack_query_by_name('meta', 'ALTER TABLE main.ducklake_snapshot_changes RENAME TO taken')
+
+statement error
+INSERT INTO dev.t VALUES (2)
+----
+It is unknown whether the transaction was committed
+
+statement ok
+CALL quack_query_by_name('meta', 'ALTER TABLE main.taken RENAME TO ducklake_snapshot_changes')
+
+# no reset takes an inlined data table of main, a commit of main that meets one held is sent once as well
+statement ok
+INSERT INTO dl.t VALUES (0)
+
+statement ok
+CALL quack_query_by_name('meta_dev', 'BEGIN TRANSACTION; DROP TABLE main.ducklake_inlined_data_1_1')
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+statement error
+COMMIT
+----
+It is unknown whether the transaction was committed
+
+statement ok
+CALL quack_query_by_name('meta_dev', 'ROLLBACK')
+
+query II
+SELECT (SELECT list(i) FROM dl.t), (SELECT list(i) FROM dev.t)
+----
+[0]	[1]
+
 # renamed, the table is gone for a batch as behind a drop that landed, the branch stands and the read says what failed
 statement ok
 CALL quack_query_by_name('meta', 'ALTER TABLE main.ducklake_inlined_data_1_3_1 RENAME TO taken')
