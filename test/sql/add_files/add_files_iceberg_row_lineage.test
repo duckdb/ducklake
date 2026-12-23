@@ -72,12 +72,19 @@ DELETE FROM lake.u WHERE id = 1
 statement ok
 UPDATE lake.u SET id = 20 WHERE id = 2
 
-query II
-SELECT rowid, id FROM lake.u ORDER BY rowid
+query III
+SELECT rowid, snapshot_id, id FROM lake.u ORDER BY rowid
 ----
-0	0
-2	20
-3	3
+0	6	0
+2	9	20
+3	7	3
+
+query IIII
+FROM lake.table_changes('u', 8, 9) ORDER BY ALL
+----
+8	1	delete	1
+9	2	update_postimage	20
+9	2	update_preimage	2
 
 query II
 SELECT files_processed, files_created FROM ducklake_rewrite_data_files('lake', 'u', delete_threshold => 0)
@@ -90,3 +97,10 @@ SELECT rowid, id FROM lake.u ORDER BY rowid
 0	0
 2	20
 3	3
+
+query IIII
+FROM lake.table_changes('u', 8, 9) ORDER BY ALL
+----
+8	1	delete	1
+9	2	update_postimage	20
+9	2	update_preimage	2
