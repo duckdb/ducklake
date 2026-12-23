@@ -1,0 +1,148 @@
+# name: test/sql/settings/setting_null.test
+# description: A DuckLake setting with a default value refuses NULL
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET ducklake_max_retry_count = 3
+
+# a SET without a scope reaches every connection
+query I con2
+SELECT current_setting('ducklake_max_retry_count')
+----
+3
+
+# before the ATTACH
+foreach setting ducklake_max_retry_count ducklake_retry_wait_ms ducklake_retry_backoff ducklake_default_data_inlining_row_limit ducklake_write_deletion_vectors ducklake_rest_group_commit ducklake_debug_rest_commit_hold ducklake_debug_internal_commit_error
+
+statement error
+SET {setting} = NULL
+----
+setting cannot be NULL
+
+statement error
+SET GLOBAL {setting} = NULL
+----
+setting cannot be NULL
+
+statement error
+SET SESSION {setting} = NULL
+----
+setting cannot be NULL
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/setting_null')
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+# behind the ATTACH
+statement error
+SET ducklake_max_retry_count = NULL
+----
+ducklake_max_retry_count setting cannot be NULL
+
+statement error
+SET ducklake_retry_wait_ms = NULL
+----
+ducklake_retry_wait_ms setting cannot be NULL
+
+statement error
+SET ducklake_retry_backoff = NULL
+----
+ducklake_retry_backoff setting cannot be NULL
+
+statement error
+SET ducklake_default_data_inlining_row_limit = NULL
+----
+ducklake_default_data_inlining_row_limit setting cannot be NULL
+
+statement error
+SET ducklake_write_deletion_vectors = NULL
+----
+ducklake_write_deletion_vectors setting cannot be NULL
+
+statement error
+SET ducklake_rest_group_commit = NULL
+----
+ducklake_rest_group_commit setting cannot be NULL
+
+statement error
+SET ducklake_debug_rest_commit_hold = NULL
+----
+ducklake_debug_rest_commit_hold setting cannot be NULL
+
+statement error
+SET ducklake_debug_internal_commit_error = NULL
+----
+ducklake_debug_internal_commit_error setting cannot be NULL
+
+# a NULL of the type of the setting, and a NULL that an expression returns
+statement error
+SET ducklake_retry_wait_ms = NULL::UBIGINT
+----
+ducklake_retry_wait_ms setting cannot be NULL
+
+statement error
+SET ducklake_retry_backoff = getvariable('no_such_variable')
+----
+ducklake_retry_backoff setting cannot be NULL
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+statement ok
+DELETE FROM lake.t WHERE id = 1
+
+query I
+SELECT id FROM lake.t
+----
+2
+
+# a refused SET keeps the value
+query III
+SELECT current_setting('ducklake_max_retry_count'), current_setting('ducklake_retry_wait_ms'), current_setting('ducklake_retry_backoff')
+----
+3	100	1.5
+
+query IIIII
+SELECT current_setting('ducklake_default_data_inlining_row_limit') IS NULL, current_setting('ducklake_write_deletion_vectors') IS NULL, current_setting('ducklake_rest_group_commit') IS NULL, current_setting('ducklake_debug_rest_commit_hold') IS NULL, current_setting('ducklake_debug_internal_commit_error') IS NULL
+----
+false	false	false	false	false
+
+# RESET gives the default value
+foreach setting ducklake_max_retry_count ducklake_retry_wait_ms ducklake_retry_backoff ducklake_default_data_inlining_row_limit ducklake_write_deletion_vectors ducklake_rest_group_commit ducklake_debug_rest_commit_hold ducklake_debug_internal_commit_error
+
+statement ok
+RESET {setting}
+
+endloop
+
+query IIIIIIII
+SELECT current_setting('ducklake_max_retry_count'), current_setting('ducklake_retry_wait_ms'), current_setting('ducklake_retry_backoff'), current_setting('ducklake_default_data_inlining_row_limit'), current_setting('ducklake_write_deletion_vectors'), current_setting('ducklake_rest_group_commit'), current_setting('ducklake_debug_rest_commit_hold'), current_setting('ducklake_debug_internal_commit_error')
+----
+10	100	1.5	10	false	false	0	false
+
+# NULL is the default of these two settings
+statement ok
+SET ducklake_target_file_size = NULL
+
+statement ok
+SET ducklake_default_version = NULL
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+query I
+SELECT count(*) FROM lake.t
+----
+2
