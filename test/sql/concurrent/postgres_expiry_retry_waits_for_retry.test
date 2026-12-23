@@ -66,7 +66,9 @@ CALL postgres_execute('meta', 'CREATE FUNCTION hold_retry() RETURNS boolean LANG
 BEGIN
     IF (SELECT last_value FROM snapshots_sent) = 2 AND NOT (SELECT is_called FROM retry_reads) THEN
         PERFORM nextval(''retry_reads'');
-        PERFORM wait_for(''expiry_rolled_back'');
+        IF NOT wait_for(''expiry_rolled_back'') THEN
+            RAISE EXCEPTION ''the expiry has not rolled back'';
+        END IF;
         PERFORM pg_sleep(0.5);
     END IF;
     RETURN true;
