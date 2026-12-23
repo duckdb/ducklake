@@ -48,6 +48,7 @@ benchmark/micro/write/window_ctas.benchmark
 benchmark/micro/write/big_lake_insert_commits.benchmark
 benchmark/micro/write/big_lake_ddl_commits.benchmark
 benchmark/micro/write/big_lake_create_tables.benchmark
+benchmark/micro/write/big_lake_rename_tables.benchmark
 benchmark/micro/write/ddl_commits_inlined.benchmark
 benchmark/micro/ingest/add_files_many_small_files.benchmark
 benchmark/ingest/add_files_small_files.benchmark
