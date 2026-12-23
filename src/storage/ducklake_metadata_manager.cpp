@@ -7644,8 +7644,9 @@ string DuckLakeMetadataManager::WriteNewInlinedFileDeletesSqlBatch(
 
 void DuckLakeMetadataManager::ClearInlinedTableCaches() {
 	insert_inlined_table_name_cache.clear();
-	delete_inlined_table_cache.clear();
 	committed_inlined_deletion_tables.reset();
+	lock_guard<mutex> guard(delete_inlined_table_cache_lock);
+	delete_inlined_table_cache.clear();
 }
 
 map<idx_t, DuckLakeOverwrittenDeleteFile> DuckLakeMetadataManager::GetDeleteFiles(DuckLakeTableEntry &table,
@@ -7905,8 +7906,11 @@ Identifier DuckLakeMetadataManager::GetInlinedDeletionTableName(TableIndex table
 	}
 
 	// Check per-transaction cache first (covers tables created in this transaction)
-	if (delete_inlined_table_cache.find(table_id.index) != delete_inlined_table_cache.end()) {
-		return table_name;
+	{
+		lock_guard<mutex> guard(delete_inlined_table_cache_lock);
+		if (delete_inlined_table_cache.find(table_id.index) != delete_inlined_table_cache.end()) {
+			return table_name;
+		}
 	}
 
 	// Check catalog-level cache (persists across transactions)
@@ -7918,7 +7922,10 @@ Identifier DuckLakeMetadataManager::GetInlinedDeletionTableName(TableIndex table
 	}
 	// A committed table may not be visible in this transaction's catalog snapshot.
 	if (InlinedDeletionTableExists(table_name, read_chain)) {
-		delete_inlined_table_cache.insert(table_id.index);
+		{
+			lock_guard<mutex> guard(delete_inlined_table_cache_lock);
+			delete_inlined_table_cache.insert(table_id.index);
+		}
 		if (keep_verdict) {
 			catalog.CacheInlinedDeletionTableResult(table_id, snapshot, true);
 		}
