@@ -36,7 +36,7 @@ struct DuckLakeCommitContext {
 	//! The inlined data tables and inlined deletion tables of the catalog, a branch drop clears their rows
 	std::function<DuckLakeInlinedTables()> list_inlined_tables;
 	//! The files that only the given branches name by an event, a branch drop removes them
-	std::function<DuckLakeBranchFiles(const vector<idx_t> &)> list_branch_files;
+	std::function<DuckLakeBranchFiles(const vector<idx_t> &, const map<idx_t, idx_t> &)> list_branch_files;
 	//! Returns the latest snapshot for the first commit attempt.
 	std::function<DuckLakeSnapshot()> get_snapshot;
 	//! What the expiries of the transaction delete in the commit attempt, read after the latest snapshot
@@ -343,6 +343,8 @@ public:
 	                            const std::function<unique_ptr<QueryResult>(string)> &executor);
 	//! Fails on the first snapshot of a merge or a rebase that meets a conflict on main
 	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
+	//! Whether the rows without a name under a branch hold commits a reset kept for it alone, down to main
+	static bool MergesKeptCommits(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
 	//! The snapshots this commit takes over from the branches it merges
 	idx_t MergedSnapshotCount() const;
 	//! The delete files a merged or rebased branch added, each with what main holds on its data file
@@ -537,6 +539,8 @@ public:
 	vector<DuckLakeBranchMerge> branch_merges;
 	//! The lineage of every branch the commit attempt merges or rebases, by the id of the branch
 	map<idx_t, DuckLakeBranchChain> merged_chains;
+	//! The newest snapshot the merges of the commit attempt take from each row without a name, by the id of the row
+	map<idx_t, idx_t> merged_kept_commits;
 	//! The tables whose stats the merges of the commit attempt changed
 	set<TableIndex> merged_stats_tables;
 	//! The files the commit attempt wrote for the merged and rebased branches, which a retry or CleanupFiles removes
